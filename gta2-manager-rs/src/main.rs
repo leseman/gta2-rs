@@ -208,6 +208,7 @@ fn main() {
             s.video.lighting
         );
         println!("video gamma:     {} (Screen\\gamma; 0..=30, default 10, stored game-facing)", s.video.gamma);
+        println!("video max_frame_rate: {} (Screen\\max_frame_rate; true = limiter on, default true)", s.video.max_frame_rate);
         println!("control bindings ([control] \"0\"..\"10\", DIK codes):");
         for (i, name) in controls::ACTIONS.iter().enumerate() {
             let dik = s.control.slots()[i];

@@ -106,6 +106,17 @@ impl VideoTab {
 
             ui.add_space(6.0);
 
+            // Frame-rate limiter checkbox (original checkbox handler
+            // `FUN_00408B3C` toggles `Screen\max_frame_rate`; engine
+            // `FUN_00462A30` + `FUN_0045A460` enforce a frame interval of
+            // 33 ms (0x21) ⇒ ~30 FPS when enabled, notes §3.7).
+            let mut fr = settings.video.max_frame_rate;
+            if ui.checkbox(&mut fr, "Frame Rate Limiter (max 30 FPS)").changed() {
+                settings.video.max_frame_rate = fr;
+                committed = true;
+            }
+            ui.add_space(6.0);
+
             ui.label(egui::RichText::new(&self.status).weak());
         });
 

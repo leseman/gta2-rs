@@ -187,6 +187,13 @@ Video (notes §3, §3.5/§3.6):
   is absent). The rebuild persists the game-facing value (`0..=30`, default 10)
   directly, so the slider binds it straight through; commit-on-release like the
   original slider semantics.
+* **Frame-rate limiter** (`[video] max_frame_rate`, Screen checkbox handler
+  `FUN_00408B3C`, engine `FUN_00462A30` + `FUN_0045A460`): enabling writes
+  `Screen\max_frame_rate` (registry default `1` = on); the engine then enforces
+  a frame interval of **33 ms (`0x21`)** via a `timeGetTime` deadline — a **~30 FPS
+  cap**. Disabling (`false`) lets the engine run uncapped (vsync-driven). The
+  companion `min_frame_rate` flag (`FUN_004CB1D0` → `DAT_00673598`) defaults off
+  and was not implemented yet.
 
 Note: before 3 Nov 2026 this tree's `data/` held no `bob_*.gxt` at all and
 the language list was empty — since then it has been filled (full install
@@ -202,8 +209,9 @@ placeholder.
 ## Development
 
 ```sh
-cargo test      # 23 tests: registry defaults, dup rule, key-name tables,
+cargo test      # 24 tests: registry defaults, dup rule, key-name tables,
                 #            presets (incl. Controller), game-root probe
-                #            order, sound values, video lighting
+                #            order, sound values, video lighting/gamma/
+                #            frame-rate defaults
 cargo run -- --dump
 ```

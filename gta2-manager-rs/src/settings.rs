@@ -214,13 +214,20 @@ pub struct VideoSection {
     /// gamma value, which is what we persist here.
     #[serde(default = "default_gamma")]
     pub gamma: u32,
+    /// Screen\max_frame_rate: frame-rate limiter enabled. The manager writes
+    /// the default `1` when the key is absent (notes §3 / §3.7); the engine
+    /// then caps the frame interval at 33 ms (`FUN_0045A460` → `0x21`) via
+    /// `FUN_00462A30` (`timeGetTime` deadline) — i.e. ~30 FPS.
+    #[serde(default = "default_max_frame_rate")]
+    pub max_frame_rate: bool,
 }
 
 fn default_lighting() -> bool { true }
 fn default_gamma() -> u32 { 10 }
+fn default_max_frame_rate() -> bool { true }
 
 impl Default for VideoSection {
-    fn default() -> Self { VideoSection { lighting: default_lighting(), gamma: default_gamma() } }
+    fn default() -> Self { VideoSection { lighting: default_lighting(), gamma: default_gamma(), max_frame_rate: default_max_frame_rate() } }
 }
 
 impl VideoSection {
@@ -248,7 +255,6 @@ impl Default for Settings {
                    sound: SoundSection::default(), video: VideoSection::default() }
     }
 }
-
 impl Settings {
     /// Load from `path`; missing file => compiled-in defaults (same values the
     /// manager's on-create registry seeding uses).
@@ -574,6 +580,17 @@ mod tests {
         assert_eq!(s.video.gamma, 5);
         let s2: Settings = toml::from_str("").unwrap();
         assert_eq!(s2.video.gamma, 10);
+    }
+
+    #[test]
+    fn video_max_frame_rate_defaults_to_enabled() {
+        // absent Screen\max_frame_rate key => manager writes default 1 (on)
+        let v = VideoSection::default();
+        assert!(v.max_frame_rate);
+        let s: Settings = toml::from_str("[video]\nmax_frame_rate = false\n").unwrap();
+        assert!(!s.video.max_frame_rate);
+        let s2: Settings = toml::from_str("").unwrap();
+        assert!(s2.video.max_frame_rate);
     }
 
     #[test]
