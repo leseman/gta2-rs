@@ -29,21 +29,22 @@ It is resolved in this order:
 This probing is a rebuild extension: the original manager only ever looked
 at its own working directory, never one level deeper.
 
-With the all-original-files-symlink layout, plain `cargo run --release`
-just works, because `cargo run` runs the binary **from the directory you
-invoke it in** (it does *not* `cd` into `target/`), and the `GTA2` link
-matches probe #2:
+The layout inside this project: `GTA2/` is a **real directory, a full copy**
+of a GTA2 install (the original install stays untouched — editing through a
+symlink once broke the Wine-run game, so experiments now happen on the copy).
+A copy or a symlink work identically here; the probe only needs `data/` to
+exist. `cargo run` runs the binary **from the directory you invoke it in**
+(it does *not* `cd` into `target/`), so `GTA2/` matches probe #2:
 
 ```sh
-ln -s '/Users/leseman/Documents/GTA 2' GTA2   # set up once beside Cargo.toml
 cargo run --release -- --dump                 # probed ✓ GTA2
 ```
 
 Pitfalls:
 
 * `--game "/GTA 2"` means a folder at the **filesystem root** (`/GTA 2`) —
-  nonexistent. The link inside this project is called `GTA2` (no space);
-  use `--game GTA2` if you pass the flag at all.
+  nonexistent. The install tree inside this project is called `GTA2` (no
+  space); use `--game GTA2` if you pass the flag at all.
 * Leading-slash paths are absolute; relative paths stay relative to the
   cwd, which `cargo run` preserves.
 * `--dump` prints every probed candidate with a ✓/✗ verdict, so a wrong
@@ -154,10 +155,10 @@ Audio (notes §5, §5b):
   `gta2.exe` rebuild implements it in software, so the option is kept
   **clickable** and persisted rather than disabled.
 
-Note: yesterday this install's `data/` held no `bob_*.gxt` at all and the
-language list was empty — since then the install has been completed, and
-`English French German Spanish Italian` (e/f/g/i/s; no Japanese `j`) now
-show up, exactly as `FUN_00404329` reports them.
+Note: before 3 Nov 2026 this tree's `data/` held no `bob_*.gxt` at all and
+the language list was empty — since then it has been filled (full install
+copy), and `English French German Spanish Italian` (e/f/g/i/s; no Japanese
+`j`) now show up, exactly as `FUN_00404329` reports them.
 
 Video / Network tabs remain placeholders.
 

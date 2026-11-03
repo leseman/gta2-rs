@@ -21,6 +21,15 @@ reasoning on top of reads.
 | Entry point RVA | `0x166fd` |
 | `WinMain` | `FUN_00428d72` |
 
+File provenance (2026-11-03): the analyzed `gta2manager.exe` lives in the
+original install (`/Users/leseman/Documents/GTA 2`, mounted read-only as
+`/target` in the REA docker); `gta2.exe` there (v11.44 Vike patch) has SHA-256
+`dd5381c7297bc13151bed8d129fa04a267114f92707c096772ebdd5a6cdca5a2`. The
+project tree also keeps a **full copy** of an install at
+`gta2-manager-rs/GTA2/` (a real directory, not a symlink — the user broke
+the Wine-run game once by editing through a symlinked install; original
+stays untouched for analysis, experiments happen on the copy).
+
 Sections (VA / size):
 
 | Section | VA | VSize |
