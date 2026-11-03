@@ -192,6 +192,33 @@ impl SoundSection {
     pub fn vol_for_pos(pos: u32) -> u32 { 0x7fu32.saturating_sub(pos) }
 }
 
+/// `[video]` mirrors the manager Screen page keys (`HKCU\Software\DMA Design
+/// Ltd\GTA2\Screen`, notes §3) — currently just the Noon/Dusk lighting toggle
+/// (`Screen\lighting` REG_DWORD).
+///
+/// The bool stored here is the *game-facing* toggle: `true` = "Dusk" (the
+/// engine applies the dusk/night lighting pass, i.e. the original registry
+/// value `1`), `false` = "Noon" (flat, full-bright daylight rendering, registry
+/// value `0`).  This mirrors the manager normalisation (`member = (regvalue ==
+/// 1)`, `FUN_00408346` writes the default `1` when the key is absent), so a
+/// missing key ⇒ the dusk default, exactly like a fresh original install.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct VideoSection {
+    /// Screen\lighting: true = Dusk (registry value 1, engine lighting on),
+    /// false = Noon (registry value 0, engine flat-day).
+    #[serde(default = "default_lighting")]
+    pub lighting: bool,
+}
+
+fn default_lighting() -> bool { true }
+
+impl Default for VideoSection {
+    fn default() -> Self { VideoSection { lighting: default_lighting() } }
+}
+
+impl VideoSection {
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Settings {
     /// `[option]` — missing section ⇒ installer defaults, like control/sound.
@@ -203,12 +230,15 @@ pub struct Settings {
     /// `[sound]` — missing section ⇒ installer defaults below.
     #[serde(default)]
     pub sound: SoundSection,
+    /// `[video]` — missing section ⇒ installer defaults below.
+    #[serde(default)]
+    pub video: VideoSection,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings { option: OptionSection::default(), control: ControlSection::default(),
-                   sound: SoundSection::default() }
+                   sound: SoundSection::default(), video: VideoSection::default() }
     }
 }
 
@@ -509,5 +539,34 @@ mod tests {
         let s2: Settings = toml::from_str("[sound]\ndo_3d_sound = true\n").unwrap();
         assert!(s2.sound.do_3d_sound);
         assert_eq!(s2.sound.cd_vol, 0x7f);
+    }
+
+    #[test]
+    fn video_lighting_defaults_to_dusk() {
+        // absent Screen\lighting key ⇒ manager writes default 1 ⇒ dusk
+        assert!(VideoSection::default().lighting);
+        assert!(Settings::default().video.lighting);
+    }
+
+    #[test]
+    fn video_lighting_partial_section_uses_default() {
+        let s: Settings = toml::from_str("[video]\nlighting = false\n").unwrap();
+        assert!(!s.video.lighting);
+        let s2: Settings = toml::from_str("").unwrap();
+        assert!(s2.video.lighting);
+    }
+
+    #[test]
+    fn video_lighting_roundtrips_through_settings_file() {
+        let dir = std::env::temp_dir().join(format!("gta2mgr-v{:x}", std::process::id()));
+        let path = dir.join("gta2.toml");
+        let mut s = Settings::default();
+        s.video.lighting = false;
+        s.save(&path).unwrap();
+        assert!(!Settings::load(&path).video.lighting);
+        s.video.lighting = true;
+        s.save(&path).unwrap();
+        assert!(Settings::load(&path).video.lighting);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

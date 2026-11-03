@@ -1,8 +1,10 @@
-//! Rebuilt GTA2 Manager — Welcome, Audio and Control tabs.
+//! Rebuilt GTA2 Manager — Welcome, Video, Audio and Control tabs.
 //!
 //! Behaviour mirrors the reverse-engineered `gta2manager.exe`:
 //!   * Welcome page (dialog `0x8d`): language availability by presence of
 //!     `data/bob_<c>.gxt`, text speed 1..=5 stored inverted (notes §12)
+//!   * Video page (dialog `0x99`, notes §3): Noon/Dusk lighting radios
+//!     (`0x51a`/`0x51d` → `Screen\lighting`)
 //!   * Audio page ("Sound", dialog `0x8f`): CD/SFX volume sliders
 //!     (0x7f = full) + 3D-sound checkbox (notes §5/§5b)
 //!   * Control page (dialog `0x93`): 11 DIK binding slots, key capture,
@@ -16,10 +18,12 @@
 mod audio;
 mod controls;
 mod settings;
+mod video;
 
 use audio::AudioTab;
 use controls::ControlTab;
 use settings::{available_languages, game_root, settings_path, Settings, LANGUAGES};
+use video::VideoTab;
 
 use eframe::egui;
 
@@ -28,7 +32,7 @@ enum Tab { Welcome, Video, Audio, Control, Network }
 
 const TABS: [(Tab, &str, bool); 5] = [
     (Tab::Welcome, "Welcome", true),
-    (Tab::Video,   "Video",   false),
+    (Tab::Video,   "Video",   true),     // implemented (notes §3)
     (Tab::Audio,   "Audio",   true),    // implemented (notes §5)
     (Tab::Control, "Control", true),    // implemented (notes §13)
     (Tab::Network, "Network", false),
@@ -42,6 +46,7 @@ struct ManagerApp {
     available: Vec<&'static settings::Language>,
     control: ControlTab,
     audio: AudioTab,
+    video: VideoTab,
     status: String,
 }
 
@@ -143,12 +148,17 @@ impl eframe::App for ManagerApp {
                 let ManagerApp { settings, control, .. } = self;
                 control.show(ctx, settings, &path);
             }
+            Tab::Video => {
+                let path = self.settings_path.clone();
+                let ManagerApp { settings, video, .. } = self;
+                video.show(ctx, settings, &path);
+            }
             Tab::Audio => {
                 let path = self.settings_path.clone();
                 let ManagerApp { settings, audio, .. } = self;
                 audio.show(ctx, settings, &path);
             }
-            Tab::Video | Tab::Network => {
+            Tab::Network => {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.label("not rebuilt yet — see notes/gta2-re.md");
                 });
@@ -193,6 +203,10 @@ fn main() {
              (0..=127, 127 = full; flag is presence-based in the original registry)",
             s.sound.cd_vol, s.sound.sfx_vol, s.sound.do_3d_sound
         );
+        println!(
+            "video lighting: {} (true = Dusk / registry 1; false = Noon / registry 0)",
+            s.video.lighting
+        );
         println!("control bindings ([control] \"0\"..\"10\", DIK codes):");
         for (i, name) in controls::ACTIONS.iter().enumerate() {
             let dik = s.control.slots()[i];
@@ -215,6 +229,7 @@ fn main() {
         available,
         control: ControlTab::new(),
         audio: AudioTab::new(),
+        video: VideoTab::new(),
         status: String::new(),
     };
 

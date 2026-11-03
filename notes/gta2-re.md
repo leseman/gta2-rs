@@ -256,6 +256,64 @@ Default = **10**. The slider (control `0x532`) is *inverted*: handler
 range is 0–30 with 30 at the bottom. The registry value is the gamma value
 itself, not the slider position.
 
+### 3.5 Lighting — Noon/Dusk **[confirmed]** (2026-11-03, Video tab implemented)
+
+The Screen page's one user-facing lighting control; registry key
+`Screen\lighting` (member `+0x29d`, notes §3).
+
+**Manager side [confirmed]** (dialog `0x99`, radios inside the lighting
+groupbox):
+
+* visible radio `0x51a` = label key `"noon"` (caption source `0x439F10`,
+  resolved through the caption helper) → message-map handler
+  `FUN_00408B83` → `set_dword(1, "lighting", 0)`;
+* visible radio `0x51d` = label key `"dusk"` (caption source `0x439F18`) →
+  handler `FUN_00408B97` → `set_dword(1, "lighting", 1)`;
+* radio handlers never touch the in-memory member (the asymmetry vs. the
+  checkbox handlers, §3.3);
+* the page-init caption loop (on-init virtual, `0x4088xx` region) wires captions
+  from the same translation keys to controls `0x518..0x520`
+  (`light`, `framrat`, `dispmod`, `dusk`, `noon`) — consistent with the radios
+  `0x51A`/`0x51D`;
+* the hidden `0x54E`/`0x54F` units (`BS_RADIOBUTTON|WS_GROUP`, no `WS_VISIBLE`)
+  are *not* the live pair — the visible pair is `0x51A`/`0x51D`.
+
+**Engine consumer — `gta2.exe`, `FUN_004CB1D0` / `FUN_004C6DA0` — noon vs dusk
+[confirmed]** (function at `0x4cb1d0` holding the registry reads of
+`max_frame_rate`, `min_frame_rate`, `lighting`, `exploding_on`):
+
+```
+iVar1 = FUN_004B5660("lighting", 1)
+if (iVar1 == 0) { DAT_0067358C = 0; }
+else            { DAT_0067358C = 0x8000; }
+DAT_00595011 = (iVar1 != 0);          // dusk pass enabled flag
+...
+FUN_004C6DA0: if (DAT_00595011 != 0) { (renderer thunk)([0x5952F4])(*(float*)0x3F800000); }
+```
+
+`FUN_004C6DA0` therefore calls the renderer entry **`gbh_SetAmbient`** (imported
+name from `d3ddll.dll` at `0xE01D50`, via the thunk slot `0x5952F4`) with `1.0f`
+when the flag is set. `gbh_SetAmbient` computes `ambient = arg * 255.0` and
+stores it in the renderer global `0xE10838` (`fmul [0xE0D100]` where
+`[0xE0D100] = 255.0`). When the flag is clear the ambient re-program is skipped.
+
+**Draw sites** (`0x46C29F`, `0x46C7CF`, …): the renderer draw calls
+(`call [0x5952D0]` = `gbh_DrawQuadClipped` / `gbh_DrawTriangle` etc.) receive
+`DAT_0067358C | extra` — i.e. with `lighting != 0` the `0x8000` bit is OR-ed
+into every primitive's draw flags (dynamic-lighting pass); with `lighting == 0`
+the flag is plain.
+
+**Final semantics**:
+
+| `Screen\lighting` | manager radio | engine behaviour |
+|---|---|---|
+| `0` | `Noon` (`0x51A`) | flag `0`, no ambient re-program ⇒ flat, full-bright rendering |
+| `1` (absent-key default) | `Dusk` (`0x51D`) | flag `0x8000` + `gbh_SetAmbient(1.0)` ⇒ dusk/night lighting pass |
+
+So the original default (key absent ⇒ manager writes `1` at `0x4083FB`) is
+**Dusk**, and the rebuild must default `[video] lighting` to `true` (dusk) to
+match.
+
 ---
 
 ## 4. Control page (section 2)

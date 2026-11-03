@@ -2,9 +2,10 @@
 
 Rust rebuild of the GTA2 Manager (v6.66 / "fingerbob"). Implemented so far:
 the **Welcome** tab (language selection + text speed, notes §12), the
-**Audio** tab (volumes + 3D sound, notes §5/§5b) and the **Control** tab
-(11-key binding editor, notes §13), reverse-engineered from
-`gta2manager.exe` (see `../notes/gta2-re.md` for the binary-level evidence).
+**Video** tab (Noon/Dusk lighting, notes §3), the **Audio** tab (volumes + 3D
+sound, notes §5/§5b) and the **Control** tab (11-key binding editor, notes
+§13), reverse-engineered from `gta2manager.exe` (see
+`../notes/gta2-re.md` for the binary-level evidence).
 
 ## Run
 
@@ -83,6 +84,10 @@ cd_vol = 127         # Sound\CDVol REG_DWORD: 0..=127, 127 = full volume
 sfx_vol = 127        # Sound\SFXVol REG_DWORD, same scale
 do_3d_sound = false  # Sound\do_3d_sound: presence flag in the original;
                      # true = "3D Sound Enabled" (positional SFX)
+
+[video]
+lighting = true     # Screen\lighting: true = Dusk (engine dusk/night lighting
+                     # pass), false = Noon (flat full-bright daylight)
 ```
 
 This file is the future `gta2.exe` rebuild's canonical settings source; the
@@ -97,6 +102,9 @@ fields intentionally mirror the original registry values:
   using the 11-slot binding order of the manager's table at `0x447320`.
   `0x8000` flag bit = joystick input (as in `FUN_004015CD`), `0xFFFF` =
   unset (writer guard, `FUN_00401209`).
+* `[video] lighting` matches `...GTA2\Screen\lighting` — the Noon/Dusk toggle
+  (see below). Missing section/key ⇒ default (dusk), exactly like the original
+  manager, which writes the default when the key is absent (`FUN_00408346`).
 
 ## behaviours copied from the original
 
@@ -161,18 +169,34 @@ Audio (notes §5, §5b):
   `gta2.exe` rebuild implements it in software, so the option is kept
   **clickable** and persisted rather than disabled.
 
+Video (notes §3, §3.5):
+
+* **Lighting (Noon/Dusk)** (`[video] lighting`, Screen dialog `0x99`): radios
+  `0x51a` (**Noon** → writes `Screen\lighting = 0`) and `0x51d`
+  (**Dusk** → writes `Screen\lighting = 1`) via message-map handlers
+  `FUN_00408B83` / `FUN_00408B97` — **[confirmed]**. The engine consumer
+  (`FUN_004CB1D0` / `FUN_004C6DA0` in `gta2.exe`) — **[confirmed]**: with value
+  != 0 the dusk/night pass engages (draw-flag `0x8000` + `gbh_SetAmbient(1.0)`,
+  `d3ddll.dll` `@0xE01D50`); with value == 0 the flat, full-bright day pass
+  renders instead. The original defaults to **Dusk** when the key is absent
+  (manager writes `1`, `FUN_00408346`).
+
 Note: before 3 Nov 2026 this tree's `data/` held no `bob_*.gxt` at all and
 the language list was empty — since then it has been filled (full install
 copy), and `English French German Spanish Italian` (e/f/g/i/s; no Japanese
 `j`) now show up, exactly as `FUN_00404329` reports them.
 
-Video / Network tabs remain placeholders.
+Video tab implemented (Lighting only); the rest of the Video page (frame-rate
+limiter, gamma, exploding scores + play movie, D3D/HAL + resolutions, fullscreen
+vs windowed, special recognition) remain placeholders — the Lighting item was
+the first one investigated and implemented (notes §3.5). Network tab remains
+placeholder.
 
 ## Development
 
 ```sh
-cargo test      # 19 tests: registry defaults, dup rule, key-name tables,
+cargo test      # 23 tests: registry defaults, dup rule, key-name tables,
                 #            presets (incl. Controller), game-root probe
-                #            order, sound values
+                #            order, sound values, video lighting
 cargo run -- --dump
 ```
