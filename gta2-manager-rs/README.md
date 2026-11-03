@@ -124,8 +124,14 @@ Control (notes §13):
   in the original they are, and the presets still produce their DIK values.
 * **Presets**: `Default Keyboard` == `gta2_install.reg`
   (Up/Down/Left/Right/LCtrl/Return/Space/Z/X/Tab/LAlt), `Classic Keyboard`
-  (U/I/Z/X/Space/W/P/LShift/Tab/S/A). The *Controller* preset is omitted —
-  partial handler decode (`0x401941`), notes §11.6.
+  (U/I/Z/X/Space/W/P/LShift/Tab/S/A), `Controller` (handler `0x401941`, fully
+  decoded): joystick **up/down/left/right** for movement and joystick
+  **buttons 0/1** for attack/enter — stored with the `0x8000` flag exactly as
+  the original's joystick setter `FUN_004015CD` does — plus keyboard
+  Space/ArrowLeft/ArrowRight/LCtrl/LShift for jump/prev/next/special/spec2.
+  The original applies it with no device check (no DirectInput enumeration
+  gates the handler); it only *stores* the bindings, the game interprets
+  them. The rebuild keeps the same always-clickable behavior.
 * **Save guard**: nothing is written while a slot is unset (`FUN_00401209`).
 * Every committed binding writes the file immediately (`FUN_0040143e`).
 
@@ -165,7 +171,8 @@ Video / Network tabs remain placeholders.
 ## Development
 
 ```sh
-cargo test      # 18 tests: registry defaults, dup rule, key-name tables,
-                #            presets, game-root probe order, sound values
+cargo test      # 19 tests: registry defaults, dup rule, key-name tables,
+                #            presets (incl. Controller), game-root probe
+                #            order, sound values
 cargo run -- --dump
 ```

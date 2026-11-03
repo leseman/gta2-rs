@@ -887,9 +887,10 @@ FUN_004110d7(5, "text_speed", 6 - *int(this+0xd8))
 5. **`gta2.exe` side** — the real payload: confirm which of these registry
    values the game reads and with what defaults (especially Debug presence
    semantics, `start_mode`, `Control` DIK codes (incl. `"11"`), `Language`).
-6. **Controller preset tail** — `FUN_00401941` read to `0x4019c2`; the remaining
-   rows (prev/next/special/spec2 …) not yet decoded. Presets work done:
-   Default + Classic are complete (§13.5).
+6. ~~**Controller preset tail**~~ — **resolved** (2026-11-03): full handler
+   `0x401941..0x401ae7` decoded (objdump) and cross-checked with REA
+   decompiles of `FUN_004015CD`/`FUN_0040157E`/`FUN_004011B0`; values in
+   §13.5. Implemented in the rebuild's Control tab.
 
 ---
 
@@ -974,7 +975,7 @@ ee 04 f8 04 "prev" | ef 04 f9 04 "next" | f0 04 fa 04 "special" |
 | `0x40157e` | keyboard setter: stores raw `key`, label cell, saves (`FUN_0040143e`) |
 | `0x40162f` | Classic preset handler (§13.5) |
 | `0x4017aa` | Default preset handler (§13.5) |
-| `0x401941` | Controller preset handler (partially decoded, §11.6) |
+| `0x401941` | Controller preset handler (complete, §13.5) |
 | `0x401d89` | capture tick (timer 10): if capture armed, `FUN_004030f3(this+0xE8)` polls pending input; on hit: dup-check → reject (show blank name, stay armed) or commit via `FUN_0040157e`, kill timer, `FUN_00403184(this+0xE8)`, re-enable cells (`FUN_00401146(1)`) |
 | `0x401ea4` | rebuild action list: for each row add `GXT(gxt_name)`, then `keydef`→0x525, `keyclas`→0x526, `DAT_00438864` = `joy` → 0x54B |
 | `0x402015` | OnInitDialog: caption `GXT("control")`; loop i 0..10: `reg Control\"i"` → validate via `FUN_004031AA/FUN_00402BE2` (invalid ⇒ 0xFFFF); flags labels: `contcur`→`0x561`, `contdef`→`0x562` |
@@ -996,12 +997,37 @@ Handlers store (cell, key) pairs; every set is followed by `FUN_0040143e` (save)
 Default (`0x4017aa`) writes exactly `gta2_install.reg` "0".."10"
 (0xC8,0xD0,0xCB,0xCD,0x1D,0x1C,0x39,0x2C,0x2D,0x0F,0x38); it iterates with
 explicit slot-id pushes and finally `addl $3` → `0x53C` dead cell (no-op).
-Classic (`0x40162f`) per §13.3 table. Controller (`0x401941`, partial):
-via `FUN_004015CD` (uses `|0x8000` joystick flag):
-fwd `0xE2|0x8000`, back `0xE3|0x8000`, left `0xE0|0x8000`, right `0xE1|0x8000`,
-attack `0x0000|0x8000` (joystick button **0**), enter `0x0001|0x8000` (button 1?),
-jump stays `0x39` Space, then keyboard cells `0xCB/0xCD/0x1D/0x2A`… (to ~`0x401ac2`,
-not fully read).
+Classic (`0x40162f`) per §13.3 table. Controller (`0x401941`) **[confirmed,
+complete]** — handler spans `0x401941..0x401ae7`; twelve (cell, key) writes
+in binding-table order, first six through the joystick setter
+`FUN_004015CD` (stores `key | 0x8000`), rest through keyboard setter
+`FUN_0040157E` (stores raw); every setter re-checks the cell id against the
+table via `FUN_004011B0` (returns index of the 11 slots, 0 = not found ⇒
+no-op) and saves immediately (`FUN_0040143e`). Stored values:
+
+| stored | cell (slot) | setter | meaning |
+|---|---|---|---|
+| `0x80E2` | `0x4E7` fwd | joy | Joystick Up (key `0xE2` pre-flag) |
+| `0x80E3` | `0x4E8` back | joy | Joystick Down (`0xE3`) |
+| `0x80E0` | `0x4E9` left | joy | Joystick Left (`0xE0`) |
+| `0x80E1` | `0x4EA` right | joy | Joystick Right (`0xE1`) |
+| `0x8000` | `0x4EB` attack | joy | Joystick Button 0 (key `0x0`) |
+| `0x8001` | `0x4EC` enter | joy | Joystick Button 1 (key `0x1`) |
+| `0x0039` | `0x4ED` jump | kbd | Space |
+| `0x00CB` | `0x4EE` prev | kbd | Arrow Left |
+| `0x00CD` | `0x4EF` next | kbd | Arrow Right |
+| `0x001D` | `0x4F0` special | kbd | L Ctrl |
+| `0x002A` | `0x539` spec2 | kbd | L Shift |
+| *(dead)* | `0x53C` | kbd | `0x2C` — no-op via `FUN_004011B0` |
+
+Tail: `0x401ae7  jmp 0x40143e` (whole-table save). No DirectInput/device
+check anywhere in the handler — the button applies these values with no
+controller attached. Resolver-arg note: the `FUN_004031AA` label resolves
+are made before each setter; fwd..right resolve the *unflagged*
+`0xE0..0xE3` (accepted by a joystick-type context, §13.6 — flagged form
+unnecessary), attack/enter the flagged `0x8000/0x8001`. Values are always
+stored unconditionally; names shown in cells may depend on which matching
+context answers first.
 
 ### 13.6 Key-name / validity — `FUN_00402BE2` **[confirmed]**
 

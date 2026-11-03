@@ -6,9 +6,8 @@
 //!      special, spec2)
 //!   * key capture: click a row → the next pressed key becomes the binding
 //!     (dup-check `FUN_004011da` rejects keys held by another slot)
-//!   * preset buttons Default/Classic (`0x4017aa` / `0x40162f`); the
-//!     Controller preset is omitted — its handler (`0x401941`) is only
-//!     partially decoded and mixes joystick flags (notes §11.6)
+//!   * preset buttons Default/Classic/Controller (`0x4017aa` / `0x40162f` /
+//!     `0x401941`) — Controller mixes joystick-flagged values (notes §13.5)
 //!   * save-guard semantics of `FUN_00401209`: nothing is persisted while a
 //!     slot is unset (`0xFFFF`), and out-of-table writes are no-ops
 //!   * key names replicate `FUN_00402BE2` (scan table `0x4473F0`, switch
@@ -45,6 +44,19 @@ pub const DEFAULT_PRESET: [u16; 11] =
 /// cell `0x53C` and no-ops, exactly as in the original.
 pub const CLASSIC_PRESET: [u16; 11] =
     [0x16, 0x17, 0x2C, 0x2D, 0x39, 0x11, 0x19, 0x2A, 0x0F, 0x1F, 0x1E];
+
+/// Controller preset (handler `0x401941`, fully decoded) **[confirmed]**:
+/// these are the *stored* values (what `FUN_0040143e` writes to
+/// `Control"0".."10"`). Movement + attack/enter go through the joystick
+/// setter `FUN_004015CD`, which ORs in the `0x8000` flag (`0x80E2..=0x80E1`
+/// = stick left/right/up/down, `0x8000/0x8001` = buttons 0/1); jump/prev/
+/// next/special/spec2 go through the keyboard setter `FUN_0040157E` with
+/// raw scancodes (Space, Arrows L/R, L Ctrl, L Shift). The handler performs
+/// one dead 12th write (`0x53C ← 0x2C`) that no-ops in `FUN_004011b0`, and
+/// tail-jumps to the save (`0x401ae7 jmp 0x40143e`). No device check — the
+/// original applies it with no controller attached.
+pub const CONTROLLER_PRESET: [u16; 11] =
+    [0x80E2, 0x80E3, 0x80E0, 0x80E1, 0x8000, 0x8001, 0x39, 0xCB, 0xCD, 0x1D, 0x2A];
 
 /// Names for scans 1..=0x3A (table `0x4473F0`, index = scan) **[confirmed]**.
 /// Row 0 is zero in the table (key 0 invalid).
@@ -294,6 +306,14 @@ impl ControlTab {
                     self.persist(settings, settings_path);
                     self.status = "Classic Keyboard applied".into();
                 }
+                // `0x54B` Controller (→ 0x401941): joystick-flagged
+                // movement/buttons + keyboard for the rest; applied with no
+                // DirectInput device check, exactly like the original
+                if ui.button("Controller").clicked() {
+                    settings.control.set_all(CONTROLLER_PRESET);
+                    self.persist(settings, settings_path);
+                    self.status = "Controller applied".into();
+                }
             });
 
             ui.add_space(12.0);
@@ -371,6 +391,27 @@ mod tests {
     fn classic_preset_names_resolve() {
         for &dik in CLASSIC_PRESET.iter() {
             assert!(key_name(dik).is_some(), "classic dik {dik:#x}");
+        }
+    }
+
+    #[test]
+    fn controller_preset_matches_handler_0x401941() {
+        // Exact stored registry values, decoded from the handler's 12
+        // (cell,key) writes: joystick setter (0x4015cd, stores key|0x8000)
+        // for fwd/back/left/right/attack/enter, keyboard setter (0x40157e,
+        // raw) for the rest. The dead 12th write (0x53C ← 0x2C) is noted
+        // here but not representable (FUN_004011b0 rejects the cell id).
+        assert_eq!(
+            CONTROLLER_PRESET,
+            [0x80E2, 0x80E3, 0x80E0, 0x80E1, // stick up/down/left/right
+             0x8000, 0x8001,                 // buttons 0/1
+             0x39, 0xCB, 0xCD, 0x1D, 0x2A]   // Space, Arrows L/R, LCtrl, LShift
+        );
+        // every cell label must resolve on display, and the preset must
+        // pass the save guard FUN_00401209 (no slot 0xFFFF)
+        for &v in CONTROLLER_PRESET.iter() {
+            assert!(v != UNSET);
+            assert!(key_name(v).is_some(), "controller value {v:#06x}");
         }
     }
 
