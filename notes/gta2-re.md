@@ -1,0 +1,948 @@
+# GTA2 — `gta2manager.exe` reverse-engineering notes
+
+Working notes from static analysis of the GTA2 settings/launcher front-end.
+Every address below was read out of the binary (Ghidra 12.1.4 via REA, plus
+`objdump -d --arch=i386` on a copy for regions Ghidra did not recognize as
+functions). Claims marked **[confirmed]** are direct reads; **[inferred]** are
+reasoning on top of reads.
+
+---
+
+## 1. Target
+
+| | |
+|---|---|
+| File | `gta2manager.exe` |
+| SHA-256 | `2c47cc172860f5fb8fd05f4bc9465c322efabfa392c44ecab57ce1222b9f71cb` |
+| Format | PE32, i386, GUI subsystem, MFC 4.x |
+| Size | 495 616 bytes |
+| Link timestamp | 2004-04-29 16:27:48 |
+| Image base | `0x400000` |
+| Entry point RVA | `0x166fd` |
+| `WinMain` | `FUN_00428d72` |
+
+Sections (VA / size):
+
+| Section | VA | VSize |
+|---|---|---|
+| `.text` | `0x401000` | `0x36AF4` |
+| `.rdata` | `0x438000` | `0xC9D2` |
+| `.data` | `0x445000` | `0xAA54` |
+| `.rsrc` | `0x450000` | `0x2EA1C` |
+
+Ghidra found 1 967 procedures and 1 358 strings.
+
+The singleton application object lives at **`0x44b278`** (`theApp`)
+**[confirmed]** — `movl $0x44b278,%ecx` at `0x435f21` and `0x437acd`.
+Notable members used further down:
+
+* `theApp+0x1f0` — current working directory (`GetCurrentDirectoryA`)
+* `theApp+0x2f0` — `"<cwd>\GTA2.EXE"` launch path
+
+Both filled by `FUN_0040c3d5` (**[confirmed]**):
+
+```
+0x40c3d5  lea 0x1f0(esi),edi ; GetCurrentDirectoryA(0x100, edi)
+0x40c3ef  add 0x2f0,esi
+0x40c3f7  strcpy-like(esi, edi)          ; "cwd"
+0x40c402  append(esi, "\\")              ; 0x43aea0
+0x40c40d  append(esi, "GTA2.EXE")        ; 0x43ae94
+```
+
+---
+
+## 2. Registry layer
+
+Root: `HKEY_CURRENT_USER\SOFTWARE\DMA Design Ltd\GTA2\<section>`.
+The manager only ever addresses **section ids 0–5** **[confirmed]**.
+
+| id | section | path string |
+|---|---|---|
+| 0 | `Debug` | `0x43ba88` |
+| 1 | `Screen` | `0x43baac` |
+| 2 | `Control` | `0x43bad0` |
+| 3 | `Network` | `0x439448` |
+| 4 | `Sound` | `0x43baf8` |
+| 5 | `Option` | `0x43bb1c` |
+| (6) | `Options` | `0x43bb48` — only referenced by `FUN_00410e50` (key deletion), see below |
+
+`FUN_00410e50(section)` deletes an entire section:
+`RegDeleteKeyA(HKEY_CURRENT_USER, "SOFTWARE\DMA Design Ltd\GTA2\<name>")`.
+Sections 0–4 map to `Debug`/`Screen`/`Control`/`Network`/`Sound`, but **section 5
+maps to `Options` (plural) instead of `Option`** — a bug in the original code, so
+the `Option` key can never be reset this way. Its only call site passes `0`, i.e.
+it deletes the `Debug` key at startup (see §8.4).
+
+Key open/create: `FUN_00410a61(section, PHKEY out, int create)`
+— access `0xF003F` on `HKEY_CURRENT_USER` (`0x80000001`); it first tries
+`RegOpenKeyExA`, and if that fails **and** `create != 0` it calls
+`RegCreateKeyExA` (empty class string `0x438860`). Return value is **1 = key
+already existed, 0 = newly created / failed**, so callers that only need the
+handle use the out-parameter, not the result. `section > 5` returns 0 at once.
+
+The `section` argument is an **integer id**, not an HKEY: the function writes the
+opened handle back over its own first argument slot, and the callers then use
+that slot as the `hKey`. The value helpers below take the section id as their
+first argument; every call site also loads the registry singleton `0x44bc88`
+into `ECX` (they are class methods, but the object is never dereferenced).
+
+On **key creation** the same function seeds defaults **[confirmed]**:
+
+| section | value | type | default |
+|---|---|---|---|
+| 4 Sound | `CDVol` | DWORD | `0x7f` |
+| 4 Sound | `SFXVol` | DWORD | `0x7f` |
+| 3 Network | `PlayerName` | SZ | `GetComputerNameA()` |
+| 3 Network | `show_player_names` | DWORD | `1` |
+| 3 Network | `protocol_selected` | DWORD | `0` |
+| 5 Option | `Language` | SZ | `"e"` |
+
+Debug / Screen / Control keys are created empty.
+
+### 2.1 Helper table
+
+| Address | Signature (semantic) | Notes |
+|---|---|---|
+| `FUN_00410a61` | `bool key(section, PHKEY, create)` | see above |
+| `FUN_00410d02` | `bool value_exists(section, name)` | `RegQueryValueExA` presence test, any type |
+| `FUN_00410d53` | `DWORD get_dword(section, name)` | reads 4 bytes regardless of type; 0 on failure |
+| `FUN_00410da5` | `void get_string(section, name, buf)` | up to `0x100`; missing key ⇒ fills `"     "` (`0x43bb40`) |
+| `FUN_00410df7` | `bool get_string_buffer(section, name, buf[0x100])` | |
+| `FUN_00410e9e` | `bool set_blob(section, name, data, len)` | writes pair, see 2.2 |
+| `FUN_00410f88` | `bool get_blob(section, name, expect_len, buf)` | length-checked |
+| `FUN_0041102c` | `DWORD blob_len(section, name)` | reads `<name>s` |
+| `FUN_004110a9` | `void del_value(section, name)` | `RegDeleteValueA` |
+| `FUN_004110d7` | `void set_dword(section, name, value)` | `REG_DWORD` (type 4) |
+| `FUN_00411112` | `void ensure_dword(section, name)` | if absent: create `REG_DWORD` **0** |
+| `FUN_00411161` | `void create_key(section)` | |
+| `FUN_00411183` | `void del_blob_pair(section, name)` | deletes `<name>s` and `<name>d` |
+| `FUN_00410a26` | `void set_string(section, name, char*)` | `REG_SZ` (type 1) |
+
+### 2.2 Blob convention **[confirmed]**
+
+`FUN_00410e9e(section, name, data, len)` does:
+
+1. `<name>` + `"s"` (fmt `"%ss"` @ `0x43bb74`) → `REG_DWORD` = byte length
+2. `<name>` + `"d"` (fmt `"%sd"` @ `0x43bb70`) → `REG_BINARY` (type 3), `len` bytes
+
+`FUN_00410f88` reads `<name>s`, compares it to the caller's expected size, and
+only then reads `<name>d` (size mismatch ⇒ failure).
+
+`FUN_00411183` deletes both halves of the pair.
+
+---
+
+## 3. Screen page (section 1)
+
+Load/init: `FUN_00408346` (`OnInitDialog`-equivalent) **[confirmed]**.
+Boolean storage is normalised: `member = (regvalue == 1)`, and when the value is
+absent the page writes `1` and enables the option.
+
+| value | type | member | load site | default when absent |
+|---|---|---|---|---|
+| `start_mode` | DWORD | `+0x299` | `0x40834d` | 0 |
+| `special_recognition` | DWORD | `+0x219` | `0x40843c` | 1 (written at `0x408471`) |
+| `exploding_on` | DWORD | `+0x21d` | `0x408477` | 1 (written at `0x4084ac`) |
+| `do_play_movie` | DWORD | `+0x221` | `0x408388` | 1 (written at `0x4083c3`) |
+| `lighting` | DWORD | `+0x29d` | `0x4083c9` | 1 (written at `0x4083fb`) |
+| `max_frame_rate` | DWORD | `+0x215` | `0x408401` | 1 (written at `0x408436`) |
+| `full_height` (0x439b9c) | DWORD | `+0x269` | `0x40851d` | — |
+| `full_width` (0x439ba8) | DWORD | `+0x265` | `0x40850a` | — |
+| `window_height` (0x439bb4) | DWORD | `+0x271` | `0x4084f7` | — |
+| `window_width` (0x439bc4) | DWORD | `+0x26d` | `0x4084e4` | — |
+| `videodevice` (0x439be0) | DWORD | `+0x28d` | `0x408ef4` | — |
+| `renderdevice` (0x439bec) | DWORD | `+0x291` | `0x408f0f` | — |
+| `curr_dll_id` (0x439bd4) | DWORD | `+0x295` | `0x408f22` | — |
+| `videoname` | SZ | — | `0x408f4f` | — |
+| `rendername` | SZ | — | `0x408fa5` | — |
+| `gamma` (0x439f50) | DWORD | `+0x2a2` | `FUN_00409e63`; default `0xa` written at `0x409ff6` | 0xa |
+
+Resolution save — `FUN_00408974` (block `0x4089b2`–`0x408a32`) **[confirmed]**:
+
+```
+i = first index (0..count at +0x279) with list[0x275][i*16 + 8] == selected mode
+entry  = &list[0x275][ i * 16 ]
+width  = entry[0] ; height = entry[4]
+
+if (start_mode != 0) {   // member 0x299
+    member[0x265] = width ; member[0x269] = height
+    set_dword(1, "full_width",   width)    // 0x4089ea
+    set_dword(1, "full_height",  height)   // name pushed at 0x4089f1, call 0x408a2a
+} else {
+    member[0x26d] = width ; member[0x271] = height
+    set_dword(1, "window_width",  width)   // 0x408a1a
+    set_dword(1, "window_height", height)  // name pushed at 0x408a21, call 0x408a2a
+}
+```
+
+So only **one** pair is written per save, according to `start_mode`. The
+in-memory members keep both pairs (`+0x265/+0x269` full, `+0x26d/+0x271` window).
+
+Implementation note: `special_recognition` and `exploding_on` are each read
+*twice* — first as a raw DWORD (`0x408361`, `0x408374`), then again through the
+existence check that normalises to 0/1 and supplies the default (`0x40843b`,
+`0x408476`). The second read is the one that survives, so the stored flag is
+always 0/1 even if the registry holds e.g. `2`.
+
+### 3.1 Device save — `FUN_00408ee6` **[confirmed]**
+
+```
+set_dword(1, "videodevice",  this+0x28d)
+set_dword(1, "renderdevice", this+0x291)
+set_dword(1, "curr_dll_id",  this+0x295)
+```
+
+Then it resolves the device entry (`FUN_00408b67`) and writes **string** values,
+translating renderer DLL names for `gta2.exe`:
+
+| stored name | written to `rendername` |
+|---|---|
+| `polygon.dll` | `softdll.dll` |
+| `d3dpoly.dll` | `d3ddll.dll` |
+| `3dfxpoly.dll` | `3dfx.dll` |
+| anything else | value not written |
+
+`videoname` receives the device name at `entry+4`; `rendername` receives the
+`entry+0x11` DLL name (after translation).
+
+### 3.2 `start_mode`
+
+Two radio-style handlers write it directly **[confirmed]**:
+
+* `FUN_004096f8` — `member[0x299]=1`, `member[0xd4]=1`, `set_dword(1,"start_mode",1)`
+* `FUN_00409726` — `member[0x299]=0`, `member[0xd4]=0`, `set_dword(1,"start_mode",0)`
+
+Both call `FUN_00409475` first (refreshes the resolution/device combos).
+
+Meaning: the resolution save (`FUN_00408974`, §3) writes `full_width`/`full_height`
+only when `start_mode != 0`, and `window_width`/`window_height` when it is 0 —
+so **1 = fullscreen, 0 = windowed** **[inferred, high confidence]**.
+
+### 3.3 Per-control handlers
+
+| Handler | Value | Semantics |
+|---|---|---|
+| `0x408b3c` | `max_frame_rate` | toggle member `0x215`, write new 0/1 |
+| `0x408b83` | `lighting` | radio: write `0` |
+| `0x408b97` | `lighting` | radio: write `1` |
+| `0x408c9f` | `special_recognition` | toggle member `0x219` |
+| `0x408cca` | `exploding_on` | toggle member `0x21d` |
+| `0x408cf5` | `do_play_movie` | toggle member `0x221` |
+
+Note the asymmetry: the checkbox handlers flip the in-memory member and write
+the new value; the two `lighting` radio handlers do **not** touch the member,
+they just write 0 / 1.
+
+### 3.4 Gamma
+
+`FUN_00409e63` (462 bytes) loads it **[confirmed]**:
+
+```
+if (value_exists(1, "gamma"))  member[+0x2a2] = get_dword(1, "gamma")
+else { set_dword(1, "gamma", 0xa); member[+0x2a2] = 0xa; }   // 0x409fed–0x409ffb
+```
+
+Default = **10**. The slider (control `0x532`) is *inverted*: handler
+`FUN_00409b8e` stores `member[+0x2a2] = 0x1e - position`, so the displayed
+range is 0–30 with 30 at the bottom. The registry value is the gamma value
+itself, not the slider position.
+
+---
+
+## 4. Control page (section 2)
+
+Save: `FUN_0040143e` **[confirmed]**
+
+```
+if (FUN_00401209(this))                 // page has live data
+  for (i = 0; i < 0xb; ++i)             // 0..10 inclusive
+    wsprintfA(buf, "%d", i)
+    set_dword(2, buf, *(uint16*)(this + 0x526f + 2*i))
+```
+
+So the manager writes **indices 0–10 only**. `"11"` exists in
+`gta2_install.reg` but is never written by `gta2manager.exe` — presumably a
+`gta2.exe`-only binding.
+
+Binding table at `0x447320`, 11 entries × 16 bytes **[confirmed]**:
+
+```
+struct { uint32 id; uint32 id2; char name[8]; }   // id/id2 are resource ids
+```
+
+| idx | name | reg default (`gta2_install.reg`) | DIK code **[inferred]** |
+|---|---|---|---|
+| 0 | `forward` | `0xC8` | `DIK_UP` |
+| 1 | `back` | `0xD0` | `DIK_DOWN` |
+| 2 | `left` | `0xCB` | `DIK_LEFT` |
+| 3 | `right` | `0xCD` | `DIK_RIGHT` |
+| 4 | `attack` | `0x1D` | `DIK_LCONTROL` |
+| 5 | `enter` | `0x1C` | `DIK_RETURN` |
+| 6 | `jump` | `0x39` | `DIK_SPACE` |
+| 7 | `prev` | `0x2C` | `DIK_Z` |
+| 8 | `next` | `0x2D` | `DIK_X` |
+| 9 | `special` | `0x0F` | `DIK_TAB` |
+| 10 | `spec2` | `0x38` | `DIK_LALT` |
+| (11) | — | `0x36` | `DIK_RSHIFT` (not written by the manager) |
+
+Values are DirectInput `DIK_*` scancodes, not virtual-key codes — the defaults
+match GTA2's stock key layout exactly. **[inferred]** from the `dinput.h` table;
+the manager itself treats them as opaque 16-bit values.
+
+Key names are localised through `FUN_00401ea4` (strings come from the language
+DLL, e.g. `"Btn %d"`-style entries at `0x47c270`, `0x47cba2`).
+
+---
+
+## 5. Sound page (section 4)
+
+Page object class vtable `0x439890`, dialog id `0x8f`.
+
+| value | type | member | notes |
+|---|---|---|---|
+| `CDVol` | DWORD | `+0x90` | 0..0x7f, default 0x7f |
+| `SFXVol` | DWORD | `+0x94` | 0..0x7f, default 0x7f |
+| `do_3d_sound` | DWORD | `+0x84` | checkbox id `0x56a` |
+
+Load/display `FUN_00407d3b` **[confirmed]**:
+
+* `CDVol` → `+0x90`, `SFXVol` → `+0x94`
+* `do_3d_sound` presence → checkbox state (`BM_SETCHECK 0xF1`)
+* slider **`0x4b5` ← `0x7f - SFXVol`**
+* slider **`0x4b8` ← `0x7f - CDVol`**
+
+i.e. both sliders are *inverted* (0 = full volume, 0x7f = silent).
+
+Save `FUN_00407ccd` (a virtual page method; its address is stored in the vtable
+at `0x4399f8`) writes `CDVol` / `SFXVol` back.
+
+Toggle `0x407deb` flips member `+0x84` and writes `do_3d_sound`.
+
+`FUN_00407edc` is the page constructor (property-page id `0x8f`, title from the
+language DLL key `"sound"`).
+
+`FUN_00408101` is the dialog's `OnInitDialog`: it calls `CDialog::OnInitDialog`,
+reads the two volumes, then `SetRange(0, 0x7f)` + positions the sliders.
+
+---
+
+## 6. Option / language page (section 5)
+
+| value | type | meaning |
+|---|---|---|
+| `Language` | SZ | single-character language code, default `"e"` |
+| `text_speed` | DWORD | `6 - member[0xd8]` |
+
+* Save `FUN_00404370` **[confirmed]** writes `Language` via `FUN_00410a26`
+  (character produced by `FUN_0040423f`) and `text_speed` = `6 - *(this+0xd8)`.
+* Init `FUN_0040480d` populates the language combo(s), the text-speed slider
+  (control ids `0x464`–`0x46a`, plus `0x55f`) and reads `DAT_00449f20`.
+* On startup the app normalises the value: `FUN_0040c5e6` reads `Language`
+  (`0x40c5fd`, `0x40c608`), maps the system language to one of the known codes
+  (`FUN_00404275` / `FUN_00404329`) and rewrites it at `0x40c684` / `0x40c704`.
+* `FUN_00410a61` also seeds `Language="e"` when it creates the `Option` key
+  (`0x410af4`).
+
+`FUN_00404370` has 11 call sites (`0x4043ed` … `0x4051bd`) — it is the shared
+"persist current language selection" helper, called from each combo/list
+notification handler.
+
+### 6.1 Valid language codes and data files
+
+`FUN_00411468` (loader) **[confirmed]**:
+
+```
+FUN_00410da5(5, "Language", buf)         // missing key ⇒ "     "
+if (buf[0] not in {'e','f','g','s','j','r','i'}) buf[0] = 'e';
+textfile  = "data\%c.gxt"  (buf[0])      // 0x43bb90
+blobname  = "GBL%c"        (buf[0])      // 0x43bb88
+load textfile; read records; dispatch on tag "TDAT"/"TKEY" (§10)
+```
+
+So the seven shipped codes are `e f g s j r i`, and `e` is the fallback.
+`FUN_00411450` is the initialiser for that structure (two containers + code `'e'`).
+
+---
+
+## 7. Network page (section 3)
+
+Init `FUN_00406973`; save `FUN_004060b9` (679 bytes); "save + launch" duplicate
+at `0x406370` (see §9). Localised labels via `FUN_0040674a` (keys `proavai`,
+`condata`, `selcom`, `modem`, `gonet`, `showplr`).
+
+| value | type | writer | notes |
+|---|---|---|---|
+| `PlayerName` | SZ | `0x406a09` (inline `RegSetValueExA`, type 1, inside `FUN_00406973`) | default `GetComputerNameA` at `0x410bf2`; the init path normalises/rewrites it |
+| `show_player_names` | DWORD | `0x405dd7` | checkbox |
+| `protocol_selected` | DWORD | `0x406464`, `0x406b29` | index into protocol list |
+| `UseProtocol` | blob(16) | `0x406124` | GUID (`FUN_00407468`) |
+| `UseConnection` | blob | `0x4061db` | service/connection blob |
+| `TCPIPAddrString` | blob (UTF-16LE) | `0x406242` | IP address string as wide chars |
+| `ModemName` | blob (UTF-16LE) | `0x4062b7` | |
+| `ModemNumber` | blob (UTF-16LE) | `0x4062dc` | |
+| `COM` | DWORD | `0x406339` | serial port index |
+| `Baud` | DWORD | `0x40634d` | |
+
+* `UseProtocol` is written as 16 bytes: `FUN_00410e9e(3, "UseProtocol", buf, 0x10)`.
+* When no protocol is selected the save deletes the whole pair:
+  `FUN_00411183(3)` (deletes `UseProtocols` + `UseProtocold`).
+* `TCPIPAddrString` payload in the shipped `.reg` is `"127.0.0.1"` in UTF-16LE,
+  length `0x14` (= 20 bytes, phone-style wide string) **[confirmed by .reg]**.
+* The manager never writes `f_limit`, `game_speed`, `game_time_limit`,
+  `game_type`, `map_index`, `police` — those are `gta2.exe` values.
+
+---
+
+## 8. Debug page (section 0)
+
+Constructor: `FUN_0040b996` (`0x40b996`–`0x40c2b7`, 2 338 bytes), page id
+`0x81`, vtable `0x43acd8`.
+
+### 8.1 Flag semantics **[confirmed]**
+
+Each flag is read once with `FUN_00410d02` — i.e. **presence, not value**:
+
+```
+member = value_exists(0, "<name>") ? 1 : 0
+```
+
+This matches `FUN_00411112` / `FUN_004110a9` in the toggle handlers:
+
+```
+flip member
+if (member != 0) ensure_dword(0, name)      // creates DWORD 0 if absent
+else             del_value(0, name)         // removes the value
+```
+
+So a Debug flag is **enabled ⇔ the registry value exists**, and its numeric
+content is irrelevant (the shipped `.reg` writes `1`, which also works).
+Toggling only ever creates the name with value `0` or deletes it.
+
+### 8.2 Full flag map
+
+`off` = member offset in the page object, `ctor` = load site, `toggle` =
+UI handler that flips it.
+
+| off | name | ctor | toggle |
+|---|---|---|---|
+| 0x88 | `constant_replay_save` | 0x40bc1e | 0x40aba6 |
+| 0x8c | `play_replay` | 0x40bc08 | 0x40abd2 |
+| 0x90 | `do_brian_test` | 0x40bc34 | 0x40abfe |
+| 0x94 | `do_test` | 0x40bc4a | 0x40ac2a |
+| 0x98 | `do_show_collision_box` | 0x40bc60 | 0x40ac56 |
+| 0x9c | `do_show_camera` | 0x40bc76 | 0x40ac82 |
+| 0xa0 | `do_show_counters` | 0x40bc8c | 0x40acae |
+| 0xa4 | `show_cycle` | 0x40bca2 | 0x40acda |
+| 0xa8 | `do_show_input` | 0x40bcb8 | 0x40ad06 |
+| 0xac | `do_show_timing` | 0x40bcce | 0x40ad32 |
+| 0xb0 | `skip_mission` | 0x40bce4 | 0x40ad5e |
+| 0xb4 | `skip_tiles` | 0x40bcfa | 0x40ad8a |
+| 0xb8 | `do_iain_test` | 0x40bd10 | 0x40adb6 |
+| 0xbc | `do_show_physics` | 0x40bd26 | 0x40ade2 |
+| 0xc0 | `do_show_imaginary` | 0x40bd3c | 0x40ae0e |
+| 0xc4 | `skip_user` | 0x40bd52 | 0x40ae3a |
+| 0xc8 | `skip_recycling` | 0x40bd7e | 0x40ae66 |
+| 0xcc | `skip_traffic_lights` | 0x40bd68 | 0x40ae92 |
+| 0xdc | `do_show_traffic_lights_info` | 0x40bdaa | 0x40aebe |
+| 0xe0 | `limit_recycling` | 0x40bdd6 | 0x40af16 |
+| 0xe4 | `do_show_ids` | 0x40bdc0 | 0x40af42 |
+| 0xe8 | `no_annoying_chars` | 0x40bdec | 0x40af6e |
+| 0xec | `skip_bottom` | 0x40be02 | 0x40af9a |
+| 0xf0 | `skip_left` | 0x40be18 | 0x40afc6 |
+| 0xf4 | `skip_lid` | 0x40be44 | 0x40aff2 |
+| 0xf8 | `skip_right` | 0x40be5a | 0x40b01e |
+| 0xfc | `skip_slopes` | 0x40be70 | 0x40b04a |
+| 0x100 | `skip_top` | 0x40be86 | 0x40b076 |
+| 0x104 | `do_mike` | 0x40be9c | 0x40b0a2 |
+| 0x108 | `log_routefinder` | 0x40bec8 | 0x40b0ce |
+| 0x10c | `no_long_vehicles` | 0x40bede | 0x40b0fa |
+| 0x110 | `skip_particles` | 0x40beb2 | 0x40b126 |
+| 0x114 | `show_hidden_faces` | 0x40bef4 | 0x40b152 |
+| 0x118 | `get_all_weapons` | 0x40bf0a | 0x40b17e |
+| 0x11c | `do_exit_after_replay` | 0x40bf20 | 0x40b1aa |
+| 0x120 | `dont_get_car_back` | 0x40bf36 | 0x40b1d6 |
+| 0x124 | `do_show_instruments` | 0x40bf4c | 0x40b202 |
+| 0x128 | `skip_frontend` | 0x40bf62 | 0x40b22e |
+| 0x12c | `do_invulnerable` | 0x40bf78 | 0x40b25a |
+| 0x130 | `skip_dummies` | 0x40bd94 | 0x40aeea |
+| 0x134 | `show_all_arrows` | 0x40bf8e | 0x40b2a7 |
+| 0x138 | `do_show_horn` | 0x40bfa4 | 0x40b2d3 |
+| 0x13c | `keep_weapons_after_death` | 0x40bfba | 0x40b2ff |
+| 0x140 | `skip_skidmarks` | 0x40bfd0 | 0x40b32b |
+| 0x144 | `do_corner_window` | 0x40bfe6 | 0x40b357 |
+| 0x148 | `skip_police` | 0x40bffc | 0x40b3af |
+| 0x14c | `do_infinite_lives` | 0x40c028 | 0x40b3db |
+| 0x150 | `do_show_junc_ids` | 0x40c03e | 0x40b407 |
+| 0x154 | `skip_audio` | 0x40c054 | 0x40b433 |
+| 0x160 | `do_debug_keys` | 0x40c06a | 0x40b45f |
+| 0x164 | `log_random` | 0x40c080 | 0x40b48b |
+| 0x16c | `log_input` | 0x40c0ac | 0x40b4b7 |
+| 0x170 | `log_directinput` | 0x40c0c2 | 0x40b4e3 |
+| 0x174 | `skip_buses` | 0x40c0d8 | 0x40b56a |
+| 0x178 | `skip_trains` | 0x40c0ee | 0x40b596 |
+| 0x17c | `ignore_replay_header` | 0x40c104 | 0x40b5c2 |
+| 0x180 | `skip_quit_confirm` | 0x40c11a | 0x40b5ee |
+| 0x184 | `do_sync_check` | 0x40c130 | 0x40b61a |
+| 0x188 | `skip_fire_engines` | 0x40c146 | 0x40b646 |
+| 0x18c | `show_brief_number` | 0x40c15c | 0x40b672 |
+| 0x190 | `skip_ambulance` | 0x40c012 | 0x40b383 |
+| 0x194 | `skip_replay_sync_check` | 0x40c172 | 0x40b69e |
+| 0x198 | `do_show_object_ids` | 0x40c188 | 0x40b6ca |
+| 0x19c | `do_kill_phones_on_answer` | 0x40c19e | 0x40b6f6 |
+| 0x1a0 | `do_miss_logging` | 0x40c1b4 | 0x40b722 |
+| 0x1a4 | `do_text_id_test` | 0x40c1ca | 0x40b74e |
+| 0x1b4 | `skip_draw` | 0x40c1e0 | 0x40b77a |
+| 0x1b8 | `do_free_shopping` | 0x40c20c | 0x40ab4e |
+| 0x1bc | `do_release_replay` | 0x40c1f6 | 0x40ab7a |
+| 0x1c0 | `do_blood` | 0x40c222 | 0x40b7a6 |
+| 0x1c4 | `log_random_extra` | 0x40c096 | 0x40b7d2 |
+
+71 flags total (the constructor's final writes go up to `+0x1c4`).
+
+Gaps in the member range are the page's CString fields (§8.3) and a few
+non-flag ints.
+
+### 8.3 Debug string / numeric values
+
+Four CString members, each written by its own edit-box notification handler
+**[confirmed]**:
+
+| value | type | member | control id | handler |
+|---|---|---|---|---|
+| `mapname` | SZ | `+0xd0` | `0x439` | `0x40b7fe` |
+| `scriptname` | SZ | `+0xd4` | `0x43a` | write at `0x40b8ca` |
+| `stylename` | SZ | `+0xd8` | `0x43e` | `0x40b8d1` |
+| `savename` | SZ | `+0x158` | `0x52a` | `0x40b907` |
+
+All four are loaded back in the constructor (`FUN_00410df7` + `FUN_00401c65`):
+`0x40c22a` → `+0xd0`, `0x40c249` → `+0xd4`, `0x40c262` → `+0xd8`,
+`0x40c27b` → `+0x158`.
+
+Other Debug values:
+
+* `replaynum` — DWORD, **read-only** for the manager: the only two xrefs of the
+  name (`0x43ab8c`) are reads — `0x40b528` (`FUN_0040b50f`, into `+0x84`) and
+  `0x40c294` (constructor, into `+0x84`). It is an input for `gta2.exe`, not a
+  manager setting.
+* `car` — DWORD, written by the handler at `0x40cc12`
+  (`set_dword(0, "car", table[index])`), where `index = this+0x230` and the table
+  is at `this+0x292` with a 72-byte (`9*8`) stride.
+* `bob_debug_display` — DWORD, **read-only** (presence check only, no writer):
+  `FUN_00410d02` at `0x405346` and `0x4058de`.
+
+### 8.4 `bob_debug_display` gates the whole Debug key
+
+`FUN_00405271` (property-sheet setup, called once from app init) does **[confirmed]**:
+
+```
+if (value_exists(0, "bob_debug_display")) { ...debug UI setup... }
+else { FUN_00410e50(0);  /* RegDeleteKeyA("...\GTA2\Debug") */ ... }
+```
+
+So at every manager start, **if `bob_debug_display` is absent the entire `Debug`
+key is deleted** — all debug flags are wiped. The shipped `gta2_install.reg`
+writes `bob_debug_display=1`, which is what keeps them alive. Since the manager
+never writes that value itself, it is an installer/`gta2.exe`-owned switch.
+**[inferred]** that the flag means "enable BOB (debug display)" — the mutexes are
+`GBH_BOB_MUTEX` / `GBH_COOP_MUTEX`.
+
+---
+
+## 9. Launcher / message flow
+
+* `FUN_00405271` — property-sheet object constructor.
+* `FUN_0040c5e6` — app init: creates the `GBH_BOB_MUTEX` (`CreateMutexA`); if the
+  `GBH_COOP_MUTEX` already exists **and** the OS version is `< 6.1` it shows the
+  localised `"version"` message instead of continuing; otherwise it loads the
+  language DLL, registers `"GBH_QUIT_MESSAGE"` (`0x44b23c`) /
+  `"GBH_ACTIVATE_MESSAGE"` (`0x44b238`), calls `FUN_0040c3d5` (cwd + exe path)
+  and allocates the `0x6c80`-byte app object.
+* Window proc at `0x40557c`:
+  * `WM_COMMAND` id **1** → `0x405589` → `FUN_004054c8` (launch)
+  * id **2** → `0x405507` (shutdown path)
+* `FUN_004054c8` **[confirmed]**:
+  * `OpenMutexA(0x1F0001, FALSE, "GBH_COOP_MUTEX")` via `FUN_0040c418`
+  * if not running: `ShellExecuteA(NULL, NULL, theApp+0x2f0 /* …\GTA2.EXE */,
+    NULL, theApp+0x1f0 /* cwd */, SW_SHOWNORMAL /* 1 */)`
+  * if already running: `FindWindowA("GTA2")`-based activation path
+    (`0x4054d2`–`0x4054ec`), then return
+* `0x405507` (id 2): loop over `"GTA2"` windows, `PostMessageA(hwnd, 0, GBH_QUIT_MESSAGE, 0)`
+  and a second message with `wParam=2`, then releases/closes the mutex handle
+  `0x44b234`.
+* Network-page launcher `0x406370` **[confirmed]**:
+  1. `FUN_004060b9` (save network page)
+  2. `FUN_0040c418` (is GTA2 already running?)
+  3. if not: `FindWindowA("GTA2", …)` + foreground logic
+  4. logs `"Executing: %s. Work dir: %s"` (`0x439390`)
+  5. `ShellExecuteA(0, NULL, theApp+0x2f0, NULL, theApp+0x1f0, 1)`
+
+---
+
+## 10. Where the manager differs from `gta2_install.reg`
+
+Values present in the shipped `.reg` that **`gta2manager.exe` never writes**
+(they are written by `gta2.exe`, or are leftovers):
+
+| section | values |
+|---|---|
+| Screen | `min_frame_rate`, `tripple_buffer` (not even in the binary's string table) |
+| Control | `"11"` |
+| Network | `f_limit`, `game_speed`, `game_time_limit`, `game_type`, `map_index`, `police` |
+| Debug | *(none)* — every template value has a writer in the manager except `bob_debug_display` (§8.4) and `replaynum`, which are read-only |
+
+Strings in the binary with **no code reference**: only `"OPTIONS"` (`0x43bb60`).
+
+Other `GTA2\...` path strings are used, but not for registry *reads*:
+`SOFTWARE\DMA Design Ltd\GTA2\Options` (`0x43bb48`) is the delete target of
+section 5 in `FUN_00410e50` (bug, §2), and `"GBL%c"` (`0x43bb88`) /
+`"data\%c.gxt"` (`0x43bb90`) are the language file names built by `FUN_00411468`
+(§6). Its `TDAT`/`TKEY` dispatcher (`FUN_004112a6` → `FUN_00411203` /
+`FUN_00411280`) is the parser for those files.
+
+---
+
+## 12. Welcome tab (language + text speed) — reconstructed from UI resources
+
+### 12.1 The dialog is `0x8D` [confirmed]
+
+The `.rsrc` RT_DIALOG set (parsed from the resource tree): `0x81` (Debug),
+`0x8c` (Physics/car editor), **`0x8d` (Welcome/language page)**, `0x8e`,
+`0x8f` (Sound), `0x93` (parse pending), `0x99` (Network), `0x7801` (New/Common
+dialog, `MS Shell Dlg`).
+
+`DIALOG 0x8d` (cdit=11, 264x282, `MS Sans Serif` 8) — key controls [confirmed]:
+
+```
+0x0532?  — (not in this dialog)
+0x55f     groupbox (7..257 x 7..171)     runtime label
+0x464/65/66/67 radios 70x28 at (34,19/57/96/135)
+0x469     radio    70x28 at (161,19)
+0x052f    groupbox                        "Static" (runtime)
+0x052e    msctls_trackbar32 (16,191 100x25)
+0x0490    static, runtime-filled
+0x0491    groupbox, runtime-filled
+0xffff    static with localized text (SS_*)
+```
+
+The template only *ships* 5 radios (`0x464..67`, `0x469`); `0x468` and `0x46a`
+are addressed at runtime (`GetDlgItem` returns NULL, the controls are moved out
+of the visible layout). `FUN_004040ff` sets them from pre-loaded CStrings.
+
+### 12.2 Language model
+
+Seven language indices, mapped in BOTH directions between code (FUN_00404275,
+`char → idx` for e/f/g/s/j/i/r) and index (FUN_0040423f, `idx → char`):
+
+| idx | char | label (rad⊕string id) |
+|---|---|---|
+| 1 | `e` | `0x464`, label `LoadString(149)` ("English") |
+| 2 | `f` | `0x465`, label `LoadString(150)` ("French") |
+| 3 | `g` | `0x466`, label `LoadString(151)` ("German") |
+| 4 | `s` | `0x467`, label `LoadString(158)` ("Spanish") |
+| 5 | `j` | `0x468`, label `LoadString(159)` ("Japanese") |
+| 6 | `i` | `0x469`, label `LoadString(152)` ("Italian") |
+| 7 | `r` | `0x46a`, label `LoadString(174)` ("<dummy>", placeholder) |
+
+Mapping confirmed twice (functions read out of `.text`):
+`idx→char`: 1→'e' (fallback), 2→'f', 3→'g', 4→'s', 5→'j', 6→'i', 7→'r'
+(`FUN_0040423f`); `char→idx`: 'e'→1 'f'→2 'g'→3 's'→4 'j'→5 'i'→6 'r'→7,
+anything else → 8 (`FUN_00404275`).
+
+**Language availability** (`FUN_00404329` [confirmed]):
+
+```
+fopen(sprintf("data\bob_%c.gxt", lang_char), "rb") != NULL
+```
+
+Only languages with a `data\bob_<c>.gxt` file in the app's **current working
+directory** (the game install dir) are shown. Unavailable radios get
+`ShowWindow(SW_HIDE)` + `MoveWindow(…, 0…)`. Each visible radio is re-laid
+top-to-bottom (`SetWindowPos` over a running `local_134[n]` index).
+
+**Selection fallback** — after laying out, the page loops while
+`FUN_004041c2(this, DAT_00449f20) == 0` (its radio is not visible) and followed
+the permutation chain: 1→2, 2→3, 3→4, 4→6, 5→7, 6→5, 7→1 (i.e. jump to the next
+*existing* language). The chain is `1,2,3,4,6,5,7,1` cyclically.
+
+**String label ids** [confirmed] come from the pair-loading
+`FUN_004040c4(member, resid)`:
+
+```
+(this+0xec, 0x95) → 0x464   # id 149
+(this+0xe4, 0x96) → 0x465   # id 150
+(this+0xdc, 0x97) → 0x466   # id 151
+(this+0x104, 0x9e) → 0x467  # id 158
+(this+0xf4, 0x98) → 0x469   # id 152
+(this+0xfc, 0x9f) → 0x468   # id 159
+(this+0x10c, 0xae) → 0x46a  # id 174
+```
+
+The English *label text* is visible in the `.rsrc` RT_STRING blob
+(`English/French/German/Spanish/Japanese/Italian/<dummy>/<dummy>`);
+the exact numeric ids of the underlying STRINGTABLE slots were not pinned to
+individual byte positions in this session (blob length-encoding ambiguity
+across leaf boundaries), but their ORDER and the (id,resid) pair mapping in
+`FUN_0040480d` are confirmed reads.
+
+### 12.3 Text speed
+
+`text_speed` = `6 - member[0xd8]` — **[confirmed]** by both read and write sites.
+
+Init (`FUN_0040480d`) [confirmed]:
+
+```
+if (value_exists(5,"text_speed")) { pos = get_dword(5,"text_speed"); member[0xd8] = 6 - pos; }
+if (member[0xd8] == 0 || member[0xd8] > 5) member[0xd8] = 3, text_speed -> 3
+else write member 0xd8 = 3 AND set_dword(5,"text_speed",3)
+```
+
+Slider `0x052e`: `CSliderCtrl::SetRange(1, 5)`, position = `member[0xd8]`.
+Persisting happens at the end of EVERY page load: `FUN_0040480d` ends with
+`FUN_00404370(this)` **[confirmed]** — i.e. on page load the app writes
+`Language` + `text_speed` back out (normalization / auto-detect).
+
+### 12.4 Persistent values writing (the writer)
+
+`FUN_00404370(this)` [confirmed]:
+
+```
+FUN_00410a26(5, "Language", wsprintfA("%c", FUN_0040423f(DAT_00449f20)))
+   -> REG_SZ, section 5
+FUN_004110d7(5, "text_speed", 6 - *int(this+0xd8))
+```
+
+`Language` value is a single char `"e" / "f" / "g" / "s" / "j" / "i" / "r"`.
+`text_speed` is a REG_DWORD 1..5, default `3` per `gta2_install.reg`
+(`[HKCU\...\GTA2\Option] "text_speed"=dword:00000003`, `"Language"="e"`).
+
+---
+
+---
+
+## 11. Open questions / next steps
+
+1. **Page vtables** — each page object keeps its save method in a `.rdata` vtable
+   (sound save `FUN_00407ccd` at `0x4399f8`). Enumerating the Screen / Control /
+   Network / Option / Debug vtables would give the complete OK/Apply wiring and
+   show whether "Apply" differs from "OK".
+2. **`car`** — written at `0x40cc12` from a table in a different dialog object
+   (index `+0x230`, table `+0x292`, stride 72). Identify that dialog and the
+   table's meaning (car model ids?).
+3. **Language auto-detect** — the valid code set is known (`e f g s j r i`, §6.1),
+   but the startup path `FUN_0040c5e6` (`0x40c5e6` → `0x40c684`/`0x40c704`) also
+   maps the system language id to a code; that table is not yet dumped.
+4. **`FUN_00401209`** — guard around the Control-page save; establish what it
+   tests (see §13.7: it is "no slot is `0xFFFF`", not a DI-device test).
+5. **`gta2.exe` side** — the real payload: confirm which of these registry
+   values the game reads and with what defaults (especially Debug presence
+   semantics, `start_mode`, `Control` DIK codes (incl. `"11"`), `Language`).
+6. **Controller preset tail** — `FUN_00401941` read to `0x4019c2`; the remaining
+   rows (prev/next/special/spec2 …) not yet decoded. Presets work done:
+   Default + Classic are complete (§13.5).
+
+---
+
+## 13. Controls tab — full decode
+
+### 13.1 The dialog is `0x93` **[confirmed]**
+
+Ctor at `0x401cc2` pushes resource id **`0x93`** (`0x401cc2: pushl $0x93` Dialog
+ctor). `0x8E` is the **Network** page (ctor `0x4064cb` pushes `0x8e`; its
+init `FUN_0040674a` labels with GXT keys `proavai/condata/selcom/modem/gonet/
+showplr`). `0x93` is the only **DLGTEMPLATEEX** template in the binary
+(`dlgVer=1, sig=0xFFFF`, helpID=exStyle=0, style `0x48C00040`, `DS_SETFONT →
+WORD pt; face[]` with *weight/italic/charset* present), which is why a classic
+DLGTEMPLATE parser produced garbage.
+
+Layout (264×282 dlg units, MS Sans Serif 8, cdit=28):
+
+* 11 rows: key-cell **edit** controls `0x4E7..0x4F0` + `0x539`, action-name
+  **statics** `0x4F1..0x4FA` + `0x53A`
+* dead 12th row: `0x53B/0x53C` (present in dialog, present in message map —
+  thunks at `0x4014a0` push `0x53c` → `FUN_00401369` — but the slot id is NOT
+  in the binding table, so selecting it starts a capture whose setter no-ops.
+  This is also why the presets run one iteration too far: Default/Classic end
+  with `addl $3, %ebp` after `0x539` and "set" `0x53C`, which silently does
+  nothing and is why `"11"` never appears in the registry on manager save)
+* right-hand cells: `0x525` = Default Keyboard btn, `0x526` = Classic
+  Keyboard btn, `0x54B` = Controller btn; groupboxes `0x561`/`0x562`,
+  footer static `0x560`.
+
+### 13.2 DDX wiring [confirmed]
+
+`0x405b37..0x405bf0` — control id → dialog-member CString (helper `0x429f60` =
+`DDX_Control`): `0x48F`(list)→+0x354, `0x493`→+0x264, `0x495`→+0x2B4?? (see
+below), `0x4CB`→+0x124, `0x4CD`→+0x1C4, `0x543`→+0x84, `0x491`→+0x304,
+`0x490`→+0x2B4, `0x492`→+0x214, `0x4CA`→+0xD4, `0x4CC`→+0x174. (These are the
+Network page's overlapping combos/edits; the Controls page only details below
+use `this+0x526F`, `this+0x5285` (CString scratch for the new binding name),
+`this+0xE0` (selected cell id), `this+0xE8` (pending-input context),
+`this+0xD8` (capture flag), `this+0x20F` (page type byte).)
+
+### 13.3 Binding table `0x447320` (file `0x47320`) **[confirmed]**
+
+11 × 16 bytes `{u32 cell_id; u32 name_id; char gxt_name[8]}`:
+
+| idx | cell | name static | gxt name | Default preset | Classic preset |
+|---|---|---|---|---|---|
+| 0 | `0x4E7` | `0x4F1` | `forward` | 0xC8 | 0x16 (U) |
+| 1 | `0x4E8` | `0x4F2` | `back` | 0xD0 | 0x17 (I) |
+| 2 | `0x4E9` | `0x4F3` | `left` | 0xCB | 0x2C (Z) |
+| 3 | `0x4EA` | `0x4F4` | `right` | 0xCD | 0x2D (X) |
+| 4 | `0x4EB` | `0x4F5` | `attack` | 0x1D (LCtrl) | 0x39 (Space) |
+| 5 | `0x4EC` | `0x4F6` | `enter` | 0x1C (Return) | 0x11 (W) |
+| 6 | `0x4ED` | `0x4F7` | `jump` | 0x39 (Space) | 0x19 (P) |
+| 7 | `0x4EE` | `0x4F8` | `prev` | 0x2C (Z) | 0x2A (LShift) |
+| 8 | `0x4EF` | `0x4F9` | `next` | 0x2D (X) | 0x0F (Tab) |
+| 9 | `0x4F0` | `0x4FA` | `special` | 0x0F (Tab) | 0x1F (S) |
+| 10 | `0x539` | `0x53A` | `spec2` | 0x38 (LAlt) | 0x1E (A) |
+
+Registry `"0".."10"` ↔ this order; matches `gta2_install.reg` for the Default
+preset exactly. `"11"` (`0x36` = RShift) is written **only by the installer**;
+the manager's table has no 12th entry so it is never rewritten (the dead-cell
+artifact in §13.5 also guarantees it).
+
+Table dump bytes (VA `0x447320`, file `0x47320`):
+`e7 04 f1 04 "forward" | e8 04 f2 04 "back" | e9 04 f3 04 "left" | ea 04 f4 04
+"right" | eb 04 f5 04 "attack" | ec 04 f6 04 "enter" | ed 04 f7 04 "jump" |
+ee 04 f8 04 "prev" | ef 04 f9 04 "next" | f0 04 fa 04 "special" |
+39 05 3a 05 "spec2"`. Table ends `0x4473D0`; key-name table begins `0x4473F0`.
+
+### 13.4 Code map [confirmed]
+
+| addr | role |
+|---|---|
+| `0x401146` | enable/disable all cells + 3 preset buttons (arg1 flag) — capture mode locks the page |
+| `0x4011b0` | cell id → table index (0 if not in table) |
+| `0x4011da` | duplicate check: nonzero **iff** some other slot already holds `key` |
+| `0x401209` | save guard: returns nonzero iff **all 11 slots ≠ 0xFFFF** |
+| `0x401369` | key-cell click: `this+0xE0` = cell id, start capture (armed via `0x401573 etc.`, timer id **10**) |
+| `0x40143e` | save: for i 0..10 write `Control\"i"` = `this[0x526F + 2i]` (uint16) |
+| `0x401573 / 0x4013db / 0x401495 ...` | per-cell click thunks (push cell id, jmp `0x401369`) |
+| `0x4015cd` | setter used by controller preset: stores `key | 0x8000` (joystick flag), label cell via `0x42571f`, saves |
+| `0x40157e` | keyboard setter: stores raw `key`, label cell, saves (`FUN_0040143e`) |
+| `0x40162f` | Classic preset handler (§13.5) |
+| `0x4017aa` | Default preset handler (§13.5) |
+| `0x401941` | Controller preset handler (partially decoded, §11.6) |
+| `0x401d89` | capture tick (timer 10): if capture armed, `FUN_004030f3(this+0xE8)` polls pending input; on hit: dup-check → reject (show blank name, stay armed) or commit via `FUN_0040157e`, kill timer, `FUN_00403184(this+0xE8)`, re-enable cells (`FUN_00401146(1)`) |
+| `0x401ea4` | rebuild action list: for each row add `GXT(gxt_name)`, then `keydef`→0x525, `keyclas`→0x526, `DAT_00438864` = `joy` → 0x54B |
+| `0x402015` | OnInitDialog: caption `GXT("control")`; loop i 0..10: `reg Control\"i"` → validate via `FUN_004031AA/FUN_00402BE2` (invalid ⇒ 0xFFFF); flags labels: `contcur`→`0x561`, `contdef`→`0x562` |
+| `0x402639` | `"Joystick Button %d"`-style formatter (`jbtn` GXT key + number) |
+| `0x402be2` | key→display-name resolver (§13.6) |
+| `0x4031aa` | wrapper: walks up to 32 contexts (`ecx+8 + i*0x277`, i<0x20), calling `FUN_00402BE2(key, out)` on each until one accepts — practical semantics: resolve name for `key` |
+| `0x40f7b1/0x40f94d` | extra ent handlers for cells 0x4E7/0x4E8 (code 0x200 EN_RETURN-ish) |
+
+Message map (file `0x38500`+ = VA `0x438500`): 24× {msg,code,id,last,sig,pfn}
+entries; `ON_COMMAND(0x111)` handlers:
+`0x525→0x4017aa Default, 0x526→0x40162f Classic, 0x54b→0x401941 Controller,
+0x4e7..0x4f0/0x539 → per-cell thunks (0x40157c for 0x4e7, 0x4013db for 0x4e8,
+0x401495 for 0x539, etc.), 0x53c → 0x4014a0 (dead-cell thunk, no-ops)`.
+Cells 0x4E7/0x4E8 additionally have `code=0x200` entries → `0x40f7b1/0x40f94d`.
+
+### 13.5 Presets **[confirmed]**
+
+Handlers store (cell, key) pairs; every set is followed by `FUN_0040143e` (save).
+Default (`0x4017aa`) writes exactly `gta2_install.reg` "0".."10"
+(0xC8,0xD0,0xCB,0xCD,0x1D,0x1C,0x39,0x2C,0x2D,0x0F,0x38); it iterates with
+explicit slot-id pushes and finally `addl $3` → `0x53C` dead cell (no-op).
+Classic (`0x40162f`) per §13.3 table. Controller (`0x401941`, partial):
+via `FUN_004015CD` (uses `|0x8000` joystick flag):
+fwd `0xE2|0x8000`, back `0xE3|0x8000`, left `0xE0|0x8000`, right `0xE1|0x8000`,
+attack `0x0000|0x8000` (joystick button **0**), enter `0x0001|0x8000` (button 1?),
+jump stays `0x39` Space, then keyboard cells `0xCB/0xCD/0x1D/0x2A`… (to ~`0x401ac2`,
+not fully read).
+
+### 13.6 Key-name / validity — `FUN_00402BE2` **[confirmed]**
+
+`FUN_00402BE2(int key, CString* out)` with `ecx` = dialog `this` (fastcall-ish;
+stack: `arg1 = key`, `arg2 = out`). Sets `out` = GXT-lookup result of a
+key-name token (via `FUN_00411416`, global `DAT_0044BF70`), returns 1 on a
+valid key, 0 otherwise.
+
+Dispatch on the page-type byte `this[+0x20F]`:
+* `0x13` → **keyboard** path
+* `0x14..0x16` → **joystick** path: `key & 0x7FFF < 0x20` → format number via
+  `0x438A8C` (`jbtn`) + `FUN_00402639` ("Joystick Button %d"); else
+  `key & 0x7FFF - 0xE0`: 0→`0x438A70 jleft`, 1→`0x438A78 jright`,
+  2→`0x438A80 jup`, 3→`0x438A84 jdown`, else invalid.
+* other values → invalid (empty `out`, return 0).
+  Key `0x0` is always invalid.
+
+**Keyboard path** (scan = key&0xFFFF, no 0x8000):
+scans `1..0x3A` select a direct 8-byte ASCII row of the table `0x4473F0[scan]`
+(row *is* the GXT token, zero-padded; scan 0 row is zero ⇒ key 0 invalid).
+
+`0x4473F0` rows (scan → token):
+1 `kesc`, 2 `k1`, 3 `k2`, 4 `k3`, 5 `k4`, 6 `k5`, 7 `k6`, 8 `k7`, 9 `k8`,
+10 `k9`, 0x0B `k0`, 0x0C `kminus`, 0x0D `kequals`, 0x0E `kback`, 0x0F `ktab`,
+0x10 `kq`, 0x11 `kw`, 0x12 `ke`, 0x13 `kr`, 0x14 `kt`, 0x15 `ky`, 0x16 `ku`,
+0x17 `ki`, 0x18 `ko`, 0x19 `kp`, 0x1A `klbrack`, 0x1B `krbrack`,
+0x1C `kreturn`, 0x1D `klctrl`, 0x1E `ka`, 0x1F `ks`, 0x20 `kd`, 0x21 `kf`,
+0x22 `kg`, 0x23 `kh`, 0x24 `kj`, 0x25 `kk`, 0x26 `kl`, 0x27 `ksemico`,
+0x28 `kapostr`, 0x29 `kgrave`, 0x2A `klshift`, 0x2B `kbacksl`, 0x2C `kz`,
+0x2D `kx`, 0x2E `kc`, 0x2F `kv`, 0x30 `kb`, 0x31 `kn`, 0x32 `km`,
+0x33 `kcomma`, 0x34 `kperiod`, 0x35 `kslash`, 0x36 `krshift`,
+0x37 `knp*`, 0x38 `klalt`, 0x39 `kspace`, 0x3A `kcapita`.
+(scan 0 row is zero ⇒ key 0 invalid.)
+
+Extended ranges:
+* `0x3B..0x44` (F1..F10) → **invalid** (no token; the original does not name them)
+* `0x45` invalid; **`0x46..0x53`**: switch table (14 cases, jump table at
+  `0x402EAA`, file `0x2EAA`): `0x46→kscroll`, `0x47→knp7`, `0x48→knp8`,
+  `0x49→knp9`, `0x4A→knp-`, `0x4B→knp4`, `0x4C→knp5`, `0x4D→knp6`, `0x4E→knp+`,
+  `0x4F→knp1`, `0x50→knp2`, `0x51→knp3`, `0x52→knp0`, `0x53→knp.`.
+* `0x54..0x6F` invalid; **`0x70`→`kkana`**; `0x71..0x78` invalid.
+* **`0x79..0xD3`**: second dispatch (`eax -= 0x79`; byte-map at `0x402F52`
+  → byte→case jump table `0x402EE2`, 28 entries). Scan→token (file-table order,
+  verified against DIK_* standards):
+  `0x79 kconv`, `0x7B knoconv`, `0x7D kyen`, `0x8D knp=`, `0x90 kcircum`,
+  `0x91 kat`, `0x92 k;`, `0x93 k_`, `0x94 kkanji`, `0x95 kstop`, `0x96 kax`,
+  `0x97 kunlab`, `0x9C knpent`, `0x9D krctrl`, `0xB3 knp,`, `0xB5 knp/`,
+  `0xB8 kralt`, `0xC7 khome`, `0xC8 kup`, `0xC9 kprior`, `0xCB kleft`,
+  `0xCD kright`, `0xCF kend`, `0xD0 kdown`, `0xD1 knext`, `0xD2 kinsert`,
+  `0xD3 kdelete`. (All consistent with DIK_: 0xC7=HOME, 0xC8=UP, 0xC9=PRIOR,
+  0xCB=LEFT, 0xCD=RIGHT, 0xCF=END, 0xD0=DOWN, 0xD1=NEXT, 0xD2=INSERT,
+  0xD3=DELETE, 0x9C=NUMPADENTER, 0x9D=RCONTROL, 0xB8=RMENU.)
+  NOTE: jump-table entry `jmp[16]` deliberately targets `0x402E7C` (=`kralt`,
+  which sits *after* the kinsert/kdelete cases in code order) — do not pair
+  case code order with case index.
+* everything else invalid.
+
+Note the manager shows no name for F1..F12 — real manager limitation, the
+Rust rebuild displays them instead.
+
+### 13.7 Save semantics **[confirmed]**
+
+* `FUN_0040143e` writes `Control\"0".."10"` (section 2) as uint16s, and **the
+  save guard `FUN_00401209` skips writes while any slot == `0xFFFF`** —
+  until every action is bound (a fresh page with no/invalid registry data
+  holds `0xFFFF`s), nothing is persisted. Once every slot is valid, every
+  subsequent change is persisted immediately (presets/setters each end in
+  `FUN_0040143e`).
+* `gta2_install.reg`-seeded installs therefore contain the installer defaults
+  (incl. `"11"` = `0x36` RShift) until the user visits and edits the Controls
+  page with all slots valid.
+
+### 13.8 `gta2.toml` mapping
+
+```
+[control]
+# binding_<n> mirrors Control\"<n>"; value = DIK scancode (keyboard), or
+# DIK|0x8000 (joystick flag, same encoding as FUN_004015CD). 0xFFFFunset.
+"0"  = 200  # forward  (DIK_UP)
+"1"  = 208  # back     (DIK_DOWN)
+"2"  = 203  # left     (DIK_LEFT)
+"3"  = 205  # right    (DIK_RIGHT)
+"4"  = 29   # attack   (DIK_LCONTROL)
+"5"  = 28   # enter    (DIK_RETURN)
+"6"  = 57   # jump     (DIK_SPACE)
+"7"  = 44   # prev     (DIK_Z)
+"8"  = 45   # next     (DIK_X)
+"9"  = 15   # special  (DIK_TAB)
+"10" = 56   # spec2    (DIK_LALT)
+"11" = 54   # RShift — installer-written, never rewritten by the manager; kept for the game
+```
+
+(The Rust launcher stores these as decimal u16 — same numbers as the
+`dword:000000c8` etc. of the registry hive.)
+

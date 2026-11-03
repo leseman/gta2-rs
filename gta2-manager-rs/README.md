@@ -1,0 +1,136 @@
+# gta2-manager-rs
+
+Rust rebuild of the GTA2 Manager (v6.66 / "fingerbob"). Implemented so far:
+the **Welcome** tab (language selection + text speed, notes §12) and the
+**Control** tab (11-key binding editor, notes §13), reverse-engineered from
+`gta2manager.exe` (see `../notes/gta2-re.md` for the binary-level evidence).
+
+## Run
+
+From this folder (`gta2-manager-rs/`):
+
+```sh
+cargo run --release              # GUI
+cargo run --release -- --dump    # print resolved settings + probe diagnostics
+```
+
+### The game root
+
+The manager needs to find the GTA2 install (a directory containing `data/`).
+It is resolved in this order:
+
+1. `--game DIR` — used as-is, exactly as given
+2. `GTA2_GAME_ROOT` env var — used as-is
+3. probe the **current working directory**, then `GTA2`, then `GTA 2` —
+   the first one holding a `data/` dir wins; if none does, the cwd is the
+   final fallback (and `--dump` prints an advisory note)
+
+This probing is a rebuild extension: the original manager only ever looked
+at its own working directory, never one level deeper.
+
+With the all-original-files-symlink layout, plain `cargo run --release`
+just works, because `cargo run` runs the binary **from the directory you
+invoke it in** (it does *not* `cd` into `target/`), and the `GTA2` link
+matches probe #2:
+
+```sh
+ln -s '/Users/leseman/Documents/GTA 2' GTA2   # set up once beside Cargo.toml
+cargo run --release -- --dump                 # probed ✓ GTA2
+```
+
+Pitfalls:
+
+* `--game "/GTA 2"` means a folder at the **filesystem root** (`/GTA 2`) —
+  nonexistent. The link inside this project is called `GTA2` (no space);
+  use `--game GTA2` if you pass the flag at all.
+* Leading-slash paths are absolute; relative paths stay relative to the
+  cwd, which `cargo run` preserves.
+* `--dump` prints every probed candidate with a ✓/✗ verdict, so a wrong
+  `--game` is visible immediately.
+
+| flag / env | meaning | default |
+|---|---|---|
+| `--game DIR` / `GTA2_GAME_ROOT` | install dir whose `data/bob_*.gxt` files decide which languages are offered | probed (cwd, `GTA2`, `GTA 2`) |
+| `--settings PATH` / `GTA2_MANAGER_SETTINGS` | where the settings file lives | `gta2.toml` (cwd) |
+| `--dump` | print resolved settings (incl. all control bindings) and exit (no UI) | — |
+
+## Settings file (`gta2.toml`)
+
+```toml
+[option]
+language = "e"    # single char: e f g s j i r  (original Option\Language REG_SZ)
+text_speed = 3    # 1..=5, 3 = default          (original Option\text_speed REG_DWORD)
+
+[control]
+"0" = 200  # forward   (DIK_UP)      — mirrors Control\"0" REG_DWORD
+"1" = 208  # back      (DIK_DOWN)
+"2" = 203  # left      (DIK_LEFT)
+"3" = 205  # right     (DIK_RIGHT)
+"4" = 29   # attack    (DIK_LCONTROL / "ctrl")
+"5" = 28   # enter car (DIK_RETURN)
+"6" = 57   # jump      (DIK_SPACE)
+"7" = 44   # prev weapon (DIK_Z)
+"8" = 45   # next weapon (DIK_X)
+"9" = 15   # special   (DIK_TAB)
+"10" = 56  # special 2  (DIK_LALT)
+"11" = 54  # DIK_RSHIFT — installer-only value, never rewritten by the
+           # manager; kept for the future game
+```
+
+This file is the future `gta2.exe` rebuild's canonical settings source; the
+fields intentionally mirror the original registry values:
+
+* `language` matches `HKCU\Software\DMA Design Ltd\GTA2\Option\Language`.
+* `text_speed` matches `...GTA2\Option\text_speed` (1..=5).
+  (The manager *stores* the inverted slider position `6 - text_speed` — the
+  slider is laid out so top = slowest — but the game-facing value is what we
+  persist.)
+* `[control] "0".."11"` match `...GTA2\Control\<n>` — DirectInput scancodes,
+  using the 11-slot binding order of the manager's table at `0x447320`.
+  `0x8000` flag bit = joystick input (as in `FUN_004015CD`), `0xFFFF` =
+  unset (writer guard, `FUN_00401209`).
+
+## behaviours copied from the original
+
+Welcome:
+
+* **Availability**: a language row exists only if `data\bob_<code>.gxt` is
+  found beneath the game root (`FUN_00404329`).
+* **Defaults**: language `'e'`, speed 3, both enforced with the original's
+  normalisation rules (`FUN_0040480d`: out-of-range speed ⇒ 3; unknown char
+  ⇒ `'e'`).
+* **Immediate persistence**: any change writes the settings file at once
+  (the original calls `FUN_00404370` from every control handler and even at
+  page-load end).
+
+Control (notes §13):
+
+* **11 actions** in the original binding-table order
+  (forward/back/left/right/attack/enter/jump/prev/next/special/spec2).
+* **Key capture**: click a row, press a key — commited like `FUN_00401d89`'s
+  timer tick; **duplicates rejected** like `FUN_004011da` (the capture stays
+  armed afterwards, as in the original); Esc cancels.
+* **Validity** mirrors `FUN_00402BE2`: F1..F10 and unknown scans are not
+  bindable (the original has no names for them). Shift/Ctrl/Alt alone are
+  not capturable under egui (they surface as Modifiers, not Key events) —
+  in the original they are, and the presets still produce their DIK values.
+* **Presets**: `Default Keyboard` == `gta2_install.reg`
+  (Up/Down/Left/Right/LCtrl/Return/Space/Z/X/Tab/LAlt), `Classic Keyboard`
+  (U/I/Z/X/Space/W/P/LShift/Tab/S/A). The *Controller* preset is omitted —
+  partial handler decode (`0x401941`), notes §11.6.
+* **Save guard**: nothing is written while a slot is unset (`FUN_00401209`).
+* Every committed binding writes the file immediately (`FUN_0040143e`).
+
+Note: this particular install's `data/` holds **no** `bob_*.gxt` files, so
+`--dump` reports `available: []` — faithful to the original (`FUN_00404329`
+also lists nothing then). The Welcome tab's language list is simply empty.
+
+Video / Audio / Network tabs remain placeholders.
+
+## Development
+
+```sh
+cargo test      # 14 tests: registry defaults, dup rule, key-name tables,
+                #            presets, game-root probe order
+cargo run -- --dump
+```

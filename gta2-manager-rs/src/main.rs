@@ -1,0 +1,212 @@
+//! Rebuilt GTA2 Manager — Welcome (language + text speed) and Control tabs.
+//!
+//! Behaviour mirrors the reverse-engineered `gta2manager.exe`:
+//!   * Welcome page (dialog `0x8d`): language availability by presence of
+//!     `data/bob_<c>.gxt`, text speed 1..=5 stored inverted (notes §12)
+//!   * Control page (dialog `0x93`): 11 DIK binding slots, key capture,
+//!     Default/Classic presets, save-guard semantics (notes §13)
+//!
+//! Everything persists to `gta2.toml` (path overridable with `--settings`),
+//! which the future rebuilt `gta2.exe` will read.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod controls;
+mod settings;
+
+use controls::ControlTab;
+use settings::{available_languages, game_root, settings_path, Settings, LANGUAGES};
+
+use eframe::egui;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab { Welcome, Video, Audio, Control, Network }
+
+const TABS: [(Tab, &str, bool); 5] = [
+    (Tab::Welcome, "Welcome", true),
+    (Tab::Video,   "Video",   false),
+    (Tab::Audio,   "Audio",   false),
+    (Tab::Control, "Control", true),   // implemented (notes §13)
+    (Tab::Network, "Network", false),
+];
+
+struct ManagerApp {
+    tab: Tab,
+    settings: Settings,
+    settings_path: std::path::PathBuf,
+    game_root: std::path::PathBuf,
+    available: Vec<&'static settings::Language>,
+    control: ControlTab,
+    status: String,
+}
+
+impl ManagerApp {
+    fn persist(&mut self) {
+        match self.settings.save(&self.settings_path) {
+            Ok(()) => {
+                self.status = format!(
+                    "saved → {}  (language='{}', text_speed={})",
+                    self.settings_path.display(),
+                    self.settings.language_code(),
+                    self.settings.text_speed()
+                );
+            }
+            Err(e) => self.status = format!("save FAILED: {e}"),
+        }
+    }
+
+    fn show_tab_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                for (tab, name, enabled) in TABS {
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            egui::SelectableLabel::new(
+                                self.tab == tab,
+                                egui::RichText::new(name).strong(),
+                            ),
+                        )
+                        .clicked() && enabled
+                    {
+                        self.tab = tab;
+                        self.control.capture = None;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ui.separator();
+        });
+    }
+
+    fn show_welcome(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("Welcome");
+            ui.add_space(8.0);
+
+            ui.strong("Available languages");
+            let old_code = self.settings.language_code();
+            for lang in LANGUAGES {
+                if !self.available.iter().any(|a| a.code == lang.code) {
+                    continue;
+                }
+                let selected = old_code == lang.code;
+                let clicked = ui.add(egui::RadioButton::new(selected, lang.label)).clicked()
+                    && old_code != lang.code;
+                if clicked {
+                    self.settings.option.language = lang.code.to_string();
+                    self.persist();
+                }
+            }
+            if self.available.is_empty() {
+                ui.label(egui::RichText::new(
+                    "no data/bob_*.gxt found — run with --game <install dir>",
+                ).weak());
+            }
+
+            ui.add_space(14.0);
+            ui.strong("Text Speed");
+            let speed = self.settings.text_speed();
+            let mut slider = 6 - speed; // inverted like the original slider
+            let r = egui::Slider::new(&mut slider, 1..=5)
+                .show_value(false)
+                .text(format!("speed {speed}"));
+            let changed = ui.add(r).changed();
+            if changed {
+                self.settings.option.text_speed = 6 - slider;
+                self.persist();
+            }
+            ui.label(format!("Text Speed : {speed}"));
+            ui.weak("(1 = slowest, 5 = fastest; original registry value, defaulting to 3)");
+
+            ui.add_space(14.0);
+            ui.label(egui::RichText::new(&self.status).weak());
+            ui.label(egui::RichText::new(format!("game root: {}", self.game_root.display())).weak());
+        });
+    }
+}
+
+impl eframe::App for ManagerApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.show_tab_bar(ctx);
+        match self.tab {
+            Tab::Welcome => self.show_welcome(ctx),
+            Tab::Control => {
+                let path = self.settings_path.clone();
+                // reborrow to keep the borrow checker happy inside closures
+                let ManagerApp { settings, control, .. } = self;
+                control.show(ctx, settings, &path);
+            }
+            Tab::Video | Tab::Audio | Tab::Network => {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.label("not rebuilt yet — see notes/gta2-re.md");
+                });
+            }
+        }
+    }
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().collect();
+    let sp = settings_path(&argv);
+    let gr = game_root(&argv);
+
+    if argv.iter().any(|a| a == "--dump") {
+        let s = Settings::load(&sp);
+        let here = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let (root, probed) = settings::game_root_in(&argv, &here);
+        println!("settings file: {}", sp.display());
+        println!("game root:     {}", root.display());
+        for (cand, ok) in &probed {
+            println!(
+                "               probed {} {}",
+                if *ok { "✓" } else { "✗" },
+                cand.display()
+            );
+        }
+        if !settings::looks_like_install(&root) {
+            println!(
+                "note: no data/ dir under the game root — link the install next to\n\
+                 the manager (e.g. ln -s '/Users/leseman/Documents/GTA 2' GTA2),\n\
+                 or pass --game <dir>"
+            );
+        }
+        println!("language:      {}", s.language_code());
+        println!("text_speed:    {}", s.text_speed());
+        println!(
+            "available:     {:?}",
+            available_languages(&gr).iter().map(|l| l.label).collect::<Vec<_>>()
+        );
+        println!("control bindings ([control] \"0\"..\"10\", DIK codes):");
+        for (i, name) in controls::ACTIONS.iter().enumerate() {
+            let dik = s.control.slots()[i];
+            println!(
+                "  {i:2} {name:16} = {dik:5} {name2}",
+                name2 = controls::key_name(dik).unwrap_or_else(|| "unset".into()),
+            );
+        }
+        return;
+    }
+
+    let settings = Settings::load(&sp);
+    let available = available_languages(&gr);
+
+    let app = ManagerApp {
+        tab: Tab::Welcome,
+        settings,
+        settings_path: sp,
+        game_root: gr,
+        available,
+        control: ControlTab::new(),
+        status: String::new(),
+    };
+
+    let native = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("GTA2 Manager (Rust rebuild)")
+            .with_inner_size([480.0, 560.0]),
+        ..Default::default()
+    };
+    let _ = eframe::run_native("GTA2 Manager", native, Box::new(|_cc| Ok(Box::new(app))));
+}
