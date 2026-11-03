@@ -1,8 +1,9 @@
 # gta2-manager-rs
 
 Rust rebuild of the GTA2 Manager (v6.66 / "fingerbob"). Implemented so far:
-the **Welcome** tab (language selection + text speed, notes §12) and the
-**Control** tab (11-key binding editor, notes §13), reverse-engineered from
+the **Welcome** tab (language selection + text speed, notes §12), the
+**Audio** tab (volumes + 3D sound, notes §5/§5b) and the **Control** tab
+(11-key binding editor, notes §13), reverse-engineered from
 `gta2manager.exe` (see `../notes/gta2-re.md` for the binary-level evidence).
 
 ## Run
@@ -75,6 +76,12 @@ text_speed = 3    # 1..=5, 3 = default          (original Option\text_speed REG_
 "10" = 56  # special 2  (DIK_LALT)
 "11" = 54  # DIK_RSHIFT — installer-only value, never rewritten by the
            # manager; kept for the future game
+
+[sound]
+cd_vol = 127         # Sound\CDVol REG_DWORD: 0..=127, 127 = full volume
+sfx_vol = 127        # Sound\SFXVol REG_DWORD, same scale
+do_3d_sound = false  # Sound\do_3d_sound: presence flag in the original;
+                     # true = "3D Sound Enabled" (positional SFX)
 ```
 
 This file is the future `gta2.exe` rebuild's canonical settings source; the
@@ -121,16 +128,43 @@ Control (notes §13):
 * **Save guard**: nothing is written while a slot is unset (`FUN_00401209`).
 * Every committed binding writes the file immediately (`FUN_0040143e`).
 
-Note: this particular install's `data/` holds **no** `bob_*.gxt` files, so
-`--dump` reports `available: []` — faithful to the original (`FUN_00404329`
-also lists nothing then). The Welcome tab's language list is simply empty.
+Audio (notes §5, §5b):
 
-Video / Audio / Network tabs remain placeholders.
+* **Two volume sliders** ("Sound Effects" = `SFXVol`, "CD Music" = `CDVol`),
+  stored `0..=127` with **127 = full volume**; fresh installs seed 0x7f for
+  both (`reg_open_section` create-seeding, notes §5.3). The original UI holds
+  the *inverted* slider position (`vol = 0x7f − pos`, `0x407c9e`); the egui
+  slider binds the game-facing volume directly (top = full), same visuals.
+  Persisted when the drag stops; the original wrote on the page-save virtual
+  (`FUN_00407ccd`).
+* **3D Sound Enabled** (`do_3d_sound`, checkbox `0x56a`): in the original
+  registry this is a *presence flag* — a wizard stores a dummy DWORD 0 and
+  both manager (`FUN_00410d02`, `0x407deb`) and game (`FUN_004b5000`,
+  `FUN_004b5180`) treat *existence* = enabled, *absence* = off. The rebuild
+  stores a plain bool with the same meaning, written immediately on toggle
+  (the original also writes/deletes immediately).
+* **What 3D sound actually does**: the game asks Miles (`mss32.dll`) for the
+  provider literally named *"Microsoft DirectSound3D hardware support"*
+  (`FUN_004b72b0`), needs ≥ 8 (max 16) hardware 3D voices, and falls back to
+  plain 2D handles at 22050 Hz otherwise — and writes the refusal back into
+  the registry (`FUN_00461de0`), which is why the checkbox could re-uncheck
+  itself on unsupported hardware.
+* **Modern cards**: hardware DS3D buffers are gone, but the audible effect
+  (positional pan + distance attenuation) is CPU-side anyway; the future
+  `gta2.exe` rebuild implements it in software, so the option is kept
+  **clickable** and persisted rather than disabled.
+
+Note: yesterday this install's `data/` held no `bob_*.gxt` at all and the
+language list was empty — since then the install has been completed, and
+`English French German Spanish Italian` (e/f/g/i/s; no Japanese `j`) now
+show up, exactly as `FUN_00404329` reports them.
+
+Video / Network tabs remain placeholders.
 
 ## Development
 
 ```sh
-cargo test      # 14 tests: registry defaults, dup rule, key-name tables,
-                #            presets, game-root probe order
+cargo test      # 18 tests: registry defaults, dup rule, key-name tables,
+                #            presets, game-root probe order, sound values
 cargo run -- --dump
 ```

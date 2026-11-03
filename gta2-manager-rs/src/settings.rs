@@ -145,17 +145,70 @@ impl ControlSection {
     }
 }
 
+/// `[sound]` mirrors `HKCU\Software\DMA Design Ltd\GTA2\Sound` (notes §5, §5b):
+///
+/// * `cd_vol` / `sfx_vol` — REG_DWORD `CDVol`/`SFXVol`, 0..=0x7f, **larger =
+///   louder** (installer seeds 0x7f = full when it creates the section, so
+///   127 is the fresh-install default). The original UI's vertical sliders
+///   hold `pos`, with `vol = 0x7f − pos` (`soundpage_slider_update`,
+///   `0x407c9e`) — over-range values clamp at load display
+///   (`pos = 0x7f − vol` negatives clamp to 0 in Win32 SetPos).
+/// * `do_3d_sound` — *presence flag* in the original (registry stores a dummy
+///   DWORD 0; existence = enabled; the game deletes the value when the
+///   "Microsoft DirectSound3D hardware support" provider cannot start, notes
+///   §5b). A plain bool here: absent / `false` == off.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct SoundSection {
+    /// Sound\CDVol REG_DWORD (0..=127; 127 = full)
+    #[serde(default = "default_vol")]
+    pub cd_vol: u32,
+    /// Sound\SFXVol REG_DWORD (0..=127; 127 = full)
+    #[serde(default = "default_vol")]
+    pub sfx_vol: u32,
+    /// Sound\do_3d_sound presence flag
+    #[serde(default)]
+    pub do_3d_sound: bool,
+}
+
+fn default_vol() -> u32 { 0x7f }
+
+impl Default for SoundSection {
+    fn default() -> Self {
+        SoundSection { cd_vol: default_vol(), sfx_vol: default_vol(), do_3d_sound: false }
+    }
+}
+
+impl SoundSection {
+    /// The original manager's slider mathematics (`soundpage_slider_update`,
+    /// `0x407c9e`): `vol = 0x7f − pos`; the inverse used when *loading* is
+    /// `pos = 0x7f − vol` clamped at 0 (`TBM_SETPOS` clamps range).
+    ///
+    /// Kept as the documented original math (tests assert them); the egui
+    /// slider binds the volume value directly, so the rebuild never needs
+    /// the conversion at runtime.
+    #[allow(dead_code)]
+    pub fn pos_for_vol(vol: u32) -> u32 { 0x7fu32.saturating_sub(vol) }
+    #[allow(dead_code)]
+    pub fn vol_for_pos(pos: u32) -> u32 { 0x7fu32.saturating_sub(pos) }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Settings {
+    /// `[option]` — missing section ⇒ installer defaults, like control/sound.
+    #[serde(default)]
     pub option: OptionSection,
     /// `[control]` — missing section ⇒ installer defaults below.
     #[serde(default)]
     pub control: ControlSection,
+    /// `[sound]` — missing section ⇒ installer defaults below.
+    #[serde(default)]
+    pub sound: SoundSection,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { option: OptionSection::default(), control: ControlSection::default() }
+        Settings { option: OptionSection::default(), control: ControlSection::default(),
+                   sound: SoundSection::default() }
     }
 }
 
@@ -421,5 +474,40 @@ mod tests {
         assert!(probed.iter().all(|(_, ok)| !ok));
 
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn sound_defaults_match_installer_seeding() {
+        // reg_open_section create=1 seeds CDVol/SFXVol = 0x7f and does NOT
+        // create do_3d_sound (absent = unchecked, notes §5.3)
+        let s = SoundSection::default();
+        assert_eq!(s.cd_vol, 0x7f);
+        assert_eq!(s.sfx_vol, 0x7f);
+        assert!(!s.do_3d_sound);
+    }
+
+    #[test]
+    fn sound_slider_inversion_mirrors_407c9e() {
+        // member = 0x7f - pos and pos = 0x7f - member (round-trip), incl.
+        // clamping of over-range values the way TBM_SETPOS clamps at min
+        for pos in [0u32, 1, 0x20, 0x7e, 0x7f] {
+            assert_eq!(SoundSection::pos_for_vol(SoundSection::vol_for_pos(pos)), pos);
+        }
+        assert_eq!(SoundSection::vol_for_pos(0), 0x7f); // slider top = full
+        assert_eq!(SoundSection::vol_for_pos(0x7f), 0); // slider bottom = silent
+        assert_eq!(SoundSection::pos_for_vol(0x80), 0); // >0x7f clamps to top
+    }
+
+    #[test]
+    fn partial_sound_section_uses_installer_defaults() {
+        // parsing the section type itself: headerless fields
+        let s: SoundSection = toml::from_str("sfx_vol = 40\n").unwrap();
+        assert_eq!(s.sfx_vol, 40);
+        assert_eq!(s.cd_vol, 0x7f); // missing value -> installer default
+        assert!(!s.do_3d_sound);
+        // the gta2.toml-level shape:
+        let s2: Settings = toml::from_str("[sound]\ndo_3d_sound = true\n").unwrap();
+        assert!(s2.sound.do_3d_sound);
+        assert_eq!(s2.sound.cd_vol, 0x7f);
     }
 }

@@ -296,35 +296,177 @@ DLL, e.g. `"Btn %d"`-style entries at `0x47c270`, `0x47cba2`).
 
 ## 5. Sound page (section 4)
 
-Page object class vtable `0x439890`, dialog id `0x8f`.
+Page object class vtable `0x439890`, dialog id `0x8f` (7 controls, 264x282,
+`MS Sans Serif` 8pt; template texts are VC resources-editor placeholders —
+real captions come from the language DLL, key `"sound"`). Page constructor
+`FUN_00407edc` (property-page id `0x8f`) **[confirmed]**.
+
+**Dialog template [from `.rsrc` parse, dialogs.txt]** (file ids `0x4b5..0x4b8`,
+`0x560`, `0x74`, `0x56a`):
+
+| id | class | rect | style | use |
+|---|---|---|---|---|
+| `0x4b5` | trackbar (vert) | (42,19 25x93) | `0x5001000b` | SFX volume |
+| `0x4b8` | trackbar (vert) | (139,19 25x93) | `0x5001000b` | CD volume |
+| `0x4b6` | groupbox | (7,6 96x118) | `0x50000007` | caption ← GXT `"sfxvol"` |
+| `0x4b7` | groupbox | (102,6 96x118) | `0x50000007` | caption ← GXT `"cdvol"` |
+| `0x560` | static | (7,234 249x41) | `0x5000100e` | page footer |
+| `0x74` | custom `ic` | (128,83 116x97) | `0x001a005f` | artwork/picture |
+| `0x56a` | checkbox `BS_CHECKBOX` | (14,140 72x10) | `0x50010003` | "3D Sound Enabled", caption ← GXT `"3dtxt"` |
 
 | value | type | member | notes |
 |---|---|---|---|
-| `CDVol` | DWORD | `+0x90` | 0..0x7f, default 0x7f |
-| `SFXVol` | DWORD | `+0x94` | 0..0x7f, default 0x7f |
-| `do_3d_sound` | DWORD | `+0x84` | checkbox id `0x56a` |
+| `CDVol` | DWORD | `+0x90` | 0..0x7f; 0x7f = **full volume** |
+| `SFXVol` | DWORD | `+0x94` | 0..0x7f; 0x7f = full volume |
+| `do_3d_sound` | DWORD | `+0x84` | presence flag — see below |
 
-Load/display `FUN_00407d3b` **[confirmed]**:
+### 5.1 Volume values and slider mapping **[confirmed]** (`soundpage_load_display`
+= `FUN_00407d3b`, `soundpage_slider_update` = `0x407c9e`)
 
-* `CDVol` → `+0x90`, `SFXVol` → `+0x94`
-* `do_3d_sound` presence → checkbox state (`BM_SETCHECK 0xF1`)
-* slider **`0x4b5` ← `0x7f - SFXVol`**
-* slider **`0x4b8` ← `0x7f - CDVol`**
+* `member = 0x7f − slider_pos`, i.e. slider pos 0 = 0x7f = loudest, pos 0x7f = 0
+  = silent. (Earlier draft of this section had the polarity backwards —
+  corrected: *larger stored value = louder*.)
+* Slider ids: `0x4b5` → `+0x94` (SFXVol), `0x4b8` → `+0x90` (CDVol).
+* `soundpage_oninitdialog` (`FUN_00408101`): both sliders
+  `SetRange(0, 0x7f)` + `TBM_SETLINESIZE` = 10 (arrow-key step), then positioned.
 
-i.e. both sliders are *inverted* (0 = full volume, 0x7f = silent).
+### 5.2 `do_3d_sound` is a **presence flag**, not a value **[confirmed]**
 
-Save `FUN_00407ccd` (a virtual page method; its address is stored in the vtable
-at `0x4399f8`) writes `CDVol` / `SFXVol` back.
+* Reader `reg_read_value_presence` (`FUN_00410d02`): `RegQueryValueExA`
+  success ⇒ returns **1 regardless of the stored DWORD**; failure ⇒ 0.
+* Display (`soundpage_load_display`): `BM_SETCHECK` = "value exists". A stored
+  `0` still shows *checked*.
+* Toggle `soundpage_toggle_3d` (`0x407deb`, eax=&`+0x84`):
+  `sete %cl; movl %ecx,(%eax)` → member flips 0↔1, then
+  * new = 1 → `reg_ensure_value_present0` (`FUN_00411112`): only if absent,
+    `RegSetValueExA(type=4, data=0)` — **written value is always a dummy 0**
+    (and this create=1 path also seeds the missing `CDVol`/`SFXVol` = `0x7f`)
+  * new = 0 → `reg_delete_value` (`FUN_004110a9`): `RegDeleteValueA`.
+* So the manager's mental model: *absent = off, present (any value) = on*.
 
-Toggle `0x407deb` flips member `+0x84` and writes `do_3d_sound`.
+### 5.3 Fresh-install seeding **[confirmed]** (`reg_open_section` = `FUN_00410a61`)
 
-`FUN_00407edc` is the page constructor (property-page id `0x8f`, title from the
-language DLL key `"sound"`).
+`reg_create(channel, &key, create)` opens `HKCU\Software\DMA Design Ltd\GTA2\<name>`
+(readonly open when create=0; create+seed when create=1 and open failed).
+Section ids: 0 `Debug`, 1 `Screen`, 2 `Control`, 3 `Network`, 4 `Sound`,
+5 `Option`.create=1 seeds:
 
-`FUN_00408101` is the dialog's `OnInitDialog`: it calls `CDialog::OnInitDialog`,
-reads the two volumes, then `SetRange(0, 0x7f)` + positions the sliders.
+* Sound: `CDVol = 0x7f`, `SFXVol = 0x7f`, **no `do_3d_sound`** (⇒ default checkbox
+  state = unchecked).
+* Network: `PlayerName` = computer name (SZ), `show_player_names = 1`,
+  `protocol_selected = 0`.
+* Option: `Language` = `"e"` (SZ, via `FUN_00410a26`).
+
+### 5.4 Persistence **[confirmed]**
+
+* Volumes: `soundpage_save` (`FUN_00407ccd`) — a page-save virtual (vtable entry
+  `0x4399f8`) — writes `CDVol`/`SFXVol` from members via `reg_write_dword`
+  (`FUN_004110d7`). Not called on every slider tick.
+* Checkbox: write/delete immediately in the toggle handler (5.2).
+* Captions (`soundpage_set_captions` = `FUN_00407f8d`): from language DLL keys
+  `"sfxvol"` → `0x4b6`, `"cdvol"` → `0x4b7`, `"3dtxt"` → `0x56a` (plus `"volume"`
+  → id `0x4b9` and a `DAT_00439a18` key → `0x567`, both ids absent from the
+  template — harmless no-op `SetDlgItemText`s).
+* Unresolved: what fills footer `0x560` (shared id across page templates),
+  and the final GXT text of `"3dtxt"`.
 
 ---
+
+## 5b. gta2.exe — consumption of the Sound registry (audio chain)
+
+Source strings inside `gta2.exe` reveal `registry.cpp` / `game.cpp`; the game's
+helpers mirror the manager's one-for-one (same presence trick), confirming a
+shared code ancestor.
+
+### 5b.1 Flag bootstrap **[confirmed]** (`sound_engine_apply_3d_flag` = `FUN_00461de0`)
+
+Audio init (and re-apply) does, in order:
+
+1. `cfg_read_sound_flag("do_3d_sound")` (`FUN_004b5000`: open
+   `HKCU\...\GTA2\Sound` (`FUN_004b4f90`), `RegQueryValueExA`; **presence ⇒ 1**).
+2. push through `sound_engine_set_3d(bool)` (`FUN_00410670` → thunk
+   `FUN_00416640`),
+3. read back `sound_engine_get_3d()` (`FUN_00410680` → `FUN_004166d0` = member
+   `+0x1d` of the sound-engine object), and
+4. `cfg_write_or_delete_flag("do_3d_sound", readback)` (`FUN_004b5180`:
+   **true → `RegSetValueExA(data=0)`, false → `RegDeleteValueA`** — the exact
+   manager semantics, in the game).
+
+⇒ if the engine *refuses* 3D (no suitable provider), the box silently reverts
+to off and the registry value is deleted (the manager next shows it unchecked).
+
+### 5b.2 The engine switch **[confirmed]** (`sound_engine_set_3d` = `FUN_00416640`)
+
+```c
+char set_3d(char want) {                  // this = sound engine object
+  if (!*this) return 0;
+  if (want != this->m_3d /*+0x1d*/) {
+    if (want) {
+      if (!miles_start_3d_provider(&this->m_3d_provider /*+0x1c*/)) {
+        miles_restore_2d_output(1);  // fallback
+        this->m_3d = 0;  this->cur_provider /*+0x10*/ = 0x10;  return 0; // refused
+      }
+      this->m_3d = 1;  this->cur_provider = this->m_3d_provider;  return 1;
+    } else {
+      /* symmetric: switching off 3D back to 2D */
+    }
+  }
+  return 1;
+}
+```
+
+State: `+0x1d` = "currently 3D", `+0x10` = provider in use (`0x10` = the 2D
+fallback constant), `+0x1c` = chosen 3D provider slot.
+
+### 5b.3 Which 3D provider **[confirmed]** (`miles_start_3d_provider` = `FUN_004b72b0`)
+
+* Walks the enumerated Miles 3D provider list (≤ 100, name-pointer array at
+  engine+`0x8ad`) `strncmp`-matching **exactly
+  `"Microsoft DirectSound3D hardware support"`** (the stock provider name in
+  `mss32.dll`).
+* Selects it, queries Miles attribute *"Maximum supported samples"*; requires
+  **≥ 8** 3D voices (clamped to **16** max), pre-allocates that many
+  `AIL_allocate_3D_sample_handle_4` handles.
+* Any failure ⇒ `miles_restore_2d_output` (`FUN_004b6f70`):
+  `AIL_waveOutClose_4` the 3D output, reopen plain 2D digital handles via
+  `FUN_004b6de0(1,0,0x5622)` (22050 Hz) — i.e. **off = non-positional 2D**.
+
+**Meaning of the option:** route in-game SFX through DirectSound3D *hardware*
+(voided positions — pan/attenuation per world position relative to the camera)
+instead of plain 2D handles. It is a *requested* mode: hardware that cannot
+offer ≥ 8 DS3D voices silently stays 2D.
+
+### 5b.4 Adjacent facts **[confirmed]**
+
+* `load_debug_flags` (`FUN_0045196f`) also loads a `do_3d_sound` — but from the
+  **`Debug`** section (`FUN_004b51f0`), into `DAT_005ead50`; separate from the
+  Sound-section flag (dev-only parallel key).
+* `FUN_004b5000/004b53b0` read *registry*, not files — the "registry.cpp"
+  assertion string settles the source file.
+* **Modern replacement** (for the future `gta2.exe` rebuild): DirectSound3D
+  *hardware* buffers no longer exist on macOS; positional audio is implemented
+  CPU-side anyway (pan + distance attenuation + optional HRTF). The manager
+  therefore only needs to persist the flag; the rebuilt game can honour it
+  with a software spatializer — no "modern sound card" capability is required.
+
+### 5b.5 `gta2.toml` mapping
+
+```
+[sound]
+cd_vol      = 127  # Sound\CDVol DWORD, 0..127, 127 = full (installer seed 0x7f)
+sfx_vol     = 127  # Sound\SFXVol DWORD, same scale
+do_3d_sound = false  # Sound\do_3d_sound: presence flag — absent/off in orig.
+```
+
+### 5b.6 Open questions
+
+* `0x4d0a92` / `0x4d0ab7`: two `PUSH "do_3d_sound"` sites in an unanalyzed
+  code island (no owning procedure; reached via jump only). Same call shape as
+  read/write-back pairs; likely a duplicated apply path. Decode at leisure.
+* Which sound-engine feature uses the **Debug**-section `do_3d_sound`
+  (`DAT_005ead50`) — search xrefs later.
+
+
 
 ## 6. Option / language page (section 5)
 

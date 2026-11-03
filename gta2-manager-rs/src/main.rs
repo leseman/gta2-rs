@@ -1,8 +1,10 @@
-//! Rebuilt GTA2 Manager — Welcome (language + text speed) and Control tabs.
+//! Rebuilt GTA2 Manager — Welcome, Audio and Control tabs.
 //!
 //! Behaviour mirrors the reverse-engineered `gta2manager.exe`:
 //!   * Welcome page (dialog `0x8d`): language availability by presence of
 //!     `data/bob_<c>.gxt`, text speed 1..=5 stored inverted (notes §12)
+//!   * Audio page ("Sound", dialog `0x8f`): CD/SFX volume sliders
+//!     (0x7f = full) + 3D-sound checkbox (notes §5/§5b)
 //!   * Control page (dialog `0x93`): 11 DIK binding slots, key capture,
 //!     Default/Classic presets, save-guard semantics (notes §13)
 //!
@@ -11,9 +13,11 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod controls;
 mod settings;
 
+use audio::AudioTab;
 use controls::ControlTab;
 use settings::{available_languages, game_root, settings_path, Settings, LANGUAGES};
 
@@ -25,8 +29,8 @@ enum Tab { Welcome, Video, Audio, Control, Network }
 const TABS: [(Tab, &str, bool); 5] = [
     (Tab::Welcome, "Welcome", true),
     (Tab::Video,   "Video",   false),
-    (Tab::Audio,   "Audio",   false),
-    (Tab::Control, "Control", true),   // implemented (notes §13)
+    (Tab::Audio,   "Audio",   true),    // implemented (notes §5)
+    (Tab::Control, "Control", true),    // implemented (notes §13)
     (Tab::Network, "Network", false),
 ];
 
@@ -37,6 +41,7 @@ struct ManagerApp {
     game_root: std::path::PathBuf,
     available: Vec<&'static settings::Language>,
     control: ControlTab,
+    audio: AudioTab,
     status: String,
 }
 
@@ -138,7 +143,12 @@ impl eframe::App for ManagerApp {
                 let ManagerApp { settings, control, .. } = self;
                 control.show(ctx, settings, &path);
             }
-            Tab::Video | Tab::Audio | Tab::Network => {
+            Tab::Audio => {
+                let path = self.settings_path.clone();
+                let ManagerApp { settings, audio, .. } = self;
+                audio.show(ctx, settings, &path);
+            }
+            Tab::Video | Tab::Network => {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.label("not rebuilt yet — see notes/gta2-re.md");
                 });
@@ -178,6 +188,11 @@ fn main() {
             "available:     {:?}",
             available_languages(&gr).iter().map(|l| l.label).collect::<Vec<_>>()
         );
+        println!(
+            "sound:         cd_vol={}, sfx_vol={}, do_3d_sound={} \
+             (0..=127, 127 = full; flag is presence-based in the original registry)",
+            s.sound.cd_vol, s.sound.sfx_vol, s.sound.do_3d_sound
+        );
         println!("control bindings ([control] \"0\"..\"10\", DIK codes):");
         for (i, name) in controls::ACTIONS.iter().enumerate() {
             let dik = s.control.slots()[i];
@@ -199,6 +214,7 @@ fn main() {
         game_root: gr,
         available,
         control: ControlTab::new(),
+        audio: AudioTab::new(),
         status: String::new(),
     };
 
