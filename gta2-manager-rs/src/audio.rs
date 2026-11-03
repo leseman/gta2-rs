@@ -5,15 +5,31 @@
 //!   * two vertical sliders: SFX (resource id `0x4b5`, 25x93) and CD
 //!     (id `0x4b8`); stored value = `0x7f − pos` (`soundpage_slider_update`
 //!     `0x407c9e`) — *larger = louder*, `0x7f` = full
+//!   * groupboxes around the sliders (ids `0x4b6`/`0x4b7`, 96 wide; captions
+//!     come from the language DLL — literal GXT text unknown, notes §5.4)
 //!   * checkbox `3D Sound Enabled` (id `0x56a`): the original stores it as a
 //!     registry *presence* flag (dummy DWORD 0; existence = enabled) and
 //!     writes/deletes it immediately in `soundpage_toggle_3d` (`0x407deb`)
 //!   * the volumes were written by the page-save virtual (`soundpage_save`,
 //!     `FUN_00407ccd`), not per slider tick; this rebuild persists when the
-//!     drag stops — same end state, no page-exit concept in the rebuild
+//!     drag ends (or on keyboard/scroll changes) — same end state, no
+//!     page-exit concept in the rebuild
 
 use crate::settings::Settings;
 use eframe::egui;
+
+/// Reserved rect for one slider slot, inside the `ui.horizontal` row.
+///
+/// This fixes the "only one slider visible" bug: a `Ui` child panel inside a
+/// horizontal layout claims the *full remaining width* (its real width is not
+/// known until its children have been laid out, and the horizontal cursor is
+/// advanced past the panel edge before it is). `allocate_ui` pins the slot
+/// rect in advance, so both sliders get a deterministic column.
+const SLOT: egui::Vec2 = egui::vec2(112.0, 175.0);
+
+/// Mirror of the original trackbar geometry (resource ids `0x4b5`/`0x4b8`:
+/// 25x93 at 8pt `MS Sans Serif` scale — here in egui pixels).
+const SLIDER_SIZE: egui::Vec2 = egui::vec2(26.0, 93.0);
 
 pub struct AudioTab {
     /// last headline for the status line
@@ -46,15 +62,34 @@ impl AudioTab {
             ui.heading("Audio");
             ui.add_space(8.0);
 
-            // two vertical sliders side by side, mirroring the original
-            // groupboxes (0x4b6 ← GXT "sfxvol", 0x4b7 ← GXT "cdvol"; the
-            // literal captions live in the per-language game text, notes §5.4)
+            // Two sliders side by side, each in its own reserved slot +
+            // groupbox frame (original groupboxes 0x4b6/0x4b7, 96 wide,
+            // captions ← GXT "sfxvol"/"cdvol"; the literal strings live in
+            // the per-language game text, so plain captions are used here).
             ui.horizontal(|ui| {
-                committed |= volume_slider(ui, "Sound Effects", "SFXVol",
-                                           &mut settings.sound.sfx_vol);
+                ui.allocate_ui(SLOT, |ui| {
+                    ui.group(|ui| {
+                        ui.set_min_width(ui.available_width());
+                        committed |= volume_slider(
+                            ui,
+                            "Sound Effects",
+                            "SFXVol",
+                            &mut settings.sound.sfx_vol,
+                        );
+                    });
+                });
                 ui.separator();
-                committed |= volume_slider(ui, "CD Music", "CDVol",
-                                           &mut settings.sound.cd_vol);
+                ui.allocate_ui(SLOT, |ui| {
+                    ui.group(|ui| {
+                        ui.set_min_width(ui.available_width());
+                        committed |= volume_slider(
+                            ui,
+                            "CD Music",
+                            "CDVol",
+                            &mut settings.sound.cd_vol,
+                        );
+                    });
+                });
                 // the original dialog also carries speaker artwork beside the
                 // CD slider (custom control class `ic`, id `0x74`, 116x97) —
                 // not reconstructed
@@ -93,7 +128,11 @@ impl AudioTab {
 /// `0x7f` = full = installer default); the original's `pos = 0x7f − vol`
 /// inversion lives in `SoundSection::{vol_for_pos, pos_for_vol}` because egui
 /// sliders map value→height the other way round than a Win32 vertical
-/// trackbar. Returns `true` when the value was committed this frame.
+/// trackbar (largest value at the top in both, though — see notes §5.1).
+///
+/// Returns `true` when the value was committed this frame. During a mouse
+/// drag the commit fires once, on the release frame (`drag_stopped`); pure
+/// keyboard/scroll changes commit immediately (they never set `dragged`).
 ///
 /// Over-range stored values (> 0x7f) survive load unchanged (like the
 /// original's unclamped read) but are clamped to 127 when edited here.
@@ -104,21 +143,25 @@ fn volume_slider(
     vol: &mut u32,
 ) -> bool {
     let mut committed = false;
-    ui.vertical(|ui| {
-        ui.vertical_centered(|ui| {
-            ui.strong(title);
-            ui.monospace(format!("({reg_name})"));
-        });
+    ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.strong(title);
+        ui.monospace(format!("({reg_name})"));
+        ui.add_space(2.0);
+
         let mut v = (*vol).min(0x7f);
         let slider = egui::Slider::new(&mut v, 0u32..=0x7f)
             .vertical()
             .show_value(false)
             .text("");
-        let resp = ui.add_sized(egui::vec2(26.0, 93.0), slider);
-        if resp.changed() || resp.drag_stopped() {
+        let resp = ui.add_sized(SLIDER_SIZE, slider);
+
+        if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
             *vol = v;
             committed = true;
         }
+
+        ui.add_space(2.0);
         ui.monospace(format!("vol = {v:3} / 127"));
     });
     committed
@@ -131,14 +174,12 @@ mod tests {
 
     /// The original loads `pos = 0x7f − vol` (`TBM_SETPOS` clamps negatives
     /// to min=0); our egui slider shows volume directly, so the display
-    /// clamp is `vol.min(0x7f)` — double-checked here against the helper.
+    /// clamp is `vol.min(0x7f)` — checked against the helper round-trip.
     #[test]
     fn display_clamp_round_trips_with_original_math() {
         for vol in [0u32, 1, 0x40, 0x7e, 0x7f] {
-            let pos = SoundSection::pos_for_vol(vol);
-            assert_eq!(SoundSection::vol_for_pos(pos), vol);
-            // grammar of the tab: slider value == stored value == volume
-            assert_eq!((*&vol).min(0x7f), vol);
+            assert_eq!(SoundSection::vol_for_pos(SoundSection::pos_for_vol(vol)), vol);
+            assert_eq!(vol.min(0x7f), vol);
         }
     }
 }
