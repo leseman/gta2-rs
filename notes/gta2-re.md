@@ -314,6 +314,21 @@ So the original default (key absent ⇒ manager writes `1` at `0x4083FB`) is
 **Dusk**, and the rebuild must default `[video] lighting` to `true` (dusk) to
 match.
 
+### 3.6 Gamma — slider `0x532` **[confirmed]** (2026-11-03, Video tab implemented)
+
+Registry key `Screen\gamma` (member `+0x2a2`, notes §3); manager load
+`FUN_00409E63` **[confirmed]**: missing key ⇒ write default `10` (`0x409ff6`);
+present ⇒ `member[+0x2a2] = get_dword(1, "gamma")`.
+
+Slider handler `FUN_00409B8E` **[confirmed]**: stores
+`member[+0x2a2] = 0x1e - position` (i.e. gamma = 30 − slider position), slider
+range 0–30 with the gamma value at the bottom; the *registry* holds the gamma
+value itself (not the position).
+
+Rebuild: `[video] gamma` (u32, game-facing, default 10, range 0..=30 — the
+slider binds it directly; the Win32 position inversion lives only in the
+slider→value mapping, exactly as in the original).
+
 ---
 
 ## 4. Control page (section 2)

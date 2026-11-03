@@ -88,6 +88,7 @@ do_3d_sound = false  # Sound\do_3d_sound: presence flag in the original;
 [video]
 lighting = true     # Screen\lighting: true = Dusk (engine dusk/night lighting
                      # pass), false = Noon (flat full-bright daylight)
+gamma = 10          # Screen\gamma: REG_DWORD gamma value (0..=30, default 10)
 ```
 
 This file is the future `gta2.exe` rebuild's canonical settings source; the
@@ -169,7 +170,7 @@ Audio (notes §5, §5b):
   `gta2.exe` rebuild implements it in software, so the option is kept
   **clickable** and persisted rather than disabled.
 
-Video (notes §3, §3.5):
+Video (notes §3, §3.5/§3.6):
 
 * **Lighting (Noon/Dusk)** (`[video] lighting`, Screen dialog `0x99`): radios
   `0x51a` (**Noon** → writes `Screen\lighting = 0`) and `0x51d`
@@ -180,6 +181,12 @@ Video (notes §3, §3.5):
   `d3ddll.dll` `@0xE01D50`); with value == 0 the flat, full-bright day pass
   renders instead. The original defaults to **Dusk** when the key is absent
   (manager writes `1`, `FUN_00408346`).
+* **Gamma** (`[video] gamma`, Screen dialog `0x532`, handler `FUN_00409B8E`):
+  the manager stores the **gamma value** itself (`Screen\gamma = 0x1e - slider
+  position`); registry default = **10** (`FUN_00409E63` writes `0xa` when the key
+  is absent). The rebuild persists the game-facing value (`0..=30`, default 10)
+  directly, so the slider binds it straight through; commit-on-release like the
+  original slider semantics.
 
 Note: before 3 Nov 2026 this tree's `data/` held no `bob_*.gxt` at all and
 the language list was empty — since then it has been filled (full install

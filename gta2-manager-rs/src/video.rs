@@ -1,9 +1,8 @@
-//! Video tab — rebuilt from the manager Screen page (notes §3).
+//! Video tab — rebuilt from the manager Screen page (notes §3, §3.4/§3.5).
 //!
-//! Currently implements the one user-facing Lighting control of the original
-//! Screen page (dialog `0x99`, which carries the Noon/Dusk radios `0x51a` /
-//! `0x51d`, the gamma slider `0x532`, the combos/listbox/checkboxes for the
-//! other display options; those are not rebuilt yet):
+//! Currently implements the user-facing Lighting + Gamma items of the original
+//! Screen page (dialog `0x99`, which also carries the combos/listbox/checkboxes
+//! for the other display options; those are not rebuilt yet):
 //!
 //! * radios `0x51a` (translation key `"noon"`) → message-map handler
 //!   `FUN_00408B83` writes `Screen\lighting = 0` [confirmed];
@@ -16,12 +15,19 @@
 //!   `0xE01D50`: ambient = arg * 255.0) ⇒ dusk lighting;
 //!   value == 0 ⇒ flat, full-bright (noon/daylight) rendering, no ambient
 //!   re-program (`FUN_004C6DA0` skips the call when the flag is clear).
-//! * missing registry key ⇒ the manager writes the default `1` (dusk)
-//!   (`FUN_00408346` writes `lighting = 1` at `0x4083FB`), so the rebuild's
+//! * gamma slider `0x532` → handler `FUN_00409B8E` stores
+//!   `Screen\gamma = 0x1e - position` **[confirmed]** (notes §3.4); the registry
+//!   keeps the *gamma value* itself (default `0xa`).
+//!
+//! * missing registry key ⇒ the manager writes the default `1` (dusk) —
+//!   `FUN_00408346` writes `lighting = 1` at `0x4083FB`), so the rebuild's
 //!   default for the toggle is "Dusk" too.
 
 use crate::settings::Settings;
 use eframe::egui;
+
+/// Slider geometry (original gamma trackbar `0x532`: 20x68 dlg units).
+const GAMMA_SLIDER: egui::Vec2 = egui::vec2(26.0, 68.0);
 
 pub struct VideoTab {
     /// last headline for the status line
@@ -75,6 +81,29 @@ impl VideoTab {
                 settings.video.lighting = true;
                 committed = true;
             }
+            ui.add_space(6.0);
+
+            // Gamma slider (original `0x532`, handler `FUN_00409B8E`:
+            // stored gamma = 0x1e - position, displayed range 0..=30).
+            // The rebuild keeps the *game-facing* gamma (0..=30, default 10)
+            // as the stored value — same number the original registry holds —
+            // and binds it straight to the slider for editing here.
+            let mut gamma = settings.video.gamma;
+            let slider = egui::Slider::new(&mut gamma, 0u32..=30)
+                .vertical()
+                .show_value(false)
+                .text("");
+            let resp = ui.add_sized(GAMMA_SLIDER, slider);
+            if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                if gamma > 30 {
+                    gamma = 30; // TBM_SETPOS clamps the original the same way
+                }
+                settings.video.gamma = gamma;
+                committed = true;
+            }
+            ui.add_space(2.0);
+            ui.weak(format!("gamma = {gamma} / 30 — stored game-facing (Screen\\gamma), default 10"));
+
             ui.add_space(6.0);
 
             ui.label(egui::RichText::new(&self.status).weak());

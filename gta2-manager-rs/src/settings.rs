@@ -208,12 +208,19 @@ pub struct VideoSection {
     /// false = Noon (registry value 0, engine flat-day).
     #[serde(default = "default_lighting")]
     pub lighting: bool,
+    /// Screen\gamma REG_DWORD: the gamma value itself (0..=30, default 10),
+    /// as used by `FUN_00409E63` (notes §3.4). The Win32 slider stored the
+    /// inverted position (`gamma = 0x1e - pos`) but the *registry* holds the
+    /// gamma value, which is what we persist here.
+    #[serde(default = "default_gamma")]
+    pub gamma: u32,
 }
 
 fn default_lighting() -> bool { true }
+fn default_gamma() -> u32 { 10 }
 
 impl Default for VideoSection {
-    fn default() -> Self { VideoSection { lighting: default_lighting() } }
+    fn default() -> Self { VideoSection { lighting: default_lighting(), gamma: default_gamma() } }
 }
 
 impl VideoSection {
@@ -554,6 +561,19 @@ mod tests {
         assert!(!s.video.lighting);
         let s2: Settings = toml::from_str("").unwrap();
         assert!(s2.video.lighting);
+    }
+
+    #[test]
+    fn video_gamma_defaults_to_10_and_parses() {
+        // absent Screen\gamma key => manager writes default 10 (FUN_00409E63)
+        let v = VideoSection::default();
+        assert_eq!(v.gamma, 10);
+        let v: VideoSection = toml::from_str("gamma = 5\n").unwrap();
+        assert_eq!(v.gamma, 5);
+        let s: Settings = toml::from_str("[video]\ngamma = 5\n").unwrap();
+        assert_eq!(s.video.gamma, 5);
+        let s2: Settings = toml::from_str("").unwrap();
+        assert_eq!(s2.video.gamma, 10);
     }
 
     #[test]

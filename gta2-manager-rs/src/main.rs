@@ -207,6 +207,7 @@ fn main() {
             "video lighting: {} (true = Dusk / registry 1; false = Noon / registry 0)",
             s.video.lighting
         );
+        println!("video gamma:     {} (Screen\\gamma; 0..=30, default 10, stored game-facing)", s.video.gamma);
         println!("control bindings ([control] \"0\"..\"10\", DIK codes):");
         for (i, name) in controls::ACTIONS.iter().enumerate() {
             let dik = s.control.slots()[i];
