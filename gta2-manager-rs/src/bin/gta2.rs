@@ -127,9 +127,12 @@ struct PlayerSlot {
 }
 
 impl PlayerSlot {
-    /// Display label for the slot: "PLAYER" for slot 0, "Player N" for others.
+    /// Display label for the slot: stored name from DAT file if present,
+/// otherwise "PLAYER" for slot 0, "Player N" for others.
     fn label(&self, gxt: &Gxt) -> String {
-        if self.index == 0 {
+        if !self.name.is_empty() {
+            self.name.clone()
+        } else if self.index == 0 {
             gxt.get("charctr").unwrap_or("PLAYER").to_string()
         } else {
             format!("Player {}", self.index)
@@ -356,21 +359,20 @@ impl GameApp {
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(8.0);
-                    // Slot label: "PLAYER" for slot 0, "Player N" otherwise
-                    let slot_label = if selected.index == 0 {
-                        self.label("charctr", "PLAYER").to_string()
-                    } else {
-                        format!("Player {}", selected.index)
-                    };
-                    ui.heading(slot_label);
-                    ui.add_space(8.0);
 
-                    // Player name — read from DAT file, shown inline
-                    if selected.name.is_empty() {
-                        ui.label(egui::RichText::new("(empty)").weak().italics());
+                    // Display name: stored name from DAT file if present,
+                    // otherwise the default slot label ("PLAYER" for slot 0,
+                    // "Player N" for slots 1-7).
+                    let display_name = if selected.name.is_empty() {
+                        if selected.index == 0 {
+                            self.label("charctr", "PLAYER").to_string()
+                        } else {
+                            format!("Player {}", selected.index)
+                        }
                     } else {
-                        ui.label(egui::RichText::new(&selected.name).heading());
-                    }
+                        selected.name.clone()
+                    };
+                    ui.heading(display_name);
                     ui.add_space(8.0);
 
                     if selected.active {
@@ -984,12 +986,16 @@ text_speed = 3
     #[test]
     fn player_slot_label() {
         let gxt = Gxt::load(Path::new(&format!("{DATA}/e.gxt"))).expect("e.gxt loads");
+        // Stored name takes precedence
         let slot0 = PlayerSlot { index: 0, name: "PLAYER".into(), active: true };
         assert_eq!(slot0.label(&gxt), "PLAYER");
         let slot1 = PlayerSlot { index: 1, name: "".into(), active: false };
         assert_eq!(slot1.label(&gxt), "Player 1");
         let slot3 = PlayerSlot { index: 3, name: "BOB".into(), active: true };
-        assert_eq!(slot3.label(&gxt), "Player 3");
+        assert_eq!(slot3.label(&gxt), "BOB");
+        // Empty slot 0 falls back to GXT default
+        let slot0_empty = PlayerSlot { index: 0, name: "".into(), active: true };
+        assert_eq!(slot0_empty.label(&gxt), "PLAYER");
     }
 
     #[test]
