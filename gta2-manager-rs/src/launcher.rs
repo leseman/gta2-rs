@@ -12,16 +12,16 @@ use crate::settings::Settings;
 use std::path::{Path, PathBuf};
 
 /// Resolve the game binary: `--game-bin PATH` > env `GTA2_GAME_BIN` >
-/// default `<game_root>/gta2` (the rebuilt Rust game).
+/// default `<exe_dir>/gta2` (the rebuilt Rust game next to the manager).
 ///
-/// `cwd` is the manager's current working directory. Relative paths (e.g.
-/// `./target/release/gta2`) are resolved against `cwd` at resolve time, so
-/// they keep working even though the game is later spawned with
-/// `current_dir = game_root`.
+/// Relative paths from `--game-bin` / `GTA2_GAME_BIN` are resolved against
+/// `cwd` at resolve time, so they keep working even though the game is later
+/// spawned with `current_dir = game_root`.
 pub fn resolve_game_bin(
     argv: &[String],
     cwd: &Path,
     game_root: &Path,
+    exe_dir: &Path,
 ) -> PathBuf {
     let p = if let Some(i) = argv.iter().position(|a| a == "--game-bin") {
         argv.get(i + 1).cloned()
@@ -39,7 +39,18 @@ pub fn resolve_game_bin(
                 pb
             }
         }
-        None => game_root.join("gta2"),
+        None => {
+            // Default: the `gta2` binary next to the manager executable.
+            // This works regardless of the manager's cwd (e.g. when the
+            // manager is launched from the game's Options, its cwd is the
+            // game root, not the project root).
+            let next_to_exe = exe_dir.join("gta2");
+            if next_to_exe.exists() {
+                next_to_exe
+            } else {
+                game_root.join("gta2")
+            }
+        }
     }
 }
 
@@ -121,6 +132,7 @@ mod tests {
             &["--game-bin".into(), abs.to_string_lossy().into()],
             Path::new("/some/cwd"),
             Path::new("/game/root"),
+            Path::new("/exe/dir"),
         );
         assert_eq!(got, abs);
     }
@@ -131,6 +143,7 @@ mod tests {
             &["--game-bin".into(), "./target/release/gta2".into()],
             Path::new("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs"),
             Path::new("/game/root"),
+            Path::new("/exe/dir"),
         );
         assert_eq!(
             got,
@@ -140,11 +153,30 @@ mod tests {
 
     #[test]
     fn resolve_game_bin_default_uses_game_root() {
+        // exe_dir has no `gta2` binary, so fall back to game_root
         let got = resolve_game_bin(
             &[],
             Path::new("/some/cwd"),
             Path::new("/game/root"),
+            Path::new("/exe/dir"),
         );
         assert_eq!(got, Path::new("/game/root/gta2"));
+    }
+
+    #[test]
+    fn resolve_game_bin_default_uses_exe_dir() {
+        // exe_dir has a `gta2` binary, so use it
+        let tmp = std::env::temp_dir().join("gta2_test_exe_dir");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let gta2 = tmp.join("gta2");
+        std::fs::write(&gta2, "").unwrap();
+        let got = resolve_game_bin(
+            &[],
+            Path::new("/some/cwd"),
+            Path::new("/game/root"),
+            &tmp,
+        );
+        assert_eq!(got, gta2);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

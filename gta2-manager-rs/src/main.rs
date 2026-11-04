@@ -309,7 +309,14 @@ fn main() {
 
     let settings = Settings::load(&sp);
     let available = available_languages(&gr);
-    let game_bin = launcher::resolve_game_bin(&argv, &cwd, &gr);
+    // Directory of the manager executable, used to locate the `gta2` game
+    // binary next to it. Works regardless of cwd (e.g. when the manager is
+    // launched from the game's Options, its cwd is the game root).
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let game_bin = launcher::resolve_game_bin(&argv, &cwd, &gr, &exe_dir);
     // Resolve settings path to absolute: the game is spawned with
     // current_dir = game_root (the GTA2 install folder), so a relative
     // "gta2.toml" would be looked for under game_root and never found.
