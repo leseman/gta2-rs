@@ -243,6 +243,7 @@ impl Settings {
 /// Which screen of the placeholder game is currently shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Screen {
+    Title,
     Intro,
     EditName,
     ViewHighScores,
@@ -285,6 +286,7 @@ struct GameApp {
     settings_path: PathBuf,
     game_root: PathBuf,
     screen: Screen,
+    title_selected: usize, // 0=PLAY, 1=OPTIONS, 2=QUIT
     intro_selected: usize, // 0=PLAYER, 1=RESUME, 2=HIGH SCORES, 3=START AREA
     player_slots: Vec<PlayerSlot>,
     selected_slot: usize,
@@ -333,7 +335,8 @@ impl GameApp {
             settings,
             settings_path: settings_path.to_path_buf(),
             game_root: game_root.to_path_buf(),
-            screen: Screen::Intro,
+            screen: Screen::Title,
+            title_selected: 0,
             intro_selected: 0,
             player_slots,
             selected_slot: 0,
@@ -359,6 +362,93 @@ impl GameApp {
         }
     }
 
+    /// Draw the title/intro screen — Play / Options / Quit, matching the
+    /// original GTA2 main menu.
+    fn show_title(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(60.0);
+
+        // GTA2 logo placeholder
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("ra2").heading().strong());
+        });
+        ui.add_space(60.0);
+
+        // PLAY / OPTIONS / QUIT vertical list
+        let play_selected = self.title_selected == 0;
+        let options_selected = self.title_selected == 1;
+        let quit_selected = self.title_selected == 2;
+
+        ui.vertical_centered(|ui| {
+            if play_selected {
+                ui.label(egui::RichText::new("PLAY").color(egui::Color32::RED).heading());
+            } else {
+                ui.label(egui::RichText::new("PLAY").heading());
+            }
+        });
+
+        ui.add_space(14.0);
+
+        ui.vertical_centered(|ui| {
+            if options_selected {
+                ui.label(egui::RichText::new("OPTIONS").color(egui::Color32::RED).heading());
+            } else {
+                ui.label(egui::RichText::new("OPTIONS").heading());
+            }
+        });
+
+        ui.add_space(14.0);
+
+        ui.vertical_centered(|ui| {
+            if quit_selected {
+                ui.label(egui::RichText::new("QUIT").color(egui::Color32::RED).heading());
+            } else {
+                ui.label(egui::RichText::new("QUIT").heading());
+            }
+        });
+
+        ui.add_space(120.0);
+
+        // Key legend
+        ui.label(egui::RichText::new(format!(
+            "{}: {}",
+            self.label("ent_i", "ENTER"),
+            self.label("edtname", "SELECT")
+        ))
+        .weak().small());
+
+        // Handle keyboard input
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            if self.title_selected > 0 {
+                self.title_selected -= 1;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            if self.title_selected < 2 {
+                self.title_selected += 1;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            match self.title_selected {
+                0 => {
+                    // PLAY → go to main menu (Player Select)
+                    self.screen = Screen::Intro;
+                    self.intro_selected = 0;
+                }
+                1 => {
+                    // OPTIONS → bring manager to front
+                    self.open_manager();
+                }
+                2 => {
+                    // QUIT → exit
+                    std::process::exit(0);
+                }
+                _ => {}
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            std::process::exit(0);
+        }
+    }
     /// Draw the intro/main menu — vertical list matching the original GTA2.
     fn show_intro(&mut self, ui: &mut egui::Ui) {
         ui.add_space(40.0);
@@ -706,6 +796,28 @@ impl GameApp {
         }
     }
 
+    /// Bring the Rust Manager to the front, or spawn it if it is not running.
+    fn open_manager(&self) {
+        let exe = match std::env::current_exe() {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+        let manager_dir = exe.parent().unwrap_or(std::path::Path::new("."));
+        let pid_file = manager_dir.join("gta2-manager.pid");
+
+        if let Ok(contents) = std::fs::read_to_string(&pid_file) {
+            if let Ok(pid) = contents.trim().parse::<u32>() {
+                if is_process_alive(pid) {
+                    bring_to_front(pid);
+                    return;
+                }
+            }
+        }
+
+        let manager_bin = manager_dir.join("gta2-manager-rs");
+        let _ = std::process::Command::new(&manager_bin).spawn();
+    }
+
     /// Check whether the manager signaled a settings reload (SIGUSR1) and, if
     /// so, re-read the settings file and GXT. Returns true if reloaded.
     fn maybe_reload_settings(&mut self) -> bool {
@@ -764,6 +876,7 @@ impl eframe::App for GameApp {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             match self.screen {
+                Screen::Title => self.show_title(ui),
                 Screen::Intro => self.show_intro(ui),
                 Screen::EditName => self.show_edit_name(ui),
                 Screen::ViewHighScores => self.show_high_scores(ui),
@@ -881,7 +994,8 @@ mod tests {
             settings: Settings::load(Path::new("gta2.toml")),
             settings_path: PathBuf::from("gta2.toml"),
             game_root: PathBuf::from("."),
-            screen: Screen::Intro,
+            screen: Screen::Title,
+            title_selected: 0,
             intro_selected: 0,
             player_slots: vec![],
             selected_slot: 0,
@@ -893,7 +1007,7 @@ mod tests {
             high_scores: vec![],
             selected_high_score_area: 0,
         };
-        assert_eq!(app.screen, Screen::Intro);
+        assert_eq!(app.screen, Screen::Title);
         let playing = Screen::Playing;
         assert_ne!(playing, Screen::Intro);
         assert_eq!(playing, Screen::Playing);
@@ -1006,7 +1120,8 @@ text_speed = 3
             settings: Settings::load(&tmp),
             settings_path: tmp.clone(),
             game_root: PathBuf::from(DATA).parent().unwrap().to_path_buf(),
-            screen: Screen::Intro,
+            screen: Screen::Title,
+            title_selected: 0,
             intro_selected: 0,
             player_slots: vec![],
             selected_slot: 0,
