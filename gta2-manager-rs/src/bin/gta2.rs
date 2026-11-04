@@ -259,7 +259,7 @@ struct HighScore {
 /// Load high scores for a given area from `game_root/player/hiscores.hsc`.
 /// Each record: 24 bytes fixed — 16 bytes UTF-16LE name + 4 bytes padding + u16 LE score at offset 20 + 2 bytes padding.
 /// Records are grouped in blocks of 10 per area (area_index = record_index // 10).
-/// Returns up to 10 scores sorted by score descending.
+/// Returns up to top 5 scores sorted by score descending.
 fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> {
     let path = game_root.join("player").join("hiscores.hsc");
     let data = match std::fs::read(&path) {
@@ -293,6 +293,7 @@ fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> {
     scores.sort_by(|a, b| b.1.cmp(&a.1));
     scores
         .into_iter()
+        .take(5) // Limit to top 5 per area
         .map(|(name, score)| HighScore { name, score })
         .collect()
 }
@@ -655,12 +656,6 @@ impl GameApp {
         // Area header
         ui.vertical_centered(|ui| {
             ui.heading(area_name);
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(format!("{}", self.selected_high_score_area + 1))
-                    .color(egui::Color32::RED)
-                    .heading(),
-            );
         });
 
         ui.add_space(24.0);
@@ -677,29 +672,6 @@ impl GameApp {
         if self.high_scores.is_empty() {
             ui.label(format!("No scores for area {}", area_name));
         }
-
-        ui.add_space(32.0);
-
-        // Scroll indicators
-        ui.horizontal_centered(|ui| {
-            if self.selected_high_score_area > 0 {
-                if ui.button("◀").clicked() {
-                    self.selected_high_score_area -= 1;
-                    self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
-                }
-            } else {
-                ui.add_enabled(false, egui::Button::new("◀"));
-            }
-            ui.label(format!("{}/{}", self.selected_high_score_area + 1, self.areas.len()));
-            if self.selected_high_score_area < self.areas.len() - 1 {
-                if ui.button("▶").clicked() {
-                    self.selected_high_score_area += 1;
-                    self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
-                }
-            } else {
-                ui.add_enabled(false, egui::Button::new("▶"));
-            }
-        });
 
         ui.add_space(32.0);
 
