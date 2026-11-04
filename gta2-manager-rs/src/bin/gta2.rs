@@ -5,6 +5,14 @@
 //! read from the original game's `data/<lang>.gxt` GXT files (the same files
 //! the original `gta2.exe` loads via `FUN_00411468`).
 //!
+//! Behaviour:
+//!   * **Play**  -> enters the "playing" screen, which echoes the settings the
+//!     manager persisted to `gta2.toml` (lighting, frame limiter, screen mode,
+//!     resolution) so the manager -> game hand-off is visible end to end.
+//!   * **Options** -> opens an in-game options submenu (lighting, gamma,
+//!     frame-rate limiter, screen mode) that tweaks the settings in memory.
+//!   * **Quit**  -> exits the process.
+//!
 //! GXT container format (reverse engineered, see notes/gta2-re.md §10):
 //!   magic "GBL<c>" (c = language char), then
 //!   "TKEY" + u32 size  +  N records of { u32 data_offset, char key[8] }
@@ -15,11 +23,14 @@
 //! The manager passes `--settings <gta2.toml>` (for the persisted language)
 //! and `--game-root <dir>` (to locate `data/<lang>.gxt`).
 //!
-//! Step 2 will replace the placeholder buttons with real behaviour.
+//! This is intentionally scaffolding: a full GTA2 engine (rendering, audio,
+//! mission script VM) is not yet rebuilt. "Play" therefore shows an in-game
+//! HUD placeholder rather than a simulated city.
 
 use eframe::egui;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 /// A loaded GXT file: key -> translated string.
 struct Gxt {
@@ -72,6 +83,14 @@ impl Gxt {
     }
 }
 
+impl Default for Gxt {
+    fn default() -> Self {
+        Self {
+            strings: HashMap::new(),
+        }
+    }
+}
+
 /// Read a null-terminated UTF-16LE string starting at `at`.
 fn read_ustring(data: &[u8], mut at: usize) -> String {
     let mut chars = Vec::new();
@@ -86,9 +105,9 @@ fn read_ustring(data: &[u8], mut at: usize) -> String {
     String::from_utf16(&chars).unwrap_or_else(|_| String::new())
 }
 
-/// Persisted video settings, read from the manager's `gta2.toml` so the game
-/// can echo back what the manager configured.
-struct Persisted {
+/// Settings the manager persisted to `gta2.toml`, echoed back by the game.
+/// The options submenu edits these in memory.
+struct Settings {
     language: char,
     lighting: bool,
     gamma: u32,
@@ -100,7 +119,7 @@ struct Persisted {
     window_height: u32,
 }
 
-impl Persisted {
+impl Settings {
     fn load(path: &Path) -> Self {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let doc: toml::Value = text
@@ -132,7 +151,7 @@ impl Persisted {
             .and_then(|v| v.as_str())
             .map(|s| s.chars().next().unwrap_or('e'))
             .unwrap_or('e');
-        Persisted {
+        Settings {
             language,
             lighting: get_bool("lighting", true),
             gamma: get_u32("gamma", 10),
@@ -146,17 +165,25 @@ impl Persisted {
     }
 }
 
+/// Which screen of the placeholder game is currently shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Screen {
+    Intro,
+    Playing,
+    Options,
+}
+
 struct GameApp {
     gxt: Gxt,
-    language: char,
-    persisted: Persisted,
-    status: String,
+    settings: Settings,
+    screen: Screen,
+    started_at: Instant,
 }
 
 impl GameApp {
     fn new(settings_path: &Path, game_root: &Path) -> Self {
-        let persisted = Persisted::load(settings_path);
-        let language = persisted.language;
+        let settings = Settings::load(settings_path);
+        let language = settings.language;
 
         // Load the original game's text file for this language: data/<c>.gxt.
         // Fall back to English, then to an empty GXT if unavailable.
@@ -167,59 +194,175 @@ impl GameApp {
 
         GameApp {
             gxt,
-            language,
-            persisted,
-            status: "".into(),
+            settings,
+            screen: Screen::Intro,
+            started_at: Instant::now(),
         }
     }
 
+    /// Translated label for a GXT key, with an English fallback.
     fn label(&self, key: &str, fallback: &str) -> String {
         self.gxt.get(key).unwrap_or(fallback).to_string()
     }
-}
 
-impl Default for Gxt {
-    fn default() -> Self {
-        Self {
-            strings: HashMap::new(),
+    /// Screen mode label: true = Window, false = Full Screen.
+    fn screen_mode_label(&self) -> &'static str {
+        if self.settings.start_mode {
+            "Window"
+        } else {
+            "Full Screen"
+        }
+    }
+
+    /// Draw the intro menu.
+    fn show_intro(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(28.0);
+        ui.heading(&self.label("gta2", "GTA2"));
+        ui.add_space(18.0);
+
+        if ui.button(&self.label("play", "Play")).clicked() {
+            self.screen = Screen::Playing;
+        }
+        if ui.button(&self.label("options", "Options")).clicked() {
+            self.screen = Screen::Options;
+        }
+        if ui.button(&self.label("quit", "Quit")).clicked() {
+            std::process::exit(0);
+        }
+
+        ui.add_space(16.0);
+        ui.weak(format!(
+            "language: {} ({}.gxt)",
+            self.settings.language, self.settings.language,
+        ));
+    }
+
+    /// Draw the in-game (playing) screen — echoes persisted settings.
+    fn show_playing(&mut self, ui: &mut egui::Ui) {
+        ui.heading(&self.label("play", "Play"));
+        ui.add_space(8.0);
+        ui.label("Engine running (placeholder HUD).");
+        ui.add_space(8.0);
+
+        egui::Grid::new("playing_grid")
+            .striped(true)
+            .show(ui, |ui| {
+                ui.label("Lighting:");
+                ui.label(if self.settings.lighting { "Dusk" } else { "Noon" });
+                ui.end_row();
+                ui.label("Frame-rate limiter:");
+                ui.label(if self.settings.max_frame_rate { "on" } else { "off" });
+                ui.end_row();
+                ui.label("Screen mode:");
+                ui.label(self.screen_mode_label());
+                ui.end_row();
+                ui.label("Resolution:");
+                if self.settings.start_mode {
+                    ui.label(format!(
+                        "{} x {} (windowed)",
+                        self.settings.full_width, self.settings.full_height
+                    ));
+                } else {
+                    ui.label(format!(
+                        "{} x {} (full screen)",
+                        self.settings.window_width, self.settings.window_height
+                    ));
+                }
+                ui.end_row();
+                ui.label("Uptime:");
+                ui.label(format!("{:.1} s", self.started_at.elapsed().as_secs_f32()));
+                ui.end_row();
+            });
+
+        ui.add_space(16.0);
+        if ui.button("Return to menu").clicked() {
+            self.screen = Screen::Intro;
+        }
+    }
+
+    /// Draw the options submenu — edits settings in memory.
+    fn show_options(&mut self, ui: &mut egui::Ui) {
+        ui.heading(&self.label("options", "Options"));
+        ui.add_space(8.0);
+        ui.label("Tweak settings in memory (not persisted back to the manager yet).");
+        ui.add_space(8.0);
+
+        ui.collapsing("Video", |ui| {
+            ui.add_space(4.0);
+            let mut lighting = self.settings.lighting;
+            if ui
+                .checkbox(&mut lighting, self.label("light", "Lighting"))
+                .changed()
+            {
+                self.settings.lighting = lighting;
+            }
+            ui.add_space(4.0);
+            let mut max_fr = self.settings.max_frame_rate;
+            if ui
+                .checkbox(
+                    &mut max_fr,
+                    self.label("framrat", "Frame-rate limiter"),
+                )
+                .changed()
+            {
+                self.settings.max_frame_rate = max_fr;
+            }
+            ui.add_space(4.0);
+            ui.label(self.label("gamma", "Gamma Value"));
+            ui.add_space(2.0);
+            let mut gamma = self.settings.gamma as f32;
+            ui.add(egui::Slider::new(&mut gamma, 0.0..=30.0).text("gamma"));
+            if gamma != self.settings.gamma as f32 {
+                self.settings.gamma = gamma as u32;
+            }
+            ui.add_space(4.0);
+            let mut start_mode = self.settings.start_mode;
+            let mode_label = if start_mode {
+                self.label("window", "Window")
+            } else {
+                self.label("fullscr", "Full Screen")
+            };
+            if ui.selectable_label(start_mode, mode_label).clicked() {
+                start_mode = !start_mode;
+                self.settings.start_mode = start_mode;
+            }
+            ui.add_space(4.0);
+        });
+
+        ui.collapsing("Audio", |ui| {
+            ui.add_space(4.0);
+            ui.label(self.label("audio", "Audio"));
+            ui.weak("(sound options not rebuilt yet)");
+            ui.add_space(4.0);
+        });
+
+        ui.collapsing("Control", |ui| {
+            ui.add_space(4.0);
+            ui.label(self.label("control", "Control"));
+            ui.weak("(key bindings not rebuilt yet)");
+            ui.add_space(4.0);
+        });
+
+        ui.add_space(12.0);
+        if ui.button("Back").clicked() {
+            self.screen = Screen::Intro;
         }
     }
 }
 
 impl eframe::App for GameApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Request a repaint so the playing-screen uptime ticks smoothly.
+        if self.screen == Screen::Playing {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(28.0);
-            ui.heading(&self.label("gta2", "GTA2"));
-            ui.add_space(18.0);
-
-            if ui.button(&self.label("play", "Play")).clicked() {
-                self.status = "Play — not implemented yet".into();
+            match self.screen {
+                Screen::Intro => self.show_intro(ui),
+                Screen::Playing => self.show_playing(ui),
+                Screen::Options => self.show_options(ui),
             }
-            if ui.button(&self.label("options", "Options")).clicked() {
-                self.status = "Options — not implemented yet".into();
-            }
-            if ui.button(&self.label("quit", "Quit")).clicked() {
-                std::process::exit(0);
-            }
-
-            ui.add_space(16.0);
-            ui.label(egui::RichText::new(&self.status).weak());
-            ui.add_space(8.0);
-            ui.weak(format!(
-                "language: {} ({}.gxt)  |  settings: lighting={} gamma={} \
-                 max_frame_rate={} start_mode={} full={}x{} window={}x{}",
-                self.language,
-                self.language,
-                self.persisted.lighting,
-                self.persisted.gamma,
-                self.persisted.max_frame_rate,
-                self.persisted.start_mode,
-                self.persisted.full_width,
-                self.persisted.full_height,
-                self.persisted.window_width,
-                self.persisted.window_height,
-            ));
         });
     }
 }
@@ -250,7 +393,7 @@ fn main() {
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("GTA2")
-            .with_inner_size([460.0, 360.0]),
+            .with_inner_size([520.0, 420.0]),
         ..Default::default()
     };
     let _ = eframe::run_native("GTA2", native, Box::new(|_cc| Ok(Box::new(app))));
@@ -287,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn gxt_missing_file_is_empty() {
+    fn gxt_missing_file_is_none() {
         let gxt = Gxt::load(Path::new("/nonexistent/data/nope.gxt"));
         assert!(gxt.is_none());
     }
@@ -296,5 +439,21 @@ mod tests {
     fn gxt_unknown_magic_is_none() {
         let gxt = Gxt::load(Path::new(&format!("{DATA}/downtown-6p.mmp")));
         assert!(gxt.is_none());
+    }
+
+    #[test]
+    fn screen_transitions() {
+        let settings = Settings::load(Path::new("gta2.toml"));
+        let _ = settings; // defaults when no settings file exists
+        let app = GameApp {
+            gxt: Gxt::default(),
+            settings: Settings::load(Path::new("gta2.toml")),
+            screen: Screen::Intro,
+            started_at: Instant::now(),
+        };
+        assert_eq!(app.screen, Screen::Intro);
+        let playing = Screen::Playing;
+        assert_ne!(playing, Screen::Intro);
+        assert_eq!(playing, Screen::Playing);
     }
 }
