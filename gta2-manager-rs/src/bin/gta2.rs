@@ -726,9 +726,6 @@ impl GameApp {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.screen = Screen::Intro;
         }
-        if ui.button("Back").clicked() {
-            self.screen = Screen::Intro;
-        }
     }
 
     /// Draw the edit name screen.
