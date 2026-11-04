@@ -194,7 +194,14 @@ impl eframe::App for ManagerApp {
 fn main() {
     let argv: Vec<String> = std::env::args().collect();
     let sp = settings_path(&argv);
-    let gr = game_root(&argv);
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    // Resolve game root to absolute: the game is spawned with
+    // current_dir = game_root (the GTA2 install folder), so a relative
+    // "GTA2" would be looked up under itself and never found.
+    let mut gr = game_root(&argv);
+    if !gr.is_absolute() {
+        gr = cwd.join(&gr);
+    }
 
     if argv.iter().any(|a| a == "--dump") {
         let s = Settings::load(&sp);
@@ -294,7 +301,6 @@ fn main() {
 
     let settings = Settings::load(&sp);
     let available = available_languages(&gr);
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let game_bin = launcher::resolve_game_bin(&argv, &cwd, &gr);
     // Resolve settings path to absolute: the game is spawned with
     // current_dir = game_root (the GTA2 install folder), so a relative
