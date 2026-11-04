@@ -294,7 +294,8 @@ fn main() {
 
     let settings = Settings::load(&sp);
     let available = available_languages(&gr);
-    let game_bin = launcher::resolve_game_bin(&argv, &gr);
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let game_bin = launcher::resolve_game_bin(&argv, &cwd, &gr);
 
     let app = ManagerApp {
         tab: Tab::Welcome,

@@ -101,16 +101,34 @@ pub fn reg_writes(s: &Settings) -> Vec<RegWrite> {
 
 /// Resolve the game binary: `--game-bin PATH` > env `GTA2_GAME_BIN` >
 /// default `<game_root>/gta2.exe` (the original Windows install's exe).
-pub fn resolve_game_bin(argv: &[String], game_root: &Path) -> PathBuf {
-    if let Some(i) = argv.iter().position(|a| a == "--game-bin") {
-        if let Some(p) = argv.get(i + 1) {
-            return PathBuf::from(p);
+///
+/// `cwd` is the manager's current working directory. Relative paths (e.g.
+/// `./target/release/gta2`) are resolved against `cwd` at resolve time, so
+/// they keep working even though the game is later spawned with
+/// `current_dir = game_root`.
+pub fn resolve_game_bin(
+    argv: &[String],
+    cwd: &Path,
+    game_root: &Path,
+) -> PathBuf {
+    let p = if let Some(i) = argv.iter().position(|a| a == "--game-bin") {
+        argv.get(i + 1).cloned()
+    } else if let Ok(p) = std::env::var("GTA2_GAME_BIN") {
+        Some(p)
+    } else {
+        None
+    };
+    match p {
+        Some(p) => {
+            let pb = PathBuf::from(p);
+            if !pb.is_absolute() {
+                cwd.join(&pb)
+            } else {
+                pb
+            }
         }
+        None => game_root.join("gta2.exe"),
     }
-    if let Ok(p) = std::env::var("GTA2_GAME_BIN") {
-        return PathBuf::from(p);
-    }
-    game_root.join("gta2.exe")
 }
 
 /// Build the wine command that launches a Windows binary.
@@ -270,5 +288,39 @@ mod tests {
             format!("{REG_ROOT}\\Screen"),
             r"HKCU\Software\DMA Design Ltd\GTA2\Screen"
         );
+    }
+
+    #[test]
+    fn resolve_game_bin_absolute_passes_through() {
+        let abs = PathBuf::from("/abs/path/to/gta2");
+        let got = resolve_game_bin(
+            &["--game-bin".into(), abs.to_string_lossy().into()],
+            Path::new("/some/cwd"),
+            Path::new("/game/root"),
+        );
+        assert_eq!(got, abs);
+    }
+
+    #[test]
+    fn resolve_game_bin_relative_resolved_against_cwd() {
+        let got = resolve_game_bin(
+            &["--game-bin".into(), "./target/release/gta2".into()],
+            Path::new("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs"),
+            Path::new("/game/root"),
+        );
+        assert_eq!(
+            got,
+            Path::new("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/target/release/gta2")
+        );
+    }
+
+    #[test]
+    fn resolve_game_bin_default_uses_game_root() {
+        let got = resolve_game_bin(
+            &[],
+            Path::new("/some/cwd"),
+            Path::new("/game/root"),
+        );
+        assert_eq!(got, Path::new("/game/root/gta2.exe"));
     }
 }
