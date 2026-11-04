@@ -268,6 +268,7 @@ fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> {
             return Vec::new();
         }
     };
+    eprintln!("gta2: loaded {} bytes from {}", data.len(), path.display());
 
     let mut scores = Vec::new();
     let mut offset = 0;
@@ -283,17 +284,12 @@ fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> {
         let name = read_ustring(name_bytes, 0);
         let score = u16::from_le_bytes([data[offset + 20], data[offset + 21]]) as u32;
         if !name.is_empty() {
+            eprintln!("gta2: found score: {} = {}", name, score);
             scores.push(HighScore { name, score });
         }
         offset += 24;
     }
-    if scores.is_empty() {
-        eprintln!(
-            "gta2: no high scores found in {} for area {}",
-            path.display(),
-            area
-        );
-    }
+    eprintln!("gta2: found {} scores for area {}", scores.len(), area);
     scores
 }
 
@@ -651,6 +647,11 @@ impl GameApp {
 
         let area_name = &self.areas[self.selected_high_score_area];
 
+        eprintln!(
+            "gta2: show_high_scores area={} ({}), scores={}",
+            area_name, self.selected_high_score_area, self.high_scores.len()
+        );
+
         // Area card: area name + number in red circle
         egui::Frame {
             inner_margin: egui::Margin::same(20),
@@ -979,6 +980,7 @@ fn main() {
         }
         chosen
     });
+    eprintln!("gta2: game_root = {}", game_root.display());
 
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("."));
     let pid_file = exe.parent().unwrap_or(std::path::Path::new(".")).join("gta2-game.pid");
@@ -1309,5 +1311,15 @@ text_speed = 3
         // First entry should be ALISDAIR with 50000
         assert_eq!(scores[0].name, "ALISDAIR");
         assert_eq!(scores[0].score, 50000);
+    }
+
+    #[test]
+    fn load_high_scores_all_areas() {
+        for area in 0..12 {
+            let scores = load_high_scores(Path::new(PLAYER).parent().unwrap(), area);
+            assert_eq!(scores.len(), 10, "Area {} should have 10 scores", area);
+            assert!(!scores[0].name.is_empty(), "Area {} first score should have a name", area);
+            assert!(scores[0].score > 0, "Area {} first score should be > 0", area);
+        }
     }
 }
