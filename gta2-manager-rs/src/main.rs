@@ -330,5 +330,22 @@ fn main() {
             .with_inner_size([480.0, 560.0]),
         ..Default::default()
     };
-    let _ = eframe::run_native("GTA2 Manager", native, Box::new(|_cc| Ok(Box::new(app))));
+
+    // Write a PID file next to the executable so the rebuilt game can detect
+    // a running manager and bring it to the front (original behaviour:
+    // Options in the game switches to the manager).
+    let pid_file = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.join("gta2-manager.pid")));
+    if let Some(ref pf) = pid_file {
+        let _ = std::fs::write(pf, std::process::id().to_string());
+    }
+
+    let result = eframe::run_native("GTA2 Manager", native, Box::new(|_cc| Ok(Box::new(app))));
+
+    // Clean up the PID file on exit.
+    if let Some(ref pf) = pid_file {
+        let _ = std::fs::remove_file(pf);
+    }
+    let _ = result;
 }

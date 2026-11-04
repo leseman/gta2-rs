@@ -9,8 +9,9 @@
 //!   * **Play**  -> enters the "playing" screen, which echoes the settings the
 //!     manager persisted to `gta2.toml` (lighting, frame limiter, screen mode,
 //!     resolution) so the manager -> game hand-off is visible end to end.
-//!   * **Options** -> opens an in-game options submenu (lighting, gamma,
-//!     frame-rate limiter, screen mode) that tweaks the settings in memory.
+//!   * **Options** -> brings the Rust Manager to the front, or spawns it if it
+//!     is not running (mirrors the original game: Options switches to the
+//!     manager so settings can be changed).
 //!   * **Quit**  -> exits the process.
 //!
 //! GXT container format (reverse engineered, see notes/gta2-re.md §10):
@@ -30,7 +31,8 @@
 use eframe::egui;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// A loaded GXT file: key -> translated string.
 struct Gxt {
@@ -105,6 +107,37 @@ fn read_ustring(data: &[u8], mut at: usize) -> String {
     String::from_utf16(&chars).unwrap_or_else(|_| String::new())
 }
 
+/// Returns true if a process with the given PID is currently alive.
+/// Uses `kill -0` which signals nothing but reports existence.
+fn is_process_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Bring a macOS process to the front via AppleScript / System Events.
+/// Runs with a short timeout so a missing accessibility permission or a
+/// hung `osascript` can never block the game.
+fn bring_to_front(pid: u32) {
+    let script = format!(
+        "tell application \"System Events\" to set frontmost of (every process whose unix id is {}) to true",
+        pid
+    );
+    let (tx, rx) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let result = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .status();
+        let _ = tx.send(result);
+    });
+    let _ = rx.recv_timeout(Duration::from_secs(2));
+    // If `osascript` timed out, the thread is abandoned (detached); the game
+    // continues regardless — the manager may still be running, just not frontmost.
+    drop(handle);
+}
+
 /// Settings the manager persisted to `gta2.toml`, echoed back by the game.
 /// The options submenu edits these in memory.
 struct Settings {
@@ -170,7 +203,6 @@ impl Settings {
 enum Screen {
     Intro,
     Playing,
-    Options,
 }
 
 struct GameApp {
@@ -205,6 +237,35 @@ impl GameApp {
         self.gxt.get(key).unwrap_or(fallback).to_string()
     }
 
+    /// Bring the Rust Manager to the front, or spawn it if it is not running.
+    ///
+    /// Mirrors the original game's behaviour: Options in the game switches to
+    /// the manager so settings can be changed. A PID file next to the manager
+    /// executable lets us detect a running instance; macOS `osascript` is used
+    /// to bring its window to the front.
+    fn open_manager(&self) {
+        let exe = match std::env::current_exe() {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+        let manager_dir = exe.parent().unwrap_or(std::path::Path::new("."));
+        let pid_file = manager_dir.join("gta2-manager.pid");
+
+        // If a manager is running, bring it to the front.
+        if let Ok(contents) = std::fs::read_to_string(&pid_file) {
+            if let Ok(pid) = contents.trim().parse::<u32>() {
+                if is_process_alive(pid) {
+                    bring_to_front(pid);
+                    return;
+                }
+            }
+        }
+
+        // Not running — spawn it.
+        let manager_bin = manager_dir.join("gta2-manager-rs");
+        let _ = std::process::Command::new(&manager_bin).spawn();
+    }
+
     /// Screen mode label: true = Window, false = Full Screen.
     fn screen_mode_label(&self) -> &'static str {
         if self.settings.start_mode {
@@ -224,7 +285,7 @@ impl GameApp {
             self.screen = Screen::Playing;
         }
         if ui.button(&self.label("options", "Options")).clicked() {
-            self.screen = Screen::Options;
+            self.open_manager();
         }
         if ui.button(&self.label("quit", "Quit")).clicked() {
             std::process::exit(0);
@@ -256,6 +317,9 @@ impl GameApp {
                 ui.label("Screen mode:");
                 ui.label(self.screen_mode_label());
                 ui.end_row();
+                ui.label("Gamma:");
+                ui.label(format!("{}", self.settings.gamma));
+                ui.end_row();
                 ui.label("Resolution:");
                 if self.settings.start_mode {
                     ui.label(format!(
@@ -279,75 +343,6 @@ impl GameApp {
             self.screen = Screen::Intro;
         }
     }
-
-    /// Draw the options submenu — edits settings in memory.
-    fn show_options(&mut self, ui: &mut egui::Ui) {
-        ui.heading(&self.label("options", "Options"));
-        ui.add_space(8.0);
-        ui.label("Tweak settings in memory (not persisted back to the manager yet).");
-        ui.add_space(8.0);
-
-        ui.collapsing("Video", |ui| {
-            ui.add_space(4.0);
-            let mut lighting = self.settings.lighting;
-            if ui
-                .checkbox(&mut lighting, self.label("light", "Lighting"))
-                .changed()
-            {
-                self.settings.lighting = lighting;
-            }
-            ui.add_space(4.0);
-            let mut max_fr = self.settings.max_frame_rate;
-            if ui
-                .checkbox(
-                    &mut max_fr,
-                    self.label("framrat", "Frame-rate limiter"),
-                )
-                .changed()
-            {
-                self.settings.max_frame_rate = max_fr;
-            }
-            ui.add_space(4.0);
-            ui.label(self.label("gamma", "Gamma Value"));
-            ui.add_space(2.0);
-            let mut gamma = self.settings.gamma as f32;
-            ui.add(egui::Slider::new(&mut gamma, 0.0..=30.0).text("gamma"));
-            if gamma != self.settings.gamma as f32 {
-                self.settings.gamma = gamma as u32;
-            }
-            ui.add_space(4.0);
-            let mut start_mode = self.settings.start_mode;
-            let mode_label = if start_mode {
-                self.label("window", "Window")
-            } else {
-                self.label("fullscr", "Full Screen")
-            };
-            if ui.selectable_label(start_mode, mode_label).clicked() {
-                start_mode = !start_mode;
-                self.settings.start_mode = start_mode;
-            }
-            ui.add_space(4.0);
-        });
-
-        ui.collapsing("Audio", |ui| {
-            ui.add_space(4.0);
-            ui.label(self.label("audio", "Audio"));
-            ui.weak("(sound options not rebuilt yet)");
-            ui.add_space(4.0);
-        });
-
-        ui.collapsing("Control", |ui| {
-            ui.add_space(4.0);
-            ui.label(self.label("control", "Control"));
-            ui.weak("(key bindings not rebuilt yet)");
-            ui.add_space(4.0);
-        });
-
-        ui.add_space(12.0);
-        if ui.button("Back").clicked() {
-            self.screen = Screen::Intro;
-        }
-    }
 }
 
 impl eframe::App for GameApp {
@@ -361,7 +356,6 @@ impl eframe::App for GameApp {
             match self.screen {
                 Screen::Intro => self.show_intro(ui),
                 Screen::Playing => self.show_playing(ui),
-                Screen::Options => self.show_options(ui),
             }
         });
     }
