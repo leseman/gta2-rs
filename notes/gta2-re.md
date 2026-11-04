@@ -467,6 +467,64 @@ radio pair in the Video tab — `start_mode = true` = Window (default,
 registry 1), `false` = Full Screen; written on click like the original
 handlers. UI order mirrors the dialog: Full Screen top, Window bottom.
 
+### 3.12 D3D/HAL + resolutions — renderer cards & mode wiring
+
+### 3.12 D3D/HAL + resolutions — renderer cards & mode wiring **[investigation 2026-11-05]**
+
+**Video page control inventory** [confirmed from dialog `0x99` + caption
+assign sequence]: the Screen page carries in addition to the sections
+3.5 through 3.11 items:
+
+* combos `0x515` (video card) and `0x4FD` (renderer), resolution listbox
+  `0x517`; radios group `0x51F` (box caption token `0x439F20` = "Display
+  Mode"); panel group `0x55E` (box caption token `0x439EF8` = "Screen Mode")
+  containing combos + listbox + radios.
+* group `0x521` (caption `0x439F08` = "Lighting"), group `0x55C` (caption
+  `0x439F00` = "Frame Rate Control"), group `0x567` (caption `0x439EE0` =
+  "Display Options") with checkboxes `0x564`/`0x566`/`0x568`.
+
+**Renderer card enumeration** [confirmed]:
+
+* Card ctor + Glide probe + Direct3D probe in manager functions around
+  `0x40859F` to `0x4087F8` (Glide card "3Dfx Glide" + `dmaglide.dll` /
+  `3dfxpoly.dll`; Direct3D group with per-device cards, name = device
+  description, `dmavideo.dll` / `d3dpoly.dll`; "Direct3D" caption @
+  `0x439CB8`).
+* Glide probe (`FUN_00408660`, `@0x408660`): LoadLibraryA("glide2x.dll" @
+  0x439CAC) then GetProcAddress("_grSstQueryBoards@4" @ 0x439C98) then
+  GrSstQueryBoards then FreeLibrary, returning boards >= 1 - **unreachable
+  on modern hardware** (no Glide hardware) [confirmed].
+* Software: `FUN_00408EE6` (`0x408EE6`) writes `videodevice` / `renderdevice` /
+  `curr_dll_id` and re-runs the detector; engine renderer dispatch compares
+  the registry strings against thunk DLL names: `softdll.dll` -> kind 1
+  (`0x4CB491`, sets `[0x673580] = 1`), `3dfx.dll` -> kind 2 (`0x4CB4BB`, sets
+  `[0x673580] = 2`), fall-through = Direct3D; init `FUN_004CC5C0` (`0x4CC5C0`).
+
+**Renderer registry keys** [confirmed]: manager writes `rendername` (`0x439CFC`
+/ `0x5758B4`), `videoname` (`0x439D2C` / `0x5758A8`), `videodevice` (`0x439BE0` /
+`0x5758C0`), `renderdevice` (`0x439BEC` / `0x5758CC`), `curr_dll_id`
+(`0x439BD4`, manager-only); engine reads `videoname` / `rendername` (globals
+`0x6732F0` / `0x673478`), `videodevice` / `renderdevice` (`0x673588` / `0x673470`).
+
+**Resolution vs mode wiring** [confirmed, cross-file]: listbox `FUN_00408974`
+writes the `full_*` pair when `start_mode != 0` (windowed), else the `window_*`
+pair (full screen); engine `FUN_004CC5C0` dispatches windowed ->
+`FUN_004CB570` (full pair, 640x480 fallback) / full screen -> `FUN_004CB730`
+(window pair, 640x480 fallback); engine forced-windowed fallback
+(`0x4CC669` - `0x4CC684`); defaults 640x480 (`0x4CB2CB`).
+
+**Legacy status and deferral** [decision 2026-11-05]: D3D/HAL + resolution
+options are **legacy for modern hardware** (Glide unreachable; only Direct3D
+or software remain). The future rebuilt `gta2.exe` can therefore defer the
+D3D/HAL UI; the deferred keys are now persisted unconditionally in the
+rebuild (`rendername`, `videoname`, `videodevice`, `renderdevice`) with
+defaults, mirroring the sections 3.8-3.10 pattern - so the future game never
+sees a missing key.
+
+---
+
+## 4. Control page (section 2)
+
 ---
 
 ## 4. Control page (section 2)

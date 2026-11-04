@@ -98,6 +98,14 @@ do_play_movie = true # Screen\do_play_movie: deferred (no UI; intro movie
                      # becomes skippable-by-button in the future game instead)
 exploding_on = true  # Screen\exploding_on: deferred (no UI; exploding score
                      # popups are on by default)
+rendername = "d3ddll.dll"   # Screen\rendername: DEFERRED D3D/HAL (notes 3.12;
+                     # default d3ddll.dll; no UI)
+videoname = "d3ddll.dll"     # Screen\videoname: DEFERRED D3D/HAL (notes 3.12;
+                     # default d3ddll.dll; no UI)
+videodevice = 1               # Screen\videodevice: DEFERRED D3D/HAL (notes 3.12;
+                     # registry card id, default 1; no UI)
+renderdevice = 1              # Screen\renderdevice: DEFERRED D3D/HAL (notes 3.12;
+                     # registry card id, default 1; no UI)
 ```
 
 This file is the future `gta2.exe` rebuild's canonical settings source; the
@@ -242,8 +250,11 @@ copy), and `English French German Spanish Italian` (e/f/g/i/s; no Japanese
 
 Video tab implemented: Lighting (Noon/Dusk), Gamma, Frame-rate limiter,
 Screen Mode (Full Screen/Window), plus the deferred `special_recognition` /
-`do_play_movie` / `exploding_on` values persisted without UI. The rest of the
-Video page (D3D/HAL + resolutions) remains a placeholder. Network tab remains
+`do_play_movie` / `exploding_on` values persisted without UI. The deferred
+D3D/HAL keys (`rendername`, `videoname`, `videodevice`, `renderdevice`) are
+persisted unconditionally too (notes 3.12) — the renderer choice is legacy
+for modern hardware (only Direct3D / software reachable); the rest of the
+Video page (resolutions list) remains a placeholder. Network tab remains
 placeholder.
 
 ## Development

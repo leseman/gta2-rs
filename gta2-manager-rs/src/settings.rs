@@ -260,6 +260,27 @@ pub struct VideoSection {
     /// returns `start_mode == 1` ("is windowed").
     #[serde(default = "default_start_mode")]
     pub start_mode: bool,
+    /// Screen\rendername — **DEFERRED** (D3D/HAL + resolutions, notes §3.12).
+    /// No UI control in the rebuild yet (the renderer choice is legacy for
+    /// modern hardware — only Direct3D / software are reachable); the value
+    /// is still persisted unconditionally so the future rebuilt gta2.exe
+    /// never sees a missing key. Engine dispatches on this string against the
+    /// thunk DLL names (`d3ddll.dll` / `3dfx.dll` / `softdll.dll`); default is
+    /// Direct3D.
+    #[serde(default = "default_rendername")]
+    pub rendername: String,
+    /// Screen\videoname — **DEFERRED** (D3D/HAL + resolutions, notes §3.12).
+    /// Persisted unconditionally (default Direct3D, see `default_rendername`).
+    #[serde(default = "default_videoname")]
+    pub videoname: String,
+    /// Screen\videodevice — **DEFERRED** (D3D/HAL + resolutions, notes §3.12).
+    /// Registry DWORD renderer-card id (default 1).
+    #[serde(default = "default_videodevice")]
+    pub videodevice: u32,
+    /// Screen\renderdevice — **DEFERRED** (D3D/HAL + resolutions, notes §3.12).
+    /// Registry DWORD renderer-card id (default 1).
+    #[serde(default = "default_renderdevice")]
+    pub renderdevice: u32,
 }
 
 fn default_lighting() -> bool { true }
@@ -269,9 +290,13 @@ fn default_special_recognition() -> bool { true }
 fn default_do_play_movie() -> bool { true }
 fn default_exploding_on() -> bool { true }
 fn default_start_mode() -> bool { true }
+fn default_rendername() -> String { "d3ddll.dll".to_string() }
+fn default_videoname() -> String { "d3ddll.dll".to_string() }
+fn default_videodevice() -> u32 { 1 }
+fn default_renderdevice() -> u32 { 1 }
 
 impl Default for VideoSection {
-    fn default() -> Self { VideoSection { lighting: default_lighting(), gamma: default_gamma(), max_frame_rate: default_max_frame_rate(), special_recognition: default_special_recognition(), do_play_movie: default_do_play_movie(), exploding_on: default_exploding_on(), start_mode: default_start_mode() } }
+    fn default() -> Self { VideoSection { lighting: default_lighting(), gamma: default_gamma(), max_frame_rate: default_max_frame_rate(), special_recognition: default_special_recognition(), do_play_movie: default_do_play_movie(), exploding_on: default_exploding_on(), start_mode: default_start_mode(), rendername: default_rendername(), videoname: default_videoname(), videodevice: default_videodevice(), renderdevice: default_renderdevice() } }
 }
 
 impl VideoSection {
@@ -678,6 +703,11 @@ mod tests {
         assert!(s2.video.special_recognition);
         assert!(s2.video.do_play_movie);
         assert!(s2.video.exploding_on);
+        // the deferred D3D/HAL keys fill in their defaults too (notes 3.12)
+        assert_eq!(s2.video.rendername, "d3ddll.dll");
+        assert_eq!(s2.video.videoname, "d3ddll.dll");
+        assert_eq!(s2.video.videodevice, 1);
+        assert_eq!(s2.video.renderdevice, 1);
     }
 
     #[test]
@@ -692,6 +722,10 @@ mod tests {
         assert!(text.contains("special_recognition = true"));
         assert!(text.contains("do_play_movie = true"));
         assert!(text.contains("exploding_on = true"));
+        assert!(text.contains("rendername = \"d3ddll.dll\""));
+        assert!(text.contains("videoname = \"d3ddll.dll\""));
+        assert!(text.contains("videodevice = 1"));
+        assert!(text.contains("renderdevice = 1"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

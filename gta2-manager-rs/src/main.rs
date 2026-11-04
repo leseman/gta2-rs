@@ -225,6 +225,22 @@ fn main() {
             "video exploding_on:        {} (Screen\\exploding_on; deferred, no UI yet, default true)",
             s.video.exploding_on
         );
+        println!(
+            "video rendername:           {} (Screen\\rendername; DEFERRED D3D/HAL, default d3ddll.dll)",
+            s.video.rendername
+        );
+        println!(
+            "video videoname:           {} (Screen\\videoname; DEFERRED D3D/HAL, default d3ddll.dll)",
+            s.video.videoname
+        );
+        println!(
+            "video videodevice:          {} (Screen\\videodevice; DEFERRED D3D/HAL, card id default 1)",
+            s.video.videodevice
+        );
+        println!(
+            "video renderdevice:         {} (Screen\\renderdevice; DEFERRED D3D/HAL, card id default 1)",
+            s.video.renderdevice
+        );
         println!("control bindings ([control] \"0\"..\"10\", DIK codes):");
         for (i, name) in controls::ACTIONS.iter().enumerate() {
             let dik = s.control.slots()[i];
