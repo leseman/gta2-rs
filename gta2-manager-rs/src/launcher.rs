@@ -164,7 +164,8 @@ pub fn launch(
     launch_native(game_root, game_bin, settings_path)
 }
 
-/// Spawn a native (Rust) game binary directly, passing the settings file.
+/// Spawn a native (Rust) game binary directly, passing the settings file
+/// and the game root (so the rebuilt game can locate `data/<lang>.gxt`).
 fn launch_native(
     game_root: &Path,
     game_bin: &Path,
@@ -174,6 +175,8 @@ fn launch_native(
     cmd.current_dir(game_root);
     cmd.arg("--settings");
     cmd.arg(settings_path);
+    cmd.arg("--game-root");
+    cmd.arg(game_root);
     cmd.spawn()
 }
 
