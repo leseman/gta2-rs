@@ -296,11 +296,19 @@ fn main() {
     let available = available_languages(&gr);
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let game_bin = launcher::resolve_game_bin(&argv, &cwd, &gr);
+    // Resolve settings path to absolute: the game is spawned with
+    // current_dir = game_root (the GTA2 install folder), so a relative
+    // "gta2.toml" would be looked for under game_root and never found.
+    let settings_path = if sp.is_absolute() {
+        sp.clone()
+    } else {
+        cwd.join(&sp)
+    };
 
     let app = ManagerApp {
         tab: Tab::Welcome,
         settings,
-        settings_path: sp,
+        settings_path,
         game_root: gr,
         game_bin,
         available,

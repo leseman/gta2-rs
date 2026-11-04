@@ -456,4 +456,44 @@ mod tests {
         assert_ne!(playing, Screen::Intro);
         assert_eq!(playing, Screen::Playing);
     }
+
+    #[test]
+    fn settings_load_reads_language_from_toml() {
+        let toml = r#"
+[option]
+language = "f"
+text_speed = 3
+
+[video]
+lighting = true
+gamma = 14
+max_frame_rate = true
+start_mode = false
+full_width = 800
+full_height = 600
+window_width = 1024
+window_height = 768
+"#;
+        let tmp = std::env::temp_dir().join("gta2_test_french.toml");
+        std::fs::write(&tmp, toml).unwrap();
+        let s = Settings::load(&tmp);
+        assert_eq!(s.language, 'f');
+        assert!(s.lighting);
+        assert_eq!(s.gamma, 14);
+        assert!(s.max_frame_rate);
+        assert!(!s.start_mode);
+        assert_eq!(s.full_width, 800);
+        assert_eq!(s.full_height, 600);
+        assert_eq!(s.window_width, 1024);
+        assert_eq!(s.window_height, 768);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn settings_load_defaults_to_english_when_missing() {
+        let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+        assert_eq!(s.language, 'e');
+        assert!(s.lighting);
+        assert_eq!(s.gamma, 10);
+    }
 }
