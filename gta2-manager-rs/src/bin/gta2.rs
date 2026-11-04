@@ -952,7 +952,23 @@ fn main() {
         }
     }
     let settings_path = settings_path.unwrap_or_else(|| PathBuf::from("gta2.toml"));
-    let game_root = game_root.unwrap_or_else(|| PathBuf::from("."));
+    let game_root = game_root.unwrap_or_else(|| {
+        // Probe for GTA2 install: cwd, cwd/GTA2, cwd/GTA 2
+        let here = std::path::Path::new(".");
+        let cands = [
+            here.to_path_buf(),
+            here.join("GTA2"),
+            here.join("GTA 2"),
+        ];
+        let mut chosen = here.to_path_buf();
+        for c in &cands {
+            if c.join("data").is_dir() {
+                chosen = c.clone();
+                break;
+            }
+        }
+        chosen
+    });
 
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("."));
     let pid_file = exe.parent().unwrap_or(std::path::Path::new(".")).join("gta2-game.pid");
