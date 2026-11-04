@@ -86,17 +86,36 @@ impl Default for Gxt {
 }
 
 /// Read a null-terminated UTF-16LE string starting at `at`.
+/// Also fixes German GXT encoding issues where C1 control characters
+/// (U+0080-U+009F) are used instead of proper umlauts (ä, ö, ü, ß).
 fn read_ustring(data: &[u8], mut at: usize) -> String {
-    let mut chars = Vec::new();
+    let mut chars: Vec<u16> = Vec::new();
     while at + 2 <= data.len() {
         let c = u16::from_le_bytes([data[at], data[at + 1]]);
         at += 2;
         if c == 0 {
             break;
         }
-        chars.push(c);
+        chars.push(fix_german_char(c) as u16);
     }
     String::from_utf16(&chars).unwrap_or_else(|_| String::new())
+}
+
+/// Fix German GXT encoding issues: C1 control characters used instead of umlauts.
+/// The original German GTA2 GXT files store characters like ü as U+0095
+/// instead of U+00FC due to encoding issues in the original data files.
+fn fix_german_char(c: u16) -> char {
+    match c {
+        0x0083 => 'ä', // a-umlaut
+        0x0084 => 'ä', // a-umlaut (alt)
+        0x0091 => 'ö', // o-umlaut
+        0x0094 => 'ö', // o-umlaut (alt)
+        0x0095 => 'ü', // u-umlaut
+        0x0096 => 'ü', // u-umlaut (alt)
+        0x0097 => 'Ü', // U-umlaut
+        0x009A => 'ß', // sharp s
+        _ => char::from_u32(c as u32).unwrap_or('\u{FFFD}'),
+    }
 }
 
 /// Write a UTF-16LE string into `buf`, null-terminated, max `max_chars` chars.
