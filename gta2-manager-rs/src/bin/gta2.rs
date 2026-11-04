@@ -253,6 +253,7 @@ enum Screen {
     PlayerSelect,
     EditName,
     ConfirmDelete,
+    StartArea,
     Playing,
 }
 
@@ -264,9 +265,9 @@ struct GameApp {
     screen: Screen,
     player_slots: Vec<PlayerSlot>,
     selected_slot: usize,
+    areas: Vec<String>,
+    selected_area: usize,
     edit_name: String,
-    edit_cursor: usize,
-    edit_mode: bool, // true = editing name, false = just selecting
     started_at: Instant,
     reload_signal: Arc<AtomicBool>,
 }
@@ -283,6 +284,20 @@ impl GameApp {
 
         let player_slots = load_player_slots(game_root);
 
+        // Load area names from GXT (m01, m02, ...) for the "Start Play in Area"
+        // screen. Falls back to generic labels if no area keys exist.
+        let areas: Vec<String> = (1..=44)
+            .filter_map(|n| {
+                let key = format!("m{:02}", n);
+                gxt.get(&key).map(|s| s.to_string())
+            })
+            .collect();
+        let areas = if areas.is_empty() {
+            vec!["Area 1".to_string(), "Area 2".to_string(), "Area 3".to_string()]
+        } else {
+            areas
+        };
+
         let reload_signal = Arc::new(AtomicBool::new(false));
         flag::register(signal_hook::consts::signal::SIGUSR1, Arc::clone(&reload_signal))
             .expect("failed to register SIGUSR1 handler");
@@ -295,9 +310,9 @@ impl GameApp {
             screen: Screen::Intro,
             player_slots,
             selected_slot: 0,
+            areas,
+            selected_area: 0,
             edit_name: String::new(),
-            edit_cursor: 0,
-            edit_mode: false,
             started_at: Instant::now(),
             reload_signal,
         }
@@ -324,7 +339,6 @@ impl GameApp {
         if ui.button(&self.label("play", "Play")).clicked() {
             self.screen = Screen::PlayerSelect;
             self.selected_slot = 0;
-            self.edit_mode = false;
         }
         if ui.button(&self.label("options", "Options")).clicked() {
             self.open_manager();
@@ -435,25 +449,17 @@ impl GameApp {
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            let slot = &mut self.player_slots[self.selected_slot];
-            if self.edit_mode {
-                // Confirm name edit
-                if !self.edit_name.is_empty() {
-                    slot.name = self.edit_name.clone();
-                    slot.active = true;
-                    save_player_slot(&self.game_root, slot);
+            let has_name = !self.player_slots[self.selected_slot].name.is_empty();
+            if self.screen == Screen::PlayerSelect {
+                if has_name {
+                    // Active player — go to area selection to start the game
+                    self.screen = Screen::StartArea;
+                    self.selected_area = 0;
+                } else {
+                    // Empty slot — start editing name
+                    self.screen = Screen::EditName;
+                    self.edit_name = String::new();
                 }
-                self.edit_mode = false;
-                self.edit_name.clear();
-                self.edit_cursor = 0;
-            } else if slot.active || !slot.name.is_empty() {
-                // Select this player and enter game
-                self.screen = Screen::Playing;
-            } else {
-                // Empty slot - start editing name
-                self.edit_mode = true;
-                self.edit_name = slot.name.clone();
-                self.edit_cursor = 0;
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
@@ -470,6 +476,87 @@ impl GameApp {
         ui.add_space(16.0);
         if ui.button("Back").clicked() {
             self.screen = Screen::Intro;
+        }
+    }
+
+    /// Draw the "Start Play in Area" screen — scrollable area selector.
+    /// Pressing Enter starts the game in the selected area.
+    fn show_start_area(&mut self, ui: &mut egui::Ui) {
+        ui.heading(&self.label("strtlev", "START PLAY IN AREA"));
+        ui.add_space(16.0);
+
+        let area_name = &self.areas[self.selected_area];
+
+        // Area card
+        egui::Frame {
+            inner_margin: egui::Margin::same(20),
+            stroke: egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.fg_stroke.color),
+            ..Default::default()
+        }
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(8.0);
+                    ui.heading(area_name);
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("Select area to start in").weak().small());
+                    ui.add_space(8.0);
+                });
+            });
+
+        ui.add_space(16.0);
+
+        // Scroll indicators
+        ui.horizontal_centered(|ui| {
+            if self.selected_area > 0 {
+                if ui.button("◀").clicked() {
+                    self.selected_area -= 1;
+                }
+            } else {
+                ui.add_enabled(false, egui::Button::new("◀"));
+            }
+            ui.label(format!("{}/{}", self.selected_area + 1, self.areas.len()));
+            if self.selected_area < self.areas.len() - 1 {
+                if ui.button("▶").clicked() {
+                    self.selected_area += 1;
+                }
+            } else {
+                ui.add_enabled(false, egui::Button::new("▶"));
+            }
+        });
+
+        ui.add_space(24.0);
+
+        // Action hints
+        ui.label(egui::RichText::new(format!(
+            "{}: {}",
+            self.label("ent_i", "ENTER"),
+            self.label("contnue", "CONTINUE")
+        ))
+        .weak());
+        ui.label(egui::RichText::new(&self.label("esc_i", "ESC")).weak());
+        ui.add_space(8.0);
+
+        // Handle keyboard input
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+            if self.selected_area > 0 {
+                self.selected_area -= 1;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+            if self.selected_area < self.areas.len() - 1 {
+                self.selected_area += 1;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.screen = Screen::Playing;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.screen = Screen::PlayerSelect;
+        }
+
+        ui.add_space(16.0);
+        if ui.button("Back").clicked() {
+            self.screen = Screen::PlayerSelect;
         }
     }
 
@@ -501,15 +588,11 @@ impl GameApp {
                 self.player_slots[self.selected_slot].active = true;
                 save_player_slot(&self.game_root, &self.player_slots[self.selected_slot]);
             }
-            self.edit_mode = false;
             self.edit_name.clear();
-            self.edit_cursor = 0;
             self.screen = Screen::PlayerSelect;
         }
         if ui.button("Cancel").clicked() {
-            self.edit_mode = false;
             self.edit_name.clear();
-            self.edit_cursor = 0;
             self.screen = Screen::PlayerSelect;
         }
 
@@ -520,15 +603,11 @@ impl GameApp {
                 self.player_slots[self.selected_slot].active = true;
                 save_player_slot(&self.game_root, &self.player_slots[self.selected_slot]);
             }
-            self.edit_mode = false;
             self.edit_name.clear();
-            self.edit_cursor = 0;
             self.screen = Screen::PlayerSelect;
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.edit_mode = false;
             self.edit_name.clear();
-            self.edit_cursor = 0;
             self.screen = Screen::PlayerSelect;
         }
     }
@@ -706,6 +785,7 @@ impl eframe::App for GameApp {
                 Screen::PlayerSelect => self.show_player_select(ui),
                 Screen::EditName => self.show_edit_name(ui),
                 Screen::ConfirmDelete => self.show_confirm_delete(ui),
+                Screen::StartArea => self.show_start_area(ui),
                 Screen::Playing => self.show_playing(ui),
             }
         });
@@ -818,9 +898,9 @@ mod tests {
             screen: Screen::Intro,
             player_slots: vec![],
             selected_slot: 0,
+            areas: vec![],
+            selected_area: 0,
             edit_name: String::new(),
-            edit_cursor: 0,
-            edit_mode: false,
             started_at: Instant::now(),
             reload_signal: Arc::new(AtomicBool::new(false)),
         };
@@ -940,9 +1020,9 @@ text_speed = 3
             screen: Screen::Intro,
             player_slots: vec![],
             selected_slot: 0,
+            areas: vec![],
+            selected_area: 0,
             edit_name: String::new(),
-            edit_cursor: 0,
-            edit_mode: false,
             started_at: Instant::now(),
             reload_signal: Arc::new(AtomicBool::new(false)),
         };
