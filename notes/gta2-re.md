@@ -467,8 +467,6 @@ radio pair in the Video tab — `start_mode = true` = Window (default,
 registry 1), `false` = Full Screen; written on click like the original
 handlers. UI order mirrors the dialog: Full Screen top, Window bottom.
 
-### 3.12 D3D/HAL + resolutions — renderer cards & mode wiring
-
 ### 3.12 D3D/HAL + resolutions — renderer cards & mode wiring **[investigation 2026-11-05]**
 
 **Video page control inventory** [confirmed from dialog `0x99` + caption
@@ -521,9 +519,21 @@ rebuild (`rendername`, `videoname`, `videodevice`, `renderdevice`) with
 defaults, mirroring the sections 3.8-3.10 pattern - so the future game never
 sees a missing key.
 
----
+### 3.13 Screen Resolution — listbox `0x517` **[implemented 2026-11-05]**
 
-## 4. Control page (section 2)
+The resolution listbox (`0x517`) handler `FUN_00408974` writes the `full_*`
+pair when `start_mode != 0` (windowed, via `Screen\full_width` /
+`Screen\full_height`) and the `window_*` pair when `start_mode == 0`
+(full screen, via `Screen\window_width` / `Screen\window_height`);
+engine `FUN_004CC5C0` dispatches windowed → `FUN_004CB570` (full pair, 640x480
+fallback) / full screen → `FUN_004CB730` (window pair, 640x480 fallback).
+
+**Rebuild implementation (2026-11-05):** Video tab now has a "Screen
+Resolution" combo (`RESOLUTION_OPTIONS`, modern resolutions from 800x600 to
+3840x2160 — no very low modes on modern hardware). On change it writes the
+chosen (w, h) into the pair matching the current mode (`start_mode`) and
+persists via the standard `gta2.toml` save. Defaults: full 640x480 /
+window 640x480.
 
 ---
 

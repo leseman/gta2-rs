@@ -281,6 +281,23 @@ pub struct VideoSection {
     /// Registry DWORD renderer-card id (default 1).
     #[serde(default = "default_renderdevice")]
     pub renderdevice: u32,
+    /// Screen\full_width — render-surface size used by the engine when
+    /// windowed (`start_mode = true`); written by the resolution listbox
+    /// (`FUN_00408974`). Default 640 (engine default).
+    #[serde(default = "default_full_width")]
+    pub full_width: u32,
+    /// Screen\full_height — render-surface height used when windowed
+    /// (`start_mode = true`); default 480 (engine default).
+    #[serde(default = "default_full_height")]
+    pub full_height: u32,
+    /// Screen\window_width — resolution used when full screen
+    /// (`start_mode = false`); written by the resolution listbox. Default 640.
+    #[serde(default = "default_window_width")]
+    pub window_width: u32,
+    /// Screen\window_height — resolution used when full screen
+    /// (`start_mode = false`); default 480.
+    #[serde(default = "default_window_height")]
+    pub window_height: u32,
 }
 
 fn default_lighting() -> bool { true }
@@ -294,9 +311,13 @@ fn default_rendername() -> String { "d3ddll.dll".to_string() }
 fn default_videoname() -> String { "d3ddll.dll".to_string() }
 fn default_videodevice() -> u32 { 1 }
 fn default_renderdevice() -> u32 { 1 }
+fn default_full_width() -> u32 { 640 }
+fn default_full_height() -> u32 { 480 }
+fn default_window_width() -> u32 { 640 }
+fn default_window_height() -> u32 { 480 }
 
 impl Default for VideoSection {
-    fn default() -> Self { VideoSection { lighting: default_lighting(), gamma: default_gamma(), max_frame_rate: default_max_frame_rate(), special_recognition: default_special_recognition(), do_play_movie: default_do_play_movie(), exploding_on: default_exploding_on(), start_mode: default_start_mode(), rendername: default_rendername(), videoname: default_videoname(), videodevice: default_videodevice(), renderdevice: default_renderdevice() } }
+    fn default() -> Self { VideoSection { lighting: default_lighting(), gamma: default_gamma(), max_frame_rate: default_max_frame_rate(), special_recognition: default_special_recognition(), do_play_movie: default_do_play_movie(), exploding_on: default_exploding_on(), start_mode: default_start_mode(), rendername: default_rendername(), videoname: default_videoname(), videodevice: default_videodevice(), renderdevice: default_renderdevice(), full_width: default_full_width(), full_height: default_full_height(), window_width: default_window_width(), window_height: default_window_height() } }
 }
 
 impl VideoSection {
@@ -708,6 +729,10 @@ mod tests {
         assert_eq!(s2.video.videoname, "d3ddll.dll");
         assert_eq!(s2.video.videodevice, 1);
         assert_eq!(s2.video.renderdevice, 1);
+        assert_eq!(s2.video.full_width, 640);
+        assert_eq!(s2.video.full_height, 480);
+        assert_eq!(s2.video.window_width, 640);
+        assert_eq!(s2.video.window_height, 480);
     }
 
     #[test]
@@ -726,6 +751,10 @@ mod tests {
         assert!(text.contains("videoname = \"d3ddll.dll\""));
         assert!(text.contains("videodevice = 1"));
         assert!(text.contains("renderdevice = 1"));
+        assert!(text.contains("full_width = 640"));
+        assert!(text.contains("full_height = 480"));
+        assert!(text.contains("window_width = 640"));
+        assert!(text.contains("window_height = 480"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

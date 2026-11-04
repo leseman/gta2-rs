@@ -241,6 +241,22 @@ fn main() {
             "video renderdevice:         {} (Screen\\renderdevice; DEFERRED D3D/HAL, card id default 1)",
             s.video.renderdevice
         );
+        println!(
+            "video full_width:          {} (Screen\\full_width; render size when windowed, default 640)",
+            s.video.full_width
+        );
+        println!(
+            "video full_height:         {} (Screen\\full_height; render height when windowed, default 480)",
+            s.video.full_height
+        );
+        println!(
+            "video window_width:        {} (Screen\\window_width; resolution when full screen, default 640)",
+            s.video.window_width
+        );
+        println!(
+            "video window_height:       {} (Screen\\window_height; resolution when full screen, default 480)",
+            s.video.window_height
+        );
         println!("control bindings ([control] \"0\"..\"10\", DIK codes):");
         for (i, name) in controls::ACTIONS.iter().enumerate() {
             let dik = s.control.slots()[i];

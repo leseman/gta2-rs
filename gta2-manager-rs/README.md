@@ -106,6 +106,10 @@ videodevice = 1               # Screen\videodevice: DEFERRED D3D/HAL (notes 3.12
                      # registry card id, default 1; no UI)
 renderdevice = 1              # Screen\renderdevice: DEFERRED D3D/HAL (notes 3.12;
                      # registry card id, default 1; no UI)
+full_width = 640             # Screen\full_width: render size when windowed
+full_height = 480            # Screen\full_height: render height when windowed
+window_width = 640           # Screen\window_width: resolution when full screen
+window_height = 480          # Screen\window_height: resolution when full screen
 ```
 
 This file is the future `gta2.exe` rebuild's canonical settings source; the
@@ -249,13 +253,12 @@ copy), and `English French German Spanish Italian` (e/f/g/i/s; no Japanese
 `j`) now show up, exactly as `FUN_00404329` reports them.
 
 Video tab implemented: Lighting (Noon/Dusk), Gamma, Frame-rate limiter,
-Screen Mode (Full Screen/Window), plus the deferred `special_recognition` /
-`do_play_movie` / `exploding_on` values persisted without UI. The deferred
-D3D/HAL keys (`rendername`, `videoname`, `videodevice`, `renderdevice`) are
-persisted unconditionally too (notes 3.12) — the renderer choice is legacy
-for modern hardware (only Direct3D / software reachable); the rest of the
-Video page (resolutions list) remains a placeholder. Network tab remains
-placeholder.
+Screen Mode (Full Screen/Window), Screen Resolution (modern resolutions),
+plus the deferred `special_recognition` / `do_play_movie` / `exploding_on`
+values persisted without UI. The deferred D3D/HAL keys (`rendername`,
+`videoname`, `videodevice`, `renderdevice`) are persisted unconditionally
+too (notes 3.12) — the renderer choice is legacy for modern hardware (only
+Direct3D / software reachable). Network tab remains placeholder.
 
 ## Development
 

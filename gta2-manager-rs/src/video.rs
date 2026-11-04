@@ -31,6 +31,11 @@
 //!   `0x595014` and its getter `0x4cb520` returns `start_mode == 1`
 //!   ("is windowed"). The rebuild stores `start_mode = true` = Window.
 //!
+//! * screen resolution listbox → handler `FUN_00408974` writes the `full_*`
+//!   pair when windowed (`start_mode = true`) or the `window_*` pair when full
+//!   screen (`start_mode = false`) **[confirmed]**; engine applies the chosen
+//!   pair with 640x480 defaults on failure (notes §3.12).
+//!
 //! **Deferred Screen booleans** (`special_recognition`, `do_play_movie`,
 //! `exploding_on`) have no checkbox here by decision (notes §3.8–§3.10), but
 //! the rebuild still persists them — the manager writes the default `1` for
@@ -47,6 +52,20 @@ use eframe::egui;
 
 /// Slider geometry (original gamma trackbar `0x532`: 20x68 dlg units).
 const GAMMA_SLIDER: egui::Vec2 = egui::vec2(26.0, 68.0);
+
+/// Screen resolutions offered in the rebuild's resolution combo (modern
+/// hardware: no very low resolutions — starts at 800x600).
+const RESOLUTION_OPTIONS: &[(u32, u32)] = &[
+    (800, 600),
+    (1024, 768),
+    (1280, 720),
+    (1366, 768),
+    (1600, 900),
+    (1680, 1050),
+    (1920, 1080),
+    (2560, 1440),
+    (3840, 2160),
+];
 
 pub struct VideoTab {
     /// last headline for the status line
@@ -150,6 +169,54 @@ impl VideoTab {
             if ui.add(egui::RadioButton::new(windowed, "Window")).clicked() {
                 settings.video.start_mode = true;
                 committed = true;
+            }
+            ui.add_space(6.0);
+
+            // Screen resolution (original listbox `0x517`, handler
+            // `FUN_00408974`: writes the `full_*` pair when windowed
+            // (`start_mode = true`) or the `window_*` pair when full screen
+            // (`start_mode = false`); engine applies the chosen pair with
+            // 640x480 defaults on failure. Only modern resolutions offered
+            // (no very low modes on modern hardware).
+            ui.strong("Screen Resolution");
+            ui.add_space(4.0);
+            let (cur_w, cur_h) = if settings.video.start_mode {
+                (settings.video.full_width, settings.video.full_height)
+            } else {
+                (settings.video.window_width, settings.video.window_height)
+            };
+            let options: Vec<String> = RESOLUTION_OPTIONS
+                .iter()
+                .map(|(w, h)| format!("{w}x{h}"))
+                .collect();
+            let mut selection = options
+                .iter()
+                .position(|o| o.as_str() == &format!("{cur_w}x{cur_h}"))
+                .unwrap_or(0);
+            let before = selection;
+            let _response = egui::ComboBox::from_id_salt("video_resolution")
+                .selected_text(options[selection].clone())
+                .show_ui(ui, |ui| {
+                    for (i, o) in options.iter().enumerate() {
+                        if ui.selectable_label(i == selection, o.as_str()).clicked() {
+                            selection = i;
+                        }
+                    }
+                });
+            if selection != before {
+                let chosen = options[selection].clone();
+                if let Some((ws, hs)) = chosen.split_once('x') {
+                    if let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>()) {
+                        if settings.video.start_mode {
+                            settings.video.full_width = w;
+                            settings.video.full_height = h;
+                        } else {
+                            settings.video.window_width = w;
+                            settings.video.window_height = h;
+                        }
+                        committed = true;
+                    }
+                }
             }
             ui.add_space(6.0);
 
