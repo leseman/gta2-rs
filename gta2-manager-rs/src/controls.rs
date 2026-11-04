@@ -15,8 +15,10 @@
 //!     are *invalid* in the original (range `0x3B..0x44` resolves to no
 //!     name) and are rejected for captures exactly like the original.
 
+use crate::launcher;
 use crate::settings::{Settings, UNSET};
 use eframe::egui;
+use std::path::Path;
 
 /// Binding-table row order of `0x447320` **[confirmed]**.
 pub const ACTIONS: [&str; 11] = [
@@ -253,6 +255,7 @@ impl ControlTab {
         ctx: &egui::Context,
         settings: &mut Settings,
         settings_path: &std::path::Path,
+        game_root: &Path,
     ) {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Control");
@@ -315,6 +318,14 @@ impl ControlTab {
                     self.status = "Controller applied".into();
                 }
             });
+
+            ui.add_space(12.0);
+            if ui.button("Launch Game").clicked() {
+                match launcher::launch(settings, game_root) {
+                    Ok(child) => self.status = format!("launched gta2.exe via wine (pid {})", child.id()),
+                    Err(e) => self.status = format!("launch failed: {e}"),
+                }
+            }
 
             ui.add_space(12.0);
             ui.label(egui::RichText::new(&self.status).weak());

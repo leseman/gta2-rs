@@ -1037,8 +1037,8 @@ Writes performed at launch (v1): `[Sound]` `CDVol`/`SFXVol` + presence-flag
 `window_width`/`window_height`/`rendername`/`videoname`/`videodevice`/
 `renderdevice`.
 
-Launch-phase flow (manager app, phase `Menu`): **Play** -> apply writes +
-spawn; **Options** -> back to the tab UI; **Quit** -> exit.
+Launch flow (manager app): **Launch Game** button on each settings page
+(Welcome / Video / Audio / Control) -> apply writes + spawn.
 
 Later-modification stance (2026-11-05): the original exe is the launch target
 for now; game-behaviour modifications later (binary patch / injected DLL via

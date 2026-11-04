@@ -15,8 +15,10 @@
 //!     drag ends (or on keyboard/scroll changes) — same end state, no
 //!     page-exit concept in the rebuild
 
+use crate::launcher;
 use crate::settings::Settings;
 use eframe::egui;
+use std::path::Path;
 
 /// Reserved rect for one slider slot, inside the `ui.horizontal` row.
 ///
@@ -55,6 +57,7 @@ impl AudioTab {
         ctx: &egui::Context,
         settings: &mut Settings,
         settings_path: &std::path::Path,
+        game_root: &Path,
     ) {
         let mut committed = false;
 
@@ -113,6 +116,13 @@ impl AudioTab {
             ui.weak("audio in software, so modern sound cards are not a limit.");
 
             ui.add_space(14.0);
+            if ui.button("Launch Game").clicked() {
+                match launcher::launch(settings, game_root) {
+                    Ok(child) => self.status = format!("launched gta2.exe via wine (pid {})", child.id()),
+                    Err(e) => self.status = format!("launch failed: {e}"),
+                }
+            }
+
             if !self.status.is_empty() {
                 ui.label(egui::RichText::new(&self.status).weak());
             }

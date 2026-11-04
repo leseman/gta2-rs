@@ -47,8 +47,10 @@
 //!   `FUN_00408346` writes `lighting = 1` at `0x4083FB`), so the rebuild's
 //!   default for the toggle is "Dusk" too.
 
+use crate::launcher;
 use crate::settings::Settings;
 use eframe::egui;
+use std::path::Path;
 
 /// Slider geometry (original gamma trackbar `0x532`: 20x68 dlg units).
 const GAMMA_SLIDER: egui::Vec2 = egui::vec2(26.0, 68.0);
@@ -91,6 +93,7 @@ impl VideoTab {
         ctx: &egui::Context,
         settings: &mut Settings,
         settings_path: &std::path::Path,
+        game_root: &Path,
     ) {
         let mut committed = false;
 
@@ -219,6 +222,16 @@ impl VideoTab {
                 }
             }
             ui.add_space(6.0);
+
+            // Launch Game: wine reg writes for the current settings + spawn
+            // of the original gta2.exe (first end-to-end milestone, notes §9.1)
+            ui.add_space(14.0);
+            if ui.button("Launch Game").clicked() {
+                match launcher::launch(settings, game_root) {
+                    Ok(child) => self.status = format!("launched gta2.exe via wine (pid {})", child.id()),
+                    Err(e) => self.status = format!("launch failed: {e}"),
+                }
+            }
 
             ui.label(egui::RichText::new(&self.status).weak());
         });

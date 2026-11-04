@@ -62,14 +62,15 @@ Pitfalls:
 
 ## Launch (first end-to-end milestone)
 
-The manager opens on a **Play / Options / Quit** menu (phase `Menu`):
+Every settings page (Welcome / Video / Audio / Control) carries a
+**Launch Game** button:
 
-* **Play** — applies the current settings to the registry the original game
-  reads (`HKCU\Software\DMA Design Ltd\GTA2\<Section>\<Value>`) via
+* **Launch Game** — applies the current settings to the registry the original
+  game reads (`HKCU\Software\DMA Design Ltd\GTA2\<Section>\<Value>`) via
   `wine reg add`, then launches `wine <game_root>/gta2.exe` (cwd = game root).
-  Implemented in `src/launcher.rs` (`reg_writes` + `launch`).
-* **Options** — returns to the Welcome / Video / Audio / Control tabs.
-* **Quit** — exits the manager.
+  Implemented in `src/launcher.rs` (`reg_writes` + `launch`); the button lives
+  in each tab's panel (Welcome in `main.rs`, Video/Audio/Control via their
+  `show`).
 
 This milestone launches the **original** `gta2.exe` through wine (unmodified);
 the settings flow manager(`gta2.toml`) -> wine registry -> original game is the
