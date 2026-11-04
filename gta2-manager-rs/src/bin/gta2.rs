@@ -119,6 +119,7 @@ fn write_ustring(s: &str, max_chars: usize) -> Vec<u8> {
 }
 
 /// A single player save slot.
+#[derive(Clone, Debug)]
 struct PlayerSlot {
     index: usize,
     name: String,
@@ -336,42 +337,75 @@ impl GameApp {
         ));
     }
 
-    /// Draw the player select screen.
+    /// Draw the player select screen — shows one player at a time, scrolling
+    /// left/right between the 8 save slots.
     fn show_player_select(&mut self, ui: &mut egui::Ui) {
         ui.heading(&self.label("charctr", "PLAYER"));
-        ui.add_space(8.0);
+        ui.add_space(16.0);
 
-        egui::Grid::new("player_grid")
-            .num_columns(2)
-            .striped(true)
+        // Clone the selected slot's data for display (avoids borrow conflicts
+        // with mutable access in key handlers below).
+        let selected = self.player_slots[self.selected_slot].clone();
+
+        // Player card: name, slot number, active state
+        egui::Frame {
+            inner_margin: egui::Margin::same(20),
+            stroke: egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.fg_stroke.color),
+            ..Default::default()
+        }
             .show(ui, |ui| {
-                for slot in &self.player_slots {
-                    let is_selected = slot.index == self.selected_slot;
-                    let active_label = if slot.active {
-                        if slot.name.is_empty() {
-                            format!("{} (empty)", slot.label(&self.gxt))
-                        } else {
-                            slot.label(&self.gxt).clone()
-                        }
+                ui.vertical_centered(|ui| {
+                    ui.add_space(8.0);
+                    // Slot label: "PLAYER" for slot 0, "Player N" otherwise
+                    let slot_label = if selected.index == 0 {
+                        self.label("charctr", "PLAYER").to_string()
                     } else {
-                        format!("{} (empty)", slot.label(&self.gxt))
+                        format!("Player {}", selected.index)
                     };
-                    let display = if is_selected {
-                        format!("> {}", active_label)
+                    ui.heading(slot_label);
+                    ui.add_space(8.0);
+
+                    // Player name — read from DAT file, shown inline
+                    if selected.name.is_empty() {
+                        ui.label(egui::RichText::new("(empty)").weak().italics());
                     } else {
-                        active_label
-                    };
-                    ui.label(display);
-                    if is_selected {
-                        ui.label("◀▶");
-                    } else {
-                        ui.label("");
+                        ui.label(egui::RichText::new(&selected.name).heading());
                     }
-                    ui.end_row();
-                }
+                    ui.add_space(8.0);
+
+                    if selected.active {
+                        ui.label(egui::RichText::new("active").weak().small());
+                    } else {
+                        ui.label(egui::RichText::new("empty slot").weak().small());
+                    }
+                    ui.add_space(8.0);
+                });
             });
 
         ui.add_space(16.0);
+
+        // Scroll indicators
+        ui.horizontal_centered(|ui| {
+            if self.selected_slot > 0 {
+                if ui.button("◀").clicked() {
+                    self.selected_slot -= 1;
+                }
+            } else {
+                ui.add_enabled(false, egui::Button::new("◀"));
+            }
+            ui.label(format!("{}/{}", self.selected_slot + 1, self.player_slots.len()));
+            if self.selected_slot < self.player_slots.len() - 1 {
+                if ui.button("▶").clicked() {
+                    self.selected_slot += 1;
+                }
+            } else {
+                ui.add_enabled(false, egui::Button::new("▶"));
+            }
+        });
+
+        ui.add_space(24.0);
+
+        // Action hints
         ui.label(egui::RichText::new(&self.label("contnue", "CONTINUE")).weak());
         ui.label(egui::RichText::new(&self.label("edtname", "EDIT NAME")).weak());
         ui.label(egui::RichText::new(&self.label("clrchar", "DELETE PLAYER")).weak());
@@ -379,24 +413,24 @@ impl GameApp {
         ui.add_space(8.0);
 
         // Handle keyboard input for navigation
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
             if self.selected_slot > 0 {
                 self.selected_slot -= 1;
             }
         }
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            if self.selected_slot < 7 {
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+            if self.selected_slot < self.player_slots.len() - 1 {
                 self.selected_slot += 1;
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            let slot = &self.player_slots[self.selected_slot];
+            let slot = &mut self.player_slots[self.selected_slot];
             if self.edit_mode {
                 // Confirm name edit
                 if !self.edit_name.is_empty() {
-                    self.player_slots[self.selected_slot].name = self.edit_name.clone();
-                    self.player_slots[self.selected_slot].active = true;
-                    save_player_slot(&self.game_root, &self.player_slots[self.selected_slot]);
+                    slot.name = self.edit_name.clone();
+                    slot.active = true;
+                    save_player_slot(&self.game_root, slot);
                 }
                 self.edit_mode = false;
                 self.edit_name.clear();
@@ -407,13 +441,14 @@ impl GameApp {
             } else {
                 // Empty slot - start editing name
                 self.edit_mode = true;
-                self.edit_name = String::new();
+                self.edit_name = slot.name.clone();
                 self.edit_cursor = 0;
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
-            let slot = &self.player_slots[self.selected_slot];
-            if slot.active || !slot.name.is_empty() {
+            if self.player_slots[self.selected_slot].active
+                || !self.player_slots[self.selected_slot].name.is_empty()
+            {
                 self.screen = Screen::ConfirmDelete;
             }
         }
