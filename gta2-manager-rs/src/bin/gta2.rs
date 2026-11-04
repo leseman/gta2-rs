@@ -318,17 +318,12 @@ impl GameApp {
 
         let player_slots = load_player_slots(game_root);
 
-        let areas: Vec<String> = (1..=44)
-            .filter_map(|n| {
-                let key = format!("m{:02}", n);
-                gxt.get(&key).map(|s| s.to_string())
-            })
-            .collect();
-        let areas = if areas.is_empty() {
-            vec!["Area 1".to_string(), "Area 2".to_string(), "Area 3".to_string()]
-        } else {
-            areas
-        };
+        let areas: Vec<String> = vec![
+            "1".to_string(), "2".to_string(), "3".to_string(),
+            "A".to_string(), "B".to_string(), "C".to_string(),
+            "D".to_string(), "E".to_string(), "F".to_string(),
+            "G".to_string(), "H".to_string(), "I".to_string(),
+        ];
 
         let reload_signal = Arc::new(AtomicBool::new(false));
         flag::register(signal_hook::consts::signal::SIGUSR1, Arc::clone(&reload_signal))
