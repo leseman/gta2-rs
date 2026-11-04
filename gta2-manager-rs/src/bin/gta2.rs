@@ -995,14 +995,11 @@ fn main() {
 /// Load MicrogrammaD-Bold.ttf font from cwd or next to the executable.
 /// Returns egui::FontDefinitions with the font registered as "microgramma".
 fn load_font() -> Option<eframe::egui::FontDefinitions> {
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
     let candidates: Vec<PathBuf> = vec![
+        exe_dir.join("MicrogrammaD-Bold.ttf"),
         PathBuf::from("MicrogrammaD-Bold.ttf"),
     ];
-    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let candidates: Vec<PathBuf> = candidates
-        .into_iter()
-        .chain(std::iter::once(exe_dir.join("MicrogrammaD-Bold.ttf")))
-        .collect();
 
     for path in &candidates {
         if path.exists() {
