@@ -329,6 +329,46 @@ Rebuild: `[video] gamma` (u32, game-facing, default 10, range 0..=30 — the
 slider binds it directly; the Win32 position inversion lives only in the
 slider→value mapping, exactly as in the original).
 
+### 3.8 Special Recognition — `Screen\special_recognition` **[confirmed plumbing, DEFERRED]** (2026-11-04)
+
+Checkbox handler `FUN_00408C9F` **[confirmed]**: toggles member `+0x219` and
+writes the new 0/1 via `set_dword(1, "special_recognition", v)` (key ptr
+`0x439C38`, call `FUN_004110D7`). Load/normalise in `FUN_00408346`
+(`0x40843c`): raw DWORD read first (`0x408361`), then the existence check that
+normalises to 0/1 with default **1** (written at `0x408471`).
+
+Engine consumer **not yet decoded**: the Screen-page applier `FUN_004CB1D0`
+(`gta2.exe` @ `0x4cb1d0`) reads only `exploding_on` (`0x575800`),
+`lighting` (`0x575810`), `min_frame_rate` (`0x57581c`), `max_frame_rate`
+(`0x57582c`) via `FUN_004B5660` — the `special_recognition` key does not appear
+in any traced engine read (the string is absent from `gta2.exe` entirely).
+End behaviour unresolved.
+
+**Rebuild decision (user, 2026-11-04): DEFERRED** — no checkbox in the UI, but
+the value is persisted unconditionally (`[video] special_recognition`, default
+`true` = registry `1`) so the future rebuilt `gta2.exe` never sees a missing
+key. A future engine patch is the likelier place to wire actual behaviour.
+
+### 3.9 Play Movie — `Screen\do_play_movie` **[confirmed plumbing, DEFERRED]** (2026-11-04)
+
+Checkbox handler `FUN_00408CF5` **[confirmed]**: toggles member `+0x221` and
+writes the new 0/1 via `set_dword(1, "do_play_movie", v)` (key ptr `0x439C18`).
+Load/normalise in `FUN_00408346` (`0x408388`): default **1** when absent
+(written at `0x4083C3`).
+
+Engine side **[confirmed strings]**: `gta2.exe` carries the key
+(`do_play_movie` @ file off `0x1836a0`) plus the Bink playback paths
+`data\movie\preintro.bik` / `data\movie\intro.bik` and the errors
+*"Couldn't open bink for playing movie"* / *"Couldn't open bink buffer for
+playing movie"* (`0x18152c`/`0x181554`) — the flag gates the intro-movie
+playback path.
+
+**Rebuild decision (user, 2026-11-04): DEFERRED** — no checkbox in the UI
+(legacy option; old video cards without Bink support were the reason it
+existed). The value is persisted unconditionally (`[video] do_play_movie`,
+default `true` = registry `1`). Future plan: the rebuilt intro movie becomes
+**skippable by pressing a button**, which supersedes the on/off toggle.
+
 ---
 
 ## 4. Control page (section 2)

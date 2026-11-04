@@ -89,6 +89,11 @@ do_3d_sound = false  # Sound\do_3d_sound: presence flag in the original;
 lighting = true     # Screen\lighting: true = Dusk (engine dusk/night lighting
                      # pass), false = Noon (flat full-bright daylight)
 gamma = 10          # Screen\gamma: REG_DWORD gamma value (0..=30, default 10)
+max_frame_rate = true # Screen\max_frame_rate: limiter on ⇒ ~30 FPS cap
+special_recognition = true # Screen\special_recognition: deferred (no UI),
+                     # persisted so the rebuilt game never sees a missing key
+do_play_movie = true # Screen\do_play_movie: deferred (no UI; intro movie
+                     # becomes skippable-by-button in the future game instead)
 ```
 
 This file is the future `gta2.exe` rebuild's canonical settings source; the
@@ -194,24 +199,37 @@ Video (notes §3, §3.5/§3.6):
   cap**. Disabling (`false`) lets the engine run uncapped (vsync-driven). The
   companion `min_frame_rate` flag (`FUN_004CB1D0` → `DAT_00673598`) defaults off
   and was not implemented yet.
+* **Special Recognition** (`[video] special_recognition`, handler `FUN_00408C9F`)
+  — **deferred**: no checkbox in the rebuild's UI (engine consumer not yet
+  decoded; `FUN_004CB1D0` does not read this key, and the string is absent from
+  `gta2.exe`). The value is still persisted — default `true` = registry `1`,
+  matching the manager's absent-key default — so the future rebuilt game never
+  sees a missing key (notes §3.8).
+* **Play Movie** (`[video] do_play_movie`, handler `FUN_00408CF5`) —
+  **deferred**: no checkbox in the rebuild's UI. Legacy option (Bink intro
+  playback; old video cards without Bink support were the reason it existed —
+  `gta2.exe` plays `data\movie\preintro.bik` / `intro.bik` and errors with
+  *"Couldn't open bink for playing movie"* when it can't). The value is still
+  persisted — default `true` = registry `1` (notes §3.9). Future plan for the
+  rebuilt game: the intro movie becomes **skippable by pressing a button**,
+  superseding the on/off toggle.
 
 Note: before 3 Nov 2026 this tree's `data/` held no `bob_*.gxt` at all and
 the language list was empty — since then it has been filled (full install
 copy), and `English French German Spanish Italian` (e/f/g/i/s; no Japanese
 `j`) now show up, exactly as `FUN_00404329` reports them.
 
-Video tab implemented (Lighting only); the rest of the Video page (frame-rate
-limiter, gamma, exploding scores + play movie, D3D/HAL + resolutions, fullscreen
-vs windowed, special recognition) remain placeholders — the Lighting item was
-the first one investigated and implemented (notes §3.5). Network tab remains
-placeholder.
+Video tab implemented: Lighting (Noon/Dusk), Gamma, Frame-rate limiter, plus
+the deferred `special_recognition` / `do_play_movie` values persisted without
+UI. The rest of the Video page (exploding scores, D3D/HAL + resolutions,
+fullscreen vs windowed) remain placeholders. Network tab remains placeholder.
 
 ## Development
 
 ```sh
-cargo test      # 24 tests: registry defaults, dup rule, key-name tables,
+cargo test      # 26 tests: registry defaults, dup rule, key-name tables,
                 #            presets (incl. Controller), game-root probe
                 #            order, sound values, video lighting/gamma/
-                #            frame-rate defaults
+                #            frame-rate/deferred-flag defaults
 cargo run -- --dump
 ```

@@ -193,8 +193,11 @@ impl SoundSection {
 }
 
 /// `[video]` mirrors the manager Screen page keys (`HKCU\Software\DMA Design
-/// Ltd\GTA2\Screen`, notes §3) — currently just the Noon/Dusk lighting toggle
-/// (`Screen\lighting` REG_DWORD).
+/// Ltd\GTA2\Screen`, notes §3) — the Noon/Dusk lighting toggle (`Screen\lighting`),
+/// the gamma slider (`Screen\gamma`), the frame-rate limiter
+/// (`Screen\max_frame_rate`), plus the deferred Screen booleans
+/// `Screen\special_recognition` and `Screen\do_play_movie` (persisted here even
+/// though the rebuild ships no UI control for them yet).
 ///
 /// The bool stored here is the *game-facing* toggle: `true` = "Dusk" (the
 /// engine applies the dusk/night lighting pass, i.e. the original registry
@@ -220,14 +223,30 @@ pub struct VideoSection {
     /// `FUN_00462A30` (`timeGetTime` deadline) — i.e. ~30 FPS.
     #[serde(default = "default_max_frame_rate")]
     pub max_frame_rate: bool,
+    /// Screen\\special_recognition — **DEFERRED** (no checkbox in the rebuild's
+    /// UI yet; user asked to defer the feature, but the value must still be
+    /// written so a future rebuilt gta2.exe never sees a missing key).
+    /// Manager default when absent = `1` (notes §3): the toggle is on by
+    /// default in the original.
+    #[serde(default = "default_special_recognition")]
+    pub special_recognition: bool,
+    /// Screen\\do_play_movie — **DEFERRED** (no checkbox in the rebuild's UI
+    /// yet; user asked to defer the feature, but the value must still be
+    /// written so a future rebuilt gta2.exe never sees a missing key).
+    /// Manager default when absent = `1` (notes §3): the intro/play movie is
+    /// played by default in the original.
+    #[serde(default = "default_do_play_movie")]
+    pub do_play_movie: bool,
 }
 
 fn default_lighting() -> bool { true }
 fn default_gamma() -> u32 { 10 }
 fn default_max_frame_rate() -> bool { true }
+fn default_special_recognition() -> bool { true }
+fn default_do_play_movie() -> bool { true }
 
 impl Default for VideoSection {
-    fn default() -> Self { VideoSection { lighting: default_lighting(), gamma: default_gamma(), max_frame_rate: default_max_frame_rate() } }
+    fn default() -> Self { VideoSection { lighting: default_lighting(), gamma: default_gamma(), max_frame_rate: default_max_frame_rate(), special_recognition: default_special_recognition(), do_play_movie: default_do_play_movie() } }
 }
 
 impl VideoSection {
@@ -591,6 +610,41 @@ mod tests {
         assert!(!s.video.max_frame_rate);
         let s2: Settings = toml::from_str("").unwrap();
         assert!(s2.video.max_frame_rate);
+    }
+
+    #[test]
+    fn video_deferred_flags_default_on_and_parse() {
+        // Screen\special_recognition + Screen\do_play_movie: deferred in the
+        // rebuild (no UI checkbox), but persisted — manager writes the default
+        // 1 for both when the key is absent (notes §3, handlers 0x408C9F /
+        // 0x408CF5).
+        let v = VideoSection::default();
+        assert!(v.special_recognition);
+        assert!(v.do_play_movie);
+        let v: VideoSection = toml::from_str("special_recognition = false\n").unwrap();
+        assert!(!v.special_recognition);
+        assert!(v.do_play_movie);
+        let v: VideoSection = toml::from_str("do_play_movie = false\n").unwrap();
+        assert!(!v.do_play_movie);
+        assert!(v.special_recognition);
+        // missing keys at the Settings level fill in the manager defaults
+        let s2: Settings = toml::from_str("").unwrap();
+        assert!(s2.video.special_recognition);
+        assert!(s2.video.do_play_movie);
+    }
+
+    #[test]
+    fn video_deferred_flags_always_serialised() {
+        // the point of the deferred fields: even with no UI control the saved
+        // file must carry concrete values (a missing key is what the original
+        // manager "repairs" on load — the rebuilt game should never need to).
+        let dir = std::env::temp_dir().join(format!("gta2mgr-d{:x}", std::process::id()));
+        let path = dir.join("gta2.toml");
+        Settings::default().save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("special_recognition = true"));
+        assert!(text.contains("do_play_movie = true"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

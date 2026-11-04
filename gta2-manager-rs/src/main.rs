@@ -209,6 +209,14 @@ fn main() {
         );
         println!("video gamma:     {} (Screen\\gamma; 0..=30, default 10, stored game-facing)", s.video.gamma);
         println!("video max_frame_rate: {} (Screen\\max_frame_rate; true = limiter on, default true)", s.video.max_frame_rate);
+        println!(
+            "video special_recognition: {} (Screen\\special_recognition; deferred, no UI yet, default true)",
+            s.video.special_recognition
+        );
+        println!(
+            "video do_play_movie:       {} (Screen\\do_play_movie; deferred, no UI yet, default true)",
+            s.video.do_play_movie
+        );
         println!("control bindings ([control] \"0\"..\"10\", DIK codes):");
         for (i, name) in controls::ACTIONS.iter().enumerate() {
             let dik = s.control.slots()[i];
