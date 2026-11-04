@@ -9,6 +9,9 @@
 //!     (0x7f = full) + 3D-sound checkbox (notes §5/§5b)
 //!   * Control page (dialog `0x93`): 11 DIK binding slots, key capture,
 //!     Default/Classic presets, save-guard semantics (notes §13)
+//!   * Launch menu (phase `Menu`): Play -> wine `gta2.exe` with settings via
+//!     the wine registry (`launcher.rs`); Options -> back to the tabs above;
+//!     Quit -> exit (first end-to-end milestone, notes §9)
 //!
 //! Everything persists to `gta2.toml` (path overridable with `--settings`),
 //! which the future rebuilt `gta2.exe` will read.
@@ -17,6 +20,7 @@
 
 mod audio;
 mod controls;
+mod launcher;
 mod settings;
 mod video;
 
@@ -30,6 +34,9 @@ use eframe::egui;
 #[derive(Clone, Copy, PartialEq)]
 enum Tab { Welcome, Video, Audio, Control, Network }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Phase { Manager, Menu }
+
 const TABS: [(Tab, &str, bool); 5] = [
     (Tab::Welcome, "Welcome", true),
     (Tab::Video,   "Video",   true),     // implemented (notes §3)
@@ -40,6 +47,7 @@ const TABS: [(Tab, &str, bool); 5] = [
 
 struct ManagerApp {
     tab: Tab,
+    phase: Phase,
     settings: Settings,
     settings_path: std::path::PathBuf,
     game_root: std::path::PathBuf,
@@ -63,6 +71,45 @@ impl ManagerApp {
             }
             Err(e) => self.status = format!("save FAILED: {e}"),
         }
+    }
+
+    fn show_launch_menu(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_space(24.0);
+            ui.heading("GTA2");
+            ui.add_space(4.0);
+            ui.label("Play");
+            ui.add_space(10.0);
+            if ui.button("Play").clicked() {
+                self.launch();
+            }
+            ui.add_space(8.0);
+            ui.label("Options");
+            if ui.button("Options").clicked() {
+                self.phase = Phase::Manager;
+                self.tab = Tab::Welcome;
+                self.control.capture = None;
+            }
+            ui.add_space(8.0);
+            ui.label("Quit");
+            if ui.button("Quit").clicked() {
+                std::process::exit(0);
+            }
+            ui.add_space(12.0);
+            ui.label(egui::RichText::new(&self.status).weak());
+        });
+    }
+
+    fn launch(&mut self) {
+        let result = launcher::launch(&self.settings, &self.game_root);
+        self.status = match result {
+            Ok(child) => format!(
+                "launched gta2.exe via wine (pid {}) — cwd {}",
+                child.id(),
+                self.game_root.display()
+            ),
+            Err(e) => format!("launch failed: {e}"),
+        };
     }
 
     fn show_tab_bar(&mut self, ctx: &egui::Context) {
@@ -139,6 +186,10 @@ impl ManagerApp {
 
 impl eframe::App for ManagerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.phase == Phase::Menu {
+            self.show_launch_menu(ctx);
+            return;
+        }
         self.show_tab_bar(ctx);
         match self.tab {
             Tab::Welcome => self.show_welcome(ctx),
@@ -273,6 +324,7 @@ fn main() {
 
     let app = ManagerApp {
         tab: Tab::Welcome,
+        phase: Phase::Menu,
         settings,
         settings_path: sp,
         game_root: gr,

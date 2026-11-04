@@ -5,7 +5,10 @@ the **Welcome** tab (language selection + text speed, notes §12), the
 **Video** tab (Noon/Dusk lighting, notes §3), the **Audio** tab (volumes + 3D
 sound, notes §5/§5b) and the **Control** tab (11-key binding editor, notes
 §13), reverse-engineered from `gta2manager.exe` (see
-`../notes/gta2-re.md` for the binary-level evidence).
+`../notes/gta2-re.md` for the binary-level evidence), plus the first
+end-to-end launch milestone: the **Play** button pushes the current settings
+into the wine registry and launches the original `gta2.exe` through wine
+(`src/launcher.rs`).
 
 ## Run
 
@@ -56,6 +59,24 @@ Pitfalls:
 | `--game DIR` / `GTA2_GAME_ROOT` | install dir whose `data/bob_*.gxt` files decide which languages are offered | probed (cwd, `GTA2`, `GTA 2`) |
 | `--settings PATH` / `GTA2_MANAGER_SETTINGS` | where the settings file lives | `gta2.toml` (cwd) |
 | `--dump` | print resolved settings (incl. all control bindings) and exit (no UI) | — |
+
+## Launch (first end-to-end milestone)
+
+The manager opens on a **Play / Options / Quit** menu (phase `Menu`):
+
+* **Play** — applies the current settings to the registry the original game
+  reads (`HKCU\Software\DMA Design Ltd\GTA2\<Section>\<Value>`) via
+  `wine reg add`, then launches `wine <game_root>/gta2.exe` (cwd = game root).
+  Implemented in `src/launcher.rs` (`reg_writes` + `launch`).
+* **Options** — returns to the Welcome / Video / Audio / Control tabs.
+* **Quit** — exits the manager.
+
+This milestone launches the **original** `gta2.exe` through wine (unmodified);
+the settings flow manager(`gta2.toml`) -> wine registry -> original game is the
+seam the future rebuilt `gta2.exe` will eventually read directly.
+
+Requirements for the milestone: a working `wine` on PATH (e.g. `brew install
+wine`; the REA docker image has run the game before).
 
 ## Settings file (`gta2.toml`)
 
@@ -263,7 +284,7 @@ Direct3D / software reachable). Network tab remains placeholder.
 ## Development
 
 ```sh
-cargo test      # 27 tests: registry defaults, dup rule, key-name tables,
+cargo test      # 31 tests: registry defaults, dup rule, key-name tables,
                 #            presets (incl. Controller), game-root probe
                 #            order, sound values, video lighting/gamma/
                 #            frame-rate/deferred-flag defaults

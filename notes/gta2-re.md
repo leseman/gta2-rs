@@ -1023,6 +1023,28 @@ never writes that value itself, it is an installer/`gta2.exe`-owned switch.
   4. logs `"Executing: %s. Work dir: %s"` (`0x439390`)
   5. `ShellExecuteA(0, NULL, theApp+0x2f0, NULL, theApp+0x1f0, 1)`
 
+### 9.1 Rebuild launch milestone (2026-11-05) **[implemented in gta2-manager-rs]**
+
+Since the future rebuilt `gta2.exe` does not exist yet, the first end-to-end
+milestone launches the **original** `gta2.exe` through wine, pushing the
+persisted settings into the same registry the original reads
+(`launcher.rs` in the Rust manager: `reg_writes` -> `wine reg add`, then
+`wine <game_root>/gta2.exe`).
+
+Writes performed at launch (v1): `[Sound]` `CDVol`/`SFXVol` + presence-flag
+`do_3d_sound`; `[Screen]` `lighting`/`gamma`/`max_frame_rate`/`start_mode`/
+`special_recognition`/`do_play_movie`/`exploding_on`/`full_width`/`full_height`/
+`window_width`/`window_height`/`rendername`/`videoname`/`videodevice`/
+`renderdevice`.
+
+Launch-phase flow (manager app, phase `Menu`): **Play** -> apply writes +
+spawn; **Options** -> back to the tab UI; **Quit** -> exit.
+
+Later-modification stance (2026-11-05): the original exe is the launch target
+for now; game-behaviour modifications later (binary patch / injected DLL via
+wine, or a rebuilt exe) slot into the same manager->registry->game pipeline
+without rework of the launch architecture.
+
 ---
 
 ## 10. Where the manager differs from `gta2_install.reg`
