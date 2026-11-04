@@ -21,6 +21,15 @@
 //! * frame-rate limiter checkbox → handler `FUN_00408B3C` toggles
 //!   `Screen\max_frame_rate` **[confirmed]**; engine `FUN_00462A30` + \
 //!   `FUN_0045A460` enforce a 33 ms frame interval (~30 FPS) when on.
+//! * Screen Mode radios → top radio `0x518` (caption key `"fullscr"` =
+//!   "Full Screen") → handler `FUN_004096F8` writes `Screen\start_mode = 0`;
+//!   bottom radio `0x519` (caption key `"window"` = "Window") → handler
+//!   `FUN_00409726` writes `Screen\start_mode = 1` **[confirmed]** (notes
+//!   §3.11). So **1 = Window, 0 = Full Screen**; default when the key is
+//!   absent = 1 (windowed) — `FUN_00408346` @ `0x40834c` reads with default
+//!   1, and gta2.exe agrees: it reads the key (default 1) into global
+//!   `0x595014` and its getter `0x4cb520` returns `start_mode == 1`
+//!   ("is windowed"). The rebuild stores `start_mode = true` = Window.
 //!
 //! **Deferred Screen booleans** (`special_recognition`, `do_play_movie`,
 //! `exploding_on`) have no checkbox here by decision (notes §3.8–§3.10), but
@@ -123,6 +132,23 @@ impl VideoTab {
             let mut fr = settings.video.max_frame_rate;
             if ui.checkbox(&mut fr, "Frame Rate Limiter (max 30 FPS)").changed() {
                 settings.video.max_frame_rate = fr;
+                committed = true;
+            }
+            ui.add_space(10.0);
+
+            // Screen Mode radios (original group at dlg right: top radio
+            // `0x518` "Full Screen" writes start_mode = 0, bottom radio
+            // `0x519` "Window" writes start_mode = 1 — notes §3.11). The
+            // stored bool is inverted: true = Window (registry 1).
+            ui.strong("Screen Mode");
+            ui.add_space(4.0);
+            let windowed = settings.video.start_mode;
+            if ui.add(egui::RadioButton::new(!windowed, "Full Screen")).clicked() {
+                settings.video.start_mode = false;
+                committed = true;
+            }
+            if ui.add(egui::RadioButton::new(windowed, "Window")).clicked() {
+                settings.video.start_mode = true;
                 committed = true;
             }
             ui.add_space(6.0);

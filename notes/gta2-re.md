@@ -390,6 +390,83 @@ the value is persisted unconditionally (`[video] exploding_on`, default
 `true` = registry `1`) so the future rebuilt `gta2.exe` never sees a missing
 key.
 
+### 3.11 Full Screen vs Window — `Screen\start_mode` **[confirmed, IMPLEMENTED]** (2026-11-04)
+
+**Message map** (manager, WM_COMMAND records `msg=0x111`, notify `0x35`,
+stride 0x18, table in `.rdata`): record @ file `0x39a70` (VA `0x43da70`)
+binds control **`0x519` → `FUN_004096F8`**; record @ `0x39a88` binds
+control **`0x518` → `FUN_00409726`**. Same table binds the known handlers
+(`0x520`→`0x408b3c` max_frame_rate, `0x51a`→`0x408b83` lighting 0,
+`0x51d`→`0x408b97` lighting 1, `0x564`→`0x408c9f` special_recognition,
+`0x566`→`0x408cca` exploding_on, `0x568`→`0x408cf5` do_play_movie) — full
+cross-check against §3.3 passed.
+
+**Dialog `0x99`**: `0x518` button (145,168 88x10) and `0x519` button
+(145,179 88x10), both `BS_AUTORADIOBUTTON` (style `0x9`), inside group box
+`0x51f` (137,155 119x39, caption key `dispmod` = "Display Mode"). Template
+captions are empty — runtime-set.
+
+**Handlers** [confirmed]: `FUN_004096F8` (`0x4096f8`): member `+0x299 = 1`,
+`call 0x409475` (shared refresh), `set_dword(1, "start_mode", 1)`
+(key ptr `0x439c4c`), member `+0xd4 = 1`. `FUN_00409726` (`0x409726`):
+same but value **0** (`andl $0x0` / `push $0x0`). So the two radios differ
+only in the stored value: **1 vs 0**.
+
+**Captions** [confirmed]: page-init code (e.g. `0x40986a`/`0x409898`) calls
+`fetch_text(token)` (`0x411416`) + `SetDlgItemText` (`0x42571f`):
+control `0x518` ← token `0x439f28` = **`"fullscr"`**; control `0x519` ←
+`0x439f30` = **`"window"`**. The tokens are `char[8]` entries in a table at
+`.rdata` (file `0x39ec8`: `video, domovie, expltxt, expl, recog2, recog,
+screen, framrat, light, noon, dusk, dispmod, fullscr, window, multi,
+maxfram`). The captions live in **`data\bob_*.gxt`** — a GBLE/TKEY/TDAT
+container: `GBLE` magic, u16, `TKEY` + size, 12-byte records
+(u32 data-offset + `char key[8]`), then `TDAT` + size + UTF-16LE strings.
+`bob_e.gxt` (English): `fullscr` = **"Full Screen"**, `window` = **"Window"**,
+`screen` = "Screen Mode", `dispmod` = "Display Mode", `framrat` = "Frame
+Rate Control", `maxfram` = "Frame Rate Limiter", `light` = "Lighting",
+`noon` = "Noon", `dusk` = "Dusk", `expltxt` = "Exploding Scores",
+`expl` = "Display Options", `recog` = "Special Recognition",
+`recog2` = "Having video problems?", `domovie` = "Play Movie",
+`nocards` = "No suitable graphics cards could be found.".
+(Note: my first pointer search used a wrong section delta `0x434000`;
+correct `.rdata` delta is `0x400000`, which is why the tokens looked
+unreferenced.)
+
+**Radio↔value mapping** [confirmed]: refresh `FUN_00408AC8` region
+(`0x408acc`: `cmpl %ebx, 0xc(%esp)`): arg nonzero ⇒ `SendDlgItemMessage`
+(`0x4256c6`, msg `0xF1` BM_SETCHECK) checks `0x519`, unchecks `0x518`;
+arg zero ⇒ checks `0x518`, unchecks `0x519`. Since `0x519` = "Window" and
+its handler writes 1: **`start_mode = 1` ⇒ Window, `0` ⇒ Full Screen.**
+
+**Default** [confirmed]: `FUN_00408346` @ `0x40834c`: `push $0x439c4c;
+incl %ebx (=1); push %ebx; call 0x410d53` — read dword with default **1**
+into member `+0x299`. The same function then reads `special_recognition`
+(`0x439c38` → `+0x219`), `exploding_on` (`0x439c28` → `+0x21d`),
+`do_play_movie` (`0x439c18` → `+0x221`) — consistent with §3.3/§3.8–§3.10.
+
+**Engine (gta2.exe)** [confirmed]: string `start_mode` @ VA `0x57584c`
+(.rdata, adjacent to the §3 key cluster).
+* `0x4cb347` (registry-load chain `FUN_004CB290`): `push 1; push 0x57584c;
+  call 0x4b5660` — read with default **1** → global **`0x595014`**. Same
+  chain also reads `full_height` (`0x575858`, default 0x1e0 → `0x6732e0`),
+  `full_width` (`0x575864`, default 0x280 → `0x6732e8`),
+  `window_height` (`0x575870`, default 0x1e0 → `0x673578`) — resolution
+  keys for the next task.
+* getter `0x4cb520`: `cmp dword ptr [0x595014], 0x1; sete al; ret` —
+  literally "is windowed" ⇒ 1 = windowed, 0 = full screen.
+* setter `FUN_004CB4D0` (`0x4cb4d0`): `[0x595014] = arg` + write key
+  (`0x4b5700`); toggle `FUN_004CB4F0` (`0x4cb4f0`):
+  `[0x595014] = (val != 1)` + write.
+* fallback `0x4cc669`: on a windowed-mode setup failure path the engine
+  calls `0x4cb570` then **forces `start_mode = 1` and writes the key**
+  (`0x4cc66e`–`0x4cc684`); error string
+  "Failed to set fullscreen videomode: %d" (for the full-screen path).
+
+**Rebuild decision (user, 2026-11-04): IMPLEMENTED** as a "Screen Mode"
+radio pair in the Video tab — `start_mode = true` = Window (default,
+registry 1), `false` = Full Screen; written on click like the original
+handlers. UI order mirrors the dialog: Full Screen top, Window bottom.
+
 ---
 
 ## 4. Control page (section 2)

@@ -90,6 +90,8 @@ lighting = true     # Screen\lighting: true = Dusk (engine dusk/night lighting
                      # pass), false = Noon (flat full-bright daylight)
 gamma = 10          # Screen\gamma: REG_DWORD gamma value (0..=30, default 10)
 max_frame_rate = true # Screen\max_frame_rate: limiter on ⇒ ~30 FPS cap
+start_mode = true   # Screen\start_mode: true = Window, false = Full Screen
+                     # (INVERTED: the Window radio writes 1; default = windowed)
 special_recognition = true # Screen\special_recognition: deferred (no UI),
                      # persisted so the rebuilt game never sees a missing key
 do_play_movie = true # Screen\do_play_movie: deferred (no UI; intro movie
@@ -201,6 +203,16 @@ Video (notes §3, §3.5/§3.6):
   cap**. Disabling (`false`) lets the engine run uncapped (vsync-driven). The
   companion `min_frame_rate` flag (`FUN_004CB1D0` → `DAT_00673598`) defaults off
   and was not implemented yet.
+* **Screen Mode (Full Screen / Window)** (`[video] start_mode`, radios
+  `0x518`/`0x519`, handlers `FUN_004096F8` / `FUN_00409726`) —
+  **[confirmed, IMPLEMENTED]**. Captions come from `data\bob_e.gxt` (GBLE/TKEY/TDAT
+  container, UTF-16LE): `fullscr` = "Full Screen", `window` = "Window". The
+  stored value is **inverted**: the Full Screen radio writes `start_mode = 0`,
+  the Window radio writes `start_mode = 1`; default when the key is absent =
+  **1** (windowed) — `FUN_00408346` @ `0x40834c`, and gta2.exe agrees
+  (reads the key with default 1 into `0x595014`; getter `0x4cb520` is literally
+  `start_mode == 1` = "is windowed"). The rebuild stores `start_mode = true`
+  = Window (notes §3.11).
 * **Special Recognition** (`[video] special_recognition`, handler `FUN_00408C9F`)
   — **deferred**: no checkbox in the rebuild's UI (engine consumer not yet
   decoded; `FUN_004CB1D0` does not read this key, and the string is absent from
@@ -228,15 +240,16 @@ the language list was empty — since then it has been filled (full install
 copy), and `English French German Spanish Italian` (e/f/g/i/s; no Japanese
 `j`) now show up, exactly as `FUN_00404329` reports them.
 
-Video tab implemented: Lighting (Noon/Dusk), Gamma, Frame-rate limiter, plus
-the deferred `special_recognition` / `do_play_movie` / `exploding_on` values
-persisted without UI. The rest of the Video page (D3D/HAL + resolutions,
-fullscreen vs windowed) remain placeholders. Network tab remains placeholder.
+Video tab implemented: Lighting (Noon/Dusk), Gamma, Frame-rate limiter,
+Screen Mode (Full Screen/Window), plus the deferred `special_recognition` /
+`do_play_movie` / `exploding_on` values persisted without UI. The rest of the
+Video page (D3D/HAL + resolutions) remains a placeholder. Network tab remains
+placeholder.
 
 ## Development
 
 ```sh
-cargo test      # 26 tests: registry defaults, dup rule, key-name tables,
+cargo test      # 27 tests: registry defaults, dup rule, key-name tables,
                 #            presets (incl. Controller), game-root probe
                 #            order, sound values, video lighting/gamma/
                 #            frame-rate/deferred-flag defaults

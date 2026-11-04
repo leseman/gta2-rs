@@ -195,7 +195,8 @@ impl SoundSection {
 /// `[video]` mirrors the manager Screen page keys (`HKCU\Software\DMA Design
 /// Ltd\GTA2\Screen`, notes §3) — the Noon/Dusk lighting toggle (`Screen\lighting`),
 /// the gamma slider (`Screen\gamma`), the frame-rate limiter
-/// (`Screen\max_frame_rate`), plus the deferred Screen booleans
+/// (`Screen\max_frame_rate`), the windowed/full-screen radios
+/// (`Screen\start_mode`), plus the deferred Screen booleans
 /// `Screen\special_recognition`, `Screen\do_play_movie` and
 /// `Screen\exploding_on` (persisted here even though the rebuild ships no UI
 /// control for them yet).
@@ -248,6 +249,17 @@ pub struct VideoSection {
     /// flag is set.
     #[serde(default = "default_exploding_on")]
     pub exploding_on: bool,
+    /// Screen\start_mode: windowed vs full screen. **`true` = Window
+    /// (registry value 1), `false` = Full Screen (0)** — note the inverted
+    /// mapping. Manager: radios `0x518` "Full Screen" (`FUN_004096F8` writes
+    /// **0**) and `0x519` "Window" (`FUN_00409726` writes **1**), captions
+    /// from `data\bob_e.gxt` keys `fullscr`/`window` (notes §3.11). Default
+    /// when the key is absent = **1** (windowed) — `FUN_00408346` `0x40834c`
+    /// reads with default `1`; the engine agrees: gta2.exe `0x4cb347` reads
+    /// the key (default 1) into global `0x595014` and its getter `0x4cb520`
+    /// returns `start_mode == 1` ("is windowed").
+    #[serde(default = "default_start_mode")]
+    pub start_mode: bool,
 }
 
 fn default_lighting() -> bool { true }
@@ -256,9 +268,10 @@ fn default_max_frame_rate() -> bool { true }
 fn default_special_recognition() -> bool { true }
 fn default_do_play_movie() -> bool { true }
 fn default_exploding_on() -> bool { true }
+fn default_start_mode() -> bool { true }
 
 impl Default for VideoSection {
-    fn default() -> Self { VideoSection { lighting: default_lighting(), gamma: default_gamma(), max_frame_rate: default_max_frame_rate(), special_recognition: default_special_recognition(), do_play_movie: default_do_play_movie(), exploding_on: default_exploding_on() } }
+    fn default() -> Self { VideoSection { lighting: default_lighting(), gamma: default_gamma(), max_frame_rate: default_max_frame_rate(), special_recognition: default_special_recognition(), do_play_movie: default_do_play_movie(), exploding_on: default_exploding_on(), start_mode: default_start_mode() } }
 }
 
 impl VideoSection {
@@ -611,6 +624,20 @@ mod tests {
         assert_eq!(s.video.gamma, 5);
         let s2: Settings = toml::from_str("").unwrap();
         assert_eq!(s2.video.gamma, 10);
+    }
+
+    #[test]
+    fn video_start_mode_defaults_to_windowed() {
+        // absent Screen\start_mode key => manager default 1 = Window
+        // (FUN_00408346 @ 0x40834c reads with default 1; engine getter
+        // 0x4cb520 is literally "start_mode == 1" = is-windowed).
+        // NOTE the inverted mapping: true = Window (1), false = Full Screen (0).
+        let v = VideoSection::default();
+        assert!(v.start_mode);
+        let v: VideoSection = toml::from_str("start_mode = false\n").unwrap();
+        assert!(!v.start_mode); // Full Screen
+        let s2: Settings = toml::from_str("").unwrap();
+        assert!(s2.video.start_mode); // windowed default
     }
 
     #[test]

@@ -210,6 +210,10 @@ fn main() {
         println!("video gamma:     {} (Screen\\gamma; 0..=30, default 10, stored game-facing)", s.video.gamma);
         println!("video max_frame_rate: {} (Screen\\max_frame_rate; true = limiter on, default true)", s.video.max_frame_rate);
         println!(
+            "video start_mode:      {} (Screen\\start_mode; true = Window, false = Full Screen, default true)",
+            s.video.start_mode
+        );
+        println!(
             "video special_recognition: {} (Screen\\special_recognition; deferred, no UI yet, default true)",
             s.video.special_recognition
         );
