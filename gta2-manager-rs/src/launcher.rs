@@ -125,8 +125,14 @@ fn wine_launch_command(bin: &Path) -> std::process::Command {
 
 /// Launch the game for the given settings. Windows `.exe` targets are run
 /// through wine (with the `wine reg add` settings writes applied first);
-/// any other binary (the Rust rebuild) is spawned directly.
-pub fn launch(s: &Settings, game_root: &Path, game_bin: &Path) -> std::io::Result<std::process::Child> {
+/// any other binary (the Rust rebuild) is spawned directly, receiving the
+/// settings file path via `--settings <path>`.
+pub fn launch(
+    s: &Settings,
+    game_root: &Path,
+    game_bin: &Path,
+    settings_path: &Path,
+) -> std::io::Result<std::process::Child> {
     if game_bin.extension().map(|e| e == "exe").unwrap_or(false) {
         for w in reg_writes(s) {
             let status = std::process::Command::new("wine")
@@ -155,13 +161,19 @@ pub fn launch(s: &Settings, game_root: &Path, game_bin: &Path) -> std::io::Resul
         }
         return wine_launch_command(game_bin).spawn();
     }
-    launch_native(game_root, game_bin)
+    launch_native(game_root, game_bin, settings_path)
 }
 
-/// Spawn a native (Rust) game binary directly.
-fn launch_native(game_root: &Path, game_bin: &Path) -> std::io::Result<std::process::Child> {
+/// Spawn a native (Rust) game binary directly, passing the settings file.
+fn launch_native(
+    game_root: &Path,
+    game_bin: &Path,
+    settings_path: &Path,
+) -> std::io::Result<std::process::Child> {
     let mut cmd = std::process::Command::new(game_bin);
     cmd.current_dir(game_root);
+    cmd.arg("--settings");
+    cmd.arg(settings_path);
     cmd.spawn()
 }
 

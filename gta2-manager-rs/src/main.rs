@@ -71,7 +71,7 @@ impl ManagerApp {
     }
 
     fn launch(&mut self) {
-        let result = launcher::launch(&self.settings, &self.game_root, &self.game_bin);
+        let result = launcher::launch(&self.settings, &self.game_root, &self.game_bin, &self.settings_path);
         self.status = match result {
             Ok(child) => format!(
                 "launched gta2.exe via wine (pid {}) — cwd {}",

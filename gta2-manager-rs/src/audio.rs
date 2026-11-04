@@ -118,7 +118,7 @@ impl AudioTab {
 
             ui.add_space(14.0);
             if ui.button("Launch Game").clicked() {
-                match launcher::launch(settings, game_root, game_bin) {
+                match launcher::launch(settings, game_root, game_bin, settings_path) {
                     Ok(child) => self.status = format!("launched gta2.exe via wine (pid {})", child.id()),
                     Err(e) => self.status = format!("launch failed: {e}"),
                 }
