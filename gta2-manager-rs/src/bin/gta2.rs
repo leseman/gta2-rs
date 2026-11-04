@@ -1,24 +1,20 @@
 //! First step of the Rust rebuild of the GTA2 *game* (NOT the manager).
 //!
 //! Implements the original game's front-end menu flow:
-//!   * **Play** -> Player select screen (Player, Player 1..Player 7)
-//!     - Arrow keys scroll between slots
-//!     - Enter: select player (enters game) or edit name (if in edit mode)
-//!     - Delete: delete player save slot (with confirmation)
-//!   * **Options** -> brings the Rust Manager to the front, or spawns it
-//!   * **Quit** -> exits the process
+//!   * Main menu (vertical list): PLAYER / RESUME SAVED STATUS /
+//!     VIEW HIGH SCORES / START PLAY IN AREA
+//!   * PLAYER: left/right arrows scroll between save slots; Enter starts
+//!     name editing (underscore cursor); Delete deletes the player
+//!   * VIEW HIGH SCORES: shows top scores per area
+//!   * START PLAY IN AREA: left/right scroll between areas; Enter starts
+//!   * Enter name screen: text input with underscore cursor
 //!
 //! Player save slots live in `game_root/player/plyslot<N>.dat` (126 bytes each).
 //! Format: bytes 0..15 = UTF-16LE player name (8 chars max, null-terminated),
-//! byte 16..17 = u16 flag, rest unused.
+//! byte 18..19 = u16 flag, rest unused.
 //!
 //! High scores live in `game_root/player/hiscores.hsc`:
 //! UTF-16LE name (8 chars) + u32 score, repeated.
-//!
-//! Button labels are language dependent, read from `data/<lang>.gxt` GXT files.
-//! GXT container format: magic "GBL<c>", then "TKEY" index of
-//! { u32 data_offset, char key[8] } records, then "TDAT" null-terminated
-//! UTF-16LE strings at TDAT_payload_start + data_offset.
 //!
 //! Settings reload: SIGUSR1 from the manager re-reads gta2.toml + GXT.
 //!
@@ -119,7 +115,6 @@ fn write_ustring(s: &str, max_chars: usize) -> Vec<u8> {
 }
 
 /// A single player save slot.
-#[derive(Clone, Debug)]
 struct PlayerSlot {
     index: usize,
     name: String,
@@ -128,7 +123,7 @@ struct PlayerSlot {
 
 impl PlayerSlot {
     /// Display label for the slot: stored name from DAT file if present,
-/// otherwise "PLAYER" for slot 0, "Player N" for others.
+    /// otherwise "PLAYER" for slot 0, "Player N" for others.
     fn label(&self, gxt: &Gxt) -> String {
         if !self.name.is_empty() {
             self.name.clone()
@@ -149,7 +144,6 @@ fn load_player_slots(game_root: &Path) -> Vec<PlayerSlot> {
         let (name, active) = if let Ok(data) = std::fs::read(&path) {
             if data.len() >= 14 {
                 let name = read_ustring(&data, 0);
-                // A slot is active if it has a non-empty name.
                 let active = !name.is_empty();
                 (name, active)
             } else {
@@ -172,8 +166,8 @@ fn save_player_slot(game_root: &Path, slot: &PlayerSlot) {
     let mut data = vec![0u8; 126];
     let name_bytes = write_ustring(&slot.name, 8);
     data[0..name_bytes.len()].copy_from_slice(&name_bytes);
-    data[16] = 1;
-    data[17] = 0;
+    data[18] = 1;
+    data[19] = 0;
     let _ = std::fs::write(&path, data);
 }
 
@@ -250,11 +244,39 @@ impl Settings {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Screen {
     Intro,
-    PlayerSelect,
     EditName,
-    ConfirmDelete,
-    StartArea,
+    ViewHighScores,
     Playing,
+}
+
+/// High score entry.
+struct HighScore {
+    name: String,
+    score: u32,
+}
+
+/// Load high scores from `game_root/player/hiscores.hsc`.
+/// Each record: 24 bytes fixed — 16 bytes UTF-16LE name, then u16 LE score
+/// at offset 20 within the record.
+fn load_high_scores(_game_root: &Path, _area: usize) -> Vec<HighScore> {
+    let path = _game_root.join("player").join("hiscores.hsc");
+    let data = match std::fs::read(&path) {
+        Ok(d) => d,
+        Err(_) => return Vec::new(),
+    };
+
+    let mut scores = Vec::new();
+    let mut offset = 0;
+    while offset + 24 <= data.len() {
+        let name_bytes = &data[offset..offset + 16];
+        let name = read_ustring(name_bytes, 0);
+        let score = u16::from_le_bytes([data[offset + 20], data[offset + 21]]) as u32;
+        if !name.is_empty() {
+            scores.push(HighScore { name, score });
+        }
+        offset += 24;
+    }
+    scores
 }
 
 struct GameApp {
@@ -263,6 +285,7 @@ struct GameApp {
     settings_path: PathBuf,
     game_root: PathBuf,
     screen: Screen,
+    intro_selected: usize, // 0=PLAYER, 1=RESUME, 2=HIGH SCORES, 3=START AREA
     player_slots: Vec<PlayerSlot>,
     selected_slot: usize,
     areas: Vec<String>,
@@ -270,6 +293,8 @@ struct GameApp {
     edit_name: String,
     started_at: Instant,
     reload_signal: Arc<AtomicBool>,
+    high_scores: Vec<HighScore>,
+    selected_high_score_area: usize,
 }
 
 impl GameApp {
@@ -284,8 +309,6 @@ impl GameApp {
 
         let player_slots = load_player_slots(game_root);
 
-        // Load area names from GXT (m01, m02, ...) for the "Start Play in Area"
-        // screen. Falls back to generic labels if no area keys exist.
         let areas: Vec<String> = (1..=44)
             .filter_map(|n| {
                 let key = format!("m{:02}", n);
@@ -302,12 +325,16 @@ impl GameApp {
         flag::register(signal_hook::consts::signal::SIGUSR1, Arc::clone(&reload_signal))
             .expect("failed to register SIGUSR1 handler");
 
+        let selected_high_score_area = 0;
+        let high_scores = load_high_scores(game_root, selected_high_score_area);
+
         GameApp {
             gxt,
             settings,
             settings_path: settings_path.to_path_buf(),
             game_root: game_root.to_path_buf(),
             screen: Screen::Intro,
+            intro_selected: 0,
             player_slots,
             selected_slot: 0,
             areas,
@@ -315,6 +342,8 @@ impl GameApp {
             edit_name: String::new(),
             started_at: Instant::now(),
             reload_signal,
+            high_scores,
+            selected_high_score_area,
         }
     }
 
@@ -330,324 +359,301 @@ impl GameApp {
         }
     }
 
-    /// Draw the intro menu.
+    /// Draw the intro/main menu — vertical list matching the original GTA2.
     fn show_intro(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(28.0);
+        ui.add_space(40.0);
         ui.heading(&self.label("gta2", "GTA2"));
-        ui.add_space(18.0);
+        ui.add_space(40.0);
 
-        if ui.button(&self.label("play", "Play")).clicked() {
-            self.screen = Screen::PlayerSelect;
-            self.selected_slot = 0;
-        }
-        if ui.button(&self.label("options", "Options")).clicked() {
-            self.open_manager();
-        }
-        if ui.button(&self.label("quit", "Quit")).clicked() {
-            std::process::exit(0);
-        }
-
-        ui.add_space(16.0);
-        ui.weak(format!(
-            "language: {} ({}.gxt)",
-            self.settings.language, self.settings.language,
-        ));
-    }
-
-    /// Draw the player select screen — shows one player at a time, scrolling
-    /// left/right between the 8 save slots.
-    fn show_player_select(&mut self, ui: &mut egui::Ui) {
-        ui.heading(&self.label("charctr", "PLAYER"));
-        ui.add_space(16.0);
-
-        // Clone the selected slot's data for display (avoids borrow conflicts
-        // with mutable access in key handlers below).
-        let selected = self.player_slots[self.selected_slot].clone();
-
-        // Player card: name, slot number, active state
-        egui::Frame {
-            inner_margin: egui::Margin::same(20),
-            stroke: egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.fg_stroke.color),
-            ..Default::default()
-        }
-            .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(8.0);
-
-                    // Display name: stored name from DAT file if present,
-                    // otherwise the default slot label ("PLAYER" for slot 0,
-                    // "Player N" for slots 1-7).
-                    let display_name = if selected.name.is_empty() {
-                        if selected.index == 0 {
-                            self.label("charctr", "PLAYER").to_string()
-                        } else {
-                            format!("Player {}", selected.index)
-                        }
-                    } else {
-                        selected.name.clone()
-                    };
-                    ui.heading(display_name);
-                    ui.add_space(8.0);
-
-                    if selected.active {
-                        ui.label(egui::RichText::new("active").weak().small());
-                    } else {
-                        ui.label(egui::RichText::new("empty slot").weak().small());
-                    }
-                    ui.add_space(8.0);
-                });
-            });
-
-        ui.add_space(16.0);
-
-        // Scroll indicators
-        ui.horizontal_centered(|ui| {
-            if self.selected_slot > 0 {
-                if ui.button("◀").clicked() {
-                    self.selected_slot -= 1;
-                }
+        // PLAYER — with left/right slot indicators
+        let slot = &self.player_slots[self.selected_slot];
+        let player_label = if slot.name.is_empty() {
+            if slot.index == 0 {
+                self.label("charctr", "PLAYER").to_string()
             } else {
-                ui.add_enabled(false, egui::Button::new("◀"));
+                format!("Player {}", slot.index)
             }
-            ui.label(format!("{}/{}", self.selected_slot + 1, self.player_slots.len()));
-            if self.selected_slot < self.player_slots.len() - 1 {
-                if ui.button("▶").clicked() {
-                    self.selected_slot += 1;
-                }
+        } else {
+            slot.name.clone()
+        };
+
+        // Highlight the currently selected menu item
+        let player_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 0;
+
+        ui.vertical_centered(|ui| {
+            if player_selected {
+                ui.label(egui::RichText::new(format!("< {} >", player_label)).color(egui::Color32::RED).heading());
             } else {
-                ui.add_enabled(false, egui::Button::new("▶"));
+                ui.label(egui::RichText::new(player_label).heading());
             }
         });
 
-        ui.add_space(24.0);
+        ui.add_space(12.0);
 
-        // Action hints — key bindings translatable via GXT
+        // RESUME SAVED STATUS — grayed out if no active player
+        let resume_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 1;
+        let resume_active = slot.active || !slot.name.is_empty();
+        ui.vertical_centered(|ui| {
+            if resume_selected {
+                let text = if resume_active {
+                    self.label("savepos", "RESUME SAVED STATUS")
+                } else {
+                    self.label("savepos", "RESUME SAVED STATUS")
+                };
+                ui.label(egui::RichText::new(text).color(if resume_active { egui::Color32::WHITE } else { egui::Color32::GRAY }));
+            } else {
+                let text = if resume_active {
+                    self.label("savepos", "RESUME SAVED STATUS")
+                } else {
+                    self.label("savepos", "RESUME SAVED STATUS")
+                };
+                ui.label(egui::RichText::new(text).color(if resume_active { egui::Color32::WHITE } else { egui::Color32::GRAY }));
+            }
+        });
+
+        ui.add_space(12.0);
+
+        // VIEW HIGH SCORES
+        let hs_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 2;
+        ui.vertical_centered(|ui| {
+            if hs_selected {
+                ui.label(egui::RichText::new(format!("< {} >", self.label("hi_scre", "VIEW HIGH SCORES"))).color(egui::Color32::RED).heading());
+            } else {
+                ui.label(egui::RichText::new(self.label("hi_scre", "VIEW HIGH SCORES")).heading());
+            }
+        });
+
+        ui.add_space(12.0);
+
+        // START PLAY IN AREA — with area number in red circle
+        let area_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 3;
+        ui.vertical_centered(|ui| {
+            if area_selected {
+                ui.label(egui::RichText::new(format!("< {} >", self.label("strtlev", "START PLAY IN AREA"))).color(egui::Color32::RED).heading());
+            } else {
+                ui.label(egui::RichText::new(self.label("strtlev", "START PLAY IN AREA")).heading());
+            }
+            // Area number in red circle below
+            ui.label(egui::RichText::new(format!("{}", self.selected_area + 1)).color(egui::Color32::RED).heading());
+        });
+
+        ui.add_space(40.0);
+
+        // Key legend at bottom
         ui.label(egui::RichText::new(format!(
-            "{}: {}",
+            "{}: {}   {}: {}",
             self.label("ent_i", "ENTER"),
-            self.label("edtname", "EDIT NAME")
-        ))
-        .weak());
-        ui.label(egui::RichText::new(format!(
-            "{}: {}",
+            self.label("edtname", "EDIT NAME"),
             self.label("del_i", "DELETE"),
             self.label("clrchar", "DELETE PLAYER")
         ))
-        .weak());
-        ui.label(egui::RichText::new(&self.label("esc_i", "ESC")).weak());
-        ui.add_space(8.0);
+        .weak().small());
 
-        // Handle keyboard input for navigation
+        // Handle keyboard input for menu navigation
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            if self.intro_selected > 0 {
+                self.intro_selected -= 1;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            if self.intro_selected < 3 {
+                self.intro_selected += 1;
+            }
+        }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
-            if self.selected_slot > 0 {
-                self.selected_slot -= 1;
+            match self.intro_selected {
+                0 => {
+                    // Scroll player slots left
+                    if self.selected_slot > 0 {
+                        self.selected_slot -= 1;
+                    }
+                }
+                3 => {
+                    // Scroll area left
+                    if self.selected_area > 0 {
+                        self.selected_area -= 1;
+                        self.high_scores = load_high_scores(&self.game_root, self.selected_area);
+                    }
+                }
+                _ => {}
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
-            if self.selected_slot < self.player_slots.len() - 1 {
-                self.selected_slot += 1;
+            match self.intro_selected {
+                0 => {
+                    // Scroll player slots right
+                    if self.selected_slot < self.player_slots.len() - 1 {
+                        self.selected_slot += 1;
+                    }
+                }
+                3 => {
+                    // Scroll area right
+                    if self.selected_area < self.areas.len() - 1 {
+                        self.selected_area += 1;
+                        self.high_scores = load_high_scores(&self.game_root, self.selected_area);
+                    }
+                }
+                _ => {}
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            let has_name = !self.player_slots[self.selected_slot].name.is_empty();
-            if self.screen == Screen::PlayerSelect {
-                if has_name {
-                    // Active player — go to area selection to start the game
-                    self.screen = Screen::StartArea;
-                    self.selected_area = 0;
-                } else {
-                    // Empty slot — start editing name
-                    self.screen = Screen::EditName;
-                    self.edit_name = String::new();
+            match self.intro_selected {
+                0 => {
+                    // PLAYER selected — enter name editing
+                    let slot = &self.player_slots[self.selected_slot];
+                    if slot.active || !slot.name.is_empty() {
+                        // Edit existing name
+                        self.edit_name = slot.name.clone();
+                        self.screen = Screen::EditName;
+                    } else {
+                        // Empty slot — start new name
+                        self.edit_name = String::new();
+                        self.screen = Screen::EditName;
+                    }
                 }
+                1 => {
+                    // RESUME SAVED STATUS — not implemented yet
+                }
+                2 => {
+                    // VIEW HIGH SCORES
+                    self.screen = Screen::ViewHighScores;
+                }
+                3 => {
+                    // START PLAY IN AREA — start game
+                    self.screen = Screen::Playing;
+                }
+                _ => {}
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
-            if self.player_slots[self.selected_slot].active
-                || !self.player_slots[self.selected_slot].name.is_empty()
-            {
-                self.screen = Screen::ConfirmDelete;
+            if self.intro_selected == 0 {
+                let slot = &self.player_slots[self.selected_slot];
+                if slot.active || !slot.name.is_empty() {
+                    delete_player_slot(&self.game_root, self.selected_slot);
+                    self.player_slots = load_player_slots(&self.game_root);
+                    if self.selected_slot >= self.player_slots.len() {
+                        self.selected_slot = self.player_slots.len().saturating_sub(1);
+                    }
+                }
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.screen = Screen::Intro;
-        }
-
-        ui.add_space(16.0);
-        if ui.button("Back").clicked() {
-            self.screen = Screen::Intro;
+            std::process::exit(0);
         }
     }
 
-    /// Draw the "Start Play in Area" screen — scrollable area selector.
-    /// Pressing Enter starts the game in the selected area.
-    fn show_start_area(&mut self, ui: &mut egui::Ui) {
-        ui.heading(&self.label("strtlev", "START PLAY IN AREA"));
-        ui.add_space(16.0);
+    /// Draw the "View High Scores" screen.
+    fn show_high_scores(&mut self, ui: &mut egui::Ui) {
+        ui.heading(&self.label("hi_scre", "VIEW HIGH SCORES"));
+        ui.add_space(24.0);
 
-        let area_name = &self.areas[self.selected_area];
+        ui.label(egui::RichText::new("HIGH SCORES FOR AREA").color(egui::Color32::RED).heading());
+        ui.add_space(12.0);
 
-        // Area card
-        egui::Frame {
-            inner_margin: egui::Margin::same(20),
-            stroke: egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.fg_stroke.color),
-            ..Default::default()
-        }
-            .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(8.0);
-                    ui.heading(area_name);
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new("Select area to start in").weak().small());
-                    ui.add_space(8.0);
-                });
-            });
-
-        ui.add_space(16.0);
-
-        // Scroll indicators
+        // Area selector
         ui.horizontal_centered(|ui| {
-            if self.selected_area > 0 {
+            if self.selected_high_score_area > 0 {
                 if ui.button("◀").clicked() {
-                    self.selected_area -= 1;
+                    self.selected_high_score_area -= 1;
+                    self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
                 }
-            } else {
-                ui.add_enabled(false, egui::Button::new("◀"));
             }
-            ui.label(format!("{}/{}", self.selected_area + 1, self.areas.len()));
-            if self.selected_area < self.areas.len() - 1 {
+            ui.label(format!("{}", self.selected_high_score_area + 1));
+            if self.selected_high_score_area < 3 {
                 if ui.button("▶").clicked() {
-                    self.selected_area += 1;
+                    self.selected_high_score_area += 1;
+                    self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
                 }
-            } else {
-                ui.add_enabled(false, egui::Button::new("▶"));
             }
         });
 
         ui.add_space(24.0);
 
-        // Action hints
-        ui.label(egui::RichText::new(format!(
-            "{}: {}",
-            self.label("ent_i", "ENTER"),
-            self.label("contnue", "CONTINUE")
-        ))
-        .weak());
-        ui.label(egui::RichText::new(&self.label("esc_i", "ESC")).weak());
-        ui.add_space(8.0);
+        // Score list
+        egui::Grid::new("high_scores_grid").striped(true).show(ui, |ui| {
+            for score in &self.high_scores {
+                ui.label(&score.name);
+                ui.label(format!("{}", score.score));
+                ui.end_row();
+            }
+            if self.high_scores.is_empty() {
+                ui.label("No scores");
+                ui.label("");
+                ui.end_row();
+            }
+        });
 
-        // Handle keyboard input
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
-            if self.selected_area > 0 {
-                self.selected_area -= 1;
-            }
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
-            if self.selected_area < self.areas.len() - 1 {
-                self.selected_area += 1;
-            }
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            self.screen = Screen::Playing;
-        }
+        ui.add_space(32.0);
+
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.screen = Screen::PlayerSelect;
+            self.screen = Screen::Intro;
         }
-
-        ui.add_space(16.0);
         if ui.button("Back").clicked() {
-            self.screen = Screen::PlayerSelect;
+            self.screen = Screen::Intro;
         }
     }
 
     /// Draw the edit name screen.
     fn show_edit_name(&mut self, ui: &mut egui::Ui) {
         ui.heading(&self.label("edtnm_i", "EDIT NAME"));
-        ui.add_space(8.0);
+        ui.add_space(24.0);
 
         let slot = &self.player_slots[self.selected_slot];
         ui.label(format!("Editing: {}", slot.label(&self.gxt)));
-        ui.add_space(8.0);
-
-        // Text input field (max 8 chars)
-        ui.label("Name:");
-        let mut name_input = self.edit_name.clone();
-        ui.add(egui::TextEdit::singleline(&mut name_input).hint_text("PLAYER"));
-        if name_input.chars().count() <= 8 {
-            self.edit_name = name_input;
-        }
-        ui.add_space(8.0);
-
-        ui.label(egui::RichText::new(&self.label("ent_i", "ENTER")).weak());
-        ui.label(egui::RichText::new(&self.label("esc_i", "ESC")).weak());
         ui.add_space(16.0);
 
-        if ui.button("OK").clicked() {
-            if !self.edit_name.is_empty() {
-                self.player_slots[self.selected_slot].name = self.edit_name.clone();
-                self.player_slots[self.selected_slot].active = true;
-                save_player_slot(&self.game_root, &self.player_slots[self.selected_slot]);
-            }
-            self.edit_name.clear();
-            self.screen = Screen::PlayerSelect;
-        }
-        if ui.button("Cancel").clicked() {
-            self.edit_name.clear();
-            self.screen = Screen::PlayerSelect;
-        }
+        // Show name with underscore cursor
+        let display = if self.edit_name.is_empty() {
+            "_".to_string()
+        } else {
+            format!("{}_", self.edit_name)
+        };
+        ui.label(egui::RichText::new(display).heading());
+        ui.add_space(24.0);
 
-        // Handle keyboard
+        ui.label(egui::RichText::new(format!(
+            "{}: {}   {}: {}",
+            self.label("ent_i", "ENTER"),
+            self.label("edtname", "ENTER NAME"),
+            self.label("bspc_i", "BACKSPACE"),
+            self.label("delch_i", "DELETE LETTER")
+        ))
+        .weak().small());
+
+        // Handle text input
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             if !self.edit_name.is_empty() {
-                self.player_slots[self.selected_slot].name = self.edit_name.clone();
-                self.player_slots[self.selected_slot].active = true;
-                save_player_slot(&self.game_root, &self.player_slots[self.selected_slot]);
+                let slot = &mut self.player_slots[self.selected_slot];
+                slot.name = self.edit_name.clone();
+                slot.active = true;
+                save_player_slot(&self.game_root, slot);
             }
             self.edit_name.clear();
-            self.screen = Screen::PlayerSelect;
+            self.screen = Screen::Intro;
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.edit_name.clear();
-            self.screen = Screen::PlayerSelect;
+            self.screen = Screen::Intro;
         }
-    }
-
-    /// Draw the confirm delete screen.
-    fn show_confirm_delete(&mut self, ui: &mut egui::Ui) {
-        ui.heading(&self.label("clrchar", "DELETE PLAYER"));
-        ui.add_space(8.0);
-
-        let slot = &self.player_slots[self.selected_slot];
-        ui.label(&self.label("sure", "ARE YOU SURE?"));
-        ui.add_space(4.0);
-        ui.label(slot.label(&self.gxt));
-        ui.add_space(16.0);
-
-        ui.horizontal(|ui| {
-            if ui.button("Yes").clicked() {
-                delete_player_slot(&self.game_root, self.selected_slot);
-                // Reload slots
-                self.player_slots = load_player_slots(&self.game_root);
-                if self.selected_slot >= self.player_slots.len() {
-                    self.selected_slot = self.player_slots.len().saturating_sub(1);
+        if ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
+            self.edit_name.pop();
+        }
+        // Capture text input
+        for text in ui.input(|i| i.events.iter().filter_map(|e| match e {
+            egui::Event::Text(t) => Some(t.clone()),
+            _ => None,
+        }).collect::<Vec<_>>()) {
+            for c in text.chars() {
+                if self.edit_name.len() < 8 && (c.is_alphanumeric() || c == ' ') {
+                    self.edit_name.push(c);
                 }
-                self.screen = Screen::PlayerSelect;
             }
-            if ui.button("No").clicked() {
-                self.screen = Screen::PlayerSelect;
-            }
-        });
-
-        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            delete_player_slot(&self.game_root, self.selected_slot);
-            self.player_slots = load_player_slots(&self.game_root);
-            if self.selected_slot >= self.player_slots.len() {
-                self.selected_slot = self.player_slots.len().saturating_sub(1);
-            }
-            self.screen = Screen::PlayerSelect;
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.screen = Screen::PlayerSelect;
+
+        ui.add_space(32.0);
+        if ui.button("Back").clicked() {
+            self.edit_name.clear();
+            self.screen = Screen::Intro;
         }
     }
 
@@ -700,28 +706,6 @@ impl GameApp {
         }
     }
 
-    /// Bring the Rust Manager to the front, or spawn it if it is not running.
-    fn open_manager(&self) {
-        let exe = match std::env::current_exe() {
-            Ok(e) => e,
-            Err(_) => return,
-        };
-        let manager_dir = exe.parent().unwrap_or(std::path::Path::new("."));
-        let pid_file = manager_dir.join("gta2-manager.pid");
-
-        if let Ok(contents) = std::fs::read_to_string(&pid_file) {
-            if let Ok(pid) = contents.trim().parse::<u32>() {
-                if is_process_alive(pid) {
-                    bring_to_front(pid);
-                    return;
-                }
-            }
-        }
-
-        let manager_bin = manager_dir.join("gta2-manager-rs");
-        let _ = std::process::Command::new(&manager_bin).spawn();
-    }
-
     /// Check whether the manager signaled a settings reload (SIGUSR1) and, if
     /// so, re-read the settings file and GXT. Returns true if reloaded.
     fn maybe_reload_settings(&mut self) -> bool {
@@ -733,7 +717,6 @@ impl GameApp {
             self.gxt = Gxt::load(&gxt_path)
                 .or_else(|| Gxt::load(&self.game_root.join("data/e.gxt")))
                 .unwrap_or_default();
-            // Reload player slots too (in case of delete from another session)
             self.player_slots = load_player_slots(&self.game_root);
             if self.selected_slot >= self.player_slots.len() {
                 self.selected_slot = self.player_slots.len().saturating_sub(1);
@@ -782,10 +765,8 @@ impl eframe::App for GameApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             match self.screen {
                 Screen::Intro => self.show_intro(ui),
-                Screen::PlayerSelect => self.show_player_select(ui),
                 Screen::EditName => self.show_edit_name(ui),
-                Screen::ConfirmDelete => self.show_confirm_delete(ui),
-                Screen::StartArea => self.show_start_area(ui),
+                Screen::ViewHighScores => self.show_high_scores(ui),
                 Screen::Playing => self.show_playing(ui),
             }
         });
@@ -822,7 +803,7 @@ fn main() {
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("GTA2")
-            .with_inner_size([520.0, 460.0]),
+            .with_inner_size([640.0, 480.0]),
         ..Default::default()
     };
     let result = eframe::run_native("GTA2", native, Box::new(|_cc| Ok(Box::new(app))));
@@ -864,6 +845,11 @@ mod tests {
         assert_eq!(gxt.get("hi_scre"), Some("VIEW HIGH SCORES"));
         assert_eq!(gxt.get("savepos"), Some("RESUME SAVED STATUS"));
         assert_eq!(gxt.get("strtlev"), Some("START PLAY IN AREA"));
+        assert_eq!(gxt.get("edtnm_i"), Some("EDIT NAME"));
+        assert_eq!(gxt.get("ent_i"), Some("ENTER"));
+        assert_eq!(gxt.get("esc_i"), Some("ESC"));
+        assert_eq!(gxt.get("bspc_i"), Some("BACKSPACE"));
+        assert_eq!(gxt.get("delch_i"), Some("DELETE LETTER"));
     }
 
     #[test]
@@ -896,6 +882,7 @@ mod tests {
             settings_path: PathBuf::from("gta2.toml"),
             game_root: PathBuf::from("."),
             screen: Screen::Intro,
+            intro_selected: 0,
             player_slots: vec![],
             selected_slot: 0,
             areas: vec![],
@@ -903,6 +890,8 @@ mod tests {
             edit_name: String::new(),
             started_at: Instant::now(),
             reload_signal: Arc::new(AtomicBool::new(false)),
+            high_scores: vec![],
+            selected_high_score_area: 0,
         };
         assert_eq!(app.screen, Screen::Intro);
         let playing = Screen::Playing;
@@ -1018,6 +1007,7 @@ text_speed = 3
             settings_path: tmp.clone(),
             game_root: PathBuf::from(DATA).parent().unwrap().to_path_buf(),
             screen: Screen::Intro,
+            intro_selected: 0,
             player_slots: vec![],
             selected_slot: 0,
             areas: vec![],
@@ -1025,6 +1015,8 @@ text_speed = 3
             edit_name: String::new(),
             started_at: Instant::now(),
             reload_signal: Arc::new(AtomicBool::new(false)),
+            high_scores: vec![],
+            selected_high_score_area: 0,
         };
         let language = app.settings.language;
         let gxt_path = app.game_root.join(format!("data/{}.gxt", language));
@@ -1060,15 +1052,12 @@ text_speed = 3
     fn player_slot_load_from_dat() {
         let slots = load_player_slots(Path::new(PLAYER).parent().unwrap());
         assert_eq!(slots.len(), 8);
-        // Slot 0 should be "PLAYER" (from the GTA2 install)
         assert_eq!(slots[0].index, 0);
         assert_eq!(slots[0].name, "PLAYER");
         assert!(slots[0].active);
-        // Slot 1 has "JIM" saved by the original game
         assert_eq!(slots[1].index, 1);
         assert_eq!(slots[1].name, "JIM");
         assert!(slots[1].active);
-        // Slots 2-7 should be empty
         for i in 2..8 {
             assert_eq!(slots[i].index, i);
             assert_eq!(slots[i].name, "");
@@ -1079,14 +1068,12 @@ text_speed = 3
     #[test]
     fn player_slot_label() {
         let gxt = Gxt::load(Path::new(&format!("{DATA}/e.gxt"))).expect("e.gxt loads");
-        // Stored name takes precedence
         let slot0 = PlayerSlot { index: 0, name: "PLAYER".into(), active: true };
         assert_eq!(slot0.label(&gxt), "PLAYER");
         let slot1 = PlayerSlot { index: 1, name: "".into(), active: false };
         assert_eq!(slot1.label(&gxt), "Player 1");
         let slot3 = PlayerSlot { index: 3, name: "BOB".into(), active: true };
         assert_eq!(slot3.label(&gxt), "BOB");
-        // Empty slot 0 falls back to GXT default
         let slot0_empty = PlayerSlot { index: 0, name: "".into(), active: true };
         assert_eq!(slot0_empty.label(&gxt), "PLAYER");
     }
@@ -1097,11 +1084,9 @@ text_speed = 3
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).unwrap();
 
-        // Save a new player
         let slot = PlayerSlot { index: 5, name: "TESTER".into(), active: true };
         save_player_slot(&tmp_dir, &slot);
 
-        // Verify it was saved (in tmp_dir/player/plyslot5.dat)
         let path = tmp_dir.join("player").join("plyslot5.dat");
         assert!(path.exists());
         let data = std::fs::read(&path).unwrap();
@@ -1109,12 +1094,10 @@ text_speed = 3
         let name = read_ustring(&data, 0);
         assert_eq!(name, "TESTER");
 
-        // Load it back
         let slots = load_player_slots(&tmp_dir);
         assert_eq!(slots[5].name, "TESTER");
         assert!(slots[5].active);
 
-        // Delete it
         delete_player_slot(&tmp_dir, 5);
         assert!(!path.exists());
 
@@ -1124,12 +1107,20 @@ text_speed = 3
     #[test]
     fn write_ustring_pads_correctly() {
         let buf = write_ustring("PLAYER", 8);
-        assert_eq!(buf.len(), 18); // 6 chars * 2 + 2 null = 14, padded to 18
-        // Verify UTF-16LE encoding
+        assert_eq!(buf.len(), 18);
         assert_eq!(u16::from_le_bytes([buf[0], buf[1]]), b'P' as u16);
         assert_eq!(u16::from_le_bytes([buf[2], buf[3]]), b'L' as u16);
         assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), b'A' as u16);
         assert_eq!(u16::from_le_bytes([buf[10], buf[11]]), b'R' as u16);
-        assert_eq!(u16::from_le_bytes([buf[12], buf[13]]), 0); // null terminator
+        assert_eq!(u16::from_le_bytes([buf[12], buf[13]]), 0);
+    }
+
+    #[test]
+    fn load_high_scores_from_hsc() {
+        let scores = load_high_scores(Path::new(PLAYER).parent().unwrap(), 0);
+        assert!(!scores.is_empty());
+        // First entry should be ALISDAIR with 50000
+        assert_eq!(scores[0].name, "ALISDAIR");
+        assert_eq!(scores[0].score, 50000);
     }
 }
