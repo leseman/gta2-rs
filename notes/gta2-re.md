@@ -811,6 +811,23 @@ at `0x406370` (see §9). Localised labels via `FUN_0040674a` (keys `proavai`,
 * The manager never writes `f_limit`, `game_speed`, `game_time_limit`,
   `game_type`, `map_index`, `police` — those are `gta2.exe` values.
 
+### 7.1 Network settings read by gta2.exe at launch **[confirmed]**
+
+The engine reads from the Network registry section (`Software\DMA Design
+Ltd\GTA2\Network`, keys @ `0x56E520`/`0x56E548`): `PlayerName` (SZ, read via
+the engine registry readers at thunk targets `0x56E018`/`0x56E010` — context
+at `FUN_004062C9` / `FUN_0040639E`) and the multiplayer map/game keys
+(`GMPFile` 0x56E568, `SCRFile` 0x56E578, `s_limit` 0x56E5B8, `f_limit` 0x56E5C0,
+`police` 0x56E5C8, `game_type` 0x56E5D0, `game_speed` 0x56E5DC,
+`game_time_limit` 0x56E5E8). The manager-side network items (`CSFXDbgOptions`,
+baud slots, `show_player_names`, protocol/connection blobs) are manager-side
+wrappers for these game values.
+
+**Rebuild stance (2026-11-05): network tab is OUT OF SCOPE** — no manager UI
+or settings are required for the future rebuilt `gta2.exe` to launch: absent
+network keys are read with defaults (registry-read pattern, same as §3) and
+no launch path was found that depends on network settings being present.
+
 ---
 
 ## 8. Debug page (section 0)
