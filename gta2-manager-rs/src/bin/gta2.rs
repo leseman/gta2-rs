@@ -14,6 +14,11 @@
 //!     manager so settings can be changed).
 //!   * **Quit**  -> exits the process.
 //!
+//! Settings reload: when the manager changes `gta2.toml` and launches the game
+//! while it is already running, it sends `SIGUSR1`. The game handles this by
+//! re-reading the settings file so the new values take effect without
+//! restarting.
+//!
 //! GXT container format (reverse engineered, see notes/gta2-re.md §10):
 //!   magic "GBL<c>" (c = language char), then
 //!   "TKEY" + u32 size  +  N records of { u32 data_offset, char key[8] }
@@ -23,16 +28,14 @@
 //!
 //! The manager passes `--settings <gta2.toml>` (for the persisted language)
 //! and `--game-root <dir>` (to locate `data/<lang>.gxt`).
-//!
-//! This is intentionally scaffolding: a full GTA2 engine (rendering, audio,
-//! mission script VM) is not yet rebuilt. "Play" therefore shows an in-game
-//! HUD placeholder rather than a simulated city.
 
 use eframe::egui;
+use signal_hook::flag;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 /// A loaded GXT file: key -> translated string.
 struct Gxt {
@@ -107,39 +110,8 @@ fn read_ustring(data: &[u8], mut at: usize) -> String {
     String::from_utf16(&chars).unwrap_or_else(|_| String::new())
 }
 
-/// Returns true if a process with the given PID is currently alive.
-/// Uses `kill -0` which signals nothing but reports existence.
-fn is_process_alive(pid: u32) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-/// Bring a macOS process to the front via AppleScript / System Events.
-/// Runs with a short timeout so a missing accessibility permission or a
-/// hung `osascript` can never block the game.
-fn bring_to_front(pid: u32) {
-    let script = format!(
-        "tell application \"System Events\" to set frontmost of (every process whose unix id is {}) to true",
-        pid
-    );
-    let (tx, rx) = mpsc::channel();
-    let handle = std::thread::spawn(move || {
-        let result = std::process::Command::new("osascript")
-            .args(["-e", &script])
-            .status();
-        let _ = tx.send(result);
-    });
-    let _ = rx.recv_timeout(Duration::from_secs(2));
-    // If `osascript` timed out, the thread is abandoned (detached); the game
-    // continues regardless — the manager may still be running, just not frontmost.
-    drop(handle);
-}
-
 /// Settings the manager persisted to `gta2.toml`, echoed back by the game.
-/// The options submenu edits these in memory.
+/// Can be reloaded from disk when the manager signals a change via SIGUSR1.
 struct Settings {
     language: char,
     lighting: bool,
@@ -196,6 +168,12 @@ impl Settings {
             window_height: get_u32("window_height", 480),
         }
     }
+
+    /// Re-read the settings file from disk. Used when the manager signals a
+    /// change via SIGUSR1.
+    fn reload(&mut self, path: &Path) {
+        *self = Self::load(path);
+    }
 }
 
 /// Which screen of the placeholder game is currently shown.
@@ -208,8 +186,10 @@ enum Screen {
 struct GameApp {
     gxt: Gxt,
     settings: Settings,
+    settings_path: PathBuf,
     screen: Screen,
     started_at: Instant,
+    reload_signal: Arc<AtomicBool>,
 }
 
 impl GameApp {
@@ -224,46 +204,26 @@ impl GameApp {
             .or_else(|| Gxt::load(&game_root.join("data/e.gxt")))
             .unwrap_or_default();
 
+        // Register a SIGUSR1 handler so the manager can request a settings
+        // reload without restarting the game. signal-hook 0.4 takes an
+        // Arc<AtomicBool> that is set to true when the signal arrives.
+        let reload_signal = Arc::new(AtomicBool::new(false));
+        flag::register(signal_hook::consts::signal::SIGUSR1, Arc::clone(&reload_signal))
+            .expect("failed to register SIGUSR1 handler");
+
         GameApp {
             gxt,
             settings,
+            settings_path: settings_path.to_path_buf(),
             screen: Screen::Intro,
             started_at: Instant::now(),
+            reload_signal,
         }
     }
 
     /// Translated label for a GXT key, with an English fallback.
     fn label(&self, key: &str, fallback: &str) -> String {
         self.gxt.get(key).unwrap_or(fallback).to_string()
-    }
-
-    /// Bring the Rust Manager to the front, or spawn it if it is not running.
-    ///
-    /// Mirrors the original game's behaviour: Options in the game switches to
-    /// the manager so settings can be changed. A PID file next to the manager
-    /// executable lets us detect a running instance; macOS `osascript` is used
-    /// to bring its window to the front.
-    fn open_manager(&self) {
-        let exe = match std::env::current_exe() {
-            Ok(e) => e,
-            Err(_) => return,
-        };
-        let manager_dir = exe.parent().unwrap_or(std::path::Path::new("."));
-        let pid_file = manager_dir.join("gta2-manager.pid");
-
-        // If a manager is running, bring it to the front.
-        if let Ok(contents) = std::fs::read_to_string(&pid_file) {
-            if let Ok(pid) = contents.trim().parse::<u32>() {
-                if is_process_alive(pid) {
-                    bring_to_front(pid);
-                    return;
-                }
-            }
-        }
-
-        // Not running — spawn it.
-        let manager_bin = manager_dir.join("gta2-manager-rs");
-        let _ = std::process::Command::new(&manager_bin).spawn();
     }
 
     /// Screen mode label: true = Window, false = Full Screen.
@@ -343,6 +303,79 @@ impl GameApp {
             self.screen = Screen::Intro;
         }
     }
+
+    /// Bring the Rust Manager to the front, or spawn it if it is not running.
+    ///
+    /// Mirrors the original game's behaviour: Options in the game switches to
+    /// the manager so settings can be changed. A PID file next to the manager
+    /// executable lets us detect a running instance; macOS `osascript` is used
+    /// to bring its window to the front.
+    fn open_manager(&self) {
+        let exe = match std::env::current_exe() {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+        let manager_dir = exe.parent().unwrap_or(std::path::Path::new("."));
+        let pid_file = manager_dir.join("gta2-manager.pid");
+
+        // If a manager is running, bring it to the front.
+        if let Ok(contents) = std::fs::read_to_string(&pid_file) {
+            if let Ok(pid) = contents.trim().parse::<u32>() {
+                if is_process_alive(pid) {
+                    bring_to_front(pid);
+                    return;
+                }
+            }
+        }
+
+        // Not running — spawn it.
+        let manager_bin = manager_dir.join("gta2-manager-rs");
+        let _ = std::process::Command::new(&manager_bin).spawn();
+    }
+
+    /// Check whether the manager signaled a settings reload (SIGUSR1) and, if
+    /// so, re-read the settings file. Returns true if settings were reloaded.
+    fn maybe_reload_settings(&mut self) -> bool {
+        if self.reload_signal.load(Ordering::Relaxed) {
+            self.reload_signal.store(false, Ordering::Relaxed);
+            self.settings.reload(&self.settings_path);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Returns true if a process with the given PID is currently alive.
+/// Uses `kill -0` which signals nothing but reports existence.
+fn is_process_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Bring a macOS process to the front via AppleScript / System Events.
+/// Runs with a short timeout so a missing accessibility permission or a
+/// hung `osascript` can never block the game.
+fn bring_to_front(pid: u32) {
+    let script = format!(
+        "tell application \"System Events\" to set frontmost of (every process whose unix id is {}) to true",
+        pid
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let result = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .status();
+        let _ = tx.send(result);
+    });
+    let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
+    // If `osascript` timed out, the thread is abandoned (detached); the game
+    // continues regardless — the manager may still be running, just not
+    // frontmost.
+    drop(handle);
 }
 
 impl eframe::App for GameApp {
@@ -351,6 +384,9 @@ impl eframe::App for GameApp {
         if self.screen == Screen::Playing {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+
+        // If the manager signaled a settings change (SIGUSR1), reload.
+        self.maybe_reload_settings();
 
         egui::CentralPanel::default().show(ctx, |ui| {
             match self.screen {
@@ -383,6 +419,13 @@ fn main() {
     let settings_path = settings_path.unwrap_or_else(|| PathBuf::from("gta2.toml"));
     let game_root = game_root.unwrap_or_else(|| PathBuf::from("."));
 
+    // Write a PID file next to the executable so the manager can detect a
+    // running game instance and signal it to reload settings instead of
+    // spawning a second instance.
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("."));
+    let pid_file = exe.parent().unwrap_or(std::path::Path::new(".")).join("gta2-game.pid");
+    let _ = std::fs::write(&pid_file, std::process::id().to_string());
+
     let app = GameApp::new(&settings_path, &game_root);
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -390,7 +433,11 @@ fn main() {
             .with_inner_size([520.0, 420.0]),
         ..Default::default()
     };
-    let _ = eframe::run_native("GTA2", native, Box::new(|_cc| Ok(Box::new(app))));
+    let result = eframe::run_native("GTA2", native, Box::new(|_cc| Ok(Box::new(app))));
+
+    // Clean up the PID file on exit.
+    let _ = std::fs::remove_file(&pid_file);
+    let _ = result;
 }
 
 #[cfg(test)]
@@ -442,8 +489,10 @@ mod tests {
         let app = GameApp {
             gxt: Gxt::default(),
             settings: Settings::load(Path::new("gta2.toml")),
+            settings_path: PathBuf::from("gta2.toml"),
             screen: Screen::Intro,
             started_at: Instant::now(),
+            reload_signal: Arc::new(AtomicBool::new(false)),
         };
         assert_eq!(app.screen, Screen::Intro);
         let playing = Screen::Playing;
@@ -489,5 +538,55 @@ window_height = 768
         assert_eq!(s.language, 'e');
         assert!(s.lighting);
         assert_eq!(s.gamma, 10);
+    }
+
+    #[test]
+    fn settings_reload_applies_new_values() {
+        let toml = r#"
+[option]
+language = "e"
+text_speed = 3
+
+[video]
+lighting = false
+gamma = 20
+max_frame_rate = false
+start_mode = true
+full_width = 1024
+full_height = 768
+window_width = 640
+window_height = 480
+"#;
+        let tmp = std::env::temp_dir().join("gta2_test_reload.toml");
+        std::fs::write(&tmp, toml).unwrap();
+        let mut s = Settings::load(&tmp);
+        assert!(!s.lighting); // initial load: lighting = false
+        assert_eq!(s.gamma, 20);
+
+        // Now change the file and reload
+        let toml2 = r#"
+[option]
+language = "e"
+text_speed = 3
+
+[video]
+lighting = true
+gamma = 5
+max_frame_rate = true
+start_mode = false
+full_width = 1280
+full_height = 720
+window_width = 640
+window_height = 480
+"#;
+        std::fs::write(&tmp, toml2).unwrap();
+        s.reload(&tmp);
+        assert!(s.lighting); // reloaded: lighting = true
+        assert_eq!(s.gamma, 5);
+        assert!(s.max_frame_rate);
+        assert!(!s.start_mode);
+        assert_eq!(s.full_width, 1280);
+        assert_eq!(s.full_height, 720);
+        let _ = std::fs::remove_file(&tmp);
     }
 }

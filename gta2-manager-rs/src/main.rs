@@ -71,12 +71,20 @@ impl ManagerApp {
     }
 
     fn launch(&mut self) {
-        let result = launcher::launch(&self.settings, &self.game_root, &self.game_bin, &self.settings_path);
+        let result = launcher::launch_or_signal(
+            &self.settings,
+            &self.game_root,
+            &self.game_bin,
+            &self.settings_path,
+        );
         self.status = match result {
-            Ok(child) => format!(
-                "launched gta2.exe via wine (pid {}) — cwd {}",
-                child.id(),
+            Ok(Some(pid)) => format!(
+                "launched Rust GTA2 (pid {}) — cwd {}",
+                pid,
                 self.game_root.display()
+            ),
+            Ok(None) => format!(
+                "Rust GTA2 already running — signaled reload (settings updated)"
             ),
             Err(e) => format!(
                 "launch failed: {e} (game bin: {})",
