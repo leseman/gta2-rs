@@ -79,6 +79,19 @@ seam the future rebuilt `gta2.exe` will eventually read directly.
 Requirements for the milestone: a working `wine` on PATH (e.g. `brew install
 wine`; the REA docker image has run the game before).
 
+## The Rust game (placeholder, `src/bin/gta2.rs`)
+
+The *game* side of the rebuild lives in the same crate as the manager:
+
+```sh
+cargo run --release --bin gta2    # the placeholder game binary
+```
+
+Currently **empty scaffolding**: the first screen when opening the game is
+recreated — an egui window titled "GTA2" with the intro options **Play /
+Options / Quit**. Next steps: wire the buttons to the real engine behaviours,
+then the game loop, rendering, audio, etc.
+
 ## Settings file (`gta2.toml`)
 
 ```toml
