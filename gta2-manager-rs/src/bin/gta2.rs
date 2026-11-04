@@ -458,7 +458,7 @@ impl GameApp {
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            std::process::exit(0);
+            // ESC at title screen does nothing
         }
     }
     /// Draw the intro/main menu — vertical list matching the original GTA2.
@@ -640,7 +640,8 @@ impl GameApp {
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            std::process::exit(0);
+            self.screen = Screen::Title;
+            self.title_selected = 0;
         }
     }
 
