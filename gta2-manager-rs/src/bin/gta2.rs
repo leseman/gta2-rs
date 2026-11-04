@@ -187,6 +187,7 @@ struct GameApp {
     gxt: Gxt,
     settings: Settings,
     settings_path: PathBuf,
+    game_root: PathBuf,
     screen: Screen,
     started_at: Instant,
     reload_signal: Arc<AtomicBool>,
@@ -215,6 +216,7 @@ impl GameApp {
             gxt,
             settings,
             settings_path: settings_path.to_path_buf(),
+            game_root: game_root.to_path_buf(),
             screen: Screen::Intro,
             started_at: Instant::now(),
             reload_signal,
@@ -334,11 +336,19 @@ impl GameApp {
     }
 
     /// Check whether the manager signaled a settings reload (SIGUSR1) and, if
-    /// so, re-read the settings file. Returns true if settings were reloaded.
+    /// so, re-read the settings file (language + video settings) and the
+    /// matching GXT text file. Returns true if settings were reloaded.
     fn maybe_reload_settings(&mut self) -> bool {
         if self.reload_signal.load(Ordering::Relaxed) {
             self.reload_signal.store(false, Ordering::Relaxed);
             self.settings.reload(&self.settings_path);
+            // Reload the GXT for the (possibly changed) language so button
+            // labels switch to the new language.
+            let language = self.settings.language;
+            let gxt_path = self.game_root.join(format!("data/{}.gxt", language));
+            self.gxt = Gxt::load(&gxt_path)
+                .or_else(|| Gxt::load(&self.game_root.join("data/e.gxt")))
+                .unwrap_or_default();
             true
         } else {
             false
@@ -490,6 +500,7 @@ mod tests {
             gxt: Gxt::default(),
             settings: Settings::load(Path::new("gta2.toml")),
             settings_path: PathBuf::from("gta2.toml"),
+            game_root: PathBuf::from("."),
             screen: Screen::Intro,
             started_at: Instant::now(),
             reload_signal: Arc::new(AtomicBool::new(false)),
@@ -587,6 +598,61 @@ window_height = 480
         assert!(!s.start_mode);
         assert_eq!(s.full_width, 1280);
         assert_eq!(s.full_height, 720);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn gxt_reload_switches_language() {
+        let tmp = std::env::temp_dir().join("gta2_test_gxt.toml");
+        std::fs::write(
+            &tmp,
+            r#"
+[option]
+language = "g"
+text_speed = 3
+"#,
+        )
+        .unwrap();
+
+        let mut app = GameApp {
+            gxt: Gxt::default(),
+            settings: Settings::load(&tmp),
+            settings_path: tmp.clone(),
+            game_root: PathBuf::from(DATA).parent().unwrap().to_path_buf(),
+            screen: Screen::Intro,
+            started_at: Instant::now(),
+            reload_signal: Arc::new(AtomicBool::new(false)),
+        };
+        // Load GXT for the initial language (German), mirroring GameApp::new.
+        let language = app.settings.language;
+        let gxt_path = app.game_root.join(format!("data/{}.gxt", language));
+        app.gxt = Gxt::load(&gxt_path)
+            .or_else(|| Gxt::load(&app.game_root.join("data/e.gxt")))
+            .unwrap_or_default();
+
+        // Initial: German
+        assert_eq!(app.gxt.get("play"), Some("SPIELEN"));
+        assert_eq!(app.gxt.get("quit"), Some("BEENDEN"));
+
+        // Change to French and reload
+        std::fs::write(
+            &tmp,
+            r#"
+[option]
+language = "f"
+text_speed = 3
+"#,
+        )
+        .unwrap();
+        app.settings.reload(&tmp);
+        let language = app.settings.language;
+        let gxt_path = app.game_root.join(format!("data/{}.gxt", language));
+        app.gxt = Gxt::load(&gxt_path)
+            .or_else(|| Gxt::load(&app.game_root.join("data/e.gxt")))
+            .unwrap_or_default();
+
+        assert_eq!(app.gxt.get("play"), Some("JOUER"));
+        assert_eq!(app.gxt.get("quit"), Some("QUITTER"));
         let _ = std::fs::remove_file(&tmp);
     }
 }
