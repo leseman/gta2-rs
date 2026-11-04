@@ -256,6 +256,7 @@ impl ControlTab {
         settings: &mut Settings,
         settings_path: &std::path::Path,
         game_root: &Path,
+        game_bin: &Path,
     ) {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Control");
@@ -321,7 +322,7 @@ impl ControlTab {
 
             ui.add_space(12.0);
             if ui.button("Launch Game").clicked() {
-                match launcher::launch(settings, game_root) {
+                match launcher::launch(settings, game_root, game_bin) {
                     Ok(child) => self.status = format!("launched gta2.exe via wine (pid {})", child.id()),
                     Err(e) => self.status = format!("launch failed: {e}"),
                 }

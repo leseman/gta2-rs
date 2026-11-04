@@ -65,12 +65,13 @@ Pitfalls:
 Every settings page (Welcome / Video / Audio / Control) carries a
 **Launch Game** button:
 
-* **Launch Game** — applies the current settings to the registry the original
-  game reads (`HKCU\Software\DMA Design Ltd\GTA2\<Section>\<Value>`) via
-  `wine reg add`, then launches `wine <game_root>/gta2.exe` (cwd = game root).
-  Implemented in `src/launcher.rs` (`reg_writes` + `launch`); the button lives
-  in each tab's panel (Welcome in `main.rs`, Video/Audio/Control via their
-  `show`).
+* **Launch Game** — resolves the game binary (`--game-bin PATH` >
+  `GTA2_GAME_BIN` > default `<game_root>/gta2.exe`) and launches it: Windows
+  `.exe` targets run through wine (with the settings `wine reg add` writes);
+  any other binary (the Rust rebuild) is spawned directly (cwd = game root).
+  Implemented in `src/launcher.rs` (`resolve_game_bin` + `launch`); the button
+  lives in each tab's panel (Welcome in `main.rs`, Video/Audio/Control via
+  their `show`).
 
 This milestone launches the **original** `gta2.exe` through wine (unmodified);
 the settings flow manager(`gta2.toml`) -> wine registry -> original game is the

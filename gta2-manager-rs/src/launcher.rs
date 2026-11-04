@@ -20,7 +20,7 @@
 //!   2. `wine <game_root>/gta2.exe` with cwd = game root.
 
 use crate::settings::Settings;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// HKCU registry key root the original game (and manager) address.
 pub const REG_ROOT: &str = r"HKCU\Software\DMA Design Ltd\GTA2";
@@ -99,44 +99,70 @@ pub fn reg_writes(s: &Settings) -> Vec<RegWrite> {
     out
 }
 
-/// Build the wine command that launches the original game for `game_root`.
-pub fn wine_launch_command(game_root: &Path) -> std::process::Command {
-    let exe = game_root.join("gta2.exe");
+/// Resolve the game binary: `--game-bin PATH` > env `GTA2_GAME_BIN` >
+/// default `<game_root>/gta2.exe` (the original Windows install's exe).
+pub fn resolve_game_bin(argv: &[String], game_root: &Path) -> PathBuf {
+    if let Some(i) = argv.iter().position(|a| a == "--game-bin") {
+        if let Some(p) = argv.get(i + 1) {
+            return PathBuf::from(p);
+        }
+    }
+    if let Ok(p) = std::env::var("GTA2_GAME_BIN") {
+        return PathBuf::from(p);
+    }
+    game_root.join("gta2.exe")
+}
+
+/// Build the wine command that launches a Windows binary.
+fn wine_launch_command(bin: &Path) -> std::process::Command {
     let mut cmd = std::process::Command::new("wine");
-    cmd.arg(&exe);
-    cmd.current_dir(game_root);
+    cmd.arg(bin);
+    if let Some(parent) = bin.parent() {
+        cmd.current_dir(parent);
+    }
     cmd
 }
 
-/// The full launch sequence: apply the settings via `wine reg add`, then
-/// spawn the game. Returns the spawned child (caller decides reaping).
-pub fn launch(s: &Settings, game_root: &Path) -> std::io::Result<std::process::Child> {
-    for w in reg_writes(s) {
-        let status = std::process::Command::new("wine")
-            .args([
-                "reg",
-                "add",
-                &w.key,
-                "/v",
-                &w.name,
-                "/t",
-                w.value_type,
-                "/d",
-                &w.data,
-                "/f",
-            ])
-            .status()?;
-        if !status.success() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                format!(
-                    "wine reg add failed for {}/{} (type {})",
-                    w.key, w.name, w.value_type
-                ),
-            ));
+/// Launch the game for the given settings. Windows `.exe` targets are run
+/// through wine (with the `wine reg add` settings writes applied first);
+/// any other binary (the Rust rebuild) is spawned directly.
+pub fn launch(s: &Settings, game_root: &Path, game_bin: &Path) -> std::io::Result<std::process::Child> {
+    if game_bin.extension().map(|e| e == "exe").unwrap_or(false) {
+        for w in reg_writes(s) {
+            let status = std::process::Command::new("wine")
+                .args([
+                    "reg",
+                    "add",
+                    &w.key,
+                    "/v",
+                    &w.name,
+                    "/t",
+                    w.value_type,
+                    "/d",
+                    &w.data,
+                    "/f",
+                ])
+                .status()?;
+            if !status.success() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    format!(
+                        "wine reg add failed for {}/{} (type {})",
+                        w.key, w.name, w.value_type
+                    ),
+                ));
+            }
         }
+        return wine_launch_command(game_bin).spawn();
     }
-    wine_launch_command(game_root).spawn()
+    launch_native(game_root, game_bin)
+}
+
+/// Spawn a native (Rust) game binary directly.
+fn launch_native(game_root: &Path, game_bin: &Path) -> std::io::Result<std::process::Child> {
+    let mut cmd = std::process::Command::new(game_bin);
+    cmd.current_dir(game_root);
+    cmd.spawn()
 }
 
 #[cfg(test)]

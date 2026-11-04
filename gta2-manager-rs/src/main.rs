@@ -47,6 +47,7 @@ struct ManagerApp {
     settings: Settings,
     settings_path: std::path::PathBuf,
     game_root: std::path::PathBuf,
+    game_bin: std::path::PathBuf,
     available: Vec<&'static settings::Language>,
     control: ControlTab,
     audio: AudioTab,
@@ -70,7 +71,7 @@ impl ManagerApp {
     }
 
     fn launch(&mut self) {
-        let result = launcher::launch(&self.settings, &self.game_root);
+        let result = launcher::launch(&self.settings, &self.game_root, &self.game_bin);
         self.status = match result {
             Ok(child) => format!(
                 "launched gta2.exe via wine (pid {}) — cwd {}",
@@ -166,17 +167,17 @@ impl eframe::App for ManagerApp {
                 let path = self.settings_path.clone();
                 // reborrow to keep the borrow checker happy inside closures
                 let ManagerApp { settings, control, .. } = self;
-                control.show(ctx, settings, &path, &self.game_root);
+                control.show(ctx, settings, &path, &self.game_root, &self.game_bin);
             }
             Tab::Video => {
                 let path = self.settings_path.clone();
                 let ManagerApp { settings, video, .. } = self;
-                video.show(ctx, settings, &path, &self.game_root);
+                video.show(ctx, settings, &path, &self.game_root, &self.game_bin);
             }
             Tab::Audio => {
                 let path = self.settings_path.clone();
                 let ManagerApp { settings, audio, .. } = self;
-                audio.show(ctx, settings, &path, &self.game_root);
+                audio.show(ctx, settings, &path, &self.game_root, &self.game_bin);
             }
             Tab::Network => {
                 egui::CentralPanel::default().show(ctx, |ui| {
@@ -290,12 +291,14 @@ fn main() {
 
     let settings = Settings::load(&sp);
     let available = available_languages(&gr);
+    let game_bin = launcher::resolve_game_bin(&argv, &gr);
 
     let app = ManagerApp {
         tab: Tab::Welcome,
         settings,
         settings_path: sp,
         game_root: gr,
+        game_bin,
         available,
         control: ControlTab::new(),
         audio: AudioTab::new(),

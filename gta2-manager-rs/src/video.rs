@@ -94,6 +94,7 @@ impl VideoTab {
         settings: &mut Settings,
         settings_path: &std::path::Path,
         game_root: &Path,
+        game_bin: &Path,
     ) {
         let mut committed = false;
 
@@ -227,7 +228,7 @@ impl VideoTab {
             // of the original gta2.exe (first end-to-end milestone, notes §9.1)
             ui.add_space(14.0);
             if ui.button("Launch Game").clicked() {
-                match launcher::launch(settings, game_root) {
+                match launcher::launch(settings, game_root, game_bin) {
                     Ok(child) => self.status = format!("launched gta2.exe via wine (pid {})", child.id()),
                     Err(e) => self.status = format!("launch failed: {e}"),
                 }

@@ -1038,7 +1038,10 @@ Writes performed at launch (v1): `[Sound]` `CDVol`/`SFXVol` + presence-flag
 `renderdevice`.
 
 Launch flow (manager app): **Launch Game** button on each settings page
-(Welcome / Video / Audio / Control) -> apply writes + spawn.
+(Welcome / Video / Audio / Control) -> resolve game binary
+(`--game-bin` > env `GTA2_GAME_BIN` > default `<game_root>/gta2.exe`) ->
+if `.exe`: `wine reg add` writes + `wine <bin>`; else spawn the native
+binary directly.
 
 Later-modification stance (2026-11-05): the original exe is the launch target
 for now; game-behaviour modifications later (binary patch / injected DLL via
