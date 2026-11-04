@@ -392,9 +392,9 @@ impl GameApp {
 
         ui.vertical_centered(|ui| {
             if play_selected {
-                ui.label(egui::RichText::new("PLAY").color(egui::Color32::RED).heading());
+                ui.label(egui::RichText::new(self.label("play", "PLAY")).color(egui::Color32::RED).heading());
             } else {
-                ui.label(egui::RichText::new("PLAY").heading());
+                ui.label(egui::RichText::new(self.label("play", "PLAY")).heading());
             }
         });
 
@@ -402,9 +402,9 @@ impl GameApp {
 
         ui.vertical_centered(|ui| {
             if options_selected {
-                ui.label(egui::RichText::new("OPTIONS").color(egui::Color32::RED).heading());
+                ui.label(egui::RichText::new(self.label("options", "OPTIONS")).color(egui::Color32::RED).heading());
             } else {
-                ui.label(egui::RichText::new("OPTIONS").heading());
+                ui.label(egui::RichText::new(self.label("options", "OPTIONS")).heading());
             }
         });
 
@@ -412,9 +412,9 @@ impl GameApp {
 
         ui.vertical_centered(|ui| {
             if quit_selected {
-                ui.label(egui::RichText::new("QUIT").color(egui::Color32::RED).heading());
+                ui.label(egui::RichText::new(self.label("quit", "QUIT")).color(egui::Color32::RED).heading());
             } else {
-                ui.label(egui::RichText::new("QUIT").heading());
+                ui.label(egui::RichText::new(self.label("quit", "QUIT")).heading());
             }
         });
 
@@ -458,7 +458,7 @@ impl GameApp {
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            // ESC at title screen does nothing
+            std::process::exit(0);
         }
     }
     /// Draw the intro/main menu — vertical list matching the original GTA2.
