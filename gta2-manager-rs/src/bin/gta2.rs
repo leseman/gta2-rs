@@ -973,10 +973,6 @@ fn main() {
     });
     eprintln!("gta2: game_root = {}", game_root.display());
 
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("."));
-    let pid_file = exe.parent().unwrap_or(std::path::Path::new(".")).join("gta2-game.pid");
-    let _ = std::fs::write(&pid_file, std::process::id().to_string());
-
     let app = GameApp::new(&settings_path, &game_root);
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -986,9 +982,11 @@ fn main() {
     };
     let result = eframe::run_native("GTA2", native, Box::new(|_cc| Ok(Box::new(app))));
 
-    let _ = std::fs::remove_file(&pid_file);
     let _ = result;
 }
+
+/// Load MicrogrammaD-Bold.ttf font from cwd or next to the executable.
+/// Returns egui::FontDefinitions with the font registered as "microgramma".
 
 #[cfg(test)]
 mod tests {
