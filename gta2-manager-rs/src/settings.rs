@@ -435,12 +435,15 @@ pub fn game_root_in_env(
     here: &std::path::Path,
     env: Option<&str>,
 ) -> (PathBuf, Vec<(PathBuf, bool)>) {
-    if let Some(i) = argv.iter().position(|a| a == "--game") {
-        if let Some(p) = argv.get(i + 1) {
-            let p = PathBuf::from(p);
-            let ok = looks_like_install(&p);
-            let probed = vec![(p.clone(), ok)];
-            return (p, probed);
+    // --game-root takes precedence over --game
+    for flag in ["--game-root", "--game"] {
+        if let Some(i) = argv.iter().position(|a| a == flag) {
+            if let Some(p) = argv.get(i + 1) {
+                let p = PathBuf::from(p);
+                let ok = looks_like_install(&p);
+                let probed = vec![(p.clone(), ok)];
+                return (p, probed);
+            }
         }
     }
     if let Some(p) = env {
@@ -559,6 +562,17 @@ mod tests {
         let (root, probed) = game_root_in_env(&argv, std::path::Path::new("/elsewhere"), None);
         assert_eq!(root, PathBuf::from("/no/such/dir"));
         assert_eq!(probed, vec![(PathBuf::from("/no/such/dir"), false)]);
+    }
+
+    #[test]
+    fn game_root_flag_long_is_authoritative() {
+        let dir = std::env::temp_dir().join(format!("gta2mgr-gr{:x}", std::process::id()));
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        let argv = vec!["prog".into(), "--game-root".into(), dir.display().to_string()];
+        let (root, probed) = game_root_in_env(&argv, std::path::Path::new("/elsewhere"), None);
+        assert_eq!(root, dir);
+        assert_eq!(probed, vec![(dir.clone(), true)]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
