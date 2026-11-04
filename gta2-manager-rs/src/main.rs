@@ -78,7 +78,10 @@ impl ManagerApp {
                 child.id(),
                 self.game_root.display()
             ),
-            Err(e) => format!("launch failed: {e}"),
+            Err(e) => format!(
+                "launch failed: {e} (game bin: {})",
+                self.game_bin.display()
+            ),
         };
     }
 
