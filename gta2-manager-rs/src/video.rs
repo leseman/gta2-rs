@@ -22,12 +22,12 @@
 //!   `Screen\max_frame_rate` **[confirmed]**; engine `FUN_00462A30` + \
 //!   `FUN_0045A460` enforce a 33 ms frame interval (~30 FPS) when on.
 //!
-//! **Deferred Screen booleans** (`special_recognition`, `do_play_movie`) have
-//! no checkbox here by decision (notes §3.8/§3.9), but the rebuild still
-//! persists them — the manager writes the default `1` for each when the key is
-//! absent (`FUN_00408346` @ `0x408471` / `0x4083C3`), so `gta2.toml` always
-//! carries concrete values and the future rebuilt `gta2.exe` never sees a
-//! missing key.
+//! **Deferred Screen booleans** (`special_recognition`, `do_play_movie`,
+//! `exploding_on`) have no checkbox here by decision (notes §3.8–§3.10), but
+//! the rebuild still persists them — the manager writes the default `1` for
+//! each when the key is absent (`FUN_00408346` @ `0x408471` / `0x4083C3` /
+//! `0x4084AC`), so `gta2.toml` always carries concrete values and the future
+//! rebuilt `gta2.exe` never sees a missing key.
 //!
 //! * missing registry key ⇒ the manager writes the default `1` (dusk) —
 //!   `FUN_00408346` writes `lighting = 1` at `0x4083FB`), so the rebuild's

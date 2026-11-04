@@ -217,6 +217,10 @@ fn main() {
             "video do_play_movie:       {} (Screen\\do_play_movie; deferred, no UI yet, default true)",
             s.video.do_play_movie
         );
+        println!(
+            "video exploding_on:        {} (Screen\\exploding_on; deferred, no UI yet, default true)",
+            s.video.exploding_on
+        );
         println!("control bindings ([control] \"0\"..\"10\", DIK codes):");
         for (i, name) in controls::ACTIONS.iter().enumerate() {
             let dik = s.control.slots()[i];

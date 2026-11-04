@@ -94,6 +94,8 @@ special_recognition = true # Screen\special_recognition: deferred (no UI),
                      # persisted so the rebuilt game never sees a missing key
 do_play_movie = true # Screen\do_play_movie: deferred (no UI; intro movie
                      # becomes skippable-by-button in the future game instead)
+exploding_on = true  # Screen\exploding_on: deferred (no UI; exploding score
+                     # popups are on by default)
 ```
 
 This file is the future `gta2.exe` rebuild's canonical settings source; the
@@ -213,6 +215,13 @@ Video (notes §3, §3.5/§3.6):
   persisted — default `true` = registry `1` (notes §3.9). Future plan for the
   rebuilt game: the intro movie becomes **skippable by pressing a button**,
   superseding the on/off toggle.
+* **Exploding Scores** (`[video] exploding_on`, handler `FUN_00408CCA`) —
+  **deferred**: no checkbox in the rebuild's UI. The value is still persisted —
+  default `true` = registry `1`, matching the manager's absent-key default — so
+  the future rebuilt game never sees a missing key (notes §3.10). Engine side
+  fully decoded: `FUN_004CB1D0` @ `0x4cb268` stores it as the inverted
+  "exploding disabled" flag `DAT_005EAD5D = (val != 1)`; the consumer at
+  `0x45a605` skips its call when exploding is off.
 
 Note: before 3 Nov 2026 this tree's `data/` held no `bob_*.gxt` at all and
 the language list was empty — since then it has been filled (full install
@@ -220,8 +229,8 @@ copy), and `English French German Spanish Italian` (e/f/g/i/s; no Japanese
 `j`) now show up, exactly as `FUN_00404329` reports them.
 
 Video tab implemented: Lighting (Noon/Dusk), Gamma, Frame-rate limiter, plus
-the deferred `special_recognition` / `do_play_movie` values persisted without
-UI. The rest of the Video page (exploding scores, D3D/HAL + resolutions,
+the deferred `special_recognition` / `do_play_movie` / `exploding_on` values
+persisted without UI. The rest of the Video page (D3D/HAL + resolutions,
 fullscreen vs windowed) remain placeholders. Network tab remains placeholder.
 
 ## Development

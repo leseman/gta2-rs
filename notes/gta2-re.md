@@ -369,6 +369,27 @@ existed). The value is persisted unconditionally (`[video] do_play_movie`,
 default `true` = registry `1`). Future plan: the rebuilt intro movie becomes
 **skippable by pressing a button**, which supersedes the on/off toggle.
 
+### 3.10 Exploding scores — `Screen\exploding_on` **[confirmed, DEFERRED]** (2026-11-04)
+
+Checkbox handler `FUN_00408CCA` **[confirmed]**: toggles member `+0x21d` and
+writes the new 0/1 via `set_dword(1, "exploding_on", v)` (key ptr `0x439C28`).
+Load/normalise in `FUN_00408346` (`0x408477`): raw DWORD read first
+(`0x408374`), then the existence check that normalises to 0/1 with default
+**1** (written at `0x4084AC`).
+
+Engine consumer **[confirmed]** (`gta2.exe`): `FUN_004CB1D0` @ `0x4cb268`
+reads the key (`0x575800`, default `1`) and stores
+`DAT_005EAD5D = (val != 1)` — an **inverted "exploding disabled" flag**
+(default `exploding_on = 1` ⇒ flag clear ⇒ exploding active). A debug-key
+handler toggles the byte in memory (`0x459366`: `test al,al; sete cl`), and
+the consumer at `0x45a605` skips its `call 0x4b98b0` when the flag is set
+(i.e. when exploding is off).
+
+**Rebuild decision (user, 2026-11-04): DEFERRED** — no checkbox in the UI;
+the value is persisted unconditionally (`[video] exploding_on`, default
+`true` = registry `1`) so the future rebuilt `gta2.exe` never sees a missing
+key.
+
 ---
 
 ## 4. Control page (section 2)
