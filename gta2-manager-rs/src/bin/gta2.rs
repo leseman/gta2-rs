@@ -1,33 +1,28 @@
 //! First step of the Rust rebuild of the GTA2 *game* (NOT the manager).
 //!
-//! Placeholder — the first screen of the game: the intro menu with the three
-//! options Play / Options / Quit. The button labels are **language dependent**,
-//! read from the original game's `data/<lang>.gxt` GXT files (the same files
-//! the original `gta2.exe` loads via `FUN_00411468`).
+//! Implements the original game's front-end menu flow:
+//!   * **Play** -> Player select screen (Player, Player 1..Player 7)
+//!     - Arrow keys scroll between slots
+//!     - Enter: select player (enters game) or edit name (if in edit mode)
+//!     - Delete: delete player save slot (with confirmation)
+//!   * **Options** -> brings the Rust Manager to the front, or spawns it
+//!   * **Quit** -> exits the process
 //!
-//! Behaviour:
-//!   * **Play**  -> enters the "playing" screen, which echoes the settings the
-//!     manager persisted to `gta2.toml` (lighting, frame limiter, screen mode,
-//!     resolution) so the manager -> game hand-off is visible end to end.
-//!   * **Options** -> brings the Rust Manager to the front, or spawns it if it
-//!     is not running (mirrors the original game: Options switches to the
-//!     manager so settings can be changed).
-//!   * **Quit**  -> exits the process.
+//! Player save slots live in `game_root/player/plyslot<N>.dat` (126 bytes each).
+//! Format: bytes 0..15 = UTF-16LE player name (8 chars max, null-terminated),
+//! byte 16..17 = u16 flag, rest unused.
 //!
-//! Settings reload: when the manager changes `gta2.toml` and launches the game
-//! while it is already running, it sends `SIGUSR1`. The game handles this by
-//! re-reading the settings file so the new values take effect without
-//! restarting.
+//! High scores live in `game_root/player/hiscores.hsc`:
+//! UTF-16LE name (8 chars) + u32 score, repeated.
 //!
-//! GXT container format (reverse engineered, see notes/gta2-re.md §10):
-//!   magic "GBL<c>" (c = language char), then
-//!   "TKEY" + u32 size  +  N records of { u32 data_offset, char key[8] }
-//!   "TDAT" + u32 size  +  N null-terminated UTF-16LE strings
-//!   Each record's `data_offset` is relative to the start of the TDAT string
-//!   payload (i.e. absolute string offset = TDAT_payload_start + data_offset).
+//! Button labels are language dependent, read from `data/<lang>.gxt` GXT files.
+//! GXT container format: magic "GBL<c>", then "TKEY" index of
+//! { u32 data_offset, char key[8] } records, then "TDAT" null-terminated
+//! UTF-16LE strings at TDAT_payload_start + data_offset.
 //!
-//! The manager passes `--settings <gta2.toml>` (for the persisted language)
-//! and `--game-root <dir>` (to locate `data/<lang>.gxt`).
+//! Settings reload: SIGUSR1 from the manager re-reads gta2.toml + GXT.
+//!
+//! The manager passes `--settings <gta2.toml>` and `--game-root <dir>`.
 
 use eframe::egui;
 use signal_hook::flag;
@@ -51,7 +46,6 @@ impl Gxt {
             return None;
         }
 
-        // --- TKEY index ---
         let tkey_pos = data.windows(4).position(|w| w == b"TKEY")?;
         let tsize = u32::from_le_bytes(data[tkey_pos + 4..tkey_pos + 8].try_into().ok()?) as usize;
         let mut off = tkey_pos + 8;
@@ -68,9 +62,8 @@ impl Gxt {
             off += 12;
         }
 
-        // --- TDAT string payload ---
         let tdat_pos = data.windows(4).position(|w| w == b"TDAT")?;
-        let base = (tdat_pos + 8) as u32; // start of string data
+        let base = (tdat_pos + 8) as u32;
 
         let mut strings = HashMap::with_capacity(records.len());
         for (doff, key) in records {
@@ -110,8 +103,83 @@ fn read_ustring(data: &[u8], mut at: usize) -> String {
     String::from_utf16(&chars).unwrap_or_else(|_| String::new())
 }
 
-/// Settings the manager persisted to `gta2.toml`, echoed back by the game.
-/// Can be reloaded from disk when the manager signals a change via SIGUSR1.
+/// Write a UTF-16LE string into `buf`, null-terminated, max `max_chars` chars.
+fn write_ustring(s: &str, max_chars: usize) -> Vec<u8> {
+    let mut buf = Vec::with_capacity((max_chars + 1) * 2);
+    for c in s.chars().take(max_chars) {
+        let mut utf16_buf = [0u16; 1];
+        c.encode_utf16(&mut utf16_buf);
+        for &u in &utf16_buf {
+            buf.extend_from_slice(&u.to_le_bytes());
+        }
+    }
+    buf.extend_from_slice(&[0u8, 0u8]);
+    buf.resize((max_chars + 1) * 2, 0);
+    buf
+}
+
+/// A single player save slot.
+struct PlayerSlot {
+    index: usize,
+    name: String,
+    active: bool,
+}
+
+impl PlayerSlot {
+    /// Display label for the slot: "PLAYER" for slot 0, "Player N" for others.
+    fn label(&self, gxt: &Gxt) -> String {
+        if self.index == 0 {
+            gxt.get("charctr").unwrap_or("PLAYER").to_string()
+        } else {
+            format!("Player {}", self.index)
+        }
+    }
+}
+
+/// Load all 8 player slots from `game_root/player/plyslot<N>.dat`.
+fn load_player_slots(game_root: &Path) -> Vec<PlayerSlot> {
+    let player_dir = game_root.join("player");
+    let mut slots = Vec::with_capacity(8);
+    for i in 0..8 {
+        let path = player_dir.join(format!("plyslot{}.dat", i));
+        let (name, active) = if let Ok(data) = std::fs::read(&path) {
+            if data.len() >= 14 {
+                let name = read_ustring(&data, 0);
+                // A slot is active if it has a non-empty name.
+                let active = !name.is_empty();
+                (name, active)
+            } else {
+                (String::new(), false)
+            }
+        } else {
+            (String::new(), false)
+        };
+        slots.push(PlayerSlot { index: i, name, active });
+    }
+    slots
+}
+
+/// Save a player slot to `game_root/player/plyslot<N>.dat`.
+fn save_player_slot(game_root: &Path, slot: &PlayerSlot) {
+    let player_dir = game_root.join("player");
+    let _ = std::fs::create_dir_all(&player_dir);
+    let path = player_dir.join(format!("plyslot{}.dat", slot.index));
+
+    let mut data = vec![0u8; 126];
+    let name_bytes = write_ustring(&slot.name, 8);
+    data[0..name_bytes.len()].copy_from_slice(&name_bytes);
+    data[16] = 1;
+    data[17] = 0;
+    let _ = std::fs::write(&path, data);
+}
+
+/// Delete a player slot (clear the DAT file).
+fn delete_player_slot(game_root: &Path, index: usize) {
+    let path = game_root.join("player").join(format!("plyslot{}.dat", index));
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Persisted settings, read from `gta2.toml`.
 struct Settings {
     language: char,
     lighting: bool,
@@ -169,8 +237,6 @@ impl Settings {
         }
     }
 
-    /// Re-read the settings file from disk. Used when the manager signals a
-    /// change via SIGUSR1.
     fn reload(&mut self, path: &Path) {
         *self = Self::load(path);
     }
@@ -180,6 +246,9 @@ impl Settings {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Screen {
     Intro,
+    PlayerSelect,
+    EditName,
+    ConfirmDelete,
     Playing,
 }
 
@@ -189,6 +258,11 @@ struct GameApp {
     settings_path: PathBuf,
     game_root: PathBuf,
     screen: Screen,
+    player_slots: Vec<PlayerSlot>,
+    selected_slot: usize,
+    edit_name: String,
+    edit_cursor: usize,
+    edit_mode: bool, // true = editing name, false = just selecting
     started_at: Instant,
     reload_signal: Arc<AtomicBool>,
 }
@@ -198,16 +272,13 @@ impl GameApp {
         let settings = Settings::load(settings_path);
         let language = settings.language;
 
-        // Load the original game's text file for this language: data/<c>.gxt.
-        // Fall back to English, then to an empty GXT if unavailable.
         let gxt_path = game_root.join(format!("data/{}.gxt", language));
         let gxt = Gxt::load(&gxt_path)
             .or_else(|| Gxt::load(&game_root.join("data/e.gxt")))
             .unwrap_or_default();
 
-        // Register a SIGUSR1 handler so the manager can request a settings
-        // reload without restarting the game. signal-hook 0.4 takes an
-        // Arc<AtomicBool> that is set to true when the signal arrives.
+        let player_slots = load_player_slots(game_root);
+
         let reload_signal = Arc::new(AtomicBool::new(false));
         flag::register(signal_hook::consts::signal::SIGUSR1, Arc::clone(&reload_signal))
             .expect("failed to register SIGUSR1 handler");
@@ -218,17 +289,20 @@ impl GameApp {
             settings_path: settings_path.to_path_buf(),
             game_root: game_root.to_path_buf(),
             screen: Screen::Intro,
+            player_slots,
+            selected_slot: 0,
+            edit_name: String::new(),
+            edit_cursor: 0,
+            edit_mode: false,
             started_at: Instant::now(),
             reload_signal,
         }
     }
 
-    /// Translated label for a GXT key, with an English fallback.
     fn label(&self, key: &str, fallback: &str) -> String {
         self.gxt.get(key).unwrap_or(fallback).to_string()
     }
 
-    /// Screen mode label: true = Window, false = Full Screen.
     fn screen_mode_label(&self) -> &'static str {
         if self.settings.start_mode {
             "Window"
@@ -244,7 +318,9 @@ impl GameApp {
         ui.add_space(18.0);
 
         if ui.button(&self.label("play", "Play")).clicked() {
-            self.screen = Screen::Playing;
+            self.screen = Screen::PlayerSelect;
+            self.selected_slot = 0;
+            self.edit_mode = false;
         }
         if ui.button(&self.label("options", "Options")).clicked() {
             self.open_manager();
@@ -260,9 +336,202 @@ impl GameApp {
         ));
     }
 
-    /// Draw the in-game (playing) screen — echoes persisted settings.
+    /// Draw the player select screen.
+    fn show_player_select(&mut self, ui: &mut egui::Ui) {
+        ui.heading(&self.label("charctr", "PLAYER"));
+        ui.add_space(8.0);
+
+        egui::Grid::new("player_grid")
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
+                for slot in &self.player_slots {
+                    let is_selected = slot.index == self.selected_slot;
+                    let active_label = if slot.active {
+                        if slot.name.is_empty() {
+                            format!("{} (empty)", slot.label(&self.gxt))
+                        } else {
+                            slot.label(&self.gxt).clone()
+                        }
+                    } else {
+                        format!("{} (empty)", slot.label(&self.gxt))
+                    };
+                    let display = if is_selected {
+                        format!("> {}", active_label)
+                    } else {
+                        active_label
+                    };
+                    ui.label(display);
+                    if is_selected {
+                        ui.label("◀▶");
+                    } else {
+                        ui.label("");
+                    }
+                    ui.end_row();
+                }
+            });
+
+        ui.add_space(16.0);
+        ui.label(egui::RichText::new(&self.label("contnue", "CONTINUE")).weak());
+        ui.label(egui::RichText::new(&self.label("edtname", "EDIT NAME")).weak());
+        ui.label(egui::RichText::new(&self.label("clrchar", "DELETE PLAYER")).weak());
+        ui.label(egui::RichText::new(&self.label("hi_scre", "VIEW HIGH SCORES")).weak());
+        ui.add_space(8.0);
+
+        // Handle keyboard input for navigation
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            if self.selected_slot > 0 {
+                self.selected_slot -= 1;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            if self.selected_slot < 7 {
+                self.selected_slot += 1;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            let slot = &self.player_slots[self.selected_slot];
+            if self.edit_mode {
+                // Confirm name edit
+                if !self.edit_name.is_empty() {
+                    self.player_slots[self.selected_slot].name = self.edit_name.clone();
+                    self.player_slots[self.selected_slot].active = true;
+                    save_player_slot(&self.game_root, &self.player_slots[self.selected_slot]);
+                }
+                self.edit_mode = false;
+                self.edit_name.clear();
+                self.edit_cursor = 0;
+            } else if slot.active || !slot.name.is_empty() {
+                // Select this player and enter game
+                self.screen = Screen::Playing;
+            } else {
+                // Empty slot - start editing name
+                self.edit_mode = true;
+                self.edit_name = String::new();
+                self.edit_cursor = 0;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+            let slot = &self.player_slots[self.selected_slot];
+            if slot.active || !slot.name.is_empty() {
+                self.screen = Screen::ConfirmDelete;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.screen = Screen::Intro;
+        }
+
+        ui.add_space(16.0);
+        if ui.button("Back").clicked() {
+            self.screen = Screen::Intro;
+        }
+    }
+
+    /// Draw the edit name screen.
+    fn show_edit_name(&mut self, ui: &mut egui::Ui) {
+        ui.heading(&self.label("edtnm_i", "EDIT NAME"));
+        ui.add_space(8.0);
+
+        let slot = &self.player_slots[self.selected_slot];
+        ui.label(format!("Editing: {}", slot.label(&self.gxt)));
+        ui.add_space(8.0);
+
+        // Text input field
+        ui.label("Name:");
+        let mut name_input = self.edit_name.clone();
+        ui.add(egui::TextEdit::singleline(&mut name_input).hint_text("PLAYER"));
+        if name_input.len() <= 8 {
+            self.edit_name = name_input;
+        }
+        ui.add_space(8.0);
+
+        ui.label(egui::RichText::new(&self.label("ent_i", "ENTER")).weak());
+        ui.label(egui::RichText::new(&self.label("esc_i", "ESC")).weak());
+        ui.add_space(16.0);
+
+        if ui.button("OK").clicked() {
+            if !self.edit_name.is_empty() {
+                self.player_slots[self.selected_slot].name = self.edit_name.clone();
+                self.player_slots[self.selected_slot].active = true;
+                save_player_slot(&self.game_root, &self.player_slots[self.selected_slot]);
+            }
+            self.edit_mode = false;
+            self.edit_name.clear();
+            self.edit_cursor = 0;
+            self.screen = Screen::PlayerSelect;
+        }
+        if ui.button("Cancel").clicked() {
+            self.edit_mode = false;
+            self.edit_name.clear();
+            self.edit_cursor = 0;
+            self.screen = Screen::PlayerSelect;
+        }
+
+        // Handle keyboard
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if !self.edit_name.is_empty() {
+                self.player_slots[self.selected_slot].name = self.edit_name.clone();
+                self.player_slots[self.selected_slot].active = true;
+                save_player_slot(&self.game_root, &self.player_slots[self.selected_slot]);
+            }
+            self.edit_mode = false;
+            self.edit_name.clear();
+            self.edit_cursor = 0;
+            self.screen = Screen::PlayerSelect;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.edit_mode = false;
+            self.edit_name.clear();
+            self.edit_cursor = 0;
+            self.screen = Screen::PlayerSelect;
+        }
+    }
+
+    /// Draw the confirm delete screen.
+    fn show_confirm_delete(&mut self, ui: &mut egui::Ui) {
+        ui.heading(&self.label("clrchar", "DELETE PLAYER"));
+        ui.add_space(8.0);
+
+        let slot = &self.player_slots[self.selected_slot];
+        ui.label(&self.label("sure", "ARE YOU SURE?"));
+        ui.add_space(4.0);
+        ui.label(slot.label(&self.gxt));
+        ui.add_space(16.0);
+
+        ui.horizontal(|ui| {
+            if ui.button("Yes").clicked() {
+                delete_player_slot(&self.game_root, self.selected_slot);
+                // Reload slots
+                self.player_slots = load_player_slots(&self.game_root);
+                if self.selected_slot >= self.player_slots.len() {
+                    self.selected_slot = self.player_slots.len().saturating_sub(1);
+                }
+                self.screen = Screen::PlayerSelect;
+            }
+            if ui.button("No").clicked() {
+                self.screen = Screen::PlayerSelect;
+            }
+        });
+
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            delete_player_slot(&self.game_root, self.selected_slot);
+            self.player_slots = load_player_slots(&self.game_root);
+            if self.selected_slot >= self.player_slots.len() {
+                self.selected_slot = self.player_slots.len().saturating_sub(1);
+            }
+            self.screen = Screen::PlayerSelect;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.screen = Screen::PlayerSelect;
+        }
+    }
+
+    /// Draw the in-game (playing) screen.
     fn show_playing(&mut self, ui: &mut egui::Ui) {
+        let slot = &self.player_slots[self.selected_slot];
         ui.heading(&self.label("play", "Play"));
+        ui.add_space(8.0);
+        ui.label(format!("Player: {}", slot.label(&self.gxt)));
         ui.add_space(8.0);
         ui.label("Engine running (placeholder HUD).");
         ui.add_space(8.0);
@@ -307,11 +576,6 @@ impl GameApp {
     }
 
     /// Bring the Rust Manager to the front, or spawn it if it is not running.
-    ///
-    /// Mirrors the original game's behaviour: Options in the game switches to
-    /// the manager so settings can be changed. A PID file next to the manager
-    /// executable lets us detect a running instance; macOS `osascript` is used
-    /// to bring its window to the front.
     fn open_manager(&self) {
         let exe = match std::env::current_exe() {
             Ok(e) => e,
@@ -320,7 +584,6 @@ impl GameApp {
         let manager_dir = exe.parent().unwrap_or(std::path::Path::new("."));
         let pid_file = manager_dir.join("gta2-manager.pid");
 
-        // If a manager is running, bring it to the front.
         if let Ok(contents) = std::fs::read_to_string(&pid_file) {
             if let Ok(pid) = contents.trim().parse::<u32>() {
                 if is_process_alive(pid) {
@@ -330,25 +593,26 @@ impl GameApp {
             }
         }
 
-        // Not running — spawn it.
         let manager_bin = manager_dir.join("gta2-manager-rs");
         let _ = std::process::Command::new(&manager_bin).spawn();
     }
 
     /// Check whether the manager signaled a settings reload (SIGUSR1) and, if
-    /// so, re-read the settings file (language + video settings) and the
-    /// matching GXT text file. Returns true if settings were reloaded.
+    /// so, re-read the settings file and GXT. Returns true if reloaded.
     fn maybe_reload_settings(&mut self) -> bool {
         if self.reload_signal.load(Ordering::Relaxed) {
             self.reload_signal.store(false, Ordering::Relaxed);
             self.settings.reload(&self.settings_path);
-            // Reload the GXT for the (possibly changed) language so button
-            // labels switch to the new language.
             let language = self.settings.language;
             let gxt_path = self.game_root.join(format!("data/{}.gxt", language));
             self.gxt = Gxt::load(&gxt_path)
                 .or_else(|| Gxt::load(&self.game_root.join("data/e.gxt")))
                 .unwrap_or_default();
+            // Reload player slots too (in case of delete from another session)
+            self.player_slots = load_player_slots(&self.game_root);
+            if self.selected_slot >= self.player_slots.len() {
+                self.selected_slot = self.player_slots.len().saturating_sub(1);
+            }
             true
         } else {
             false
@@ -357,7 +621,6 @@ impl GameApp {
 }
 
 /// Returns true if a process with the given PID is currently alive.
-/// Uses `kill -0` which signals nothing but reports existence.
 fn is_process_alive(pid: u32) -> bool {
     std::process::Command::new("kill")
         .args(["-0", &pid.to_string()])
@@ -367,8 +630,6 @@ fn is_process_alive(pid: u32) -> bool {
 }
 
 /// Bring a macOS process to the front via AppleScript / System Events.
-/// Runs with a short timeout so a missing accessibility permission or a
-/// hung `osascript` can never block the game.
 fn bring_to_front(pid: u32) {
     let script = format!(
         "tell application \"System Events\" to set frontmost of (every process whose unix id is {}) to true",
@@ -382,25 +643,23 @@ fn bring_to_front(pid: u32) {
         let _ = tx.send(result);
     });
     let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
-    // If `osascript` timed out, the thread is abandoned (detached); the game
-    // continues regardless — the manager may still be running, just not
-    // frontmost.
     drop(handle);
 }
 
 impl eframe::App for GameApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Request a repaint so the playing-screen uptime ticks smoothly.
         if self.screen == Screen::Playing {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
 
-        // If the manager signaled a settings change (SIGUSR1), reload.
         self.maybe_reload_settings();
 
         egui::CentralPanel::default().show(ctx, |ui| {
             match self.screen {
                 Screen::Intro => self.show_intro(ui),
+                Screen::PlayerSelect => self.show_player_select(ui),
+                Screen::EditName => self.show_edit_name(ui),
+                Screen::ConfirmDelete => self.show_confirm_delete(ui),
                 Screen::Playing => self.show_playing(ui),
             }
         });
@@ -429,9 +688,6 @@ fn main() {
     let settings_path = settings_path.unwrap_or_else(|| PathBuf::from("gta2.toml"));
     let game_root = game_root.unwrap_or_else(|| PathBuf::from("."));
 
-    // Write a PID file next to the executable so the manager can detect a
-    // running game instance and signal it to reload settings instead of
-    // spawning a second instance.
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("."));
     let pid_file = exe.parent().unwrap_or(std::path::Path::new(".")).join("gta2-game.pid");
     let _ = std::fs::write(&pid_file, std::process::id().to_string());
@@ -440,12 +696,11 @@ fn main() {
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("GTA2")
-            .with_inner_size([520.0, 420.0]),
+            .with_inner_size([520.0, 460.0]),
         ..Default::default()
     };
     let result = eframe::run_native("GTA2", native, Box::new(|_cc| Ok(Box::new(app))));
 
-    // Clean up the PID file on exit.
     let _ = std::fs::remove_file(&pid_file);
     let _ = result;
 }
@@ -455,6 +710,7 @@ mod tests {
     use super::*;
 
     const DATA: &str = "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data";
+    const PLAYER: &str = "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/player";
 
     #[test]
     fn gxt_parses_english_menu_keys() {
@@ -470,6 +726,18 @@ mod tests {
         assert_eq!(fr.get("play"), Some("JOUER"));
         assert_eq!(fr.get("options"), Some("OPTIONS"));
         assert_eq!(fr.get("quit"), Some("QUITTER"));
+    }
+
+    #[test]
+    fn gxt_player_menu_keys() {
+        let gxt = Gxt::load(Path::new(&format!("{DATA}/e.gxt"))).expect("e.gxt loads");
+        assert_eq!(gxt.get("charctr"), Some("PLAYER"));
+        assert_eq!(gxt.get("clrchar"), Some("DELETE PLAYER"));
+        assert_eq!(gxt.get("contnue"), Some("CONTINUE"));
+        assert_eq!(gxt.get("edtname"), Some("EDIT NAME"));
+        assert_eq!(gxt.get("hi_scre"), Some("VIEW HIGH SCORES"));
+        assert_eq!(gxt.get("savepos"), Some("RESUME SAVED STATUS"));
+        assert_eq!(gxt.get("strtlev"), Some("START PLAY IN AREA"));
     }
 
     #[test]
@@ -495,13 +763,18 @@ mod tests {
     #[test]
     fn screen_transitions() {
         let settings = Settings::load(Path::new("gta2.toml"));
-        let _ = settings; // defaults when no settings file exists
+        let _ = settings;
         let app = GameApp {
             gxt: Gxt::default(),
             settings: Settings::load(Path::new("gta2.toml")),
             settings_path: PathBuf::from("gta2.toml"),
             game_root: PathBuf::from("."),
             screen: Screen::Intro,
+            player_slots: vec![],
+            selected_slot: 0,
+            edit_name: String::new(),
+            edit_cursor: 0,
+            edit_mode: false,
             started_at: Instant::now(),
             reload_signal: Arc::new(AtomicBool::new(false)),
         };
@@ -571,10 +844,9 @@ window_height = 480
         let tmp = std::env::temp_dir().join("gta2_test_reload.toml");
         std::fs::write(&tmp, toml).unwrap();
         let mut s = Settings::load(&tmp);
-        assert!(!s.lighting); // initial load: lighting = false
+        assert!(!s.lighting);
         assert_eq!(s.gamma, 20);
 
-        // Now change the file and reload
         let toml2 = r#"
 [option]
 language = "e"
@@ -592,7 +864,7 @@ window_height = 480
 "#;
         std::fs::write(&tmp, toml2).unwrap();
         s.reload(&tmp);
-        assert!(s.lighting); // reloaded: lighting = true
+        assert!(s.lighting);
         assert_eq!(s.gamma, 5);
         assert!(s.max_frame_rate);
         assert!(!s.start_mode);
@@ -620,21 +892,23 @@ text_speed = 3
             settings_path: tmp.clone(),
             game_root: PathBuf::from(DATA).parent().unwrap().to_path_buf(),
             screen: Screen::Intro,
+            player_slots: vec![],
+            selected_slot: 0,
+            edit_name: String::new(),
+            edit_cursor: 0,
+            edit_mode: false,
             started_at: Instant::now(),
             reload_signal: Arc::new(AtomicBool::new(false)),
         };
-        // Load GXT for the initial language (German), mirroring GameApp::new.
         let language = app.settings.language;
         let gxt_path = app.game_root.join(format!("data/{}.gxt", language));
         app.gxt = Gxt::load(&gxt_path)
             .or_else(|| Gxt::load(&app.game_root.join("data/e.gxt")))
             .unwrap_or_default();
 
-        // Initial: German
         assert_eq!(app.gxt.get("play"), Some("SPIELEN"));
         assert_eq!(app.gxt.get("quit"), Some("BEENDEN"));
 
-        // Change to French and reload
         std::fs::write(
             &tmp,
             r#"
@@ -654,5 +928,74 @@ text_speed = 3
         assert_eq!(app.gxt.get("play"), Some("JOUER"));
         assert_eq!(app.gxt.get("quit"), Some("QUITTER"));
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn player_slot_load_from_dat() {
+        let slots = load_player_slots(Path::new(PLAYER).parent().unwrap());
+        assert_eq!(slots.len(), 8);
+        // Slot 0 should be "PLAYER"
+        assert_eq!(slots[0].index, 0);
+        assert_eq!(slots[0].name, "PLAYER");
+        assert!(slots[0].active);
+        // Slots 1-7 should be empty
+        for i in 1..8 {
+            assert_eq!(slots[i].index, i);
+            assert_eq!(slots[i].name, "");
+            assert!(!slots[i].active);
+        }
+    }
+
+    #[test]
+    fn player_slot_label() {
+        let gxt = Gxt::load(Path::new(&format!("{DATA}/e.gxt"))).expect("e.gxt loads");
+        let slot0 = PlayerSlot { index: 0, name: "PLAYER".into(), active: true };
+        assert_eq!(slot0.label(&gxt), "PLAYER");
+        let slot1 = PlayerSlot { index: 1, name: "".into(), active: false };
+        assert_eq!(slot1.label(&gxt), "Player 1");
+        let slot3 = PlayerSlot { index: 3, name: "BOB".into(), active: true };
+        assert_eq!(slot3.label(&gxt), "Player 3");
+    }
+
+    #[test]
+    fn player_slot_save_and_delete() {
+        let tmp_dir = std::env::temp_dir().join("gta2_test_player");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        // Save a new player
+        let slot = PlayerSlot { index: 5, name: "TESTER".into(), active: true };
+        save_player_slot(&tmp_dir, &slot);
+
+        // Verify it was saved (in tmp_dir/player/plyslot5.dat)
+        let path = tmp_dir.join("player").join("plyslot5.dat");
+        assert!(path.exists());
+        let data = std::fs::read(&path).unwrap();
+        assert_eq!(data.len(), 126);
+        let name = read_ustring(&data, 0);
+        assert_eq!(name, "TESTER");
+
+        // Load it back
+        let slots = load_player_slots(&tmp_dir);
+        assert_eq!(slots[5].name, "TESTER");
+        assert!(slots[5].active);
+
+        // Delete it
+        delete_player_slot(&tmp_dir, 5);
+        assert!(!path.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn write_ustring_pads_correctly() {
+        let buf = write_ustring("PLAYER", 8);
+        assert_eq!(buf.len(), 18); // 6 chars * 2 + 2 null = 14, padded to 18
+        // Verify UTF-16LE encoding
+        assert_eq!(u16::from_le_bytes([buf[0], buf[1]]), b'P' as u16);
+        assert_eq!(u16::from_le_bytes([buf[2], buf[3]]), b'L' as u16);
+        assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), b'A' as u16);
+        assert_eq!(u16::from_le_bytes([buf[10], buf[11]]), b'R' as u16);
+        assert_eq!(u16::from_le_bytes([buf[12], buf[13]]), 0); // null terminator
     }
 }
