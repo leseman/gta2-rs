@@ -980,9 +980,48 @@ fn main() {
             .with_inner_size([640.0, 480.0]),
         ..Default::default()
     };
-    let result = eframe::run_native("GTA2", native, Box::new(|_cc| Ok(Box::new(app))));
+
+    let font_data = load_font();
+    let result = eframe::run_native("GTA2", native, Box::new(move |cc| {
+        if let Some(fonts) = font_data {
+            cc.egui_ctx.set_fonts(fonts);
+        }
+        Ok(Box::new(app))
+    }));
 
     let _ = result;
+}
+
+/// Load MicrogrammaD-Bold.ttf font from cwd or next to the executable.
+/// Returns egui::FontDefinitions with the font registered as "microgramma".
+fn load_font() -> Option<eframe::egui::FontDefinitions> {
+    let candidates: Vec<PathBuf> = vec![
+        PathBuf::from("MicrogrammaD-Bold.ttf"),
+    ];
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let candidates: Vec<PathBuf> = candidates
+        .into_iter()
+        .chain(std::iter::once(exe_dir.join("MicrogrammaD-Bold.ttf")))
+        .collect();
+
+    for path in &candidates {
+        if path.exists() {
+            if let Ok(font_bytes) = std::fs::read(path) {
+                let mut fonts = egui::FontDefinitions::default();
+                fonts.font_data.insert(
+                    "microgramma".to_string(),
+                    Arc::new(egui::FontData::from_owned(font_bytes)),
+                );
+                fonts.families.insert(
+                    egui::FontFamily::Proportional,
+                    vec!["microgramma".to_string()],
+                );
+                eprintln!("gta2: loaded font from {}", path.display());
+                return Some(fonts);
+            }
+        }
+    }
+    None
 }
 
 /// Load MicrogrammaD-Bold.ttf font from cwd or next to the executable.
