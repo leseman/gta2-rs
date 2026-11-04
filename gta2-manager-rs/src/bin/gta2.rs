@@ -256,11 +256,11 @@ struct HighScore {
     score: u32,
 }
 
-/// Load high scores from `game_root/player/hiscores.hsc`.
-/// Each record: 24 bytes fixed — 16 bytes UTF-16LE name, then u16 LE score
-/// at offset 20 within the record.
-fn load_high_scores(_game_root: &Path, _area: usize) -> Vec<HighScore> {
-    let path = _game_root.join("player").join("hiscores.hsc");
+/// Load high scores for a given area from `game_root/player/hiscores.hsc`.
+/// Each record: 24 bytes fixed — 16 bytes UTF-16LE name + u16 LE score at offset 20.
+/// Records are grouped in blocks of 10 per area (area_index = record_index // 10).
+fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> {
+    let path = game_root.join("player").join("hiscores.hsc");
     let data = match std::fs::read(&path) {
         Ok(d) => d,
         Err(_) => return Vec::new(),
@@ -269,6 +269,13 @@ fn load_high_scores(_game_root: &Path, _area: usize) -> Vec<HighScore> {
     let mut scores = Vec::new();
     let mut offset = 0;
     while offset + 24 <= data.len() {
+        let record_index = offset / 24;
+        let record_area = record_index / 10;
+        if record_area != area {
+            offset += 24;
+            continue;
+        }
+
         let name_bytes = &data[offset..offset + 16];
         let name = read_ustring(name_bytes, 0);
         let score = u16::from_le_bytes([data[offset + 20], data[offset + 21]]) as u32;
@@ -632,28 +639,49 @@ impl GameApp {
         }
     }
 
-    /// Draw the "View High Scores" screen.
+    /// Draw the "View High Scores" screen — scrollable area selector like Player Select.
     fn show_high_scores(&mut self, ui: &mut egui::Ui) {
         ui.heading(&self.label("hi_scre", "VIEW HIGH SCORES"));
-        ui.add_space(24.0);
+        ui.add_space(16.0);
 
-        ui.label(egui::RichText::new("HIGH SCORES FOR AREA").color(egui::Color32::RED).heading());
-        ui.add_space(12.0);
+        let area_name = &self.areas[self.selected_high_score_area];
 
-        // Area selector
+        // Area card: area name + number in red circle
+        egui::Frame {
+            inner_margin: egui::Margin::same(20),
+            stroke: egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.fg_stroke.color),
+            ..Default::default()
+        }
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(8.0);
+                    ui.heading(area_name);
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(format!("{}", self.selected_high_score_area + 1)).color(egui::Color32::RED).heading());
+                    ui.add_space(8.0);
+                });
+            });
+
+        ui.add_space(16.0);
+
+        // Scroll indicators
         ui.horizontal_centered(|ui| {
             if self.selected_high_score_area > 0 {
                 if ui.button("◀").clicked() {
                     self.selected_high_score_area -= 1;
                     self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
                 }
+            } else {
+                ui.add_enabled(false, egui::Button::new("◀"));
             }
-            ui.label(format!("{}", self.selected_high_score_area + 1));
-            if self.selected_high_score_area < 3 {
+            ui.label(format!("{}/{}", self.selected_high_score_area + 1, self.areas.len()));
+            if self.selected_high_score_area < self.areas.len() - 1 {
                 if ui.button("▶").clicked() {
                     self.selected_high_score_area += 1;
                     self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
                 }
+            } else {
+                ui.add_enabled(false, egui::Button::new("▶"));
             }
         });
 
@@ -675,6 +703,29 @@ impl GameApp {
 
         ui.add_space(32.0);
 
+        // Key legend
+        ui.label(egui::RichText::new(format!(
+            "{}: {}   {}: {}",
+            self.label("ent_i", "ENTER"),
+            self.label("edtname", "SELECT"),
+            self.label("esc_i", "ESC"),
+            self.label("back", "BACK")
+        ))
+        .weak().small());
+
+        // Handle keyboard input
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+            if self.selected_high_score_area > 0 {
+                self.selected_high_score_area -= 1;
+                self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+            if self.selected_high_score_area < self.areas.len() - 1 {
+                self.selected_high_score_area += 1;
+                self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
+            }
+        }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.screen = Screen::Intro;
         }
