@@ -444,7 +444,7 @@ impl GameApp {
         ui.label(egui::RichText::new(format!(
             "{}: {}",
             self.label("ent_i", "ENTER"),
-            self.label("edtname", "SELECT")
+            self.label("start", "SELECT")
         ))
         .weak().small());
 
@@ -702,9 +702,7 @@ impl GameApp {
 
         // Key legend
         ui.label(egui::RichText::new(format!(
-            "{}: {}   {}: {}",
-            self.label("ent_i", "ENTER"),
-            self.label("edtname", "SELECT"),
+            "{}: {}",
             self.label("esc_i", "ESC"),
             self.label("back", "BACK")
         ))
