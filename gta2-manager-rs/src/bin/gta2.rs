@@ -694,18 +694,18 @@ impl GameApp {
         ui.add_space(24.0);
 
         // Score list
-        egui::Grid::new("high_scores_grid").striped(true).show(ui, |ui| {
-            for score in &self.high_scores {
+        ui.add_space(8.0);
+        for score in &self.high_scores {
+            ui.horizontal(|ui| {
                 ui.label(&score.name);
-                ui.label(format!("{}", score.score));
-                ui.end_row();
-            }
-            if self.high_scores.is_empty() {
-                ui.label(format!("No scores for area {}", area_name));
-                ui.label("");
-                ui.end_row();
-            }
-        });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(format!("{}", score.score));
+                });
+            });
+        }
+        if self.high_scores.is_empty() {
+            ui.label(format!("No scores for area {}", area_name));
+        }
 
         ui.add_space(32.0);
 
