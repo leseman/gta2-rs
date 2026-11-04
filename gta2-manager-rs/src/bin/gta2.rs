@@ -407,11 +407,20 @@ impl GameApp {
 
         ui.add_space(24.0);
 
-        // Action hints
-        ui.label(egui::RichText::new(&self.label("contnue", "CONTINUE")).weak());
-        ui.label(egui::RichText::new(&self.label("edtname", "EDIT NAME")).weak());
-        ui.label(egui::RichText::new(&self.label("clrchar", "DELETE PLAYER")).weak());
-        ui.label(egui::RichText::new(&self.label("hi_scre", "VIEW HIGH SCORES")).weak());
+        // Action hints — key bindings translatable via GXT
+        ui.label(egui::RichText::new(format!(
+            "{}: {}",
+            self.label("ent_i", "ENTER"),
+            self.label("edtname", "EDIT NAME")
+        ))
+        .weak());
+        ui.label(egui::RichText::new(format!(
+            "{}: {}",
+            self.label("del_i", "DELETE"),
+            self.label("clrchar", "DELETE PLAYER")
+        ))
+        .weak());
+        ui.label(egui::RichText::new(&self.label("esc_i", "ESC")).weak());
         ui.add_space(8.0);
 
         // Handle keyboard input for navigation
@@ -473,11 +482,11 @@ impl GameApp {
         ui.label(format!("Editing: {}", slot.label(&self.gxt)));
         ui.add_space(8.0);
 
-        // Text input field
+        // Text input field (max 8 chars)
         ui.label("Name:");
         let mut name_input = self.edit_name.clone();
         ui.add(egui::TextEdit::singleline(&mut name_input).hint_text("PLAYER"));
-        if name_input.len() <= 8 {
+        if name_input.chars().count() <= 8 {
             self.edit_name = name_input;
         }
         ui.add_space(8.0);
@@ -971,12 +980,16 @@ text_speed = 3
     fn player_slot_load_from_dat() {
         let slots = load_player_slots(Path::new(PLAYER).parent().unwrap());
         assert_eq!(slots.len(), 8);
-        // Slot 0 should be "PLAYER"
+        // Slot 0 should be "PLAYER" (from the GTA2 install)
         assert_eq!(slots[0].index, 0);
         assert_eq!(slots[0].name, "PLAYER");
         assert!(slots[0].active);
-        // Slots 1-7 should be empty
-        for i in 1..8 {
+        // Slot 1 has "JIM" saved by the original game
+        assert_eq!(slots[1].index, 1);
+        assert_eq!(slots[1].name, "JIM");
+        assert!(slots[1].active);
+        // Slots 2-7 should be empty
+        for i in 2..8 {
             assert_eq!(slots[i].index, i);
             assert_eq!(slots[i].name, "");
             assert!(!slots[i].active);
