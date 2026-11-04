@@ -653,9 +653,15 @@ impl GameApp {
 
         let area_name = &self.areas[self.selected_high_score_area];
 
-        // Area header
+        // Area header with "HIGH SCORES FOR AREA" text
         ui.vertical_centered(|ui| {
             ui.heading(area_name);
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(self.label("hi_for", "HIGH SCORES FOR AREA"))
+                    .color(egui::Color32::RED)
+                    .strong(),
+            );
         });
 
         ui.add_space(24.0);
