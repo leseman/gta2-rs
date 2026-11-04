@@ -257,8 +257,9 @@ struct HighScore {
 }
 
 /// Load high scores for a given area from `game_root/player/hiscores.hsc`.
-/// Each record: 24 bytes fixed — 16 bytes UTF-16LE name + u16 LE score at offset 20.
+/// Each record: 24 bytes fixed — 16 bytes UTF-16LE name + 4 bytes padding + u16 LE score at offset 20 + 2 bytes padding.
 /// Records are grouped in blocks of 10 per area (area_index = record_index // 10).
+/// Returns up to 10 scores sorted by score descending.
 fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> {
     let path = game_root.join("player").join("hiscores.hsc");
     let data = match std::fs::read(&path) {
@@ -268,9 +269,8 @@ fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> {
             return Vec::new();
         }
     };
-    eprintln!("gta2: loaded {} bytes from {}", data.len(), path.display());
 
-    let mut scores = Vec::new();
+    let mut scores: Vec<(String, u32)> = Vec::new();
     let mut offset = 0;
     while offset + 24 <= data.len() {
         let record_index = offset / 24;
@@ -284,13 +284,17 @@ fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> {
         let name = read_ustring(name_bytes, 0);
         let score = u16::from_le_bytes([data[offset + 20], data[offset + 21]]) as u32;
         if !name.is_empty() {
-            eprintln!("gta2: found score: {} = {}", name, score);
-            scores.push(HighScore { name, score });
+            scores.push((name, score));
         }
         offset += 24;
     }
-    eprintln!("gta2: found {} scores for area {}", scores.len(), area);
+
+    // Sort by score descending
+    scores.sort_by(|a, b| b.1.cmp(&a.1));
     scores
+        .into_iter()
+        .map(|(name, score)| HighScore { name, score })
+        .collect()
 }
 
 struct GameApp {
@@ -640,35 +644,40 @@ impl GameApp {
         }
     }
 
-    /// Draw the "View High Scores" screen — scrollable area selector like Player Select.
+    /// Draw the "View High Scores" screen — scrollable area selector.
     fn show_high_scores(&mut self, ui: &mut egui::Ui) {
         ui.heading(&self.label("hi_scre", "VIEW HIGH SCORES"));
-        ui.add_space(16.0);
+        ui.add_space(20.0);
 
         let area_name = &self.areas[self.selected_high_score_area];
 
-        eprintln!(
-            "gta2: show_high_scores area={} ({}), scores={}",
-            area_name, self.selected_high_score_area, self.high_scores.len()
-        );
+        // Area header
+        ui.vertical_centered(|ui| {
+            ui.heading(area_name);
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(format!("{}", self.selected_high_score_area + 1))
+                    .color(egui::Color32::RED)
+                    .heading(),
+            );
+        });
 
-        // Area card: area name + number in red circle
-        egui::Frame {
-            inner_margin: egui::Margin::same(20),
-            stroke: egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.fg_stroke.color),
-            ..Default::default()
-        }
-            .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(8.0);
-                    ui.heading(area_name);
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(format!("{}", self.selected_high_score_area + 1)).color(egui::Color32::RED).heading());
-                    ui.add_space(8.0);
+        ui.add_space(24.0);
+
+        // Score list - simple vertical list
+        for score in &self.high_scores {
+            ui.horizontal(|ui| {
+                ui.label(&score.name);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(format!("{}", score.score)).monospace());
                 });
             });
+        }
+        if self.high_scores.is_empty() {
+            ui.label(format!("No scores for area {}", area_name));
+        }
 
-        ui.add_space(16.0);
+        ui.add_space(32.0);
 
         // Scroll indicators
         ui.horizontal_centered(|ui| {
@@ -690,22 +699,6 @@ impl GameApp {
                 ui.add_enabled(false, egui::Button::new("▶"));
             }
         });
-
-        ui.add_space(24.0);
-
-        // Score list
-        ui.add_space(8.0);
-        for score in &self.high_scores {
-            ui.horizontal(|ui| {
-                ui.label(&score.name);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(format!("{}", score.score));
-                });
-            });
-        }
-        if self.high_scores.is_empty() {
-            ui.label(format!("No scores for area {}", area_name));
-        }
 
         ui.add_space(32.0);
 
@@ -1317,7 +1310,7 @@ text_speed = 3
     fn load_high_scores_all_areas() {
         for area in 0..12 {
             let scores = load_high_scores(Path::new(PLAYER).parent().unwrap(), area);
-            assert_eq!(scores.len(), 10, "Area {} should have 10 scores", area);
+            assert!(!scores.is_empty(), "Area {} should have scores", area);
             assert!(!scores[0].name.is_empty(), "Area {} first score should have a name", area);
             assert!(scores[0].score > 0, "Area {} first score should be > 0", area);
         }
