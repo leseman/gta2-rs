@@ -263,7 +263,10 @@ fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> {
     let path = game_root.join("player").join("hiscores.hsc");
     let data = match std::fs::read(&path) {
         Ok(d) => d,
-        Err(_) => return Vec::new(),
+        Err(e) => {
+            eprintln!("gta2: could not read high scores file: {} ({})", path.display(), e);
+            return Vec::new();
+        }
     };
 
     let mut scores = Vec::new();
@@ -283,6 +286,13 @@ fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> {
             scores.push(HighScore { name, score });
         }
         offset += 24;
+    }
+    if scores.is_empty() {
+        eprintln!(
+            "gta2: no high scores found in {} for area {}",
+            path.display(),
+            area
+        );
     }
     scores
 }
@@ -690,7 +700,7 @@ impl GameApp {
                 ui.end_row();
             }
             if self.high_scores.is_empty() {
-                ui.label("No scores");
+                ui.label(format!("No scores for area {}", area_name));
                 ui.label("");
                 ui.end_row();
             }
