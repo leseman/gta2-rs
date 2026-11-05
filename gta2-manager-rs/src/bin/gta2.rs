@@ -815,7 +815,7 @@ impl GameApp {
             self.screen = Screen::Intro;
         }
         if ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
-            play_sfx(&self.game_root, "sfx_menu_back.wav");
+            play_sfx(&self.game_root, "sfx_menu_backspace.wav");
             self.edit_name.pop();
         }
         // Capture text input
