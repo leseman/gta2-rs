@@ -369,6 +369,20 @@ existed). The value is persisted unconditionally (`[video] do_play_movie`,
 default `true` = registry `1`). Future plan: the rebuilt intro movie becomes
 **skippable by pressing a button**, which supersedes the on/off toggle.
 
+**Rebuild implementation (2026-11-05, Rust manager/game rebuild)**: the rebuilt
+`gta2` (egui) now plays the intro movie itself via ffmpeg CLI decoding:
+
+* movie file: `<game_root>/data/movie/intro.mp4` (user-supplied MP4 copy of the
+  intro; original BIK via `binkw32.dll` remains unavailable for the native
+  rebuild — Bink! decoder is Windows-only/proprietary);
+* `movie_start` spawns `ffmpeg -hide_banner -loglevel error -i <mp4> -f rawvideo
+  -pix_fmt rgba pipe:1`, probes size via ffprobe, stores `Child` + width/height;
+* `movie_update` `read_exact` from child stdout into RGBA buffer, builds
+  `egui::ColorImage::from_rgba_unmultiplied` → `Context::load_texture` →
+  `ui.image`;
+* `movie_skip` (ESC/ENTER while playing) kills child, returns to title screen;
+* starts only when `screen == Title && !movie.started && settings.do_play_movie`.
+
 ### 3.10 Exploding scores — `Screen\exploding_on` **[confirmed, DEFERRED]** (2026-11-04)
 
 Checkbox handler `FUN_00408CCA` **[confirmed]**: toggles member `+0x21d` and

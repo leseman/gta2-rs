@@ -289,6 +289,7 @@ struct Movie {
     frame: Option<egui::ColorImage>,
     path: PathBuf,
     child: Option<Child>,
+    tex: Option<egui::TextureHandle>,
     width: u32,
     height: u32,
 }
@@ -404,6 +405,7 @@ impl GameApp {
                 frame: None,
                 path: game_root.join("data/movie/intro.mp4"),
                 child: None,
+                tex: None,
                 width: 0,
                 height: 0,
             },
@@ -1002,6 +1004,7 @@ impl GameApp {
         self.movie.finished = false;
         self.movie.frame = None;
         self.movie.child = Some(child);
+        self.movie.tex = None;
         self.movie.width = width;
         self.movie.height = height;
         true
@@ -1035,6 +1038,7 @@ impl GameApp {
             }
             self.movie.playing = false;
             self.movie.frame = None;
+            self.movie.tex = None;
             return true;
         }
         let image = egui::ColorImage::from_rgba_unmultiplied(
@@ -1053,6 +1057,7 @@ impl GameApp {
         }
         self.movie.playing = false;
         self.movie.frame = None;
+        self.movie.tex = None;
     }
 }
 
@@ -1169,9 +1174,18 @@ impl eframe::App for GameApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.movie.playing && self.movie.frame.is_some() {
                 let frame = self.movie.frame.clone().unwrap();
-                let tex = ui
-                    .ctx()
-                    .load_texture("gta2_intro_movie", frame, egui::TextureOptions::default());
+                if self.movie.tex.is_none() {
+                    let tex = ui.ctx().load_texture(
+                        "gta2_intro_movie",
+                        frame.clone(),
+                        egui::TextureOptions::default(),
+                    );
+                    self.movie.tex = Some(tex);
+                }
+                if let Some(tex) = self.movie.tex.as_mut() {
+                    tex.set(frame, egui::TextureOptions::default());
+                }
+                let tex = self.movie.tex.as_ref().unwrap();
                 let size = tex.size_vec2();
                 ui.image((tex.id(), size));
             } else {
@@ -1362,6 +1376,7 @@ mod tests {
                 frame: None,
                 path: PathBuf::from("."),
                 child: None,
+                tex: None,
                 width: 0,
                 height: 0,
             },
@@ -1501,6 +1516,7 @@ text_speed = 3
                 frame: None,
                 path: PathBuf::from("."),
                 child: None,
+                tex: None,
                 width: 0,
                 height: 0,
             },
