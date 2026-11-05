@@ -511,7 +511,8 @@ impl GameApp {
                     self.open_manager();
                 }
                 2 => {
-                    // QUIT → exit
+                    // QUIT → stop music and exit
+                    self.stop_menu_music();
                     std::process::exit(0);
                 }
                 _ => {}
@@ -519,6 +520,7 @@ impl GameApp {
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             play_sfx(&self.game_root, "sfx_menu_back.wav");
+            self.stop_menu_music();
             std::process::exit(0);
         }
     }
