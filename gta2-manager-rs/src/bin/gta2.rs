@@ -360,6 +360,7 @@ struct GameApp {
     reload_signal: Arc<AtomicBool>,
     high_scores: Vec<HighScore>,
     selected_high_score_area: usize,
+    menu_music_child: Option<Child>,
 }
 
 impl GameApp {
@@ -422,6 +423,7 @@ impl GameApp {
             reload_signal,
             high_scores,
             selected_high_score_area,
+            menu_music_child: None,
         }
     }
 
@@ -1141,6 +1143,29 @@ impl GameApp {
             let _ = std::fs::remove_file(&tmp);
         }
     }
+
+    /// Start looping menu music (D.wav) by spawning afplay.
+    /// If afplay exits, it will be restarted on the next update call.
+    fn start_menu_music(&mut self) {
+        if self.menu_music_child.is_some() {
+            return;
+        }
+        let path = self.game_root.join("data/GTAudio/D.wav");
+        if !path.exists() {
+            return;
+        }
+        if let Ok(child) = std::process::Command::new("afplay").arg(&path).spawn() {
+            self.menu_music_child = Some(child);
+        }
+    }
+
+    /// Stop the menu music afplay process.
+    fn stop_menu_music(&mut self) {
+        if let Some(mut child) = self.menu_music_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 /// Returns true if a process with the given PID is currently alive.
@@ -1301,12 +1326,34 @@ impl eframe::App for GameApp {
             }
         }
         if !skip_movie && !self.movie.started && self.screen == Screen::Title && self.settings.do_play_movie {
+            // Stop menu music before the movie starts (movie has its own audio).
+            self.stop_menu_music();
             self.movie_start();
         }
         if self.movie.playing && !skip_movie && self.movie_update() {
-            // Movie finished — fall through to the title screen.
+            // Movie finished — fall through to the title screen and start music.
             self.screen = Screen::Title;
             self.title_selected = 0;
+        }
+
+        // Menu music: loop D.wav on menu screens, stop when game starts or movie plays.
+        let menu_screen = matches!(
+            self.screen,
+            Screen::Title | Screen::Intro | Screen::EditName | Screen::ViewHighScores | Screen::DeleteConfirm
+        );
+        if menu_screen && !self.movie.playing {
+            // Restart afplay if it has exited (looping).
+            let music_exited = self
+                .menu_music_child
+                .as_mut()
+                .map(|c| c.try_wait().map(|s| s.is_some()).unwrap_or(false))
+                .unwrap_or(false);
+            if music_exited {
+                self.menu_music_child = None;
+            }
+            self.start_menu_music();
+        } else {
+            self.stop_menu_music();
         }
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -1528,6 +1575,7 @@ mod tests {
             reload_signal: Arc::new(AtomicBool::new(false)),
             high_scores: vec![],
             selected_high_score_area: 0,
+            menu_music_child: None,
         };
         assert_eq!(app.screen, Screen::Title);
         let playing = Screen::Playing;
@@ -1671,6 +1719,7 @@ text_speed = 3
             reload_signal: Arc::new(AtomicBool::new(false)),
             high_scores: vec![],
             selected_high_score_area: 0,
+            menu_music_child: None,
         };
         let language = app.settings.language;
         let gxt_path = app.game_root.join(format!("data/{}.gxt", language));
