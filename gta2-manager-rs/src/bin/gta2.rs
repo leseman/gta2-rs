@@ -1148,6 +1148,11 @@ impl eframe::App for GameApp {
         if self.screen == Screen::Playing {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        if self.movie.playing {
+            // The movie frame only changes when ffmpeg produces a new frame;
+            // make sure the context repaints so the new frame gets displayed.
+            ctx.request_repaint();
+        }
 
         self.maybe_reload_settings();
 
@@ -1158,8 +1163,17 @@ impl eframe::App for GameApp {
                 i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)
             });
             if skip {
+                // Consume the key press so the screen handlers in this same
+                // frame don't react to it (Enter would re-trigger PLAY, Escape
+                // would re-trigger the quit handler).
+                ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::default(), egui::Key::Escape);
+                    i.consume_key(egui::Modifiers::default(), egui::Key::Enter);
+                });
                 self.movie_skip();
                 skip_movie = true;
+                self.screen = Screen::Title;
+                self.title_selected = 0;
             }
         }
         if !skip_movie && !self.movie.started && self.screen == Screen::Title && self.settings.do_play_movie {
