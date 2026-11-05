@@ -276,6 +276,7 @@ enum Screen {
     ViewHighScores,
     Playing,
     DeleteConfirm,
+    QuitConfirm,
 }
 
 /// High score entry.
@@ -915,6 +916,30 @@ impl GameApp {
         }
     }
 
+    /// Draw the quit confirmation screen. Shows the localized
+    /// "Is that it?" (quit1), "Press the ENTER key to quit play." (quit2),
+    /// and "Press the ESC key to resume play." (quit3) messages.
+    /// Pressing ENTER returns to the title screen, pressing ESC resumes play.
+    fn show_quit_confirm(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(60.0);
+        ui.heading(&self.label("quit1", "Is that it?"));
+        ui.add_space(24.0);
+        ui.label(&self.label("quit2", "Press the ENTER key to quit play."));
+        ui.add_space(8.0);
+        ui.label(&self.label("quit3", "Press the ESC key to resume play."));
+        ui.add_space(40.0);
+
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            play_sfx(&self.game_root, "sfx_menu_select.wav");
+            self.screen = Screen::Title;
+            self.title_selected = 0;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            play_sfx(&self.game_root, "sfx_menu_back.wav");
+            self.screen = Screen::Playing;
+        }
+    }
+
     /// Draw the in-game (playing) screen.
     fn show_playing(&mut self, ui: &mut egui::Ui) {
         // Load map and renderer on first entry
@@ -938,6 +963,12 @@ impl GameApp {
         // Handle camera input
         if let Some(renderer) = self.map_renderer.as_mut() {
             renderer.handle_input(ui);
+        }
+
+        // Handle Escape to open quit confirmation
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            play_sfx(&self.game_root, "sfx_menu_back.wav");
+            self.screen = Screen::QuitConfirm;
         }
 
         // Render the map
@@ -1345,7 +1376,7 @@ impl eframe::App for GameApp {
         // Menu music: loop D.wav on menu screens, stop when game starts or movie plays.
         let menu_screen = matches!(
             self.screen,
-            Screen::Title | Screen::Intro | Screen::EditName | Screen::ViewHighScores | Screen::DeleteConfirm
+            Screen::Title | Screen::Intro | Screen::EditName | Screen::ViewHighScores | Screen::DeleteConfirm | Screen::QuitConfirm
         );
         if menu_screen && !self.movie.playing {
             // Restart afplay if it has exited (looping).
@@ -1387,6 +1418,7 @@ impl eframe::App for GameApp {
                     Screen::ViewHighScores => self.show_high_scores(ui),
                     Screen::Playing => self.show_playing(ui),
                     Screen::DeleteConfirm => self.show_delete_confirm(ui),
+                    Screen::QuitConfirm => self.show_quit_confirm(ui),
                 }
             }
         });
