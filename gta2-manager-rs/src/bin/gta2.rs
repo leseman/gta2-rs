@@ -23,7 +23,9 @@
 use eframe::egui;
 use signal_hook::flag;
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -203,6 +205,7 @@ struct Settings {
     gamma: u32,
     max_frame_rate: bool,
     start_mode: bool,
+    do_play_movie: bool,
     full_width: u32,
     full_height: u32,
     window_width: u32,
@@ -247,6 +250,7 @@ impl Settings {
             gamma: get_u32("gamma", 10),
             max_frame_rate: get_bool("max_frame_rate", true),
             start_mode: get_bool("start_mode", true),
+            do_play_movie: get_bool("do_play_movie", true),
             full_width: get_u32("full_width", 640),
             full_height: get_u32("full_height", 480),
             window_width: get_u32("window_width", 640),
@@ -274,6 +278,19 @@ enum Screen {
 struct HighScore {
     name: String,
     score: u32,
+}
+
+/// Intro movie playback state — frames are decoded from the intro movie
+/// (MP4 via ffmpeg -> rawvideo rgba) into egui `ColorImage`s.
+struct Movie {
+    started: bool,
+    playing: bool,
+    finished: bool,
+    frame: Option<egui::ColorImage>,
+    path: PathBuf,
+    child: Option<Child>,
+    width: u32,
+    height: u32,
 }
 
 /// Load high scores for a given area from `game_root/player/hiscores.hsc`.
@@ -331,6 +348,7 @@ struct GameApp {
     areas: Vec<String>,
     selected_area: usize,
     edit_name: String,
+    movie: Movie,
     delete_confirm_slot: usize,   // player slot pending deletion
     delete_confirm_back: Screen,  // screen to return to (Intro)
     delete_confirm_choice: usize, // 0 = "YEAH!" (delete), 1 = "NO WAY!" (cancel)
@@ -379,6 +397,16 @@ impl GameApp {
             areas,
             selected_area: 0,
             edit_name: String::new(),
+            movie: Movie {
+                started: false,
+                playing: false,
+                finished: false,
+                frame: None,
+                path: game_root.join("data/movie/intro.mp4"),
+                child: None,
+                width: 0,
+                height: 0,
+            },
             delete_confirm_slot: 0,
             delete_confirm_back: Screen::Intro,
             delete_confirm_choice: 0,
@@ -937,6 +965,95 @@ impl GameApp {
             false
         }
     }
+
+    /// Start the intro movie. Spawns ffmpeg to decode the intro movie (MP4)
+    /// into raw RGBA frames piped to stdout. Returns true if playback started.
+    fn movie_start(&mut self) -> bool {
+        if self.movie.started {
+            return false;
+        }
+        let path = self.movie.path.clone();
+        if !path.exists() {
+            eprintln!("gta2: intro movie not found: {}", path.display());
+            self.movie.started = true;
+            return false;
+        }
+        let (width, height) = probe_movie_size(&path);
+        let ffmpeg = find_ffmpeg();
+        let child = Command::new(ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                &path.to_string_lossy(),
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgba",
+                "pipe:1",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("failed to spawn ffmpeg for intro movie");
+        self.movie.started = true;
+        self.movie.playing = true;
+        self.movie.finished = false;
+        self.movie.frame = None;
+        self.movie.child = Some(child);
+        self.movie.width = width;
+        self.movie.height = height;
+        true
+    }
+
+    /// Pull the next frame from the ffmpeg child process. On success stores it
+    /// in `movie.frame`. Returns true when the movie finished (EOF/error).
+    fn movie_update(&mut self) -> bool {
+        let child = match self.movie.child.as_mut() {
+            Some(c) => c,
+            None => {
+                self.movie.playing = false;
+                return true;
+            }
+        };
+        let stdout = match child.stdout.as_mut() {
+            Some(s) => s,
+            None => {
+                self.movie.playing = false;
+                return true;
+            }
+        };
+        let mut buf = vec![0u8; (self.movie.width * self.movie.height * 4) as usize];
+        let read_ok = stdout.read_exact(&mut buf).is_ok();
+        if !read_ok {
+            // EOF or error — stop playback.
+            let child = self.movie.child.take();
+            if let Some(mut c) = child {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            self.movie.playing = false;
+            self.movie.frame = None;
+            return true;
+        }
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [self.movie.width as usize, self.movie.height as usize],
+            &buf,
+        );
+        self.movie.frame = Some(image);
+        false
+    }
+
+    /// Skip the intro movie (ESC/ENTER) — stop playback, go to title screen.
+    fn movie_skip(&mut self) {
+        if let Some(mut child) = self.movie.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.movie.playing = false;
+        self.movie.frame = None;
+    }
 }
 
 /// Returns true if a process with the given PID is currently alive.
@@ -965,6 +1082,62 @@ fn bring_to_front(pid: u32) {
     drop(handle);
 }
 
+/// Locate the ffmpeg binary on this machine (Homebrew prefix first, then the
+/// usual Unix locations, then PATH).
+fn find_ffmpeg() -> &'static str {
+    for p in [
+        "/opt/homebrew/bin/ffmpeg",
+        "/usr/local/bin/ffmpeg",
+        "/usr/bin/ffmpeg",
+    ] {
+        if std::path::Path::new(p).exists() {
+            return p;
+        }
+    }
+    "ffmpeg"
+}
+
+/// Locate the ffprobe binary.
+fn find_ffprobe() -> &'static str {
+    for p in [
+        "/opt/homebrew/bin/ffprobe",
+        "/usr/local/bin/ffprobe",
+        "/usr/bin/ffprobe",
+    ] {
+        if std::path::Path::new(p).exists() {
+            return p;
+        }
+    }
+    "ffprobe"
+}
+
+/// Probe the video width/height of the intro movie via ffprobe.
+fn probe_movie_size(path: &Path) -> (u32, u32) {
+    let out = std::process::Command::new(find_ffprobe())
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            &path.to_string_lossy(),
+        ])
+        .output();
+    if let Ok(o) = out {
+        let s = String::from_utf8_lossy(&o.stdout);
+        let dims: Vec<&str> = s.split_whitespace().collect();
+        if dims.len() >= 2 {
+            let w = dims[0].parse::<u32>().unwrap_or(320);
+            let h = dims[1].parse::<u32>().unwrap_or(240);
+            return (w, h);
+        }
+    }
+    (320, 240)
+}
+
 impl eframe::App for GameApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.screen == Screen::Playing {
@@ -973,14 +1146,43 @@ impl eframe::App for GameApp {
 
         self.maybe_reload_settings();
 
+        // Intro movie: skip with ESC/ENTER, start when on the title screen.
+        let mut skip_movie = false;
+        if self.movie.playing {
+            let skip = ctx.input(|i| {
+                i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)
+            });
+            if skip {
+                self.movie_skip();
+                skip_movie = true;
+            }
+        }
+        if !skip_movie && !self.movie.started && self.screen == Screen::Title && self.settings.do_play_movie {
+            self.movie_start();
+        }
+        if self.movie.playing && !skip_movie && self.movie_update() {
+            // Movie finished — fall through to the title screen.
+            self.screen = Screen::Title;
+            self.title_selected = 0;
+        }
+
         egui::CentralPanel::default().show(ctx, |ui| {
-            match self.screen {
-                Screen::Title => self.show_title(ui),
-                Screen::Intro => self.show_intro(ui),
-                Screen::EditName => self.show_edit_name(ui),
-                Screen::ViewHighScores => self.show_high_scores(ui),
-                Screen::Playing => self.show_playing(ui),
-                Screen::DeleteConfirm => self.show_delete_confirm(ui),
+            if self.movie.playing && self.movie.frame.is_some() {
+                let frame = self.movie.frame.clone().unwrap();
+                let tex = ui
+                    .ctx()
+                    .load_texture("gta2_intro_movie", frame, egui::TextureOptions::default());
+                let size = tex.size_vec2();
+                ui.image((tex.id(), size));
+            } else {
+                match self.screen {
+                    Screen::Title => self.show_title(ui),
+                    Screen::Intro => self.show_intro(ui),
+                    Screen::EditName => self.show_edit_name(ui),
+                    Screen::ViewHighScores => self.show_high_scores(ui),
+                    Screen::Playing => self.show_playing(ui),
+                    Screen::DeleteConfirm => self.show_delete_confirm(ui),
+                }
             }
         });
     }
@@ -1153,6 +1355,16 @@ mod tests {
             areas: vec![],
             selected_area: 0,
             edit_name: String::new(),
+            movie: Movie {
+                started: false,
+                playing: false,
+                finished: false,
+                frame: None,
+                path: PathBuf::from("."),
+                child: None,
+                width: 0,
+                height: 0,
+            },
             delete_confirm_slot: 0,
             delete_confirm_back: Screen::Intro,
             delete_confirm_choice: 0,
@@ -1282,6 +1494,16 @@ text_speed = 3
             areas: vec![],
             selected_area: 0,
             edit_name: String::new(),
+            movie: Movie {
+                started: false,
+                playing: false,
+                finished: false,
+                frame: None,
+                path: PathBuf::from("."),
+                child: None,
+                width: 0,
+                height: 0,
+            },
             delete_confirm_slot: 0,
             delete_confirm_back: Screen::Intro,
             delete_confirm_choice: 0,
