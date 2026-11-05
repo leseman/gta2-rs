@@ -5,8 +5,6 @@
 //! Map is fixed 256x256x8 blocks. Uses column-based compression (CMAP/DMAP).
 
 use std::fs;
-use std::io::Read;
-use std::path::Path;
 
 /// A 256x256x8 map of blocks.
 #[derive(Debug, Clone)]
