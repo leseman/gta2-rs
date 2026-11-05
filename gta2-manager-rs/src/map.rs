@@ -77,6 +77,12 @@ pub fn face_rotation(value: u16) -> u8 {
     ((value >> 14) & 3) as u8
 }
 
+/// Get lighting level (bits 10-11 of lid): 0=brightest, 3=darkest.
+#[inline]
+pub fn face_lighting(value: u16) -> u8 {
+    ((value >> 10) & 3) as u8
+}
+
 /// Parse a GMP file's CMAP chunk.
 pub fn parse_gmp(data: &[u8]) -> Result<GmpMap, String> {
     if data.len() < 6 || &data[0..4] != b"GBMP" {

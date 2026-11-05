@@ -1,7 +1,7 @@
 //! GTA2 map renderer for egui.
-//! Renders GMP maps using STY tile graphics in isometric projection.
+//! Renders GMP maps using STY tile graphics in top-down orthographic view (like original GTA2).
 
-use crate::map::{face_rotation, face_tile, BlockInfo, Column, GmpMap};
+use crate::map::{face_lighting, face_tile, BlockInfo, GmpMap};
 use crate::sty::{StyFile, StyTile};
 use eframe::egui;
 
@@ -38,7 +38,7 @@ impl TileTextureCache {
             let handle = ctx.load_texture(
                 format!("tile_{}", tile_id),
                 image,
-                egui::TextureOptions::default(),
+                egui::TextureOptions::NEAREST,
             );
             self.textures[tile_id as usize] = Some(handle);
         }
@@ -47,7 +47,7 @@ impl TileTextureCache {
     }
 }
 
-/// Camera position for map viewing.
+/// Camera position for map viewing (top-down).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MapCamera {
     pub offset_x: f32,
@@ -65,7 +65,7 @@ impl MapCamera {
     }
 }
 
-/// Renderer for GTA2 maps.
+/// Renderer for GTA2 maps (top-down orthographic, like the original game).
 pub struct MapRenderer {
     pub sty_file: StyFile,
     pub tiles: Vec<StyTile>,
@@ -95,32 +95,31 @@ impl MapRenderer {
         self.texture_cache.get_or_create(ctx, tile_id, tile)
     }
 
-    /// Render the map in isometric projection.
+    /// Render the map in top-down orthographic projection.
     /// Only renders visible tiles based on camera position.
     pub fn render(&mut self, ui: &mut egui::Ui, gmp_map: &GmpMap) {
         let tile_size = 64.0 * self.camera.zoom;
-        let half_w = tile_size / 2.0;
-        let half_h = tile_size / 4.0; // Isometric diamond height is half of width
 
         // Calculate visible range based on camera and screen size
         let screen_rect = ui.available_rect_before_wrap();
         let screen_w = screen_rect.width();
         let screen_h = screen_rect.height();
 
-        // Map coordinates of screen corners (in isometric space)
-        // screen_x = (map_x - map_y) * half_w + camera.offset_x
-        // screen_y = (map_x + map_y) * half_h - map_z * half_h + camera.offset_y
+        // Map coordinates of screen corners (top-down)
+        // screen_x = map_x * tile_size + camera.offset_x
+        // screen_y = map_y * tile_size + camera.offset_y
 
         // For simplicity, render a window around the center
-        let center_map_x = (screen_w / 2.0 - self.camera.offset_x) / half_w;
-        let center_map_y = (screen_h / 2.0 - self.camera.offset_y) / half_h;
+        let center_map_x = (screen_w / 2.0 - self.camera.offset_x) / tile_size;
+        let center_map_y = (screen_h / 2.0 - self.camera.offset_y) / tile_size;
 
-        let visible_range = ((screen_w.max(screen_h) / half_w) as i32) + 2;
+        let visible_range_x = ((screen_w / tile_size) as i32) + 2;
+        let visible_range_y = ((screen_h / tile_size) as i32) + 2;
 
-        let start_x = (center_map_x - visible_range as f32).floor() as i32;
-        let end_x = (center_map_x + visible_range as f32).ceil() as i32;
-        let start_y = (center_map_y - visible_range as f32).floor() as i32;
-        let end_y = (center_map_y + visible_range as f32).ceil() as i32;
+        let start_x = (center_map_x - visible_range_x as f32).floor() as i32;
+        let end_x = (center_map_x + visible_range_x as f32).ceil() as i32;
+        let start_y = (center_map_y - visible_range_y as f32).floor() as i32;
+        let end_y = (center_map_y + visible_range_y as f32).ceil() as i32;
 
         // Clamp to map bounds
         let start_x = start_x.clamp(0, 255);
@@ -128,23 +127,23 @@ impl MapRenderer {
         let start_y = start_y.clamp(0, 255);
         let end_y = end_y.clamp(0, 255);
 
-        // Render each visible cell's top-most block lid
-        for y in start_y..=end_y {
-            for x in start_x..=end_x {
-                self.render_cell(ui, gmp_map, x, y, half_w, half_h);
+        // Render back-to-front for correct occlusion (painter's algorithm)
+        // In top-down view: higher y is "further away", render those first
+        for y in (start_y..=end_y).rev() {
+            for x in (start_x..=end_x).rev() {
+                self.render_cell(ui, gmp_map, x, y, tile_size);
             }
         }
     }
 
-    /// Render a single map cell (x,y) - draw the top-most block's lid.
+    /// Render a single map cell (x,y) - draw all blocks in the column.
     fn render_cell(
         &mut self,
         ui: &mut egui::Ui,
         gmp_map: &GmpMap,
         x: i32,
         y: i32,
-        half_w: f32,
-        half_h: f32,
+        tile_size: f32,
     ) {
         // Find the column at (x,y)
         let col_idx = y as usize * 256 + x as usize;
@@ -153,7 +152,7 @@ impl MapRenderer {
             None => return, // Air at ground level
         };
 
-        // Render from bottom to top (painter's algorithm)
+        // Render blocks from bottom to top (painter's algorithm)
         for (z, &block_id) in column.block_ids.iter().enumerate() {
             let z_level = column.offset as usize + z;
             if block_id == 0 || block_id as usize >= gmp_map.blocks.len() {
@@ -162,41 +161,40 @@ impl MapRenderer {
 
             let block = gmp_map.blocks[block_id as usize];
 
-            // Draw lid (top surface)
+            // Draw lid (top surface) - this is what you see in top-down view
             let lid_tile = face_tile(block.lid);
             if lid_tile > 0 {
-                self.draw_iso_tile(
+                self.draw_topdown_tile(
                     ui,
                     lid_tile,
                     x as f32,
                     y as f32,
-                    z_level as f32,
-                    half_w,
-                    half_h,
+                    block.lid,
+                    tile_size,
                 );
             }
 
-            // Draw side faces
-            self.draw_side_faces(ui, gmp_map, x, y, z_level, &block, half_w, half_h);
+            // Draw side faces for blocks that stick up above neighbors
+            // In top-down view, side faces only show at building edges
+            self.draw_side_faces_topdown(ui, gmp_map, x, y, z_level, &block, tile_size);
         }
     }
 
-    /// Draw a single isometric tile at map position (x,y,z).
-    fn draw_iso_tile(
+    /// Draw a single top-down tile at map position (x,y).
+    fn draw_topdown_tile(
         &mut self,
         ui: &mut egui::Ui,
         tile_id: u16,
         map_x: f32,
         map_y: f32,
-        map_z: f32,
-        half_w: f32,
-        half_h: f32,
+        packed_face: u16,
+        tile_size: f32,
     ) {
-        // Isometric projection:
-        // screen_x = (map_x - map_y) * half_w + camera.offset_x
-        // screen_y = (map_x + map_y) * half_h - map_z * tile_height + camera.offset_y
-        let screen_x = (map_x - map_y) * half_w + self.camera.offset_x;
-        let screen_y = (map_x + map_y) * half_h - map_z * half_h + self.camera.offset_y;
+        // Top-down projection:
+        // screen_x = map_x * tile_size + camera.offset_x
+        // screen_y = map_y * tile_size + camera.offset_y
+        let screen_x = map_x * tile_size + self.camera.offset_x;
+        let screen_y = map_y * tile_size + self.camera.offset_y;
 
         // Get texture
         let texture = match self.tile_texture(ui.ctx(), tile_id) {
@@ -207,15 +205,26 @@ impl MapRenderer {
         let size = egui::vec2(texture.size_vec2().x * self.camera.zoom,
                               texture.size_vec2().y * self.camera.zoom);
 
-        // Draw at isometric position using ui.put() for exact positioning
+        // Apply lighting tint from face bits 10-11
+        let lighting = face_lighting(packed_face);
+        let tint = match lighting {
+            0 => egui::Color32::WHITE,      // Full brightness
+            1 => egui::Color32::from_rgb(200, 200, 200), // Slightly darker
+            2 => egui::Color32::from_rgb(150, 150, 150), // Darker
+            3 => egui::Color32::from_rgb(100, 100, 100), // Darkest
+            _ => egui::Color32::WHITE,
+        };
+
+        // Draw at screen position
         ui.put(
             egui::Rect::from_center_size(egui::pos2(screen_x, screen_y), size),
-            egui::Image::new((texture.id(), size)),
+            egui::Image::new((texture.id(), size)).tint(tint),
         );
     }
 
     /// Draw side faces of a block where adjacent cells don't block the view.
-    fn draw_side_faces(
+    /// In top-down view, side faces appear as thin strips at building edges.
+    fn draw_side_faces_topdown(
         &mut self,
         ui: &mut egui::Ui,
         gmp_map: &GmpMap,
@@ -223,70 +232,77 @@ impl MapRenderer {
         y: i32,
         z: usize,
         block: &BlockInfo,
-        half_w: f32,
-        half_h: f32,
+        tile_size: f32,
     ) {
-        // Left face
+        // For top-down view, side faces are drawn as thin strips
+        // at the edges of blocks where height changes
+
+        // Left face strip
         if !self.cell_has_block_at(gmp_map, x - 1, y, z) {
             let left_tile = face_tile(block.left);
             if left_tile > 0 {
-                self.draw_iso_tile(
-                    ui,
-                    left_tile,
-                    x as f32 - 0.5,
-                    y as f32 + 0.5,
-                    z as f32,
-                    half_w,
-                    half_h,
-                );
+                // Draw a thin vertical strip on the left edge
+                let screen_x = x as f32 * tile_size + self.camera.offset_x - tile_size * 0.5;
+                let screen_y = y as f32 * tile_size + self.camera.offset_y;
+                let strip_size = egui::vec2(4.0 * self.camera.zoom, tile_size);
+
+                if let Some(texture) = self.tile_texture(ui.ctx(), left_tile) {
+                    ui.put(
+                        egui::Rect::from_center_size(egui::pos2(screen_x, screen_y), strip_size),
+                        egui::Image::new((texture.id(), strip_size)),
+                    );
+                }
             }
         }
 
-        // Right face
+        // Right face strip
         if !self.cell_has_block_at(gmp_map, x + 1, y, z) {
             let right_tile = face_tile(block.right);
             if right_tile > 0 {
-                self.draw_iso_tile(
-                    ui,
-                    right_tile,
-                    x as f32 + 0.5,
-                    y as f32 - 0.5,
-                    z as f32,
-                    half_w,
-                    half_h,
-                );
+                let screen_x = x as f32 * tile_size + self.camera.offset_x + tile_size * 0.5;
+                let screen_y = y as f32 * tile_size + self.camera.offset_y;
+                let strip_size = egui::vec2(4.0 * self.camera.zoom, tile_size);
+
+                if let Some(texture) = self.tile_texture(ui.ctx(), right_tile) {
+                    ui.put(
+                        egui::Rect::from_center_size(egui::pos2(screen_x, screen_y), strip_size),
+                        egui::Image::new((texture.id(), strip_size)),
+                    );
+                }
             }
         }
 
-        // Top face (north)
+        // Top face strip (north)
         if !self.cell_has_block_at(gmp_map, x, y - 1, z) {
             let top_tile = face_tile(block.top);
             if top_tile > 0 {
-                self.draw_iso_tile(
-                    ui,
-                    top_tile,
-                    x as f32 - 0.5,
-                    y as f32 - 0.5,
-                    z as f32,
-                    half_w,
-                    half_h,
-                );
+                let screen_x = x as f32 * tile_size + self.camera.offset_x;
+                let screen_y = y as f32 * tile_size + self.camera.offset_y - tile_size * 0.5;
+                let strip_size = egui::vec2(tile_size, 4.0 * self.camera.zoom);
+
+                if let Some(texture) = self.tile_texture(ui.ctx(), top_tile) {
+                    ui.put(
+                        egui::Rect::from_center_size(egui::pos2(screen_x, screen_y), strip_size),
+                        egui::Image::new((texture.id(), strip_size)),
+                    );
+                }
             }
         }
 
-        // Bottom face (south)
+        // Bottom face strip (south)
         if !self.cell_has_block_at(gmp_map, x, y + 1, z) {
             let bottom_tile = face_tile(block.bottom);
             if bottom_tile > 0 {
-                self.draw_iso_tile(
-                    ui,
-                    bottom_tile,
-                    x as f32 + 0.5,
-                    y as f32 + 0.5,
-                    z as f32,
-                    half_w,
-                    half_h,
-                );
+                let screen_x = x as f32 * tile_size + self.camera.offset_x;
+                let screen_y = y as f32 * tile_size + self.camera.offset_y + tile_size * 0.5;
+                let strip_size = egui::vec2(tile_size, 4.0 * self.camera.zoom);
+
+                if let Some(texture) = self.tile_texture(ui.ctx(), bottom_tile) {
+                    ui.put(
+                        egui::Rect::from_center_size(egui::pos2(screen_x, screen_y), strip_size),
+                        egui::Image::new((texture.id(), strip_size)),
+                    );
+                }
             }
         }
     }
@@ -294,12 +310,11 @@ impl MapRenderer {
     /// Check if there's a block at (x,y) at height z.
     fn cell_has_block_at(&self, gmp_map: &GmpMap, x: i32, y: i32, z: usize) -> bool {
         if x < 0 || x >= 256 || y < 0 || y >= 256 {
-            return true; // Treat out-of-bounds as solid (don't draw face)
+            return true; // Treat out-of-bounds as solid
         }
         let col_idx = y as usize * 256 + x as usize;
         match &gmp_map.columns[col_idx] {
             Some(col) => {
-                // Check if z falls within this column's block range
                 let col_start = col.offset as usize;
                 let col_end = col_start + col.block_ids.len();
                 if z >= col_start && z < col_end {
@@ -331,19 +346,12 @@ impl MapRenderer {
             self.camera.offset_y -= speed;
         }
 
-        // Zoom with mouse wheel
+        // Zoom with minus/equals keys
         if input.key_down(egui::Key::Minus) {
             self.camera.zoom = (self.camera.zoom - 0.05).max(0.1);
         }
         if input.key_down(egui::Key::Equals) {
             self.camera.zoom = (self.camera.zoom + 0.05).min(3.0);
         }
-    }
-}
-
-impl Default for MapRenderer {
-    fn default() -> Self {
-        // This won't work without STY data, but provides a Default impl
-        panic!("MapRenderer must be created with MapRenderer::new()");
     }
 }
