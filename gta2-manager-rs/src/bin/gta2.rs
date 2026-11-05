@@ -292,6 +292,7 @@ struct Movie {
     tex: Option<egui::TextureHandle>,
     width: u32,
     height: u32,
+    fps: f32,
 }
 
 /// Load high scores for a given area from `game_root/player/hiscores.hsc`.
@@ -408,6 +409,7 @@ impl GameApp {
                 tex: None,
                 width: 0,
                 height: 0,
+                fps: 0.0,
             },
             delete_confirm_slot: 0,
             delete_confirm_back: Screen::Intro,
@@ -981,6 +983,7 @@ impl GameApp {
             return false;
         }
         let (width, height) = probe_movie_size(&path);
+        let fps = probe_movie_fps(&path);
         let ffmpeg = find_ffmpeg();
         let child = Command::new(ffmpeg)
             .args([
@@ -1007,6 +1010,7 @@ impl GameApp {
         self.movie.tex = None;
         self.movie.width = width;
         self.movie.height = height;
+        self.movie.fps = fps;
         true
     }
 
@@ -1028,7 +1032,14 @@ impl GameApp {
             }
         };
         let mut buf = vec![0u8; (self.movie.width * self.movie.height * 4) as usize];
+        let frame_interval = if self.movie.fps > 0.0 {
+            1.0 / self.movie.fps
+        } else {
+            0.0666 // ~15 fps fallback
+        };
+        let start = Instant::now();
         let read_ok = stdout.read_exact(&mut buf).is_ok();
+        let elapsed = start.elapsed().as_secs_f32();
         if !read_ok {
             // EOF or error — stop playback.
             let child = self.movie.child.take();
@@ -1040,6 +1051,12 @@ impl GameApp {
             self.movie.frame = None;
             self.movie.tex = None;
             return true;
+        }
+        // Pace frames to real time so the movie plays at its intended speed
+        // (rawvideo output from ffmpeg has no timestamps, so it emits as fast
+        // as the decoder allows — throttle here).
+        if elapsed < frame_interval {
+            std::thread::sleep(std::time::Duration::from_secs_f32(frame_interval - elapsed));
         }
         let image = egui::ColorImage::from_rgba_unmultiplied(
             [self.movie.width as usize, self.movie.height as usize],
@@ -1114,6 +1131,39 @@ fn find_ffprobe() -> &'static str {
         }
     }
     "ffprobe"
+}
+
+/// Probe the average frame rate of the intro movie via ffprobe (e.g. "15000/1001").
+fn probe_movie_fps(path: &Path) -> f32 {
+    let out = std::process::Command::new(find_ffprobe())
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=avg_frame_rate",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            &path.to_string_lossy(),
+        ])
+        .output();
+    if let Ok(o) = out {
+        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if let Some((num, den)) = s.split_once('/') {
+            let n: f32 = num.parse().unwrap_or(15000.0);
+            let d: f32 = den.parse().unwrap_or(1.0);
+            if d > 0.0 {
+                return n / d;
+            }
+        }
+        if let Ok(n) = s.parse::<f32>() {
+            if n > 0.0 {
+                return n;
+            }
+        }
+    }
+    0.0
 }
 
 /// Probe the video width/height of the intro movie via ffprobe.
@@ -1393,6 +1443,7 @@ mod tests {
                 tex: None,
                 width: 0,
                 height: 0,
+                fps: 0.0,
             },
             delete_confirm_slot: 0,
             delete_confirm_back: Screen::Intro,
@@ -1533,6 +1584,7 @@ text_speed = 3
                 tex: None,
                 width: 0,
                 height: 0,
+                fps: 0.0,
             },
             delete_confirm_slot: 0,
             delete_confirm_back: Screen::Intro,
