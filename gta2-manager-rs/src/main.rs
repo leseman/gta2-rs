@@ -201,12 +201,38 @@ impl eframe::App for ManagerApp {
 
 fn main() {
     let argv: Vec<String> = std::env::args().collect();
-    let sp = settings_path(&argv);
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    // Directory of the manager executable. In the unified install layout
+    // (gta2-unified/) the manager binary, the game binary, `gta2.toml` and the
+    // game data all live side by side, so this is the natural default for the
+    // settings file and game root. Overridable via --settings / --game /
+    // --game-root / env vars.
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+
+    let mut sp = settings_path(&argv);
+    // Default settings file: `gta2.toml` next to the manager executable; fall
+    // back to the historical `./gta2.toml` when it isn't there.
+    if !argv.iter().any(|a| a == "--settings") && std::env::var("GTA2_MANAGER_SETTINGS").is_err() {
+        let cand = exe_dir.join("gta2.toml");
+        if cand.is_file() {
+            sp = cand;
+        }
+    }
     // Resolve game root to absolute: the game is spawned with
     // current_dir = game_root (the GTA2 install folder), so a relative
     // "GTA2" would be looked up under itself and never found.
-    let mut gr = game_root(&argv);
+    let mut gr = if argv.iter().any(|a| a == "--game" || a == "--game-root")
+        || std::env::var("GTA2_GAME_ROOT").is_ok()
+    {
+        game_root(&argv)
+    } else {
+        // Default: the manager executable's own directory (unified layout:
+        // manager + game + data/ + gta2.toml side by side).
+        settings::game_root_in(&argv, &exe_dir).0
+    };
     if !gr.is_absolute() {
         gr = cwd.join(&gr);
     }
@@ -309,13 +335,6 @@ fn main() {
 
     let settings = Settings::load(&sp);
     let available = available_languages(&gr);
-    // Directory of the manager executable, used to locate the `gta2` game
-    // binary next to it. Works regardless of cwd (e.g. when the manager is
-    // launched from the game's Options, its cwd is the game root).
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
     let game_bin = launcher::resolve_game_bin(&argv, &cwd, &gr, &exe_dir);
     // Resolve settings path to absolute: the game is spawned with
     // current_dir = game_root (the GTA2 install folder), so a relative
