@@ -488,13 +488,16 @@ impl GameApp {
             if self.title_selected > 0 {
                 self.title_selected -= 1;
             }
+            play_sfx(&self.game_root, "sfx_menu_move.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
             if self.title_selected < 2 {
                 self.title_selected += 1;
             }
+            play_sfx(&self.game_root, "sfx_menu_move.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            play_sfx(&self.game_root, "sfx_menu_select.wav");
             match self.title_selected {
                 0 => {
                     // PLAY → go to main menu (Player Select)
@@ -513,6 +516,7 @@ impl GameApp {
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            play_sfx(&self.game_root, "sfx_menu_back.wav");
             std::process::exit(0);
         }
     }
@@ -614,11 +618,13 @@ impl GameApp {
             if self.intro_selected > 0 {
                 self.intro_selected -= 1;
             }
+            play_sfx(&self.game_root, "sfx_menu_move.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
             if self.intro_selected < 3 {
                 self.intro_selected += 1;
             }
+            play_sfx(&self.game_root, "sfx_menu_move.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
             match self.intro_selected {
@@ -637,6 +643,7 @@ impl GameApp {
                 }
                 _ => {}
             }
+            play_sfx(&self.game_root, "sfx_menu_move.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
             match self.intro_selected {
@@ -655,8 +662,10 @@ impl GameApp {
                 }
                 _ => {}
             }
+            play_sfx(&self.game_root, "sfx_menu_move.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            play_sfx(&self.game_root, "sfx_menu_select.wav");
             match self.intro_selected {
                 0 => {
                     // PLAYER selected — enter name editing
@@ -694,10 +703,12 @@ impl GameApp {
                     self.delete_confirm_back = Screen::Intro;
                     self.delete_confirm_choice = 0; // start on "YEAH!"
                     self.screen = Screen::DeleteConfirm;
+                    play_sfx(&self.game_root, "sfx_menu_select.wav");
                 }
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            play_sfx(&self.game_root, "sfx_menu_back.wav");
             self.screen = Screen::Title;
             self.title_selected = 0;
         }
@@ -744,14 +755,17 @@ impl GameApp {
                 self.selected_high_score_area -= 1;
                 self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
             }
+            play_sfx(&self.game_root, "sfx_menu_move.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
             if self.selected_high_score_area < self.areas.len() - 1 {
                 self.selected_high_score_area += 1;
                 self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
             }
+            play_sfx(&self.game_root, "sfx_menu_move.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            play_sfx(&self.game_root, "sfx_menu_back.wav");
             self.screen = Screen::Intro;
         }
     }
@@ -785,6 +799,7 @@ impl GameApp {
 
         // Handle text input
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            play_sfx(&self.game_root, "sfx_menu_select.wav");
             if !self.edit_name.is_empty() {
                 let slot = &mut self.player_slots[self.selected_slot];
                 slot.name = self.edit_name.clone();
@@ -795,10 +810,12 @@ impl GameApp {
             self.screen = Screen::Intro;
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            play_sfx(&self.game_root, "sfx_menu_back.wav");
             self.edit_name.clear();
             self.screen = Screen::Intro;
         }
         if ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
+            play_sfx(&self.game_root, "sfx_menu_move.wav");
             self.edit_name.pop();
         }
         // Capture text input
@@ -864,11 +881,14 @@ impl GameApp {
         // Toggle between the two options (up/down), Enter picks the highlighted.
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
             self.delete_confirm_choice = 0;
+            play_sfx(&self.game_root, "sfx_menu_move.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
             self.delete_confirm_choice = 1;
+            play_sfx(&self.game_root, "sfx_menu_move.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            play_sfx(&self.game_root, "sfx_menu_select.wav");
             if self.delete_confirm_choice == 0 {
                 // YEAH! -> delete the player and return to the previous screen
                 self.confirm_delete_player();
@@ -878,6 +898,7 @@ impl GameApp {
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            play_sfx(&self.game_root, "sfx_menu_back.wav");
             self.screen = self.delete_confirm_back;
         }
     }
@@ -1146,6 +1167,15 @@ fn bring_to_front(pid: u32) {
     });
     let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
     drop(handle);
+}
+
+/// Play a short sound effect (WAV) via afplay, fire-and-forget (non-blocking).
+/// Degrades silently if afplay or the file is missing.
+fn play_sfx(game_root: &Path, name: &str) {
+    let path = game_root.join("data/audio/sfx").join(name);
+    if path.exists() {
+        let _ = std::process::Command::new("afplay").arg(&path).spawn();
+    }
 }
 
 /// Locate the ffmpeg binary on this machine (Homebrew prefix first, then the
