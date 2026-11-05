@@ -488,13 +488,13 @@ impl GameApp {
             if self.title_selected > 0 {
                 self.title_selected -= 1;
             }
-            play_sfx(&self.game_root, "sfx_menu_move.wav");
+            play_sfx(&self.game_root, "sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
             if self.title_selected < 2 {
                 self.title_selected += 1;
             }
-            play_sfx(&self.game_root, "sfx_menu_move.wav");
+            play_sfx(&self.game_root, "sfx_menu_down.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             play_sfx(&self.game_root, "sfx_menu_select.wav");
@@ -618,13 +618,13 @@ impl GameApp {
             if self.intro_selected > 0 {
                 self.intro_selected -= 1;
             }
-            play_sfx(&self.game_root, "sfx_menu_move.wav");
+            play_sfx(&self.game_root, "sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
             if self.intro_selected < 3 {
                 self.intro_selected += 1;
             }
-            play_sfx(&self.game_root, "sfx_menu_move.wav");
+            play_sfx(&self.game_root, "sfx_menu_down.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
             match self.intro_selected {
@@ -643,7 +643,7 @@ impl GameApp {
                 }
                 _ => {}
             }
-            play_sfx(&self.game_root, "sfx_menu_move.wav");
+            play_sfx(&self.game_root, "sfx_menu_left.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
             match self.intro_selected {
@@ -662,7 +662,7 @@ impl GameApp {
                 }
                 _ => {}
             }
-            play_sfx(&self.game_root, "sfx_menu_move.wav");
+            play_sfx(&self.game_root, "sfx_menu_right.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             play_sfx(&self.game_root, "sfx_menu_select.wav");
@@ -755,14 +755,14 @@ impl GameApp {
                 self.selected_high_score_area -= 1;
                 self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
             }
-            play_sfx(&self.game_root, "sfx_menu_move.wav");
+            play_sfx(&self.game_root, "sfx_menu_left.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
             if self.selected_high_score_area < self.areas.len() - 1 {
                 self.selected_high_score_area += 1;
                 self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
             }
-            play_sfx(&self.game_root, "sfx_menu_move.wav");
+            play_sfx(&self.game_root, "sfx_menu_right.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             play_sfx(&self.game_root, "sfx_menu_back.wav");
@@ -815,7 +815,7 @@ impl GameApp {
             self.screen = Screen::Intro;
         }
         if ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
-            play_sfx(&self.game_root, "sfx_menu_move.wav");
+            play_sfx(&self.game_root, "sfx_menu_back.wav");
             self.edit_name.pop();
         }
         // Capture text input
@@ -881,11 +881,11 @@ impl GameApp {
         // Toggle between the two options (up/down), Enter picks the highlighted.
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
             self.delete_confirm_choice = 0;
-            play_sfx(&self.game_root, "sfx_menu_move.wav");
+            play_sfx(&self.game_root, "sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
             self.delete_confirm_choice = 1;
-            play_sfx(&self.game_root, "sfx_menu_move.wav");
+            play_sfx(&self.game_root, "sfx_menu_down.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             play_sfx(&self.game_root, "sfx_menu_select.wav");
