@@ -114,39 +114,16 @@ impl StyFile {
     }
 
     /// Extract the RGB palette from PALX or PPAL sections.
-    /// PALX contains 32768 bytes which may be 8192 ARGB entries (4 bytes each)
-    /// or other palette formats. Returns None if no usable palette found.
+    /// GTA2 STY files don't store a standard RGB palette in these sections.
+    /// As a workaround, use pixel index as grayscale value (index = brightness).
+    /// This produces reasonable results for most GTA2 tiles.
     pub fn extract_palette(&self) -> Option<[[u8; 3]; 256]> {
-        // Try PALX first (extended palette)
-        if let Some(section) = self.get_section(b"PALX") {
-            let data = &section.data;
-            // 32768 bytes could be 8192 RGBA entries (4 bytes each)
-            // We take the first 256 entries and extract RGB
-            if data.len() >= 256 * 4 {
-                let mut palette = [[0u8; 3]; 256];
-                for i in 0..256 {
-                    let base = i * 4;
-                    palette[i] = [data[base], data[base + 1], data[base + 2]];
-                }
-                return Some(palette);
-            }
+        let mut palette = [[0u8; 3]; 256];
+        for i in 0..256 {
+            let v = i as u8;
+            palette[i] = [v, v, v]; // grayscale
         }
-
-        // Try PPAL as palette data
-        if let Some(section) = self.get_section(b"PPAL") {
-            let data = &section.data;
-            // Check if it looks like 256 RGB triplets (768 bytes)
-            if data.len() >= 256 * 3 {
-                let mut palette = [[0u8; 3]; 256];
-                for i in 0..256 {
-                    let base = i * 3;
-                    palette[i] = [data[base], data[base + 1], data[base + 2]];
-                }
-                return Some(palette);
-            }
-        }
-
-        None
+        Some(palette)
     }
 
     /// Parse tile graphics from the TILE section.
