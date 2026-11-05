@@ -31,6 +31,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use gta2_manager_rs::map::*;
+use gta2_manager_rs::renderer::MapRenderer;
+use gta2_manager_rs::sty::StyFile;
 
 /// A loaded GXT file: key -> translated string.
 struct Gxt {
@@ -363,6 +365,8 @@ struct GameApp {
     high_scores: Vec<HighScore>,
     selected_high_score_area: usize,
     menu_music_child: Option<Child>,
+    map_renderer: Option<MapRenderer>,
+    gmp_map: Option<GmpMap>,
 }
 
 impl GameApp {
@@ -426,6 +430,8 @@ impl GameApp {
             high_scores,
             selected_high_score_area,
             menu_music_child: None,
+            map_renderer: None,
+            gmp_map: None,
         }
     }
 
@@ -911,47 +917,43 @@ impl GameApp {
 
     /// Draw the in-game (playing) screen.
     fn show_playing(&mut self, ui: &mut egui::Ui) {
-        let slot = &self.player_slots[self.selected_slot];
+        // Load map and renderer on first entry
+        if self.map_renderer.is_none() {
+            let sty_data = std::fs::read(self.game_root.join("data/wil.sty"))
+                .unwrap_or_default();
+            let gmp_data = std::fs::read(self.game_root.join("data/wil.gmp"))
+                .unwrap_or_default();
+
+            if !sty_data.is_empty() && !gmp_data.is_empty() {
+                let sty = StyFile::parse(&sty_data).expect("wil.sty should parse");
+                let palette = sty.extract_palette().expect("Should extract palette");
+                let renderer = MapRenderer::new(sty, palette)
+                    .expect("MapRenderer should create");
+                let gmp_map = parse_gmp(&gmp_data).expect("wil.gmp should parse");
+                self.map_renderer = Some(renderer);
+                self.gmp_map = Some(gmp_map);
+            }
+        }
+
+        // Handle camera input
+        if let Some(renderer) = self.map_renderer.as_mut() {
+            renderer.handle_input(ui);
+        }
+
+        // Render the map
+        if let Some(renderer) = self.map_renderer.as_mut() {
+            if let Some(gmp_map) = &self.gmp_map {
+                egui::CentralPanel::default().show(ui.ctx(), |ui| {
+                    renderer.render(ui, gmp_map);
+                });
+                return;
+            }
+        }
+
+        // Fallback placeholder
         ui.heading(&self.label("play", "Play"));
         ui.add_space(8.0);
-        ui.label(format!("Player: {}", slot.label(&self.gxt)));
-        ui.add_space(8.0);
-        ui.label("Engine running (placeholder HUD).");
-        ui.add_space(8.0);
-
-        egui::Grid::new("playing_grid")
-            .striped(true)
-            .show(ui, |ui| {
-                ui.label("Lighting:");
-                ui.label(if self.settings.lighting { "Dusk" } else { "Noon" });
-                ui.end_row();
-                ui.label("Frame-rate limiter:");
-                ui.label(if self.settings.max_frame_rate { "on" } else { "off" });
-                ui.end_row();
-                ui.label("Screen mode:");
-                ui.label(self.screen_mode_label());
-                ui.end_row();
-                ui.label("Gamma:");
-                ui.label(format!("{}", self.settings.gamma));
-                ui.end_row();
-                ui.label("Resolution:");
-                if self.settings.start_mode {
-                    ui.label(format!(
-                        "{} x {} (windowed)",
-                        self.settings.full_width, self.settings.full_height
-                    ));
-                } else {
-                    ui.label(format!(
-                        "{} x {} (full screen)",
-                        self.settings.window_width, self.settings.window_height
-                    ));
-                }
-                ui.end_row();
-                ui.label("Uptime:");
-                ui.label(format!("{:.1} s", self.started_at.elapsed().as_secs_f32()));
-                ui.end_row();
-            });
-
+        ui.label("Map not loaded. Check data/wil.sty and data/wil.gmp.");
         ui.add_space(16.0);
         if ui.button("Return to menu").clicked() {
             self.screen = Screen::Intro;
@@ -1580,6 +1582,8 @@ mod tests {
             high_scores: vec![],
             selected_high_score_area: 0,
             menu_music_child: None,
+            map_renderer: None,
+            gmp_map: None,
         };
         assert_eq!(app.screen, Screen::Title);
         let playing = Screen::Playing;
@@ -1724,6 +1728,8 @@ text_speed = 3
             high_scores: vec![],
             selected_high_score_area: 0,
             menu_music_child: None,
+            map_renderer: None,
+            gmp_map: None,
         };
         let language = app.settings.language;
         let gxt_path = app.game_root.join(format!("data/{}.gxt", language));
