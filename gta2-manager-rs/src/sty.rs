@@ -113,24 +113,83 @@ impl StyFile {
             .collect()
     }
 
-    /// Extract the RGB palette from PALX or PPAL sections.
-    /// GTA2 STY files don't store a standard RGB palette in these sections.
-    /// As a workaround, use pixel index as grayscale value (index = brightness).
-    /// This produces reasonable results for most GTA2 tiles.
-    pub fn extract_palette(&self) -> Option<[[u8; 3]; 256]> {
-        let mut palette = [[0u8; 3]; 256];
-        for i in 0..256 {
-            let v = i as u8;
-            palette[i] = [v, v, v]; // grayscale
+    /// Extract palette data from PALX/PPAL/PALB sections.
+    ///
+    /// The STY format stores palettes as:
+    /// - PALB: palette base offsets (16 bytes), including `tile` base for tile palettes
+    /// - PALX: palette index `phys_palette[16384]` mapping virtual → physical palette numbers
+    /// - PPAL: physical palettes, each = 256 colors × 4 bytes (BGRA doubleword) = 1024 bytes
+    ///
+    /// Returns (tile_palette_base, phys_palette_map, ppal_data) or None if sections missing.
+    pub fn extract_palette_data(&self) -> Option<(u16, Vec<u16>, Vec<u8>)> {
+        let palb = self.get_section(b"PALB")?;
+        let palx = self.get_section(b"PALX")?;
+        let ppal = self.get_section(b"PPAL")?;
+
+        // PALB: palette_base struct, tile base is first u16
+        if palb.data.len() < 2 {
+            return None;
         }
-        Some(palette)
+        let tile_palette_base = u16::from_le_bytes([palb.data[0], palb.data[1]]);
+
+        // PALX: 16384 u16 values = 32768 bytes
+        let mut phys_palette = Vec::with_capacity(16384);
+        for i in 0..16384 {
+            if palx.data.len() < (i + 1) * 2 {
+                break;
+            }
+            phys_palette.push(u16::from_le_bytes([
+                palx.data[i * 2],
+                palx.data[i * 2 + 1],
+            ]));
+        }
+
+        Some((tile_palette_base, phys_palette, ppal.data.clone()))
+    }
+
+    /// Get the RGBA palette for a specific tile.
+    ///
+    /// Each tile has its own virtual palette number: `tile_id + tile_palette_base`.
+    /// The PALX array maps virtual → physical palette numbers, and PPAL stores
+    /// physical palettes as 256 BGRA doublewords (1024 bytes each).
+    pub fn get_tile_palette(
+        pal_data: &Option<(u16, Vec<u16>, Vec<u8>)>,
+        tile_id: u16,
+    ) -> [[u8; 3]; 256] {
+        let mut palette = [[0u8; 3]; 256];
+
+        let Some((tile_palette_base, phys_palette, ppal_data)) = pal_data else {
+            return palette;
+        };
+
+        let virtual_palette = tile_id.wrapping_add(*tile_palette_base) as usize;
+        let phys_palette_num = phys_palette.get(virtual_palette).copied().unwrap_or(0) as usize;
+
+        // Each physical palette = 256 colors × 4 bytes (BGRA) = 1024 bytes
+        let ppal_offset = phys_palette_num * 1024;
+        if ppal_offset + 1024 > ppal_data.len() {
+            return palette; // physical palette not available
+        }
+
+        for i in 0..256 {
+            let base = ppal_offset + i * 4;
+            // BGRA order: byte 0 = B, byte 1 = G, byte 2 = R, byte 3 = A
+            let b = ppal_data[base];
+            let g = ppal_data[base + 1];
+            let r = ppal_data[base + 2];
+            // byte 3 = A (ignored for now)
+            palette[i] = [r, g, b];
+        }
+
+        palette
     }
 
     /// Parse tile graphics from the TILE section.
     /// GTAMP docs confirm tiles 992-1022 are reserved, so only tiles 0-991 exist.
     /// Each tile is 64x64 pixels = 4096 bytes of 8-bit palette indices.
+    /// Each tile uses its own virtual palette: tile_id + tile_palette_base.
     /// Returns Vec of 992 tiles (index = tile_id).
-    pub fn parse_tiles(&self, palette: &[[u8; 3]; 256]) -> Result<Vec<StyTile>, String> {
+    pub fn parse_tiles(&self, pal_data: &Option<(u16, Vec<u16>, Vec<u8>)>) -> Result<Vec<StyTile>, String> {
         let section = self
             .get_section(b"TILE")
             .ok_or("TILE section not found")?;
@@ -151,6 +210,7 @@ impl StyFile {
         let mut tiles = Vec::with_capacity(NUM_TILES);
         for tile_id in 0..NUM_TILES {
             let offset = tile_id * TILE_SIZE;
+            let palette = Self::get_tile_palette(pal_data, tile_id as u16);
             let mut rgba = Vec::with_capacity(TILE_SIZE * 4);
             for i in 0..TILE_SIZE {
                 let palette_idx = data[offset + i] as usize;
@@ -252,13 +312,11 @@ mod tests {
                 .expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
-        // Get palette from PALX
-        let palette = sty
-            .extract_palette()
-            .expect("Should extract palette from PALX");
+        // Get palette data from PALX/PPAL/PALB
+        let pal_data = sty.extract_palette_data().expect("Should extract palette data");
 
         // Parse tiles
-        let tiles = sty.parse_tiles(&palette).expect("Should parse tiles");
+        let tiles = sty.parse_tiles(&Some(pal_data)).expect("Should parse tiles");
         assert_eq!(tiles.len(), 992, "Should have 992 tiles");
 
         // Check first tile has non-zero pixels
@@ -276,8 +334,8 @@ mod tests {
             std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/ste.sty")
                 .expect("ste.sty should exist");
         let sty = StyFile::parse(&data).expect("ste.sty should parse");
-        let palette = sty.extract_palette().expect("Should extract palette");
-        let tiles = sty.parse_tiles(&palette).expect("Should parse tiles");
+        let pal_data = sty.extract_palette_data().expect("Should extract palette data");
+        let tiles = sty.parse_tiles(&Some(pal_data)).expect("Should parse tiles");
         assert_eq!(tiles.len(), 992);
     }
 
@@ -287,8 +345,8 @@ mod tests {
             std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/bil.sty")
                 .expect("bil.sty should exist");
         let sty = StyFile::parse(&data).expect("bil.sty should parse");
-        let palette = sty.extract_palette().expect("Should extract palette");
-        let tiles = sty.parse_tiles(&palette).expect("Should parse tiles");
+        let pal_data = sty.extract_palette_data().expect("Should extract palette data");
+        let tiles = sty.parse_tiles(&Some(pal_data)).expect("Should parse tiles");
         assert_eq!(tiles.len(), 992);
     }
 

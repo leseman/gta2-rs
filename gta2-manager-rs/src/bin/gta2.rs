@@ -950,8 +950,8 @@ impl GameApp {
 
             if !sty_data.is_empty() && !gmp_data.is_empty() {
                 let sty = StyFile::parse(&sty_data).expect("wil.sty should parse");
-                let palette = sty.extract_palette().expect("Should extract palette");
-                let renderer = MapRenderer::new(sty, palette)
+                let pal_data = sty.extract_palette_data();
+                let renderer = MapRenderer::new(sty, pal_data)
                     .expect("MapRenderer should create");
                 let gmp_map = parse_gmp(&gmp_data).expect("wil.gmp should parse");
                 self.map_renderer = Some(renderer);

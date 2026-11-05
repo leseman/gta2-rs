@@ -69,18 +69,16 @@ impl MapCamera {
 pub struct MapRenderer {
     pub sty_file: StyFile,
     pub tiles: Vec<StyTile>,
-    pub palette: [[u8; 3]; 256],
     texture_cache: TileTextureCache,
     camera: MapCamera,
 }
 
 impl MapRenderer {
-    pub fn new(sty_file: StyFile, palette: [[u8; 3]; 256]) -> Result<Self, String> {
-        let tiles = sty_file.parse_tiles(&palette)?;
+    pub fn new(sty_file: StyFile, pal_data: Option<(u16, Vec<u16>, Vec<u8>)>) -> Result<Self, String> {
+        let tiles = sty_file.parse_tiles(&pal_data)?;
         Ok(Self {
             sty_file,
             tiles,
-            palette,
             texture_cache: TileTextureCache::new(),
             camera: MapCamera::new(),
         })
