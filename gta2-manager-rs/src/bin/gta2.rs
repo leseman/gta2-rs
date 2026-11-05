@@ -267,6 +267,7 @@ enum Screen {
     EditName,
     ViewHighScores,
     Playing,
+    DeleteConfirm,
 }
 
 /// High score entry.
@@ -330,6 +331,9 @@ struct GameApp {
     areas: Vec<String>,
     selected_area: usize,
     edit_name: String,
+    delete_confirm_slot: usize,   // player slot pending deletion
+    delete_confirm_back: Screen,  // screen to return to (Intro)
+    delete_confirm_choice: usize, // 0 = "YEAH!" (delete), 1 = "NO WAY!" (cancel)
     started_at: Instant,
     reload_signal: Arc<AtomicBool>,
     high_scores: Vec<HighScore>,
@@ -375,6 +379,9 @@ impl GameApp {
             areas,
             selected_area: 0,
             edit_name: String::new(),
+            delete_confirm_slot: 0,
+            delete_confirm_back: Screen::Intro,
+            delete_confirm_choice: 0,
             started_at: Instant::now(),
             reload_signal,
             high_scores,
@@ -646,11 +653,11 @@ impl GameApp {
             if self.intro_selected == 0 {
                 let slot = &self.player_slots[self.selected_slot];
                 if slot.active || !slot.name.is_empty() {
-                    delete_player_slot(&self.game_root, self.selected_slot);
-                    self.player_slots = load_player_slots(&self.game_root);
-                    if self.selected_slot >= self.player_slots.len() {
-                        self.selected_slot = self.player_slots.len().saturating_sub(1);
-                    }
+                    // Delete player -> ask for confirmation first.
+                    self.delete_confirm_slot = self.selected_slot;
+                    self.delete_confirm_back = Screen::Intro;
+                    self.delete_confirm_choice = 0; // start on "YEAH!"
+                    self.screen = Screen::DeleteConfirm;
                 }
             }
         }
@@ -774,6 +781,68 @@ impl GameApp {
         if ui.button("Back").clicked() {
             self.edit_name.clear();
             self.screen = Screen::Intro;
+        }
+    }
+
+    /// Delete the pending player slot and return to the previous screen.
+    /// The slot's save state + name are cleared (the slot data is emptied).
+    fn confirm_delete_player(&mut self) {
+        let index = self.delete_confirm_slot;
+        delete_player_slot(&self.game_root, index);
+        self.player_slots = load_player_slots(&self.game_root);
+        if self.selected_slot >= self.player_slots.len() {
+            self.selected_slot = self.player_slots.len().saturating_sub(1);
+        }
+        self.screen = self.delete_confirm_back;
+    }
+
+    /// Draw the delete-player confirmation screen. Shows the localized
+    /// "DELETE PLAYER" title, the "ARE YOU SURE?" question, and the two
+    /// toggleable options: "YEAH!" (GTA2 key `yes`) deletes the player, while
+    /// "NO WAY!" (GTA2 key `no`) simply brings us back to the previous screen.
+    fn show_delete_confirm(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(40.0);
+        ui.heading(&self.label("clrchar", "DELETE PLAYER"));
+        ui.add_space(20.0);
+
+        ui.vertical_centered(|ui| {
+            let yes = self.delete_confirm_choice == 0;
+            let yes_label = self.label("yes", "YEAH!");
+            if yes {
+                ui.label(egui::RichText::new(yes_label).color(egui::Color32::RED).heading());
+            } else {
+                ui.label(egui::RichText::new(yes_label).heading());
+            }
+            ui.add_space(12.0);
+            let no = self.delete_confirm_choice == 1;
+            let no_label = self.label("no", "NO WAY!");
+            if no {
+                ui.label(egui::RichText::new(no_label).color(egui::Color32::RED).heading());
+            } else {
+                ui.label(egui::RichText::new(no_label).heading());
+            }
+        });
+
+        ui.add_space(40.0);
+
+        // Toggle between the two options (up/down), Enter picks the highlighted.
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            self.delete_confirm_choice = 0;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            self.delete_confirm_choice = 1;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if self.delete_confirm_choice == 0 {
+                // YEAH! -> delete the player and return to the previous screen
+                self.confirm_delete_player();
+            } else {
+                // NO WAY! -> just return to the previous screen
+                self.screen = self.delete_confirm_back;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.screen = self.delete_confirm_back;
         }
     }
 
@@ -911,6 +980,7 @@ impl eframe::App for GameApp {
                 Screen::EditName => self.show_edit_name(ui),
                 Screen::ViewHighScores => self.show_high_scores(ui),
                 Screen::Playing => self.show_playing(ui),
+                Screen::DeleteConfirm => self.show_delete_confirm(ui),
             }
         });
     }
@@ -1083,6 +1153,9 @@ mod tests {
             areas: vec![],
             selected_area: 0,
             edit_name: String::new(),
+            delete_confirm_slot: 0,
+            delete_confirm_back: Screen::Intro,
+            delete_confirm_choice: 0,
             started_at: Instant::now(),
             reload_signal: Arc::new(AtomicBool::new(false)),
             high_scores: vec![],
@@ -1209,6 +1282,9 @@ text_speed = 3
             areas: vec![],
             selected_area: 0,
             edit_name: String::new(),
+            delete_confirm_slot: 0,
+            delete_confirm_back: Screen::Intro,
+            delete_confirm_choice: 0,
             started_at: Instant::now(),
             reload_signal: Arc::new(AtomicBool::new(false)),
             high_scores: vec![],
