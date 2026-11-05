@@ -293,6 +293,8 @@ struct Movie {
     width: u32,
     height: u32,
     fps: f32,
+    audio_child: Option<Child>,
+    audio_tmp: Option<PathBuf>,
 }
 
 /// Load high scores for a given area from `game_root/player/hiscores.hsc`.
@@ -410,6 +412,8 @@ impl GameApp {
                 width: 0,
                 height: 0,
                 fps: 0.0,
+                audio_child: None,
+                audio_tmp: None,
             },
             delete_confirm_slot: 0,
             delete_confirm_back: Screen::Intro,
@@ -1011,7 +1015,34 @@ impl GameApp {
         self.movie.width = width;
         self.movie.height = height;
         self.movie.fps = fps;
+        Self::start_movie_audio(self);
         true
+    }
+
+    /// Extract the intro movie audio to a temp WAV and play it with afplay.
+    /// Degrades gracefully (video still plays) if extraction or afplay fails.
+    fn start_movie_audio(&mut self) {
+        let path = self.movie.path.clone();
+        if !path.exists() {
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!("gta2_intro_audio_{}.wav", std::process::id()));
+        let extract = Command::new(find_ffmpeg())
+            .args([
+                "-hide_banner", "-loglevel", "error",
+                "-i", &path.to_string_lossy(),
+                "-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2",
+                &tmp.to_string_lossy(),
+            ])
+            .status();
+        if extract.map(|s| s.success()).unwrap_or(false) {
+            if let Ok(child) = Command::new("afplay").arg(&tmp).spawn() {
+                self.movie.audio_child = Some(child);
+                self.movie.audio_tmp = Some(tmp);
+                return;
+            }
+        }
+        let _ = std::fs::remove_file(&tmp);
     }
 
     /// Pull the next frame from the ffmpeg child process. On success stores it
@@ -1047,6 +1078,7 @@ impl GameApp {
                 let _ = c.kill();
                 let _ = c.wait();
             }
+            Self::stop_movie_audio(self);
             self.movie.playing = false;
             self.movie.frame = None;
             self.movie.tex = None;
@@ -1072,9 +1104,21 @@ impl GameApp {
             let _ = child.kill();
             let _ = child.wait();
         }
+        Self::stop_movie_audio(self);
         self.movie.playing = false;
         self.movie.frame = None;
         self.movie.tex = None;
+    }
+
+    /// Stop the afplay audio process and remove the temp WAV file.
+    fn stop_movie_audio(&mut self) {
+        if let Some(mut child) = self.movie.audio_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(tmp) = self.movie.audio_tmp.take() {
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 }
 
@@ -1444,6 +1488,8 @@ mod tests {
                 width: 0,
                 height: 0,
                 fps: 0.0,
+                audio_child: None,
+                audio_tmp: None,
             },
             delete_confirm_slot: 0,
             delete_confirm_back: Screen::Intro,
@@ -1585,6 +1631,8 @@ text_speed = 3
                 width: 0,
                 height: 0,
                 fps: 0.0,
+                audio_child: None,
+                audio_tmp: None,
             },
             delete_confirm_slot: 0,
             delete_confirm_back: Screen::Intro,
