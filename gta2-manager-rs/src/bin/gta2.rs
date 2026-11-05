@@ -30,6 +30,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use gta2_manager_rs::map::*;
+
 /// A loaded GXT file: key -> translated string.
 struct Gxt {
     strings: HashMap<String, String>,
