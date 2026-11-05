@@ -916,28 +916,27 @@ impl GameApp {
         }
     }
 
-    /// Draw the quit confirmation screen. Shows the localized
+    /// Draw the quit confirmation overlay on top of the map. Shows the localized
     /// "Is that it?" (quit1), "Press the ENTER key to quit play." (quit2),
     /// and "Press the ESC key to resume play." (quit3) messages.
     /// Pressing ENTER returns to the title screen, pressing ESC resumes play.
-    fn show_quit_confirm(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(60.0);
-        ui.heading(&self.label("quit1", "Is that it?"));
-        ui.add_space(24.0);
-        ui.label(&self.label("quit2", "Press the ENTER key to quit play."));
-        ui.add_space(8.0);
-        ui.label(&self.label("quit3", "Press the ESC key to resume play."));
-        ui.add_space(40.0);
-
-        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            play_sfx(&self.game_root, "sfx_menu_select.wav");
-            self.screen = Screen::Title;
-            self.title_selected = 0;
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            play_sfx(&self.game_root, "sfx_menu_back.wav");
-            self.screen = Screen::Playing;
-        }
+    fn show_quit_confirm_overlay(&self, ctx: &egui::Context) {
+        egui::Window::new("quit_confirm")
+            .title_bar(false)
+            .resizable(false)
+            .collapsible(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(60.0);
+                    ui.heading(&self.label("quit1", "Is that it?"));
+                    ui.add_space(24.0);
+                    ui.label(&self.label("quit2", "Press the ENTER key to quit play."));
+                    ui.add_space(8.0);
+                    ui.label(&self.label("quit3", "Press the ESC key to resume play."));
+                    ui.add_space(40.0);
+                });
+            });
     }
 
     /// Draw the in-game (playing) screen.
@@ -1374,9 +1373,10 @@ impl eframe::App for GameApp {
         }
 
         // Menu music: loop D.wav on menu screens, stop when game starts or movie plays.
+        // QuitConfirm overlay is a game overlay, not a menu screen — music stops.
         let menu_screen = matches!(
             self.screen,
-            Screen::Title | Screen::Intro | Screen::EditName | Screen::ViewHighScores | Screen::DeleteConfirm | Screen::QuitConfirm
+            Screen::Title | Screen::Intro | Screen::EditName | Screen::ViewHighScores | Screen::DeleteConfirm
         );
         if menu_screen && !self.movie.playing {
             // Restart afplay if it has exited (looping).
@@ -1418,7 +1418,23 @@ impl eframe::App for GameApp {
                     Screen::ViewHighScores => self.show_high_scores(ui),
                     Screen::Playing => self.show_playing(ui),
                     Screen::DeleteConfirm => self.show_delete_confirm(ui),
-                    Screen::QuitConfirm => self.show_quit_confirm(ui),
+                    Screen::QuitConfirm => {
+                        // Render the map behind the overlay
+                        self.show_playing(ui);
+                        // Draw the quit confirmation overlay on top
+                        self.show_quit_confirm_overlay(ctx);
+
+                        // Handle input
+                        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            play_sfx(&self.game_root, "sfx_menu_select.wav");
+                            self.screen = Screen::Title;
+                            self.title_selected = 0;
+                        }
+                        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            play_sfx(&self.game_root, "sfx_menu_back.wav");
+                            self.screen = Screen::Playing;
+                        }
+                    }
                 }
             }
         });
