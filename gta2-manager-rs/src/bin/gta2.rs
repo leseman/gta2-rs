@@ -401,7 +401,7 @@ impl GameApp {
 
         // GTA2 logo placeholder
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("ra2").heading().strong());
+            ui.label(egui::RichText::new("GTA2").heading().strong());
         });
         ui.add_space(60.0);
 
@@ -439,14 +439,6 @@ impl GameApp {
         });
 
         ui.add_space(120.0);
-
-        // Key legend
-        ui.label(egui::RichText::new(format!(
-            "{}: {}",
-            self.label("ent_i", "ENTER"),
-            self.label("start", "SELECT")
-        ))
-        .weak().small());
 
         // Handle keyboard input
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
@@ -561,15 +553,18 @@ impl GameApp {
 
         ui.add_space(40.0);
 
-        // Key legend at bottom
-        ui.label(egui::RichText::new(format!(
-            "{}: {}   {}: {}",
-            self.label("ent_i", "ENTER"),
-            self.label("edtname", "EDIT NAME"),
-            self.label("del_i", "DELETE"),
-            self.label("clrchar", "DELETE PLAYER")
-        ))
-        .weak().small());
+        // Key legend at bottom — only when the player-selection entry is the
+        // top/selected option (Enter edits the name, Delete deletes the player).
+        if matches!(self.screen, Screen::Intro) && self.intro_selected == 0 {
+            ui.label(egui::RichText::new(format!(
+                "{}: {}   {}: {}",
+                self.label("ent_i", "ENTER"),
+                self.label("edtname", "EDIT NAME"),
+                self.label("del_i", "DELETE"),
+                self.label("clrchar", "DELETE PLAYER")
+            ))
+            .weak().small());
+        }
 
         // Handle keyboard input for menu navigation
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
@@ -699,14 +694,6 @@ impl GameApp {
         }
 
         ui.add_space(32.0);
-
-        // Key legend
-        ui.label(egui::RichText::new(format!(
-            "{}: {}",
-            self.label("esc_i", "ESC"),
-            self.label("back", "BACK")
-        ))
-        .weak().small());
 
         // Handle keyboard input
         if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
