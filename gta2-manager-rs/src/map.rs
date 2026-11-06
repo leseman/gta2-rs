@@ -4,8 +4,6 @@
 //!
 //! Map is fixed 256x256x8 blocks. Uses column-based compression (CMAP/DMAP).
 
-use std::fs;
-
 /// A 256x256x8 map of blocks.
 #[derive(Debug, Clone)]
 pub struct GmpMap {
@@ -89,11 +87,125 @@ pub fn parse_gmp(data: &[u8]) -> Result<GmpMap, String> {
         return Err("Not a valid GMP file (missing GBMP magic)".to_string());
     }
 
-    // Find CMAP chunk
-    let cmap_offset = find_chunk(data, b"CMAP").ok_or("CMAP chunk not found")?;
+    // PC maps contain both a legacy 16-bit CMAP and the authoritative 32-bit
+    // DMAP chunk. The CMAP is limited to 65536 column words and can be
+    // truncated, so always prefer DMAP when present.
+    if let Some(dmap_offset) = find_chunk(data, b"DMAP") {
+        if dmap_offset + 8 <= data.len() {
+            let dmap_size = u32::from_le_bytes([
+                data[dmap_offset + 4],
+                data[dmap_offset + 5],
+                data[dmap_offset + 6],
+                data[dmap_offset + 7],
+            ]) as usize;
+            if dmap_offset + 8 + dmap_size <= data.len() {
+                let dmap_data = &data[dmap_offset + 8..dmap_offset + 8 + dmap_size];
+                return parse_dmap(dmap_data);
+            }
+        }
+    }
+
+    // Fallback: CMAP chunk
+    let cmap_offset = find_chunk(data, b"CMAP").ok_or("Neither DMAP nor CMAP chunk found")?;
     let cmap_size = u32::from_le_bytes([data[cmap_offset + 4], data[cmap_offset + 5], data[cmap_offset + 6], data[cmap_offset + 7]]) as usize;
     let cmap_data = &data[cmap_offset + 8..cmap_offset + 8 + cmap_size];
+    parse_cmap(cmap_data)
+}
 
+/// Parse a DMAP (32-bit) compressed map chunk.
+///
+/// Layout: base[256][256] u32 (dword offsets into the column array),
+/// u32 column_words, column array (dwords), u32 num_blocks, block_info[].
+fn parse_dmap(dmap_data: &[u8]) -> Result<GmpMap, String> {
+    let base_size = 256 * 256 * 4;
+    if dmap_data.len() < base_size + 4 {
+        return Err("DMAP data too short for base array".to_string());
+    }
+
+    let mut base = [[0u16; 256]; 256];
+    let mut base_offsets = vec![0u32; 256 * 256];
+    for y in 0..256 {
+        for x in 0..256 {
+            let i = y * 256 + x;
+            let v = u32::from_le_bytes([
+                dmap_data[i * 4],
+                dmap_data[i * 4 + 1],
+                dmap_data[i * 4 + 2],
+                dmap_data[i * 4 + 3],
+            ]);
+            base_offsets[i] = v;
+            base[y][x] = v.min(u16::MAX as u32) as u16;
+        }
+    }
+
+    let mut offset = base_size;
+    let column_words = u32::from_le_bytes([
+        dmap_data[offset],
+        dmap_data[offset + 1],
+        dmap_data[offset + 2],
+        dmap_data[offset + 3],
+    ]) as usize;
+    offset += 4;
+    let column_start = offset;
+
+    let mut columns: Vec<Option<Column>> = vec![None; 256 * 256];
+    for y in 0..256 {
+        for x in 0..256 {
+            let col_ptr = base_offsets[y * 256 + x] as usize;
+            if col_ptr == 0 {
+                continue;
+            }
+            let col_data_offset = column_start + col_ptr * 4;
+            if col_data_offset + 4 > dmap_data.len() {
+                continue;
+            }
+            let height = dmap_data[col_data_offset];
+            let col_offset = dmap_data[col_data_offset + 1];
+            // bytes 2..3 are padding in DMAP
+            let mut block_ids = Vec::with_capacity(height as usize);
+            let blockd_start = col_data_offset + 4;
+            for i in 0..height as usize {
+                let boff = blockd_start + i * 4;
+                if boff + 4 > dmap_data.len() {
+                    break;
+                }
+                block_ids.push(u32::from_le_bytes([
+                    dmap_data[boff],
+                    dmap_data[boff + 1],
+                    dmap_data[boff + 2],
+                    dmap_data[boff + 3],
+                ]) as u16);
+            }
+            columns[y * 256 + x] = Some(Column { height, offset: col_offset, block_ids });
+        }
+    }
+
+    let mut block_header = column_start + column_words * 4;
+    if block_header + 4 > dmap_data.len() {
+        return Err("DMAP column data exceeds chunk".to_string());
+    }
+    let num_blocks = u32::from_le_bytes([
+        dmap_data[block_header],
+        dmap_data[block_header + 1],
+        dmap_data[block_header + 2],
+        dmap_data[block_header + 3],
+    ]) as usize;
+    block_header += 4;
+
+    let mut blocks = Vec::with_capacity(num_blocks);
+    for i in 0..num_blocks {
+        let boff = block_header + i * 12;
+        if boff + 12 > dmap_data.len() {
+            break;
+        }
+        blocks.push(read_block(dmap_data, boff));
+    }
+
+    Ok(GmpMap { base, columns, blocks })
+}
+
+/// Parse a legacy CMAP (16-bit) compressed map chunk.
+fn parse_cmap(cmap_data: &[u8]) -> Result<GmpMap, String> {
     // base[256][256] as UInt16 = 131,072 bytes
     let base_size = 256 * 256 * 2;
     if cmap_data.len() < base_size {
@@ -161,17 +273,22 @@ pub fn parse_gmp(data: &[u8]) -> Result<GmpMap, String> {
         if boff + 12 > cmap_data.len() {
             break;
         }
-        let left = u16::from_le_bytes([cmap_data[boff], cmap_data[boff + 1]]);
-        let right = u16::from_le_bytes([cmap_data[boff + 2], cmap_data[boff + 3]]);
-        let top = u16::from_le_bytes([cmap_data[boff + 4], cmap_data[boff + 5]]);
-        let bottom = u16::from_le_bytes([cmap_data[boff + 6], cmap_data[boff + 7]]);
-        let lid = u16::from_le_bytes([cmap_data[boff + 8], cmap_data[boff + 9]]);
-        let arrows = cmap_data[boff + 10];
-        let slope_type = cmap_data[boff + 11];
-        blocks.push(BlockInfo { left, right, top, bottom, lid, arrows, slope_type });
+        blocks.push(read_block(cmap_data, boff));
     }
 
     Ok(GmpMap { base, columns, blocks })
+}
+
+/// Read one 12-byte block_info record.
+fn read_block(data: &[u8], boff: usize) -> BlockInfo {
+    let left = u16::from_le_bytes([data[boff], data[boff + 1]]);
+    let right = u16::from_le_bytes([data[boff + 2], data[boff + 3]]);
+    let top = u16::from_le_bytes([data[boff + 4], data[boff + 5]]);
+    let bottom = u16::from_le_bytes([data[boff + 6], data[boff + 7]]);
+    let lid = u16::from_le_bytes([data[boff + 8], data[boff + 9]]);
+    let arrows = data[boff + 10];
+    let slope_type = data[boff + 11];
+    BlockInfo { left, right, top, bottom, lid, arrows, slope_type }
 }
 
 /// Find a 4-byte ASCII chunk marker in the GMP file.
@@ -213,6 +330,34 @@ mod tests {
         assert!(!face_flat(val2));
         assert!(!face_flip(val2));
         assert_eq!(face_rotation(val2), 0);
+    }
+
+    #[test]
+    fn test_wil_uses_dmap_with_full_coverage() {
+        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.gmp")
+            .expect("wil.gmp should exist");
+        let map = parse_gmp(&data).expect("wil.gmp should parse");
+
+        // The legacy CMAP chunk is truncated for large PC maps; the DMAP block
+        // table for wil.gmp has 14298 distinct blocks.
+        assert_eq!(map.blocks.len(), 14298, "should parse the DMAP block table");
+
+        // Every ground cell must resolve to a column with a drawable lid,
+        // otherwise the top-down view shows holes in the map.
+        let mut cells = 0;
+        let mut with_lid = 0;
+        for col in map.columns.iter().flatten() {
+            cells += 1;
+            if col.block_ids.iter().any(|&b| {
+                b != 0
+                    && (b as usize) < map.blocks.len()
+                    && face_tile(map.blocks[b as usize].lid) > 0
+            }) {
+                with_lid += 1;
+            }
+        }
+        assert_eq!(cells, 65535);
+        assert_eq!(with_lid, cells, "every column needs a lid tile");
     }
 
     #[test]

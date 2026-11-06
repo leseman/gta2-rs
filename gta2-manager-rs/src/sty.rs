@@ -51,6 +51,19 @@ pub struct StyTile {
     pub pixels: Vec<u8>,
 }
 
+/// Palette lookup data extracted from PALB/PALX/PPAL.
+#[derive(Debug, Clone)]
+pub struct PaletteData {
+    /// Virtual palette base for tiles (cumulative; always 0 in practice).
+    pub tile_base: u16,
+    /// Virtual palette base for sprites (cumulative tile palette count).
+    pub sprite_base: u16,
+    /// PALX: virtual palette → physical palette number.
+    pub phys_palette: Vec<u16>,
+    /// PPAL: physical palettes, 64 per 64K page, colour-major.
+    pub ppal: Vec<u8>,
+}
+
 impl StyFile {
     /// Parse STY file data into sections.
     pub fn parse(data: &[u8]) -> Result<Self, String> {
@@ -116,21 +129,31 @@ impl StyFile {
     /// Extract palette data from PALX/PPAL/PALB sections.
     ///
     /// The STY format stores palettes as:
-    /// - PALB: palette base offsets (16 bytes), including `tile` base for tile palettes
+    /// - PALB: `palette_base` struct whose fields are palette *counts* per graphic
+    ///   class (tile, sprite, car_remap, …). The actual bases are cumulative sums
+    ///   with the first base set to 0 (GBH Style Format §"Palette Bases").
     /// - PALX: palette index `phys_palette[16384]` mapping virtual → physical palette numbers
-    /// - PPAL: physical palettes, each = 256 colors × 4 bytes (BGRA doubleword) = 1024 bytes
-    ///
-    /// Returns (tile_palette_base, phys_palette_map, ppal_data) or None if sections missing.
-    pub fn extract_palette_data(&self) -> Option<(u16, Vec<u16>, Vec<u8>)> {
+    /// - PPAL: physical palettes: pages of 64 palettes × 256 BGRA doublewords.
+    pub fn extract_palette_data(&self) -> Option<PaletteData> {
         let palb = self.get_section(b"PALB")?;
         let palx = self.get_section(b"PALX")?;
         let ppal = self.get_section(b"PPAL")?;
 
-        // PALB: palette_base struct, tile base is first u16
-        if palb.data.len() < 2 {
-            return None;
+        // PALB holds counts; convert to cumulative bases. `tile` is always base 0.
+        let mut bases = [0u16; 8];
+        for i in 0..8 {
+            if palb.data.len() < (i + 1) * 2 {
+                return None;
+            }
+            bases[i] = u16::from_le_bytes([palb.data[i * 2], palb.data[i * 2 + 1]]);
         }
-        let tile_palette_base = u16::from_le_bytes([palb.data[0], palb.data[1]]);
+        let counts = bases;
+        let mut cumulative = 0u16;
+        let mut pb = [0u16; 8];
+        for i in 0..8 {
+            pb[i] = cumulative;
+            cumulative = cumulative.saturating_add(counts[i]);
+        }
 
         // PALX: 16384 u16 values = 32768 bytes
         let mut phys_palette = Vec::with_capacity(16384);
@@ -144,44 +167,56 @@ impl StyFile {
             ]));
         }
 
-        Some((tile_palette_base, phys_palette, ppal.data.clone()))
+        let ppal_data = ppal.data.clone();
+        Some(PaletteData {
+            tile_base: pb[0],
+            sprite_base: pb[1],
+            phys_palette,
+            ppal: ppal_data,
+        })
     }
 
-    /// Get the RGBA palette for a specific tile.
+    /// Read one color from a physical palette.
     ///
-    /// Each tile has its own virtual palette number: `tile_id + tile_palette_base`.
-    /// The PALX array maps virtual → physical palette numbers, and PPAL stores
-    /// physical palettes as 256 BGRA doublewords (1024 bytes each).
-    pub fn get_tile_palette(
-        pal_data: &Option<(u16, Vec<u16>, Vec<u8>)>,
-        tile_id: u16,
-    ) -> [[u8; 3]; 256] {
-        let mut palette = [[0u8; 3]; 256];
+    /// Physical palettes are stored in 64K pages, each holding 64 palettes of
+    /// 256 BGRA doublewords, saved in doubleword-wide columns down the page:
+    /// `offset = page*65536 + color*256 + palette_in_page*4`.
+    fn physical_color(ppal: &[u8], phys_palette_num: usize, color: usize) -> [u8; 3] {
+        let page = phys_palette_num / 64;
+        let in_page = phys_palette_num % 64;
+        let offset = page * 65536 + color * 256 + in_page * 4;
+        if offset + 4 > ppal.len() {
+            return [0, 0, 0];
+        }
+        // BGRA order: byte 0 = B, byte 1 = G, byte 2 = R, byte 3 = A
+        [ppal[offset + 2], ppal[offset + 1], ppal[offset]]
+    }
 
-        let Some((tile_palette_base, phys_palette, ppal_data)) = pal_data else {
+    /// Build the 256-color RGB palette for a virtual palette number.
+    fn palette_for_virtual(pal_data: &Option<PaletteData>, virtual_palette: u16) -> [[u8; 3]; 256] {
+        let mut palette = [[0u8; 3]; 256];
+        let Some(pd) = pal_data else {
             return palette;
         };
-
-        let virtual_palette = tile_id.wrapping_add(*tile_palette_base) as usize;
-        let phys_palette_num = phys_palette.get(virtual_palette).copied().unwrap_or(0) as usize;
-
-        // Each physical palette = 256 colors × 4 bytes (BGRA) = 1024 bytes
-        let ppal_offset = phys_palette_num * 1024;
-        if ppal_offset + 1024 > ppal_data.len() {
-            return palette; // physical palette not available
+        let phys = match pd.phys_palette.get(virtual_palette as usize) {
+            Some(&p) => p as usize,
+            None => return palette,
+        };
+        for (i, entry) in palette.iter_mut().enumerate() {
+            *entry = Self::physical_color(&pd.ppal, phys, i);
         }
-
-        for i in 0..256 {
-            let base = ppal_offset + i * 4;
-            // BGRA order: byte 0 = B, byte 1 = G, byte 2 = R, byte 3 = A
-            let b = ppal_data[base];
-            let g = ppal_data[base + 1];
-            let r = ppal_data[base + 2];
-            // byte 3 = A (ignored for now)
-            palette[i] = [r, g, b];
-        }
-
         palette
+    }
+
+    /// Get the RGB palette for a specific tile.
+    ///
+    /// The virtual palette number for a tile is `tile_id + tile_base`.
+    pub fn get_tile_palette(pal_data: &Option<PaletteData>, tile_id: u16) -> [[u8; 3]; 256] {
+        let virtual_palette = match pal_data {
+            Some(pd) => tile_id.wrapping_add(pd.tile_base),
+            None => return [[0u8; 3]; 256],
+        };
+        Self::palette_for_virtual(pal_data, virtual_palette)
     }
 
     /// Parse tile graphics from the TILE section.
@@ -189,7 +224,7 @@ impl StyFile {
     /// Each tile is 64x64 pixels = 4096 bytes of 8-bit palette indices.
     /// Each tile uses its own virtual palette: tile_id + tile_palette_base.
     /// Returns Vec of 992 tiles (index = tile_id).
-    pub fn parse_tiles(&self, pal_data: &Option<(u16, Vec<u16>, Vec<u8>)>) -> Result<Vec<StyTile>, String> {
+    pub fn parse_tiles(&self, pal_data: &Option<PaletteData>) -> Result<Vec<StyTile>, String> {
         let section = self
             .get_section(b"TILE")
             .ok_or("TILE section not found")?;
@@ -209,23 +244,33 @@ impl StyFile {
 
         let mut tiles = Vec::with_capacity(NUM_TILES);
         for tile_id in 0..NUM_TILES {
-            let offset = tile_id * TILE_SIZE;
             let palette = Self::get_tile_palette(pal_data, tile_id as u16);
             let mut rgba = Vec::with_capacity(TILE_SIZE * 4);
-            for i in 0..TILE_SIZE {
-                let palette_idx = data[offset + i] as usize;
-                if palette_idx == 0 {
-                    // Palette index 0 is always transparent (GBH style format).
-                    rgba.push(0);
-                    rgba.push(0);
-                    rgba.push(0);
-                    rgba.push(0);
-                } else {
-                    let rgb = palette[palette_idx];
-                    rgba.push(rgb[0]); // R
-                    rgba.push(rgb[1]); // G
-                    rgba.push(rgb[2]); // B
-                    rgba.push(255);    // A
+            // Tiles are stored in 64K pages, each page being a 256x256 image
+            // containing a 4x4 grid of 64x64 tiles. A tile is therefore a
+            // sub-rectangle of its page: rows are 256 bytes apart, not 64.
+            let page = tile_id / 16;
+            let in_page = tile_id % 16;
+            let tx = in_page % 4;
+            let ty = in_page / 4;
+            let page_offset = page * 65536;
+            for y in 0..64 {
+                let row_offset = page_offset + (ty * 64 + y) * 256 + tx * 64;
+                for x in 0..64 {
+                    let palette_idx = data[row_offset + x] as usize;
+                    if palette_idx == 0 {
+                        // Palette index 0 is always transparent (GBH style format).
+                        rgba.push(0);
+                        rgba.push(0);
+                        rgba.push(0);
+                        rgba.push(0);
+                    } else {
+                        let rgb = palette[palette_idx];
+                        rgba.push(rgb[0]); // R
+                        rgba.push(rgb[1]); // G
+                        rgba.push(rgb[2]); // B
+                        rgba.push(255);    // A
+                    }
                 }
             }
             tiles.push(StyTile {
@@ -356,6 +401,58 @@ mod tests {
         let pal_data = sty.extract_palette_data().expect("Should extract palette data");
         let tiles = sty.parse_tiles(&Some(pal_data)).expect("Should parse tiles");
         assert_eq!(tiles.len(), 992);
+    }
+
+    #[test]
+    fn test_palette_bases_are_cumulative() {
+        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+            .expect("wil.sty should exist");
+        let sty = StyFile::parse(&data).expect("wil.sty should parse");
+        let pal = sty.extract_palette_data().expect("palette data");
+
+        // PALB stores counts (992 tile palettes, 2089 sprite palettes...).
+        // Bases are cumulative sums, so tiles start at 0 and sprites at 992.
+        assert_eq!(pal.tile_base, 0, "tile palette base must be 0");
+        assert_eq!(pal.sprite_base, 992, "sprite base = number of tile palettes");
+    }
+
+    #[test]
+    fn test_physical_palettes_are_column_major() {
+        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+            .expect("wil.sty should exist");
+        let sty = StyFile::parse(&data).expect("wil.sty should parse");
+        let pal = sty.extract_palette_data().expect("palette data");
+
+        // Tile 872 maps to a grey ramp. With palette-major (wrong) layout the
+        // same indices resolve to unrelated colours.
+        assert_eq!(pal.phys_palette[872], 26);
+        let colors = StyFile::get_tile_palette(&Some(pal), 872);
+        for (i, c) in colors.iter().enumerate().take(8).skip(1) {
+            let spread = (*c.iter().max().unwrap() as i32) - (*c.iter().min().unwrap() as i32);
+            assert!(
+                spread <= 4,
+                "colour {i} of tile 872 palette should be grey, got {c:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_tiles_are_paged() {
+        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+            .expect("wil.sty should exist");
+        let sty = StyFile::parse(&data).expect("wil.sty should parse");
+        let pal = sty.extract_palette_data();
+
+        // Each 64K page is a 256x256 image holding 4x4 tiles. Tile 1 starts at
+        // byte 64 of page 0 (not at byte 4096), and its second row is 256 bytes
+        // further along, not 64.
+        let tile_data = &sty.get_section(b"TILE").expect("TILE").data;
+        let tiles = sty.parse_tiles(&pal).expect("parse tiles");
+        for y in [0usize, 1, 17, 63] {
+            let raw = tile_data[y * 256 + 64];
+            let alpha = tiles[1].pixels[(y * 64) * 4 + 3];
+            assert_eq!(alpha, if raw == 0 { 0 } else { 255 }, "row {y} of tile 1");
+        }
     }
 
     #[test]
