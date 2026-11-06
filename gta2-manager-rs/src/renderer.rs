@@ -159,17 +159,21 @@ impl MapRenderer {
 
             let block = gmp_map.blocks[block_id as usize];
 
-            // Draw lid (top surface) - this is what you see in top-down view
-            let lid_tile = face_tile(block.lid);
-            if lid_tile > 0 {
-                self.draw_topdown_tile(
-                    ui,
-                    lid_tile,
-                    x as f32,
-                    y as f32,
-                    block.lid,
-                    tile_size,
-                );
+            // Draw lid (top surface) - this is what you see in top-down view.
+            // Only the topmost block of the column has a visible top surface;
+            // interior blocks in a stack must not render their lids.
+            if z + 1 >= column.block_ids.len() {
+                let lid_tile = face_tile(block.lid);
+                if lid_tile > 0 {
+                    self.draw_topdown_tile(
+                        ui,
+                        lid_tile,
+                        x as f32,
+                        y as f32,
+                        block.lid,
+                        tile_size,
+                    );
+                }
             }
 
             // Draw side faces for blocks that stick up above neighbors
