@@ -214,11 +214,19 @@ impl StyFile {
             let mut rgba = Vec::with_capacity(TILE_SIZE * 4);
             for i in 0..TILE_SIZE {
                 let palette_idx = data[offset + i] as usize;
-                let rgb = palette[palette_idx];
-                rgba.push(rgb[0]); // R
-                rgba.push(rgb[1]); // G
-                rgba.push(rgb[2]); // B
-                rgba.push(255);    // A
+                if palette_idx == 0 {
+                    // Palette index 0 is always transparent (GBH style format).
+                    rgba.push(0);
+                    rgba.push(0);
+                    rgba.push(0);
+                    rgba.push(0);
+                } else {
+                    let rgb = palette[palette_idx];
+                    rgba.push(rgb[0]); // R
+                    rgba.push(rgb[1]); // G
+                    rgba.push(rgb[2]); // B
+                    rgba.push(255);    // A
+                }
             }
             tiles.push(StyTile {
                 tile_id: tile_id as u16,
