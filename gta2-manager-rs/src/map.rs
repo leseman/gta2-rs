@@ -18,11 +18,14 @@ pub struct GmpMap {
 /// A vertical column of blocks at a single (x,y) ground position.
 #[derive(Debug, Clone)]
 pub struct Column {
-    /// Height of the column (number of blocks, 0-7).
+    /// One past the highest occupied level of the column (0-8).
+    ///
+    /// Note: this is NOT the number of blocks. The column occupies levels
+    /// `offset .. height` (exclusive), so `block_ids.len() == height - offset`.
     pub height: u8,
-    /// Number of empty (air) blocks at the bottom (0 to height).
+    /// Lowest occupied level (number of empty blocks at the bottom).
     pub offset: u8,
-    /// Block numbers at z=offset, z=offset+1, ..., z=offset+height-1.
+    /// Block numbers at z=offset, z=offset+1, ..., z=height-1.
     pub block_ids: Vec<u16>,
 }
 
@@ -161,10 +164,13 @@ fn parse_dmap(dmap_data: &[u8]) -> Result<GmpMap, String> {
             }
             let height = dmap_data[col_data_offset];
             let col_offset = dmap_data[col_data_offset + 1];
-            // bytes 2..3 are padding in DMAP
-            let mut block_ids = Vec::with_capacity(height as usize);
+            // bytes 2..3 are padding in DMAP.
+            // `height` is the level one past the top of the column, so the
+            // number of stored blocks is `height - offset`.
+            let count = height.saturating_sub(col_offset) as usize;
+            let mut block_ids = Vec::with_capacity(count);
             let blockd_start = col_data_offset + 4;
-            for i in 0..height as usize {
+            for i in 0..count {
                 let boff = blockd_start + i * 4;
                 if boff + 4 > dmap_data.len() {
                     break;
@@ -238,9 +244,11 @@ fn parse_cmap(cmap_data: &[u8]) -> Result<GmpMap, String> {
             }
             let height = cmap_data[col_data_offset] as u8;
             let col_offset = cmap_data[col_data_offset + 1] as u8;
-            let mut block_ids = Vec::with_capacity(height as usize);
+            // `height` is one past the top level, not the block count.
+            let count = height.saturating_sub(col_offset) as usize;
+            let mut block_ids = Vec::with_capacity(count);
             let blockd_start = col_data_offset + 2;
-            for i in 0..height as usize {
+            for i in 0..count {
                 let boff = blockd_start + i * 2;
                 if boff + 2 > cmap_data.len() {
                     break;
@@ -253,14 +261,16 @@ fn parse_cmap(cmap_data: &[u8]) -> Result<GmpMap, String> {
 
     // After column data: num_blocks (UInt16)
     // Scan column data to find where it ends. Each column entry is:
-    //   UInt8 height, UInt8 offset, UInt16 blockd[height]
-    //   = 2 + height*2 bytes = (1 + height) words
+    //   UInt8 height, UInt8 offset, UInt16 blockd[height - offset]
+    //   = 2 + (height - offset)*2 bytes = (1 + height - offset) words
     let mut col_scan = offset;
     let mut words_consumed: usize = 0;
     while words_consumed < column_words && col_scan + 2 <= cmap_data.len() {
         let h = cmap_data[col_scan] as usize;
-        let col_size_words = 1 + h;
-        col_scan += 2 + h * 2;
+        let o = cmap_data[col_scan + 1] as usize;
+        let count = h.saturating_sub(o);
+        let col_size_words = 1 + count;
+        col_scan += 2 + count * 2;
         words_consumed += col_size_words;
     }
 

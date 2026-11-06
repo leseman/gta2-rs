@@ -1,9 +1,39 @@
 //! GTA2 map renderer for egui.
-//! Renders GMP maps using STY tile graphics in top-down orthographic view (like original GTA2).
+//!
+//! Renders GMP maps using STY tile graphics with the game's authentic
+//! semi-3D radial projection (see `CriminalRETeam/gta2_re`
+//! `MapRenderer.cpp`).
+//!
+//! Projection (MapRenderer::ProjectVert_46BC70):
+//!     inv_depth(z) = 1 / (cam_z + 8 - z)
+//!     sx = (x - cam_x) * screen_scale * inv_depth(z) + center_x
+//!     sy = (y - cam_y) * screen_scale * inv_depth(z) + center_y
+//! where `screen_scale = tile_size * (cam_z + 6)` so the street surface
+//! (block index 1, lid at z=2) renders at exactly `tile_size` pixels.
+//!
+//! Each stored block occupies one world level [z, z+1].  Sides connect the
+//! bottom (z) projection to the top (z+1) projection and the lid is drawn on
+//! top.  All four sides (left/west, right/east, top/north, bottom/south) plus
+//! the lid are drawn.  Painter's algorithm: layers ascending z, cells within a
+//! layer sorted far -> near (Chebyshev distance from the camera centre).
 
 use crate::map::{face_lighting, face_tile, BlockInfo, GmpMap};
 use crate::sty::{StyFile, StyTile};
 use eframe::egui;
+
+use std::collections::HashMap;
+
+/// Dark fill for undrawn void regions so rare gaps do not look like render bugs.
+const VOID_COLOR: egui::Color32 = egui::Color32::from_rgb(30, 30, 36);
+
+/// Tint for side (wall) faces, slightly shaded like the original engine.
+const WALL_TINT: egui::Color32 = egui::Color32::from_rgb(205, 205, 205);
+
+/// Lighting multiplier per lid lighting level (bits 10-11): 0=brightest..3=darkest.
+const LID_LIGHT: [f32; 4] = [1.00, 0.88, 0.70, 0.55];
+
+/// Tile ids >= this are sentinels and must be skipped.
+const TILE_COUNT: usize = 992;
 
 /// Texture cache for map tiles.
 /// Stores egui TextureHandles indexed by tile_id.
@@ -47,26 +77,31 @@ impl TileTextureCache {
     }
 }
 
-/// Camera position for map viewing (top-down).
+/// Camera for map viewing, in world-space cell coordinates.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MapCamera {
-    pub offset_x: f32,
-    pub offset_y: f32,
+    /// World cell x at the centre of the screen.
+    pub center_x: f32,
+    /// World cell y at the centre of the screen.
+    pub center_y: f32,
+    /// Zoom multiplier (1.0 = one 64px tile = 64 screen points at street level).
     pub zoom: f32,
+    /// Camera height (cam_z).  ~5.0 gives a readable GTA2 city look.
+    pub depth: f32,
 }
 
 impl MapCamera {
     pub fn new() -> Self {
         Self {
-            // Centre cell (128,128) in a 640x480 viewport.
-            offset_x: 320.0 - 128.0 * 64.0,
-            offset_y: 240.0 - 128.0 * 64.0,
+            center_x: 128.0,
+            center_y: 128.0,
             zoom: 1.0,
+            depth: 5.0,
         }
     }
 }
 
-/// Renderer for GTA2 maps (top-down orthographic, like the original game).
+/// Renderer for GTA2 maps with authentic semi-3D depth.
 pub struct MapRenderer {
     pub sty_file: StyFile,
     pub tiles: Vec<StyTile>,
@@ -94,134 +129,223 @@ impl MapRenderer {
         self.texture_cache.get_or_create(ctx, tile_id, tile)
     }
 
-    /// Render the map in a top-down view with vertical extrusion.
-    ///
-    /// The street plane (z=1) is drawn flat, like the original GTA2 view.
-    /// Every block level above the street is lifted upward on screen, exposing
-    /// its real side texture, which produces the semi-3D depth of the game.
+    /// Render the map with authentic semi-3D depth.
     pub fn render(&mut self, ui: &mut egui::Ui, gmp_map: &GmpMap) {
-        let tile_size = 64.0 * self.camera.zoom;
-        // Screen height of one block level (vertical extrusion).
-        let level_height = tile_size * 0.5;
         let ctx = ui.ctx().clone();
-
         let screen = ui.available_rect_before_wrap();
-        let painter = ui.painter_at(screen);
+        let center = screen.center();
 
-        // Visible cell range. Include a vertical margin for extruded blocks.
-        let margin = ((8.0 * level_height) / tile_size).ceil() as i32 + 2;
-        let start_x = (((screen.min.x - self.camera.offset_x) / tile_size).floor() as i32 - margin)
-            .clamp(0, 255);
-        let end_x = (((screen.max.x - self.camera.offset_x) / tile_size).ceil() as i32 + margin)
-            .clamp(0, 255);
-        let start_y = (((screen.min.y - self.camera.offset_y) / tile_size).floor() as i32 - margin)
-            .clamp(0, 255);
-        let end_y = (((screen.max.y - self.camera.offset_y) / tile_size).ceil() as i32 + margin)
-            .clamp(0, 255);
+        let tile_size = 64.0 * self.camera.zoom;
+        let cam_z = self.camera.depth;
+        let cam_x = self.camera.center_x;
+        let cam_y = self.camera.center_y;
+        let cam_height = cam_z + 8.0;
+        // So the street surface (lid at z=2) projects at exactly `tile_size` px.
+        let screen_scale = tile_size * (cam_z + 6.0);
 
-        let full_uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        // Fill the void background.
+        ui.painter_at(screen).rect_filled(screen, 0.0, VOID_COLOR);
 
-        // Painter's algorithm: absolute z-level ascending.
-        for za in 0..10usize {
-            // 1) Lids of this level, north to south.
-            for y in start_y..=end_y {
-                for x in start_x..=end_x {
-                    let block = match block_at(gmp_map, x, y, za) {
-                        Some(b) => b,
-                        None => continue,
-                    };
-                    let lid_tile = face_tile(block.lid);
-                    if lid_tile == 0 {
-                        continue;
+        // World-space cell range that can project onto the screen.  Use the
+        // shallowest scale (z=0) so every possibly-visible cell is included.
+        let max_half = screen.width().max(screen.height()) * 0.5;
+        let scale_min = tile_size * (cam_z + 6.0) / (cam_z + 8.0);
+        let r = (max_half / scale_min).ceil() as i32 + 2;
+        let min_x = ((self.camera.center_x - r as f32).floor() as i32).clamp(0, 255);
+        let max_x = ((self.camera.center_x + r as f32).ceil() as i32).clamp(0, 255);
+        let min_y = ((self.camera.center_y - r as f32).floor() as i32).clamp(0, 255);
+        let max_y = ((self.camera.center_y + r as f32).ceil() as i32).clamp(0, 255);
+
+        // One mesh per tile texture, painted separately.
+        let mut groups: HashMap<u16, egui::Mesh> = HashMap::new();
+
+        let project = |wx: f32, wy: f32, z: f32| -> egui::Pos2 {
+            let depth = cam_height - z;
+            let inv = depth.max(0.001).recip();
+            let s = screen_scale * inv;
+            egui::pos2(
+                (wx - cam_x) * s + center.x,
+                (wy - cam_y) * s + center.y,
+            )
+        };
+
+        // Append a textured quad to the mesh group for `tile_id`, creating the
+        // group (and loading the texture) on first use.
+        let add_quad = |groups: &mut HashMap<u16, egui::Mesh>,
+                            renderer: &mut MapRenderer,
+                            ctx: &egui::Context,
+                            tile_id: u16,
+                            pts: [egui::Pos2; 4],
+                            uvs: [(f32, f32); 4],
+                            color: egui::Color32| {
+            if tile_id == 0 || tile_id as usize >= TILE_COUNT {
+                return;
+            }
+            if renderer.tiles.get(tile_id as usize).is_none() {
+                return;
+            }
+            let texture = match renderer.tile_texture(ctx, tile_id) {
+                Some(t) => t,
+                None => return,
+            };
+            let mesh = groups.entry(tile_id).or_insert_with(|| {
+                egui::Mesh::with_texture(texture.id())
+            });
+            let base = mesh.vertices.len() as u32;
+            for i in 0..4 {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: pts[i],
+                    uv: egui::pos2(uvs[i].0, uvs[i].1),
+                    color,
+                });
+            }
+            mesh.add_triangle(base + 0, base + 1, base + 2);
+            mesh.add_triangle(base + 2, base + 1, base + 3);
+        };
+
+        for zb in 0..7i32 {
+            let z_bot = zb as f32;
+            let z_top = zb as f32 + 1.0;
+
+            // Gather cells with a block at this absolute level.
+            let mut cells: Vec<(i32, i32, &BlockInfo)> = Vec::new();
+            for y in min_y..=max_y {
+                for x in min_x..=max_x {
+                    if let Some(b) = block_at(gmp_map, x, y, zb as usize) {
+                        cells.push((x, y, b));
                     }
-                    let texture = match self.tile_texture(&ctx, lid_tile) {
-                        Some(t) => t,
-                        None => continue,
-                    };
-                    let shift = (za as f32 - 1.0) * level_height;
-                    let sx = x as f32 * tile_size + self.camera.offset_x;
-                    let sy = y as f32 * tile_size + self.camera.offset_y - shift;
-                    let rect = egui::Rect::from_min_size(egui::pos2(sx, sy), egui::vec2(tile_size, tile_size));
-                    painter.image(texture.id(), rect, full_uv, lid_tint(block.lid));
                 }
             }
+            // Far (outer) cells first -> near cells last, so nearer geometry
+            // paints over farther geometry.
+            cells.sort_by(|&(ax, ay, _), &(bx, by, _)| {
+                let da = ((ax as f32 - self.camera.center_x).abs())
+                    .max((ay as f32 - self.camera.center_y).abs());
+                let db = ((bx as f32 - self.camera.center_x).abs())
+                    .max((by as f32 - self.camera.center_y).abs());
+                db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
+            });
 
-            // 2) South-facing walls of this level. Only above street level.
-            if za >= 2 {
-                for y in start_y..=end_y {
-                    for x in start_x..=end_x {
-                        let block = match block_at(gmp_map, x, y, za) {
-                            Some(b) => b,
-                            None => continue,
-                        };
-                        if block_at(gmp_map, x, y + 1, za).is_some() {
-                            continue; // wall hidden by the block to the south
-                        }
-                        let wall_tile = face_tile(block.bottom);
-                        if wall_tile == 0 {
-                            continue;
-                        }
-                        let texture = match self.tile_texture(&ctx, wall_tile) {
-                            Some(t) => t,
-                            None => continue,
-                        };
-                        let sx = x as f32 * tile_size + self.camera.offset_x;
-                        // Wall hangs below the block's lid: the top of the wall
-                        // meets the bottom edge of the lid at this level.
-                        let sy = (y as f32 + 1.0) * tile_size + self.camera.offset_y
-                            - (za as f32 - 1.0) * level_height;
-                        let rect = egui::Rect::from_min_size(
-                            egui::pos2(sx, sy),
-                            egui::vec2(tile_size, level_height),
-                        );
-                        painter.image(texture.id(), rect, full_uv, WALL_TINT);
-                    }
+            for &(x, y, block) in &cells {
+                let xf = x as f32;
+                let yf = y as f32;
+                let x1 = xf + 1.0;
+                let y1 = yf + 1.0;
+
+                // Bottom corners (z = z_bot).
+                let p_bl = project(xf, yf, z_bot);
+                let p_br = project(x1, yf, z_bot);
+                let p_tr = project(x1, y1, z_bot);
+                let p_tl = project(xf, y1, z_bot);
+                // Top corners (z = z_top).
+                let p_bl_t = project(xf, yf, z_top);
+                let p_br_t = project(x1, yf, z_top);
+                let p_tr_t = project(x1, y1, z_top);
+                let p_tl_t = project(xf, y1, z_top);
+
+                let wall_color = WALL_TINT;
+
+                // Face order matches RenderFlatBlock_4F66C0:
+                // left, right, top, bottom, then lid.
+                // left face (west, x = xf), u along +y, v down from top.
+                add_quad(
+                    &mut groups, self, &ctx,
+                    face_tile(block.left),
+                    [p_bl, p_tl, p_tl_t, p_bl_t],
+                    [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+                    wall_color,
+                );
+                // right face (east, x = x1), u along -y, v down from top.
+                add_quad(
+                    &mut groups, self, &ctx,
+                    face_tile(block.right),
+                    [p_br, p_br_t, p_tr_t, p_tr],
+                    [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
+                    wall_color,
+                );
+                // top face (north, y = yf), u along +x, v down from top.
+                add_quad(
+                    &mut groups, self, &ctx,
+                    face_tile(block.top),
+                    [p_bl, p_br, p_br_t, p_bl_t],
+                    [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
+                    wall_color,
+                );
+                // bottom face (south, y = y1), u along -x, v down from top.
+                add_quad(
+                    &mut groups, self, &ctx,
+                    face_tile(block.bottom),
+                    [p_tl, p_tl_t, p_tr_t, p_tr],
+                    [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
+                    wall_color,
+                );
+
+                // Lid (top surface at z = z_top).
+                let lid_tile = face_tile(block.lid);
+                if lid_tile != 0 && (lid_tile as usize) < TILE_COUNT {
+                    let light = LID_LIGHT[face_lighting(block.lid) as usize];
+                    let lid_color = egui::Color32::from_rgb(
+                        (255.0 * light) as u8,
+                        (255.0 * light) as u8,
+                        (255.0 * light) as u8,
+                    );
+                    add_quad(
+                        &mut groups, self, &ctx,
+                        lid_tile,
+                        [p_bl_t, p_br_t, p_tr_t, p_tl_t],
+                        [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+                        lid_color,
+                    );
                 }
             }
+        }
+
+        // Paint each texture group.
+        for (_tile_id, mesh) in groups {
+            ui.painter_at(screen).add(egui::Shape::mesh(mesh));
         }
     }
 
     /// Handle camera movement from keyboard input.
     pub fn handle_input(&mut self, ui: &egui::Ui) {
-        let speed = 20.0 / self.camera.zoom;
+        let step = 2.0 / self.camera.zoom;
         let input = ui.input(|i| i.clone());
 
         if input.key_down(egui::Key::ArrowLeft) {
-            self.camera.offset_x += speed;
+            self.camera.center_x -= step;
         }
         if input.key_down(egui::Key::ArrowRight) {
-            self.camera.offset_x -= speed;
+            self.camera.center_x += step;
         }
         if input.key_down(egui::Key::ArrowUp) {
-            self.camera.offset_y += speed;
+            self.camera.center_y -= step;
         }
         if input.key_down(egui::Key::ArrowDown) {
-            self.camera.offset_y -= speed;
+            self.camera.center_y += step;
         }
 
-        // Zoom with minus/equals keys
+        // Zoom with minus/equals keys.
         if input.key_down(egui::Key::Minus) {
             self.camera.zoom = (self.camera.zoom - 0.05).max(0.1);
         }
         if input.key_down(egui::Key::Equals) {
-            self.camera.zoom = (self.camera.zoom + 0.05).min(3.0);
+            self.camera.zoom = (self.camera.zoom + 0.05).min(4.0);
+        }
+
+        // Camera height with PageUp/PageDown.
+        if input.key_pressed(egui::Key::PageUp) {
+            self.camera.depth = (self.camera.depth + 0.5).min(14.0);
+        }
+        if input.key_pressed(egui::Key::PageDown) {
+            self.camera.depth = (self.camera.depth - 0.5).max(0.5);
         }
     }
 }
-/// Tint for a lid tile based on its lighting level (bits 10-11).
-fn lid_tint(packed_face: u16) -> egui::Color32 {
-    match face_lighting(packed_face) {
-        0 => egui::Color32::WHITE,
-        1 => egui::Color32::from_rgb(200, 200, 200),
-        2 => egui::Color32::from_rgb(150, 150, 150),
-        _ => egui::Color32::from_rgb(100, 100, 100),
-    }
-}
-
-/// Side facing the camera is shaded slightly, like the original engine.
-const WALL_TINT: egui::Color32 = egui::Color32::from_rgb(215, 215, 215);
 
 /// Get the block at absolute level `za` in the column at (x, y).
+///
+/// `block_ids[i]` sits at absolute z = `offset + i`; valid z range
+/// `[offset, height)`.
 fn block_at<'a>(gmp_map: &'a GmpMap, x: i32, y: i32, za: usize) -> Option<&'a BlockInfo> {
     if !(0..256).contains(&x) || !(0..256).contains(&y) {
         return None;

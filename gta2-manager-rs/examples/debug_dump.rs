@@ -5,7 +5,7 @@
 //!   map     -> /tmp/map_full.bmp (256x256 cells, 8px each)
 //!   zoom    -> /tmp/map_zoom.bmp (cells 0..48 x 0..36, 32px each)
 
-use gta2_manager_rs::map::{face_tile, parse_gmp};
+use gta2_manager_rs::map::{face_lighting, face_tile, parse_gmp, BlockInfo, GmpMap};
 use gta2_manager_rs::sty::{PaletteData, StyFile, StyTile};
 
 const ROOT: &str = "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2";
@@ -168,7 +168,7 @@ fn render_map_3d(
     let ground_shift = 0i64;
 
     // z-major painter's algorithm
-    for za in 0..10usize {
+    for za in 0..8usize {
         // lids first
         for y in y0..y0 + h {
             for x in x0..x0 + w {
@@ -250,6 +250,321 @@ fn render_map_3d(
     println!("wrote {path} ({cw}x{ch}) 3d zh={zh}");
 }
 
+// ---------------------------------------------------------------------------
+// Authentic GTA2 projection prototype.
+//
+// MapRenderer::ProjectVert_46BC70 (decompiled):
+//     inv_depth = 1 / (cam_z + 8 - z)
+//     sx = (x - cam_x) * screen_scale * inv_depth + center_x
+//     sy = (y - cam_y) * screen_scale * inv_depth + center_y
+//
+// The result is a radial perspective about the camera centre: a block at
+// screen distance d from the centre is displaced outward by d * (scale_top -
+// scale_bottom).  Each stored block occupies one world level [z, z+1]; sides
+// connect the bottom (z) projection to the top (z+1) projection and the lid is
+// drawn on top.  All four sides are drawn in the original's order
+// (left, right, top, bottom, lid); map data leaves the faces that are not
+// meant to be seen as zero.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct ScreenPt {
+    x: f32,
+    y: f32,
+}
+
+fn project_pt(
+    wx: f32,
+    wy: f32,
+    cam_x: f32,
+    cam_y: f32,
+    scale: f32,
+    cw: usize,
+    ch: usize,
+) -> ScreenPt {
+    ScreenPt {
+        x: (wx - cam_x) * scale + cw as f32 * 0.5,
+        y: (wy - cam_y) * scale + ch as f32 * 0.5,
+    }
+}
+
+fn draw_tri(
+    canvas: &mut [u8],
+    cw: usize,
+    ch: usize,
+    p: [ScreenPt; 3],
+    uv: [(f32, f32); 3],
+    tile: &StyTile,
+    tint: [f32; 3],
+) {
+    let area = (p[1].x - p[0].x) * (p[2].y - p[0].y)
+        - (p[2].x - p[0].x) * (p[1].y - p[0].y);
+    if area.abs() < 1.0e-4 {
+        return;
+    }
+    let inv_area = 1.0 / area;
+    let min_x = p.iter().map(|v| v.x).fold(f32::INFINITY, f32::min).floor().max(0.0) as usize;
+    let max_x = (p.iter().map(|v| v.x).fold(f32::NEG_INFINITY, f32::max).ceil() as i64)
+        .clamp(0, cw as i64) as usize;
+    let min_y = p.iter().map(|v| v.y).fold(f32::INFINITY, f32::min).floor().max(0.0) as usize;
+    let max_y = (p.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max).ceil() as i64)
+        .clamp(0, ch as i64) as usize;
+    if min_x >= max_x || min_y >= max_y {
+        return;
+    }
+    let eps = -0.0001f32;
+    for py in min_y..max_y {
+        let fy = py as f32 + 0.5;
+        for px in min_x..max_x {
+            let fx = px as f32 + 0.5;
+            let w0 = ((p[1].x - fx) * (p[2].y - fy) - (p[2].x - fx) * (p[1].y - fy)) * inv_area;
+            let w1 = ((p[2].x - fx) * (p[0].y - fy) - (p[0].x - fx) * (p[2].y - fy)) * inv_area;
+            let w2 = 1.0 - w0 - w1;
+            if w0 < eps || w1 < eps || w2 < eps {
+                continue;
+            }
+            let u = w0 * uv[0].0 + w1 * uv[1].0 + w2 * uv[2].0;
+            let v = w0 * uv[0].1 + w1 * uv[1].1 + w2 * uv[2].1;
+            let sx = ((u.clamp(0.0, 0.999) * 64.0) as usize).min(63);
+            let sy = ((v.clamp(0.0, 0.999) * 64.0) as usize).min(63);
+            let si = (sy * 64 + sx) * 4;
+            if tile.pixels[si + 3] == 0 {
+                continue;
+            }
+            let di = (py * cw + px) * 3;
+            canvas[di] = (tile.pixels[si] as f32 * tint[0]) as u8;
+            canvas[di + 1] = (tile.pixels[si + 1] as f32 * tint[1]) as u8;
+            canvas[di + 2] = (tile.pixels[si + 2] as f32 * tint[2]) as u8;
+        }
+    }
+}
+
+fn draw_quad(
+    canvas: &mut [u8],
+    cw: usize,
+    ch: usize,
+    p: [ScreenPt; 4],
+    uv: [(f32, f32); 4],
+    tile: &StyTile,
+    tint: [f32; 3],
+) {
+    draw_tri(
+        canvas,
+        cw,
+        ch,
+        [p[0], p[1], p[2]],
+        [uv[0], uv[1], uv[2]],
+        tile,
+        tint,
+    );
+    draw_tri(
+        canvas,
+        cw,
+        ch,
+        [p[0], p[2], p[3]],
+        [uv[0], uv[2], uv[3]],
+        tile,
+        tint,
+    );
+}
+
+fn block_at_abs<'a>(map: &'a GmpMap, x: i32, y: i32, z: i32) -> Option<&'a BlockInfo> {
+    if !(0..256).contains(&x) || !(0..256).contains(&y) {
+        return None;
+    }
+    let col = map.columns[(y * 256 + x) as usize].as_ref()?;
+    let idx = z - col.offset as i32;
+    if idx < 0 {
+        return None;
+    }
+    let bid = *col.block_ids.get(idx as usize)?;
+    if bid == 0 {
+        return None;
+    }
+    map.blocks.get(bid as usize)
+}
+
+fn has_block_abs(map: &GmpMap, x: i32, y: i32, z: i32) -> bool {
+    block_at_abs(map, x, y, z).is_some()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_map_proj(
+    tiles: &[StyTile],
+    map: &GmpMap,
+    x0: i32,
+    y0: i32,
+    w: i32,
+    h: i32,
+    ts: usize,
+    cam_z: f32,
+    path: &str,
+) {
+    let cw = w as usize * ts;
+    let ch = h as usize * ts;
+    let mut canvas = vec![0u8; cw * ch * 3];
+    if std::env::var("MAGENTA").is_ok() {
+        for px in canvas.chunks_exact_mut(3) {
+            px[0] = 255;
+            px[2] = 255;
+        }
+    }
+    let cam_x = x0 as f32 + w as f32 * 0.5;
+    let cam_y = y0 as f32 + h as f32 * 0.5;
+    let cam_height = cam_z + 8.0;
+    // Pick the constant so the street surface (block index 1, lid at z=2)
+    // projects at exactly `ts` pixels.
+    let street_surface_z = 2.0;
+    let screen_scale = ts as f32 * (cam_height - street_surface_z);
+    let mut cells_drawn = 0usize;
+    let mut faces_drawn = 0usize;
+
+    for zb in 0..7i32 {
+        let z_bot = zb as f32;
+        let z_top = zb as f32 + 1.0;
+        let depth_bot = cam_height - z_bot;
+        let depth_top = cam_height - z_top;
+        if depth_bot <= 0.1 || depth_top <= 0.1 {
+            continue;
+        }
+        let scale_bot = screen_scale / depth_bot;
+        let scale_top = screen_scale / depth_top;
+
+        // Generous visible-cell bounds for this layer (higher layers project
+        // outward, so they need a larger world margin).
+        let ext = (cw.max(ch) as f32 * 0.5) / scale_top.max(1.0) + 2.0;
+        let min_x = ((cam_x - ext).floor() as i32).max(-8);
+        let max_x = ((cam_x + ext).ceil() as i32).min(263);
+        let min_y = ((cam_y - ext).floor() as i32).max(-8);
+        let max_y = ((cam_y + ext).ceil() as i32).min(263);
+
+        let mut cells: Vec<(i32, i32)> = Vec::new();
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                if block_at_abs(map, x, y, zb).is_some() {
+                    cells.push((x, y));
+                }
+            }
+        }
+        // Far (outer) cells first, the camera-centre cells last: nearer
+        // geometry paints over farther geometry.
+        cells.sort_by(|&(ax, ay), &(bx, by)| {
+            let da = ((ax as f32 - cam_x).abs()).max((ay as f32 - cam_y).abs());
+            let db = ((bx as f32 - cam_x).abs()).max((by as f32 - cam_y).abs());
+            db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        for &(x, y) in &cells {
+            let block = match block_at_abs(map, x, y, zb) {
+                Some(b) => b,
+                None => continue,
+            };
+            cells_drawn += 1;
+            let xf = x as f32;
+            let yf = y as f32;
+            let x1 = xf + 1.0;
+            let y1 = yf + 1.0;
+
+            // Face order matches RenderFlatBlock_4F66C0: left, right, top,
+            // bottom, then lid.
+            let wall_tint = [0.82, 0.82, 0.82];
+            // A face shared with a block at the same level is interior.
+            let side_visible = [true, true, true, true];
+            let sides: [(u16, [ScreenPt; 4], [(f32, f32); 4]); 4] = [
+                (
+                    face_tile(block.left),
+                    [
+                        project_pt(xf, yf, cam_x, cam_y, scale_bot, cw, ch),
+                        project_pt(xf, yf, cam_x, cam_y, scale_top, cw, ch),
+                        project_pt(xf, y1, cam_x, cam_y, scale_top, cw, ch),
+                        project_pt(xf, y1, cam_x, cam_y, scale_bot, cw, ch),
+                    ],
+                    [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+                ),
+                (
+                    face_tile(block.right),
+                    [
+                        project_pt(x1, yf, cam_x, cam_y, scale_bot, cw, ch),
+                        project_pt(x1, yf, cam_x, cam_y, scale_top, cw, ch),
+                        project_pt(x1, y1, cam_x, cam_y, scale_top, cw, ch),
+                        project_pt(x1, y1, cam_x, cam_y, scale_bot, cw, ch),
+                    ],
+                    [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
+                ),
+                (
+                    face_tile(block.top),
+                    [
+                        project_pt(xf, yf, cam_x, cam_y, scale_bot, cw, ch),
+                        project_pt(x1, yf, cam_x, cam_y, scale_bot, cw, ch),
+                        project_pt(x1, yf, cam_x, cam_y, scale_top, cw, ch),
+                        project_pt(xf, yf, cam_x, cam_y, scale_top, cw, ch),
+                    ],
+                    [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
+                ),
+                (
+                    face_tile(block.bottom),
+                    [
+                        project_pt(xf, y1, cam_x, cam_y, scale_bot, cw, ch),
+                        project_pt(x1, y1, cam_x, cam_y, scale_bot, cw, ch),
+                        project_pt(x1, y1, cam_x, cam_y, scale_top, cw, ch),
+                        project_pt(xf, y1, cam_x, cam_y, scale_top, cw, ch),
+                    ],
+                    [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
+                ),
+            ];
+            for (side_idx, (tile_id, pts, uv)) in sides.into_iter().enumerate() {
+                if !side_visible[side_idx] {
+                    continue;
+                }
+                if tile_id == 0 || tile_id as usize >= tiles.len() {
+                    continue;
+                }
+                draw_quad(
+                    &mut canvas,
+                    cw,
+                    ch,
+                    pts,
+                    uv,
+                    &tiles[tile_id as usize],
+                    wall_tint,
+                );
+                faces_drawn += 1;
+            }
+
+            let lid_tile = face_tile(block.lid);
+            if lid_tile != 0 && (lid_tile as usize) < tiles.len() {
+                let light = match face_lighting(block.lid) {
+                    0 => 1.0,
+                    1 => 0.88,
+                    2 => 0.7,
+                    _ => 0.55,
+                };
+                let lid_pts = [
+                    project_pt(xf, yf, cam_x, cam_y, scale_top, cw, ch),
+                    project_pt(x1, yf, cam_x, cam_y, scale_top, cw, ch),
+                    project_pt(x1, y1, cam_x, cam_y, scale_top, cw, ch),
+                    project_pt(xf, y1, cam_x, cam_y, scale_top, cw, ch),
+                ];
+                draw_quad(
+                    &mut canvas,
+                    cw,
+                    ch,
+                    lid_pts,
+                    [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+                    &tiles[lid_tile as usize],
+                    [light, light, light],
+                );
+                faces_drawn += 1;
+            }
+        }
+    }
+
+    write_bmp(path, cw, ch, &canvas);
+    println!(
+        "wrote {path} ({cw}x{ch}) proj cam=({cam_x:.1},{cam_y:.1}) cam_z={cam_z} cells={cells_drawn} faces={faces_drawn}"
+    );
+}
+
 fn main() {
     let what = std::env::args().nth(1).unwrap_or_else(|| "tiles".to_string());
     let (tiles, map) = load();
@@ -258,6 +573,8 @@ fn main() {
             dump_atlas(&tiles, 0, 64, 8, 2, "/tmp/tiles_0_64.bmp");
             dump_atlas(&tiles, 800, 64, 8, 2, "/tmp/tiles_800_864.bmp");
             dump_atlas(&tiles, 192, 96, 8, 2, "/tmp/tiles_192_288.bmp");
+            dump_atlas(&tiles, 200, 4, 4, 4, "/tmp/tiles_200_204.bmp");
+            dump_atlas(&tiles, 512, 8, 4, 4, "/tmp/tiles_512_520.bmp");
             dump_atlas(&tiles, 544, 64, 8, 2, "/tmp/tiles_544_608.bmp");
         }
         "map" => render_map(&tiles, &map, 0, 0, 256, 256, 8, "/tmp/map_full.bmp"),
@@ -266,6 +583,12 @@ fn main() {
             let a: Vec<i32> = std::env::args().skip(2).take(4).map(|v| v.parse().unwrap()).collect();
             let zh: usize = std::env::args().nth(6).map(|v| v.parse().unwrap()).unwrap_or(8);
             render_map_3d(&tiles, &map, a[0], a[1], a[2], a[3], 28, zh, "/tmp/map_3d.bmp");
+        }
+        "area3dproj" => {
+            let a: Vec<i32> = std::env::args().skip(2).take(4).map(|v| v.parse().unwrap()).collect();
+            let ts: usize = std::env::args().nth(6).map(|v| v.parse().unwrap()).unwrap_or(28);
+            let cam_z: f32 = std::env::args().nth(7).map(|v| v.parse().unwrap()).unwrap_or(1.0);
+            render_map_proj(&tiles, &map, a[0], a[1], a[2], a[3], ts, cam_z, "/tmp/map_proj.bmp");
         }
         "area" => {
             let a: Vec<i32> = std::env::args().skip(2).map(|v| v.parse().unwrap()).collect();

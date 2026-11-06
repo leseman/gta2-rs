@@ -2,7 +2,8 @@
 //!
 //! Implements the original game's front-end menu flow:
 //!   * Main menu (vertical list): PLAYER / RESUME SAVED STATUS /
-//!     VIEW HIGH SCORES / START PLAY IN AREA
+//!     VIEW HIGH SCORES / START PLAY IN AREA (areas 1..=3, with BONUS STAGE
+//!     A..=I underneath)
 //!   * PLAYER: left/right arrows scroll between save slots; Enter starts
 //!     name editing (underscore cursor); Delete deletes the player
 //!   * VIEW HIGH SCORES: shows top scores per area
@@ -33,6 +34,9 @@ use std::time::Instant;
 use gta2_manager_rs::map::*;
 use gta2_manager_rs::renderer::MapRenderer;
 use gta2_manager_rs::sty::StyFile;
+
+/// Bonus stage letters A..=I (shown underneath START PLAY IN AREA).
+const BONUS_LETTERS: &[char] = &['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
 
 /// A loaded GXT file: key -> translated string.
 struct Gxt {
@@ -277,6 +281,7 @@ enum Screen {
     Playing,
     DeleteConfirm,
     QuitConfirm,
+    Credits,
 }
 
 /// High score entry.
@@ -351,11 +356,12 @@ struct GameApp {
     game_root: PathBuf,
     screen: Screen,
     title_selected: usize, // 0=PLAY, 1=OPTIONS, 2=QUIT
-    intro_selected: usize, // 0=PLAYER, 1=RESUME, 2=HIGH SCORES, 3=START AREA
+    intro_selected: usize, // 0=PLAYER, 1=RESUME, 2=HIGH SCORES, 3=START PLAY IN AREA, 4=BONUS STAGE
     player_slots: Vec<PlayerSlot>,
     selected_slot: usize,
     areas: Vec<String>,
-    selected_area: usize,
+    area_cursor: usize, // 0..=2 -> START PLAY IN AREA (area 1..3)
+    bonus_cursor: usize, // 0..=8 -> BONUS STAGE (letter A..I)
     edit_name: String,
     movie: Movie,
     delete_confirm_slot: usize,   // player slot pending deletion
@@ -368,6 +374,11 @@ struct GameApp {
     menu_music_child: Option<Child>,
     map_renderer: Option<MapRenderer>,
     gmp_map: Option<GmpMap>,
+    /// Credits roll state.
+    credits_lines: Vec<(u8, String)>, // (category, text)
+    credits_ypos: f32,                // current scroll Y position (starts at bottom)
+    credits_line_idx: usize,          // index of the line currently being drawn
+    credits_timer: f32,               // scroll timer
 }
 
 impl GameApp {
@@ -407,7 +418,8 @@ impl GameApp {
             player_slots,
             selected_slot: 0,
             areas,
-            selected_area: 0,
+            area_cursor: 0,
+            bonus_cursor: 0,
             edit_name: String::new(),
             movie: Movie {
                 started: false,
@@ -433,11 +445,90 @@ impl GameApp {
             menu_music_child: None,
             map_renderer: None,
             gmp_map: None,
+            credits_lines: Vec::new(),
+            credits_ypos: 0.0,
+            credits_line_idx: 0,
+            credits_timer: 0.0,
         }
     }
 
     fn label(&self, key: &str, fallback: &str) -> String {
         self.gxt.get(key).unwrap_or(fallback).to_string()
+    }
+
+    /// Returns the translated "BONUS STAGE" label for the current language.
+    /// The GXT key "bonus_stage" is missing from all language GXT files, so
+    /// we fall back to code-level translations per language.
+    fn bonus_stage_label(&self) -> String {
+        if let Some(s) = self.gxt.get("bonus_stage") {
+            return s.to_string();
+        }
+        match self.settings.language {
+            'f' => "NIVEAU BONUS".to_string(),  // French
+            'g' => "BONUSLEVEL".to_string(),     // German
+            'i' => "LIVELLO BONUS".to_string(),  // Italian
+            's' => "ESCENARIO EXTRA".to_string(), // Spanish
+            _ => "BONUS STAGE".to_string(),      // English default
+        }
+    }
+
+    /// Credits line categories (matching the original GTA2 engine):
+    /// 0 = normal (white), 2 = dev names (blue), 3 = department (green),
+    /// 4 = game name (yellow).
+    const CREDIT_NORMAL: u8 = 0;
+    const CREDIT_DEV: u8 = 2;
+    const CREDIT_DEPT: u8 = 3;
+    const CREDIT_GAME: u8 = 4;
+
+    /// Build the credits roll text lines.
+    fn credits_data() -> Vec<(u8, String)> {
+        vec![
+            (Self::CREDIT_DEPT, "A ROCKSTAR PRODUCTION OF A DMA DESIGN GAME".to_string()),
+            (Self::CREDIT_NORMAL, "".to_string()),
+            (Self::CREDIT_GAME, "GTA2".to_string()),
+            (Self::CREDIT_NORMAL, "".to_string()),
+            (Self::CREDIT_NORMAL, "GRAND THEFT AUTO 2".to_string()),
+            (Self::CREDIT_NORMAL, "".to_string()),
+            (Self::CREDIT_DEPT, "PRODUCERS".to_string()),
+            (Self::CREDIT_DEV, "Phil Campbell".to_string()),
+            (Self::CREDIT_DEV, "Gary Penn".to_string()),
+            (Self::CREDIT_NORMAL, "".to_string()),
+            (Self::CREDIT_DEPT, "DIRECTORS".to_string()),
+            (Self::CREDIT_DEV, "DMA Design".to_string()),
+            (Self::CREDIT_NORMAL, "".to_string()),
+            (Self::CREDIT_DEPT, "PROGRAMMING".to_string()),
+            (Self::CREDIT_DEV, "Adam Ryland".to_string()),
+            (Self::CREDIT_DEV, "Mike Dailly".to_string()),
+            (Self::CREDIT_DEV, "Steve Hammond".to_string()),
+            (Self::CREDIT_DEV, "Gary Thornton".to_string()),
+            (Self::CREDIT_NORMAL, "".to_string()),
+            (Self::CREDIT_DEPT, "ART AND DESIGN".to_string()),
+            (Self::CREDIT_DEV, "Steve Jackson".to_string()),
+            (Self::CREDIT_DEV, "Jackie Malton".to_string()),
+            (Self::CREDIT_DEV, "Tim Walker".to_string()),
+            (Self::CREDIT_NORMAL, "".to_string()),
+            (Self::CREDIT_DEPT, "SOUND AND MUSIC".to_string()),
+            (Self::CREDIT_DEV, "Craig Conner".to_string()),
+            (Self::CREDIT_DEV, "Lee Fraser".to_string()),
+            (Self::CREDIT_NORMAL, "".to_string()),
+            (Self::CREDIT_DEPT, "SPECIAL THANKS".to_string()),
+            (Self::CREDIT_DEV, "Rockstar Games".to_string()),
+            (Self::CREDIT_DEV, "Take-Two Interactive".to_string()),
+            (Self::CREDIT_NORMAL, "".to_string()),
+            (Self::CREDIT_GAME, "GTA2".to_string()),
+            (Self::CREDIT_NORMAL, "".to_string()),
+            (Self::CREDIT_NORMAL, "\u{a9} 1999 Rockstar Games".to_string()),
+        ]
+    }
+
+    /// Start the credits roll.  Stops menu music and resets scroll state.
+    fn start_credits(&mut self) {
+        self.stop_menu_music();
+        self.credits_lines = Self::credits_data();
+        self.credits_ypos = 400.0;
+        self.credits_line_idx = 0;
+        self.credits_timer = 0.0;
+        self.screen = Screen::Credits;
     }
 
     fn screen_mode_label(&self) -> &'static str {
@@ -520,17 +611,15 @@ impl GameApp {
                     self.open_manager();
                 }
                 2 => {
-                    // QUIT → stop music and exit
-                    self.stop_menu_music();
-                    std::process::exit(0);
+                    // QUIT → show credits roll, then exit
+                    self.start_credits();
                 }
                 _ => {}
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             play_sfx(&self.game_root, "sfx_menu_back.wav");
-            self.stop_menu_music();
-            std::process::exit(0);
+            self.start_credits();
         }
     }
     /// Draw the intro/main menu — vertical list matching the original GTA2.
@@ -590,16 +679,15 @@ impl GameApp {
         // VIEW HIGH SCORES
         let hs_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 2;
         ui.vertical_centered(|ui| {
-            if hs_selected {
-                ui.label(egui::RichText::new(format!("< {} >", self.label("hi_scre", "VIEW HIGH SCORES"))).color(egui::Color32::RED).heading());
-            } else {
-                ui.label(egui::RichText::new(self.label("hi_scre", "VIEW HIGH SCORES")).heading());
-            }
+            ui.label(egui::RichText::new(self.label("hi_scre", "VIEW HIGH SCORES"))
+                .color(if hs_selected { egui::Color32::RED } else { egui::Color32::WHITE })
+                .heading());
         });
 
         ui.add_space(12.0);
 
-        // START PLAY IN AREA — with area number in red circle
+        // START PLAY IN AREA — capped to areas 1..=3. Left/right scrolls only
+        // between the 3 areas when this item is selected.
         let area_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 3;
         ui.vertical_centered(|ui| {
             if area_selected {
@@ -607,8 +695,28 @@ impl GameApp {
             } else {
                 ui.label(egui::RichText::new(self.label("strtlev", "START PLAY IN AREA")).heading());
             }
-            // Area number in red circle below
-            ui.label(egui::RichText::new(format!("{}", self.selected_area + 1)).color(egui::Color32::RED).heading());
+            // Area number 1..=3. Only 1, 2, 3 are available.
+            let area_num = self.area_cursor + 1;
+            ui.label(egui::RichText::new(format!("{}", area_num))
+                .color(if area_selected { egui::Color32::RED } else { egui::Color32::GRAY })
+                .heading());
+        });
+
+        ui.add_space(12.0);
+
+        // BONUS STAGE — separate menu item, options A..=I. Left/right scrolls
+        // only between the 9 bonus stages when this item is selected.
+        let bonus_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 4;
+        ui.vertical_centered(|ui| {
+            if bonus_selected {
+                ui.label(egui::RichText::new(format!("< {} >", self.bonus_stage_label())).color(egui::Color32::RED).heading());
+            } else {
+                ui.label(egui::RichText::new(self.bonus_stage_label()).heading());
+            }
+            let bonus_letter = BONUS_LETTERS[self.bonus_cursor];
+            ui.label(egui::RichText::new(bonus_letter.to_string())
+                .color(if bonus_selected { egui::Color32::RED } else { egui::Color32::GRAY })
+                .heading());
         });
 
         ui.add_space(40.0);
@@ -634,7 +742,7 @@ impl GameApp {
             play_sfx(&self.game_root, "sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            if self.intro_selected < 3 {
+            if self.intro_selected < 4 {
                 self.intro_selected += 1;
             }
             play_sfx(&self.game_root, "sfx_menu_down.wav");
@@ -648,11 +756,17 @@ impl GameApp {
                     }
                 }
                 3 => {
-                    // Scroll area left
-                    if self.selected_area > 0 {
-                        self.selected_area -= 1;
-                        self.high_scores = load_high_scores(&self.game_root, self.selected_area);
+                    // Scroll START PLAY IN AREA between areas 1..=3 only.
+                    let prev = self.area_cursor;
+                    self.area_cursor = (self.area_cursor + 2) % 3;
+                    if self.area_cursor != prev {
+                        self.high_scores = load_high_scores(&self.game_root, self.area_cursor);
                     }
+                }
+                4 => {
+                    // Scroll BONUS STAGE between letters A..=I only.
+                    self.bonus_cursor = (self.bonus_cursor + 8) % 9;
+                    // bonus_cursor does not affect high scores.
                 }
                 _ => {}
             }
@@ -667,11 +781,17 @@ impl GameApp {
                     }
                 }
                 3 => {
-                    // Scroll area right
-                    if self.selected_area < self.areas.len() - 1 {
-                        self.selected_area += 1;
-                        self.high_scores = load_high_scores(&self.game_root, self.selected_area);
+                    // Scroll START PLAY IN AREA between areas 1..=3 only.
+                    let prev = self.area_cursor;
+                    self.area_cursor = (self.area_cursor + 1) % 3;
+                    if self.area_cursor != prev {
+                        self.high_scores = load_high_scores(&self.game_root, self.area_cursor);
                     }
+                }
+                4 => {
+                    // Scroll BONUS STAGE between letters A..=I only.
+                    self.bonus_cursor = (self.bonus_cursor + 1) % 9;
+                    // bonus_cursor does not affect high scores.
                 }
                 _ => {}
             }
@@ -701,7 +821,15 @@ impl GameApp {
                     self.screen = Screen::ViewHighScores;
                 }
                 3 => {
-                    // START PLAY IN AREA — start game
+                    // START PLAY IN AREA — start game.
+                    // area_cursor: 0..=2 -> area (area_cursor + 1).
+                    // Connecting the selection to a specific level is done later.
+                    self.screen = Screen::Playing;
+                }
+                4 => {
+                    // BONUS STAGE — start game.
+                    // bonus_cursor: 0..=8 -> bonus stage A..=I.
+                    // Connecting the selection to a specific level is done later.
                     self.screen = Screen::Playing;
                 }
                 _ => {}
@@ -937,6 +1065,60 @@ impl GameApp {
                     ui.add_space(40.0);
                 });
             });
+    }
+
+    /// Draw the credits roll — color-coded lines scrolling upward over a
+    /// black background, matching the original GTA2 end credits.  When all
+    /// lines have scrolled off the top of the screen, the game exits.
+    fn show_credits(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let screen_rect = ui.available_rect_before_wrap();
+        let painter = ui.painter_at(screen_rect);
+
+        // Black background.
+        painter.rect_filled(screen_rect, 0.0, egui::Color32::BLACK);
+
+        // Scroll speed in points per second.
+        let scroll_speed = 40.0;
+        let dt = ctx.input(|i| i.predicted_dt).max(0.0).min(0.1);
+        self.credits_ypos -= scroll_speed * dt;
+
+        let line_height = 22.0;
+        let start_y = screen_rect.bottom() + self.credits_ypos;
+
+        let mut any_visible = false;
+        for (i, (category, text)) in self.credits_lines.iter().enumerate() {
+            let y = start_y + (i as f32) * line_height;
+            if y > -line_height && y < screen_rect.height() {
+                any_visible = true;
+                let color = match *category {
+                    Self::CREDIT_NORMAL => egui::Color32::WHITE,
+                    Self::CREDIT_DEV => egui::Color32::from_rgb(120, 160, 255),
+                    Self::CREDIT_DEPT => egui::Color32::from_rgb(120, 255, 120),
+                    Self::CREDIT_GAME => egui::Color32::YELLOW,
+                    _ => egui::Color32::WHITE,
+                };
+                painter.text(
+                    egui::pos2(screen_rect.center().x, y),
+                    egui::Align2::CENTER_CENTER,
+                    text.clone(),
+                    egui::FontId::default(),
+                    color,
+                );
+            }
+        }
+
+        // Skip with Escape.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            std::process::exit(0);
+        }
+
+        // When the last line has scrolled completely off the top, exit.
+        if !any_visible {
+            std::process::exit(0);
+        }
+
+        // Keep repainting for smooth scrolling.
+        ctx.request_repaint();
     }
 
     /// Draw the in-game (playing) screen.
@@ -1427,17 +1609,24 @@ impl eframe::App for GameApp {
                         // Handle input
                         if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
                             play_sfx(&self.game_root, "sfx_menu_select.wav");
-                            self.screen = Screen::Title;
-                            self.title_selected = 0;
+                            self.start_credits();
                         }
                         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                             play_sfx(&self.game_root, "sfx_menu_back.wav");
                             self.screen = Screen::Playing;
                         }
                     }
+                    Screen::Credits => self.show_credits(ui, ctx),
                 }
             }
         });
+    }
+
+    /// Called once on shutdown (including when the user closes the window
+    /// via the OS close button). Stop any looping menu music so it doesn't
+    /// keep playing after the game has exited.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.stop_menu_music();
     }
 }
 
@@ -1606,7 +1795,8 @@ mod tests {
             player_slots: vec![],
             selected_slot: 0,
             areas: vec![],
-            selected_area: 0,
+            area_cursor: 0,
+            bonus_cursor: 0,
             edit_name: String::new(),
             movie: Movie {
                 started: false,
@@ -1632,6 +1822,10 @@ mod tests {
             menu_music_child: None,
             map_renderer: None,
             gmp_map: None,
+            credits_lines: Vec::new(),
+            credits_ypos: 0.0,
+            credits_line_idx: 0,
+            credits_timer: 0.0,
         };
         assert_eq!(app.screen, Screen::Title);
         let playing = Screen::Playing;
@@ -1752,7 +1946,8 @@ text_speed = 3
             player_slots: vec![],
             selected_slot: 0,
             areas: vec![],
-            selected_area: 0,
+            area_cursor: 0,
+            bonus_cursor: 0,
             edit_name: String::new(),
             movie: Movie {
                 started: false,
@@ -1778,6 +1973,10 @@ text_speed = 3
             menu_music_child: None,
             map_renderer: None,
             gmp_map: None,
+            credits_lines: Vec::new(),
+            credits_ypos: 0.0,
+            credits_line_idx: 0,
+            credits_timer: 0.0,
         };
         let language = app.settings.language;
         let gxt_path = app.game_root.join(format!("data/{}.gxt", language));
