@@ -235,71 +235,73 @@ impl MapRenderer {
         // For top-down view, side faces are drawn as thin strips
         // at the edges of blocks where height changes
 
-        // Left face strip
+        // Left face strip (west wall of this cell)
         if !self.cell_has_block_at(gmp_map, x - 1, y, z) {
             let left_tile = face_tile(block.left);
             if left_tile > 0 {
                 // Draw a thin vertical strip on the left edge
-                let screen_x = x as f32 * tile_size + self.camera.offset_x - tile_size * 0.5;
-                let screen_y = y as f32 * tile_size + self.camera.offset_y;
-                let strip_size = egui::vec2(4.0 * self.camera.zoom, tile_size);
+                let w = 4.0 * self.camera.zoom;
+                let x0 = x as f32 * tile_size + self.camera.offset_x;
+                let y0 = y as f32 * tile_size + self.camera.offset_y;
+                let rect = egui::Rect::from_min_size(egui::pos2(x0 - w, y0), egui::vec2(w, tile_size));
+                let strip_size = egui::vec2(w, tile_size);
 
                 if let Some(texture) = self.tile_texture(ui.ctx(), left_tile) {
-                    ui.put(
-                        egui::Rect::from_center_size(egui::pos2(screen_x, screen_y), strip_size),
-                        egui::Image::new((texture.id(), strip_size)),
-                    );
+                    ui.put(rect, egui::Image::new((texture.id(), strip_size)));
                 }
             }
         }
 
-        // Right face strip
+        // Right face strip (east wall of this cell)
         if !self.cell_has_block_at(gmp_map, x + 1, y, z) {
             let right_tile = face_tile(block.right);
             if right_tile > 0 {
-                let screen_x = x as f32 * tile_size + self.camera.offset_x + tile_size * 0.5;
-                let screen_y = y as f32 * tile_size + self.camera.offset_y;
-                let strip_size = egui::vec2(4.0 * self.camera.zoom, tile_size);
+                let w = 4.0 * self.camera.zoom;
+                let x0 = x as f32 * tile_size + self.camera.offset_x;
+                let y0 = y as f32 * tile_size + self.camera.offset_y;
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(x0 + tile_size - w, y0),
+                    egui::vec2(w, tile_size),
+                );
+                let strip_size = egui::vec2(w, tile_size);
 
                 if let Some(texture) = self.tile_texture(ui.ctx(), right_tile) {
-                    ui.put(
-                        egui::Rect::from_center_size(egui::pos2(screen_x, screen_y), strip_size),
-                        egui::Image::new((texture.id(), strip_size)),
-                    );
+                    ui.put(rect, egui::Image::new((texture.id(), strip_size)));
                 }
             }
         }
 
-        // Top face strip (north)
+        // Top face strip (north wall)
         if !self.cell_has_block_at(gmp_map, x, y - 1, z) {
             let top_tile = face_tile(block.top);
             if top_tile > 0 {
-                let screen_x = x as f32 * tile_size + self.camera.offset_x;
-                let screen_y = y as f32 * tile_size + self.camera.offset_y - tile_size * 0.5;
-                let strip_size = egui::vec2(tile_size, 4.0 * self.camera.zoom);
+                let w = 4.0 * self.camera.zoom;
+                let x0 = x as f32 * tile_size + self.camera.offset_x;
+                let y0 = y as f32 * tile_size + self.camera.offset_y;
+                let rect = egui::Rect::from_min_size(egui::pos2(x0, y0 - w), egui::vec2(tile_size, w));
+                let strip_size = egui::vec2(tile_size, w);
 
                 if let Some(texture) = self.tile_texture(ui.ctx(), top_tile) {
-                    ui.put(
-                        egui::Rect::from_center_size(egui::pos2(screen_x, screen_y), strip_size),
-                        egui::Image::new((texture.id(), strip_size)),
-                    );
+                    ui.put(rect, egui::Image::new((texture.id(), strip_size)));
                 }
             }
         }
 
-        // Bottom face strip (south)
+        // Bottom face strip (south wall)
         if !self.cell_has_block_at(gmp_map, x, y + 1, z) {
             let bottom_tile = face_tile(block.bottom);
             if bottom_tile > 0 {
-                let screen_x = x as f32 * tile_size + self.camera.offset_x;
-                let screen_y = y as f32 * tile_size + self.camera.offset_y + tile_size * 0.5;
-                let strip_size = egui::vec2(tile_size, 4.0 * self.camera.zoom);
+                let w = 4.0 * self.camera.zoom;
+                let x0 = x as f32 * tile_size + self.camera.offset_x;
+                let y0 = y as f32 * tile_size + self.camera.offset_y;
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(x0, y0 + tile_size - w),
+                    egui::vec2(tile_size, w),
+                );
+                let strip_size = egui::vec2(tile_size, w);
 
                 if let Some(texture) = self.tile_texture(ui.ctx(), bottom_tile) {
-                    ui.put(
-                        egui::Rect::from_center_size(egui::pos2(screen_x, screen_y), strip_size),
-                        egui::Image::new((texture.id(), strip_size)),
-                    );
+                    ui.put(rect, egui::Image::new((texture.id(), strip_size)));
                 }
             }
         }
