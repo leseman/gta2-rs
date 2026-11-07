@@ -491,6 +491,25 @@ fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
     }
 }
 
+/// True when the user made a fresh input: a key press (not an auto-repeat),
+/// a mouse button press, or the start of a touch.  Used to let any button
+/// end the credits roll early.
+fn skip_pressed(input: &egui::InputState) -> bool {
+    input.events.iter().any(|event| match event {
+        egui::Event::Key {
+            pressed: true,
+            repeat: false,
+            ..
+        } => true,
+        egui::Event::PointerButton { pressed: true, .. } => true,
+        egui::Event::Touch {
+            phase: egui::TouchPhase::Start,
+            ..
+        } => true,
+        _ => false,
+    })
+}
+
 /// Which style/map pair to load when a game starts.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct MapSelection {
@@ -1385,8 +1404,9 @@ impl GameApp {
 
         Self::paint_credits(ui, &self.credits_lines, self.credits_scroll);
 
-        // Escape skips the rest of the roll.
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // Any key, mouse button or touch skips the rest of the roll and
+        // quits the game.
+        if ctx.input(skip_pressed) {
             self.stop_menu_music();
             self.stop_credits_music();
             std::process::exit(0);
@@ -1781,7 +1801,12 @@ impl GameApp {
             ])
             .status();
         if extract.map(|s| s.success()).unwrap_or(false) {
-            if let Ok(child) = Command::new("afplay").arg(&tmp).spawn() {
+            let gain = format!("{:.3}", manager_volume(self.settings.cd_vol));
+            if let Ok(child) = Command::new("afplay")
+                .args(["-v", &gain])
+                .arg(&tmp)
+                .spawn()
+            {
                 self.movie.audio_child = Some(child);
                 self.movie.audio_tmp = Some(tmp);
                 return;
@@ -2519,6 +2544,44 @@ mod tests {
         // The intro movie carries its own audio, even over a menu screen.
         assert_eq!(music_track(Screen::Title, true), MusicTrack::None);
         assert_eq!(music_track(Screen::Credits, true), MusicTrack::None);
+    }
+
+    #[test]
+    fn credits_roll_quits_on_any_fresh_input() {
+        use egui::{Event, InputState, Key, Modifiers, PointerButton, Pos2};
+
+        let mut input = InputState::default();
+        assert!(!skip_pressed(&input), "no input must not quit");
+
+        // Any key press quits the roll.
+        input.events = vec![Event::Key {
+            key: Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        }];
+        assert!(skip_pressed(&input));
+
+        // Auto-repeat from a key held down before the roll started must not
+        // skip it (e.g. Enter still held from the in-game quit confirmation).
+        input.events = vec![Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: Modifiers::default(),
+        }];
+        assert!(!skip_pressed(&input));
+
+        // A mouse button also quits.
+        input.events = vec![Event::PointerButton {
+            pos: Pos2::ZERO,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::default(),
+        }];
+        assert!(skip_pressed(&input));
     }
 
     #[test]
