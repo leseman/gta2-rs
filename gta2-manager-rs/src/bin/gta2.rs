@@ -282,6 +282,26 @@ enum Screen {
     DeleteConfirm,
     QuitConfirm,
     Credits,
+    Results,
+}
+
+/// What kind of stage is currently being played.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PlayMode {
+    Area(usize),  // 0..=2
+    Bonus(usize), // 0..=8
+}
+
+/// Per-run statistics shown on the results screen.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+struct GameStats {
+    vehicles_hijacked: u32,
+    auto_damage_cost: u32,
+    civilians_run_down: u32,
+    civilians_murdered: u32,
+    lawmen_killed: u32,
+    gang_members_killed: u32,
+    fugitive_factor: u32,
 }
 
 /// High score entry.
@@ -362,6 +382,7 @@ struct GameApp {
     areas: Vec<String>,
     area_cursor: usize, // 0..=2 -> START PLAY IN AREA (area 1..3)
     current_map: MapSelection, // style/map pair currently loaded
+    current_play: PlayMode,    // area or bonus stage currently being played
     bonus_cursor: usize, // 0..=8 -> BONUS STAGE (letter A..I)
     edit_name: String,
     movie: Movie,
@@ -382,6 +403,16 @@ struct GameApp {
     credits_lines: Vec<(u8, String)>, // (category, text)
     /// Distance the roll has scrolled upward, in points.
     credits_scroll: f32,
+    /// High scores for the area/bonus stage shown on the results screen.
+    results_scores: Vec<HighScore>,
+    /// Currently highlighted results-screen option.
+    results_selected: usize,
+    /// Statistics from the run that was just quit (shown under "LAST").
+    stats_last: GameStats,
+    /// Best statistics for this area/stage (shown under "BEST").
+    stats_best: GameStats,
+    /// Score for the current run (bonus stage results).
+    current_score: u32,
 }
 
 /// Height of a single credits line, in points.
@@ -459,6 +490,21 @@ fn load_map(game_root: &Path, selection: MapSelection) -> Result<(MapRenderer, G
     Ok((renderer, gmp_map))
 }
 
+/// High-score table index for a play mode.  The table has 12 blocks:
+/// areas 1-3 are 0-2, bonus stages A-I are 3-11.
+fn high_score_area(play: PlayMode) -> usize {
+    match play {
+        PlayMode::Area(area) => area.min(2),
+        PlayMode::Bonus(stage) => 3 + stage.min(8),
+    }
+}
+
+/// Area to load for "REPLAY PREVIOUS AREA": area 1 repeats itself, areas 2
+/// and 3 step back one area.
+fn previous_area(area: usize) -> usize {
+    area.saturating_sub(1).min(2)
+}
+
 impl GameApp {
     fn new(settings_path: &Path, game_root: &Path) -> Self {
         let settings = Settings::load(settings_path);
@@ -498,6 +544,7 @@ impl GameApp {
             areas,
             area_cursor: 0,
             current_map: MapSelection::area(0),
+            current_play: PlayMode::Area(0),
             bonus_cursor: 0,
             edit_name: String::new(),
             movie: Movie {
@@ -527,6 +574,11 @@ impl GameApp {
             map_load_attempted: false,
             credits_lines: Vec::new(),
             credits_scroll: 0.0,
+            results_scores: Vec::new(),
+            results_selected: 0,
+            stats_last: GameStats::default(),
+            stats_best: GameStats::default(),
+            current_score: 0,
         }
     }
 
@@ -535,18 +587,18 @@ impl GameApp {
     }
 
     /// Returns the translated "BONUS STAGE" label for the current language.
-    /// The GXT key "bonus_stage" is missing from all language GXT files, so
-    /// we fall back to code-level translations per language.
+    /// Prefers the GXT "bonslev" entry; the code-level translations are only
+    /// a fallback for a missing/broken GXT file.
     fn bonus_stage_label(&self) -> String {
-        if let Some(s) = self.gxt.get("bonus_stage") {
+        if let Some(s) = self.gxt.get("bonslev") {
             return s.to_string();
         }
         match self.settings.language {
-            'f' => "NIVEAU BONUS".to_string(),  // French
-            'g' => "BONUSLEVEL".to_string(),     // German
-            'i' => "LIVELLO BONUS".to_string(),  // Italian
+            'f' => "NIVEAU EN PRIME".to_string(), // French
+            'g' => "BONUSLEVEL".to_string(),      // German
+            'i' => "STADIO BONUS".to_string(),    // Italian
             's' => "ESCENARIO EXTRA".to_string(), // Spanish
-            _ => "BONUS STAGE".to_string(),      // English default
+            _ => "BONUS STAGE".to_string(),       // English default
         }
     }
 
@@ -605,6 +657,126 @@ impl GameApp {
         self.credits_lines = Self::credits_data();
         self.credits_scroll = 0.0;
         self.screen = Screen::Credits;
+    }
+
+    /// Start a normal area (0..=2).  Resets the run stats, drops any map that
+    /// was loaded before, and lets show_playing load the selected map.
+    fn start_area(&mut self, area: usize) {
+        self.area_cursor = area.min(2);
+        self.current_play = PlayMode::Area(self.area_cursor);
+        self.current_map = MapSelection::area(self.area_cursor);
+        self.begin_run();
+        self.screen = Screen::Playing;
+    }
+
+    /// Start a bonus stage (0..=8, letters A..=I).
+    fn start_bonus(&mut self, stage: usize) {
+        self.bonus_cursor = stage.min(8);
+        self.current_play = PlayMode::Bonus(self.bonus_cursor);
+        self.current_map = MapSelection::bonus(self.bonus_cursor);
+        self.begin_run();
+        self.screen = Screen::Playing;
+    }
+
+    /// Reset the per-run state shared by areas and bonus stages.
+    fn begin_run(&mut self) {
+        self.current_score = 0;
+        self.stats_last = GameStats::default();
+        self.map_renderer = None;
+        self.gmp_map = None;
+        self.map_load_attempted = false;
+    }
+
+    /// Return to the PLAY / OPTIONS / QUIT screen.
+    fn back_to_main_menu(&mut self) {
+        play_sfx(&self.game_root, "sfx_menu_back.wav");
+        self.screen = Screen::Title;
+        self.title_selected = 0;
+    }
+
+    /// Switch to the post-game results screen, loading the top high scores
+    /// for the area or bonus stage that was just played.
+    fn enter_results(&mut self) {
+        self.results_scores = load_high_scores(&self.game_root, high_score_area(self.current_play));
+        self.results_selected = self.first_enabled_result_option();
+        self.screen = Screen::Results;
+    }
+
+    /// Whether a saved game exists that "RESUME SAVED STATUS" could load.
+    /// Saving is not implemented yet, so there is never a saved status.
+    fn has_saved_status(&self) -> bool {
+        false
+    }
+
+    fn result_option_count(&self) -> usize {
+        match self.current_play {
+            PlayMode::Area(_) => 3,
+            PlayMode::Bonus(_) => 2,
+        }
+    }
+
+    fn result_option_enabled(&self, index: usize) -> bool {
+        match self.current_play {
+            PlayMode::Area(_) => match index {
+                0 => self.has_saved_status(),
+                1 | 2 => true,
+                _ => false,
+            },
+            PlayMode::Bonus(_) => index < 2,
+        }
+    }
+
+    fn first_enabled_result_option(&self) -> usize {
+        (0..self.result_option_count())
+            .find(|&i| self.result_option_enabled(i))
+            .unwrap_or(0)
+    }
+
+    fn result_option_label(&self, index: usize) -> String {
+        match self.current_play {
+            PlayMode::Area(_) => match index {
+                0 => self.label("savepos", "RESUME SAVED STATUS"),
+                1 => self.label("replay", "REPLAY PREVIOUS AREA"),
+                _ => self.label("mainmen", "BACK TO MAIN MENU"),
+            },
+            PlayMode::Bonus(_) => match index {
+                0 => self.label("repbons", "REPLAY BONUS STAGE"),
+                _ => self.label("mainmen", "BACK TO MAIN MENU"),
+            },
+        }
+    }
+
+    /// Move the results selection by one enabled option, wrapping around.
+    fn move_results_selection(&mut self, delta: isize) {
+        let count = self.result_option_count();
+        if count == 0 {
+            return;
+        }
+        let mut index = self.results_selected % count;
+        for _ in 0..count {
+            index = (index as isize + delta).rem_euclid(count as isize) as usize;
+            if self.result_option_enabled(index) {
+                self.results_selected = index;
+                return;
+            }
+        }
+    }
+
+    fn activate_result_option(&mut self, index: usize) {
+        if !self.result_option_enabled(index) {
+            return;
+        }
+        match self.current_play {
+            PlayMode::Area(area) => match index {
+                0 => {} // RESUME SAVED STATUS (disabled while there is no save)
+                1 => self.start_area(previous_area(area)),
+                _ => self.back_to_main_menu(),
+            },
+            PlayMode::Bonus(stage) => match index {
+                0 => self.start_bonus(stage),
+                _ => self.back_to_main_menu(),
+            },
+        }
     }
 
     fn screen_mode_label(&self) -> &'static str {
@@ -898,21 +1070,11 @@ impl GameApp {
                 }
                 3 => {
                     // START PLAY IN AREA — area_cursor: 0..=2 -> wil / ste / bil.
-                    // Drop any previously loaded map so show_playing loads
-                    // the newly selected area.
-                    self.current_map = MapSelection::area(self.area_cursor);
-                    self.map_renderer = None;
-                    self.gmp_map = None;
-                    self.map_load_attempted = false;
-                    self.screen = Screen::Playing;
+                    self.start_area(self.area_cursor);
                 }
                 4 => {
                     // BONUS STAGE — bonus_cursor: 0..=8 -> stages A..=I.
-                    self.current_map = MapSelection::bonus(self.bonus_cursor);
-                    self.map_renderer = None;
-                    self.gmp_map = None;
-                    self.map_load_attempted = false;
-                    self.screen = Screen::Playing;
+                    self.start_bonus(self.bonus_cursor);
                 }
                 _ => {}
             }
@@ -1214,6 +1376,181 @@ impl GameApp {
                 color,
             );
         }
+    }
+
+    /// Draw the post-game results screen.  Areas show "PLAYER QUIT!", the
+    /// area's top 3 high scores, a LAST/BEST statistics table, and three
+    /// options.  Bonus stages show the stage letter, high scores, the score,
+    /// and two options.
+    fn show_results(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(10.0);
+
+        // Title.
+        ui.vertical_centered(|ui| {
+            let title = match self.current_play {
+                PlayMode::Area(_) => self.label("plr_qut", "PLAYER QUIT!"),
+                PlayMode::Bonus(stage) => format!(
+                    "{} {}",
+                    self.label("bonslev", "BONUS STAGE"),
+                    BONUS_LETTERS[stage.min(8)]
+                ),
+            };
+            ui.heading(egui::RichText::new(title).strong());
+        });
+
+        ui.add_space(12.0);
+
+        // Top 3 high scores for this area/bonus stage.
+        ui.vertical_centered(|ui| {
+            ui.label(
+                egui::RichText::new(self.label("hi_for", "HIGH SCORES FOR AREA"))
+                    .color(egui::Color32::RED)
+                    .strong(),
+            );
+        });
+        ui.add_space(8.0);
+
+        for rank in 0..3 {
+            ui.horizontal(|ui| {
+                ui.label(format!("{}.", rank + 1));
+                match self.results_scores.get(rank) {
+                    Some(score) => {
+                        ui.label(&score.name);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(format!("{}", score.score)).monospace());
+                        });
+                    }
+                    None => {
+                        ui.label("-");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new("0").monospace());
+                        });
+                    }
+                }
+            });
+        }
+
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(10.0);
+
+        // Statistics table for areas, score line for bonus stages.
+        match self.current_play {
+            PlayMode::Area(_) => self.show_stats_table(ui),
+            PlayMode::Bonus(_) => {
+                let text = format!("{} {}", self.label("score", "SCORE"), self.current_score);
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new(text).heading());
+                });
+            }
+        }
+
+        ui.add_space(14.0);
+
+        // Options.  Sized to fit the 640x480 frontend window along with the
+        // high-score list and statistics table.
+        for index in 0..self.result_option_count() {
+            let enabled = self.result_option_enabled(index);
+            let color = if !enabled {
+                egui::Color32::DARK_GRAY
+            } else if self.results_selected == index {
+                egui::Color32::RED
+            } else {
+                egui::Color32::WHITE
+            };
+            let text = self.result_option_label(index);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new(text).color(color).size(18.0));
+            });
+            ui.add_space(4.0);
+        }
+
+        // Keyboard input.
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            self.move_results_selection(-1);
+            play_sfx(&self.game_root, "sfx_menu_up.wav");
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            self.move_results_selection(1);
+            play_sfx(&self.game_root, "sfx_menu_down.wav");
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && self.result_option_enabled(self.results_selected)
+        {
+            play_sfx(&self.game_root, "sfx_menu_select.wav");
+            let selected = self.results_selected;
+            self.activate_result_option(selected);
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.back_to_main_menu();
+        }
+    }
+
+    /// LAST/BEST statistics table shown on the area results screen.
+    fn show_stats_table(&self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            egui::Grid::new("results_stats")
+                .num_columns(3)
+                .spacing([32.0, 2.0])
+                .show(ui, |ui| {
+                    ui.label("");
+                    ui.label(egui::RichText::new(self.label("last", "LAST")).strong());
+                    ui.label(egui::RichText::new(self.label("best", "BEST")).strong());
+                    ui.end_row();
+
+                    let rows = [
+                        (
+                            "carjack",
+                            "VEHICLES HIJACKED",
+                            self.stats_last.vehicles_hijacked,
+                            self.stats_best.vehicles_hijacked,
+                        ),
+                        (
+                            "car_cst",
+                            "AUTO DAMAGE COST",
+                            self.stats_last.auto_damage_cost,
+                            self.stats_best.auto_damage_cost,
+                        ),
+                        (
+                            "run_ovr",
+                            "CIVILIANS RUN DOWN",
+                            self.stats_last.civilians_run_down,
+                            self.stats_best.civilians_run_down,
+                        ),
+                        (
+                            "murder",
+                            "CIVILIANS MURDERED",
+                            self.stats_last.civilians_murdered,
+                            self.stats_best.civilians_murdered,
+                        ),
+                        (
+                            "cop_kl",
+                            "LAWMEN KILLED",
+                            self.stats_last.lawmen_killed,
+                            self.stats_best.lawmen_killed,
+                        ),
+                        (
+                            "gng_kl",
+                            "GANG MEMBERS KILLED",
+                            self.stats_last.gang_members_killed,
+                            self.stats_best.gang_members_killed,
+                        ),
+                        (
+                            "evsnrtg",
+                            "FUGITIVE FACTOR",
+                            self.stats_last.fugitive_factor,
+                            self.stats_best.fugitive_factor,
+                        ),
+                    ];
+
+                    for (key, fallback, last, best) in rows {
+                        ui.label(self.label(key, fallback));
+                        ui.label(egui::RichText::new(format!("{last}")).monospace());
+                        ui.label(egui::RichText::new(format!("{best}")).monospace());
+                        ui.end_row();
+                    }
+                });
+        });
     }
 
     /// Draw the in-game (playing) screen.
@@ -1654,7 +1991,12 @@ impl eframe::App for GameApp {
         // QuitConfirm overlay is a game overlay, not a menu screen — music stops.
         let menu_screen = matches!(
             self.screen,
-            Screen::Title | Screen::Intro | Screen::EditName | Screen::ViewHighScores | Screen::DeleteConfirm
+            Screen::Title
+                | Screen::Intro
+                | Screen::EditName
+                | Screen::ViewHighScores
+                | Screen::DeleteConfirm
+                | Screen::Results
         );
         if menu_screen && !self.movie.playing {
             // Restart afplay if it has exited (looping).
@@ -1705,7 +2047,7 @@ impl eframe::App for GameApp {
                         // Handle input
                         if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
                             play_sfx(&self.game_root, "sfx_menu_select.wav");
-                            self.start_credits();
+                            self.enter_results();
                         }
                         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                             play_sfx(&self.game_root, "sfx_menu_back.wav");
@@ -1713,6 +2055,7 @@ impl eframe::App for GameApp {
                         }
                     }
                     Screen::Credits => self.show_credits(ui, ctx),
+                    Screen::Results => self.show_results(ui),
                 }
             }
         });
@@ -1876,11 +2219,9 @@ mod tests {
         assert!(gxt.is_none());
     }
 
-    #[test]
-    fn screen_transitions() {
-        let settings = Settings::load(Path::new("gta2.toml"));
-        let _ = settings;
-        let app = GameApp {
+    /// Bare app state for headless UI tests: no game assets, no movie.
+    fn test_app() -> GameApp {
+        GameApp {
             gxt: Gxt::default(),
             settings: Settings::load(Path::new("gta2.toml")),
             settings_path: PathBuf::from("gta2.toml"),
@@ -1893,6 +2234,7 @@ mod tests {
             areas: vec![],
             area_cursor: 0,
             current_map: MapSelection::area(0),
+            current_play: PlayMode::Area(0),
             bonus_cursor: 0,
             edit_name: String::new(),
             movie: Movie {
@@ -1922,11 +2264,101 @@ mod tests {
             map_load_attempted: false,
             credits_lines: Vec::new(),
             credits_scroll: 0.0,
-        };
+            results_scores: Vec::new(),
+            results_selected: 0,
+            stats_last: GameStats::default(),
+            stats_best: GameStats::default(),
+            current_score: 0,
+        }
+    }
+
+    /// Run the whole results screen inside a real 640x480 egui frame (with
+    /// the default fonts) and return (content height, available height).
+    fn measure_results(play: PlayMode) -> (f32, f32) {
+        let mut app = test_app();
+        app.current_play = play;
+        app.results_scores = vec![
+            HighScore {
+                name: "ALISDAIR".to_string(),
+                score: 50000,
+            },
+            HighScore {
+                name: "JIM".to_string(),
+                score: 1234,
+            },
+            HighScore {
+                name: "BOB".to_string(),
+                score: 17,
+            },
+        ];
+        let app = std::cell::RefCell::new(app);
+
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(640.0, 480.0),
+        ));
+
+        let mut measured = (0.0f32, 0.0f32);
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let available = ui.available_height();
+                let top = ui.cursor().top();
+                app.borrow_mut().show_results(ui);
+                measured = (ui.cursor().top() - top, available);
+            });
+        });
+        measured
+    }
+
+    #[test]
+    fn results_screen_fits_640x480() {
+        for play in [PlayMode::Area(0), PlayMode::Area(2), PlayMode::Bonus(0)] {
+            let (used, available) = measure_results(play);
+            assert!(used > 150.0, "{play:?} results rendered almost nothing");
+            assert!(
+                used <= available,
+                "{play:?} results need {used} pt but only {available} pt are available"
+            );
+        }
+    }
+
+    #[test]
+    fn screen_transitions() {
+        let settings = Settings::load(Path::new("gta2.toml"));
+        let _ = settings;
+        let mut app = test_app();
         assert_eq!(app.screen, Screen::Title);
         let playing = Screen::Playing;
         assert_ne!(playing, Screen::Intro);
         assert_eq!(playing, Screen::Playing);
+
+        app.results_scores = vec![
+            HighScore {
+                name: "ALISDAIR".to_string(),
+                score: 50000,
+            },
+            HighScore {
+                name: "JIM".to_string(),
+                score: 1234,
+            },
+        ];
+
+        // __run_test_ui takes an `Fn`, so wrap the app to call &mut methods.
+        let app = std::cell::RefCell::new(app);
+
+        // Area results: title, top-3 scores and the LAST/BEST stats table.
+        app.borrow_mut().current_play = PlayMode::Area(1);
+        egui::__run_test_ui(|ui| {
+            app.borrow_mut().show_results(ui);
+        });
+
+        // Bonus results: stage title, scores and the SCORE line.
+        app.borrow_mut().current_play = PlayMode::Bonus(2);
+        egui::__run_test_ui(|ui| {
+            app.borrow_mut().show_results(ui);
+        });
     }
 
     #[test]
@@ -1987,6 +2419,31 @@ mod tests {
             .filter(|s| matches!(s.shape, egui::epaint::Shape::Text(_)))
             .count();
         assert!(text_shapes > 0, "credits roll should paint text lines");
+    }
+
+    #[test]
+    fn previous_area_steps_back_and_area_one_repeats() {
+        assert_eq!(previous_area(0), 0); // area 1 -> area 1
+        assert_eq!(previous_area(1), 0); // area 2 -> area 1
+        assert_eq!(previous_area(2), 1); // area 3 -> area 2
+    }
+
+    #[test]
+    fn play_mode_high_score_blocks() {
+        assert_eq!(high_score_area(PlayMode::Area(0)), 0);
+        assert_eq!(high_score_area(PlayMode::Area(1)), 1);
+        assert_eq!(high_score_area(PlayMode::Area(2)), 2);
+        assert_eq!(high_score_area(PlayMode::Bonus(0)), 3); // stage A
+        assert_eq!(high_score_area(PlayMode::Bonus(8)), 11); // stage I
+    }
+
+    #[test]
+    fn bonus_stage_high_scores_have_entries() {
+        // Every area/bonus block in hiscores.hsc should be populated.
+        for stage in 0..9 {
+            let scores = load_high_scores(Path::new(PLAYER).parent().unwrap(), 3 + stage);
+            assert!(!scores.is_empty(), "bonus stage {stage} has no scores");
+        }
     }
 
     #[test]
@@ -2162,6 +2619,7 @@ text_speed = 3
             areas: vec![],
             area_cursor: 0,
             current_map: MapSelection::area(0),
+            current_play: PlayMode::Area(0),
             bonus_cursor: 0,
             edit_name: String::new(),
             movie: Movie {
@@ -2191,6 +2649,11 @@ text_speed = 3
             map_load_attempted: false,
             credits_lines: Vec::new(),
             credits_scroll: 0.0,
+            results_scores: Vec::new(),
+            results_selected: 0,
+            stats_last: GameStats::default(),
+            stats_best: GameStats::default(),
+            current_score: 0,
         };
         let language = app.settings.language;
         let gxt_path = app.game_root.join(format!("data/{}.gxt", language));
