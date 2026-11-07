@@ -292,6 +292,14 @@ enum PlayMode {
     Bonus(usize), // 0..=8
 }
 
+/// Which looping music track the frontend should play, if any.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MusicTrack {
+    None,
+    Menu,
+    Credits,
+}
+
 /// Per-run statistics shown on the results screen.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 struct GameStats {
@@ -394,6 +402,8 @@ struct GameApp {
     high_scores: Vec<HighScore>,
     selected_high_score_area: usize,
     menu_music_child: Option<Child>,
+    /// afplay process for the credits music (A.wav), if it is running.
+    credits_music_child: Option<Child>,
     map_renderer: Option<MapRenderer>,
     gmp_map: Option<GmpMap>,
     /// Whether the current area's map has already been loaded (or a load was
@@ -420,6 +430,11 @@ const CREDITS_LINE_HEIGHT: f32 = 22.0;
 /// Scroll speed of the credits roll, in points per second.
 const CREDITS_SCROLL_SPEED: f32 = 40.0;
 
+/// Music track (under `data/GTAudio`) looped on the frontend menus.
+const MENU_MUSIC: &str = "D.wav";
+/// Music track looped while the end credits roll.
+const CREDITS_MUSIC: &str = "A.wav";
+
 /// Y position of the first credits line for a given viewport.  The roll
 /// begins just below the bottom edge and moves upward as `scroll` grows.
 fn credits_first_line_y(scroll: f32, screen_bottom: f32) -> f32 {
@@ -430,6 +445,24 @@ fn credits_first_line_y(scroll: f32, screen_bottom: f32) -> f32 {
 fn credits_finished(scroll: f32, line_count: usize, screen_height: f32) -> bool {
     let roll_height = line_count as f32 * CREDITS_LINE_HEIGHT;
     scroll > screen_height + CREDITS_LINE_HEIGHT + roll_height
+}
+
+/// Which music track the frontend should loop on a given screen.  The intro
+/// movie has its own audio, so no frontend music plays while it runs.
+fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
+    if movie_playing {
+        return MusicTrack::None;
+    }
+    match screen {
+        Screen::Credits => MusicTrack::Credits,
+        Screen::Title
+        | Screen::Intro
+        | Screen::EditName
+        | Screen::ViewHighScores
+        | Screen::DeleteConfirm
+        | Screen::Results => MusicTrack::Menu,
+        Screen::Playing | Screen::QuitConfirm => MusicTrack::None,
+    }
 }
 
 /// Which style/map pair to load when a game starts.
@@ -569,6 +602,7 @@ impl GameApp {
             high_scores,
             selected_high_score_area,
             menu_music_child: None,
+            credits_music_child: None,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
@@ -651,12 +685,14 @@ impl GameApp {
         ]
     }
 
-    /// Start the credits roll.  Stops menu music and resets scroll state.
+    /// Start the credits roll.  Stops menu music, starts the credits music
+    /// (A.wav), and resets scroll state.
     fn start_credits(&mut self) {
         self.stop_menu_music();
         self.credits_lines = Self::credits_data();
         self.credits_scroll = 0.0;
         self.screen = Screen::Credits;
+        self.start_credits_music();
     }
 
     /// Start a normal area (0..=2).  Resets the run stats, drops any map that
@@ -1326,6 +1362,7 @@ impl GameApp {
         // Escape skips the rest of the roll.
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.stop_menu_music();
+            self.stop_credits_music();
             std::process::exit(0);
         }
 
@@ -1336,6 +1373,7 @@ impl GameApp {
             screen_rect.height(),
         ) {
             self.stop_menu_music();
+            self.stop_credits_music();
             std::process::exit(0);
         }
 
@@ -1798,24 +1836,52 @@ impl GameApp {
     /// Start looping menu music (D.wav) by spawning afplay.
     /// If afplay exits, it will be restarted on the next update call.
     fn start_menu_music(&mut self) {
-        if self.menu_music_child.is_some() {
-            return;
-        }
-        let path = self.game_root.join("data/GTAudio/D.wav");
-        if !path.exists() {
-            return;
-        }
-        if let Ok(child) = std::process::Command::new("afplay").arg(&path).spawn() {
-            self.menu_music_child = Some(child);
-        }
+        let path = self.game_root.join("data/GTAudio").join(MENU_MUSIC);
+        ensure_looping_music(&mut self.menu_music_child, &path);
     }
 
     /// Stop the menu music afplay process.
     fn stop_menu_music(&mut self) {
-        if let Some(mut child) = self.menu_music_child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        stop_music_child(&mut self.menu_music_child);
+    }
+
+    /// Start looping the credits music (A.wav), restarting afplay when the
+    /// track reaches its end so the roll keeps playing it.
+    fn start_credits_music(&mut self) {
+        let path = self.game_root.join("data/GTAudio").join(CREDITS_MUSIC);
+        ensure_looping_music(&mut self.credits_music_child, &path);
+    }
+
+    /// Stop the credits music afplay process.
+    fn stop_credits_music(&mut self) {
+        stop_music_child(&mut self.credits_music_child);
+    }
+}
+
+/// Keep `slot` playing `path` on repeat: if afplay has exited, clear the
+/// slot and start it again.  Does nothing while the track is still playing
+/// or when the file is missing.
+fn ensure_looping_music(slot: &mut Option<Child>, path: &Path) {
+    let exited = slot
+        .as_mut()
+        .map(|child| child.try_wait().map(|s| s.is_some()).unwrap_or(false))
+        .unwrap_or(false);
+    if exited {
+        *slot = None;
+    }
+    if slot.is_some() || !path.exists() {
+        return;
+    }
+    if let Ok(child) = std::process::Command::new("afplay").arg(path).spawn() {
+        *slot = Some(child);
+    }
+}
+
+/// Kill a music afplay process, if any, and reap it.
+fn stop_music_child(slot: &mut Option<Child>) {
+    if let Some(mut child) = slot.take() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -1987,30 +2053,24 @@ impl eframe::App for GameApp {
             self.title_selected = 0;
         }
 
-        // Menu music: loop D.wav on menu screens, stop when game starts or movie plays.
-        // QuitConfirm overlay is a game overlay, not a menu screen — music stops.
-        let menu_screen = matches!(
-            self.screen,
-            Screen::Title
-                | Screen::Intro
-                | Screen::EditName
-                | Screen::ViewHighScores
-                | Screen::DeleteConfirm
-                | Screen::Results
-        );
-        if menu_screen && !self.movie.playing {
-            // Restart afplay if it has exited (looping).
-            let music_exited = self
-                .menu_music_child
-                .as_mut()
-                .map(|c| c.try_wait().map(|s| s.is_some()).unwrap_or(false))
-                .unwrap_or(false);
-            if music_exited {
-                self.menu_music_child = None;
+        // Music: loop D.wav on menu screens and A.wav while the credits roll.
+        // Both stop when the game starts or while a movie plays.  QuitConfirm
+        // is a game overlay, not a menu screen, so the menu music stops.
+        match music_track(self.screen, self.movie.playing) {
+            MusicTrack::Menu => {
+                self.stop_credits_music();
+                // Restarts afplay if it has exited (looping).
+                self.start_menu_music();
             }
-            self.start_menu_music();
-        } else {
-            self.stop_menu_music();
+            MusicTrack::Credits => {
+                // Credits music replaces the menu track; never play both.
+                self.stop_menu_music();
+                self.start_credits_music();
+            }
+            MusicTrack::None => {
+                self.stop_menu_music();
+                self.stop_credits_music();
+            }
         }
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -2062,10 +2122,13 @@ impl eframe::App for GameApp {
     }
 
     /// Called once on shutdown (including when the user closes the window
-    /// via the OS close button). Stop any looping menu music so it doesn't
-    /// keep playing after the game has exited.
+    /// via the OS close button). Stop all audio so nothing keeps playing
+    /// after the game has exited.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Never leave afplay/ffmpeg running after the window closes.
         self.stop_menu_music();
+        self.stop_credits_music();
+        self.movie_skip();
     }
 }
 
@@ -2259,6 +2322,7 @@ mod tests {
             high_scores: vec![],
             selected_high_score_area: 0,
             menu_music_child: None,
+            credits_music_child: None,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
@@ -2379,6 +2443,22 @@ mod tests {
         let end = 480.0 + CREDITS_LINE_HEIGHT + roll_height;
         assert!(!credits_finished(end - 1.0, 35, 480.0));
         assert!(credits_finished(end + 1.0, 35, 480.0));
+    }
+
+    #[test]
+    fn credits_roll_switches_to_its_own_music() {
+        // The credits roll must use A.wav, never the menu track (D.wav).
+        assert_eq!(music_track(Screen::Credits, false), MusicTrack::Credits);
+        assert_eq!(music_track(Screen::Title, false), MusicTrack::Menu);
+        assert_eq!(music_track(Screen::Results, false), MusicTrack::Menu);
+
+        // The game itself and the quit overlay are silent.
+        assert_eq!(music_track(Screen::Playing, false), MusicTrack::None);
+        assert_eq!(music_track(Screen::QuitConfirm, false), MusicTrack::None);
+
+        // The intro movie carries its own audio, even over a menu screen.
+        assert_eq!(music_track(Screen::Title, true), MusicTrack::None);
+        assert_eq!(music_track(Screen::Credits, true), MusicTrack::None);
     }
 
     #[test]
@@ -2644,6 +2724,7 @@ text_speed = 3
             high_scores: vec![],
             selected_high_score_area: 0,
             menu_music_child: None,
+            credits_music_child: None,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
