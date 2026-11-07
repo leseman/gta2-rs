@@ -218,6 +218,10 @@ struct Settings {
     full_height: u32,
     window_width: u32,
     window_height: u32,
+    /// `[sound] cd_vol` — CD music volume (0..=127, larger = louder).
+    cd_vol: u32,
+    /// `[sound] sfx_vol` — sound-effect volume (0..=127, larger = louder).
+    sfx_vol: u32,
 }
 
 impl Settings {
@@ -237,6 +241,11 @@ impl Settings {
             .and_then(|v| v.as_table())
             .cloned()
             .unwrap_or_default();
+        let sound = table
+            .get("sound")
+            .and_then(|v| v.as_table())
+            .cloned()
+            .unwrap_or_default();
         let get_u32 = |k: &str, d: u32| {
             video
                 .get(k)
@@ -246,6 +255,14 @@ impl Settings {
         };
         let get_bool = |k: &str, d: bool| {
             video.get(k).and_then(|v| v.as_bool()).unwrap_or(d)
+        };
+        // Manager sound volumes: 0..=127 with 127 = full (installer default).
+        let get_vol = |k: &str| {
+            sound
+                .get(k)
+                .and_then(|v| v.as_integer())
+                .map(|n| n.max(0) as u32)
+                .unwrap_or(127)
         };
         let language = option
             .get("language")
@@ -263,6 +280,8 @@ impl Settings {
             full_height: get_u32("full_height", 480),
             window_width: get_u32("window_width", 640),
             window_height: get_u32("window_height", 480),
+            cd_vol: get_vol("cd_vol"),
+            sfx_vol: get_vol("sfx_vol"),
         }
     }
 
@@ -434,6 +453,13 @@ const CREDITS_SCROLL_SPEED: f32 = 40.0;
 const MENU_MUSIC: &str = "D.wav";
 /// Music track looped while the end credits roll.
 const CREDITS_MUSIC: &str = "A.wav";
+
+/// Convert a manager volume (0..=127, 127 = full) to an afplay gain
+/// (0.0..=1.0).  Values above 127 are clamped, matching the manager's
+/// slider range.
+fn manager_volume(volume: u32) -> f32 {
+    volume.min(127) as f32 / 127.0
+}
 
 /// Y position of the first credits line for a given viewport.  The roll
 /// begins just below the bottom edge and moves upward as `scroll` grows.
@@ -725,7 +751,7 @@ impl GameApp {
 
     /// Return to the PLAY / OPTIONS / QUIT screen.
     fn back_to_main_menu(&mut self) {
-        play_sfx(&self.game_root, "sfx_menu_back.wav");
+        self.play_sfx("sfx_menu_back.wav");
         self.screen = Screen::Title;
         self.title_selected = 0;
     }
@@ -874,16 +900,16 @@ impl GameApp {
             if self.title_selected > 0 {
                 self.title_selected -= 1;
             }
-            play_sfx(&self.game_root, "sfx_menu_up.wav");
+            self.play_sfx("sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
             if self.title_selected < 2 {
                 self.title_selected += 1;
             }
-            play_sfx(&self.game_root, "sfx_menu_down.wav");
+            self.play_sfx("sfx_menu_down.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            play_sfx(&self.game_root, "sfx_menu_select.wav");
+            self.play_sfx("sfx_menu_select.wav");
             match self.title_selected {
                 0 => {
                     // PLAY → go to main menu (Player Select)
@@ -902,7 +928,7 @@ impl GameApp {
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            play_sfx(&self.game_root, "sfx_menu_back.wav");
+            self.play_sfx("sfx_menu_back.wav");
             self.start_credits();
         }
     }
@@ -1023,13 +1049,13 @@ impl GameApp {
             if self.intro_selected > 0 {
                 self.intro_selected -= 1;
             }
-            play_sfx(&self.game_root, "sfx_menu_up.wav");
+            self.play_sfx("sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
             if self.intro_selected < 4 {
                 self.intro_selected += 1;
             }
-            play_sfx(&self.game_root, "sfx_menu_down.wav");
+            self.play_sfx("sfx_menu_down.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
             match self.intro_selected {
@@ -1054,7 +1080,7 @@ impl GameApp {
                 }
                 _ => {}
             }
-            play_sfx(&self.game_root, "sfx_menu_left.wav");
+            self.play_sfx("sfx_menu_left.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
             match self.intro_selected {
@@ -1079,10 +1105,10 @@ impl GameApp {
                 }
                 _ => {}
             }
-            play_sfx(&self.game_root, "sfx_menu_right.wav");
+            self.play_sfx("sfx_menu_right.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            play_sfx(&self.game_root, "sfx_menu_select.wav");
+            self.play_sfx("sfx_menu_select.wav");
             match self.intro_selected {
                 0 => {
                     // PLAYER selected — enter name editing
@@ -1124,12 +1150,12 @@ impl GameApp {
                     self.delete_confirm_back = Screen::Intro;
                     self.delete_confirm_choice = 0; // start on "YEAH!"
                     self.screen = Screen::DeleteConfirm;
-                    play_sfx(&self.game_root, "sfx_menu_select.wav");
+                    self.play_sfx("sfx_menu_select.wav");
                 }
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            play_sfx(&self.game_root, "sfx_menu_back.wav");
+            self.play_sfx("sfx_menu_back.wav");
             self.screen = Screen::Title;
             self.title_selected = 0;
         }
@@ -1176,17 +1202,17 @@ impl GameApp {
                 self.selected_high_score_area -= 1;
                 self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
             }
-            play_sfx(&self.game_root, "sfx_menu_left.wav");
+            self.play_sfx("sfx_menu_left.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
             if self.selected_high_score_area < self.areas.len() - 1 {
                 self.selected_high_score_area += 1;
                 self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
             }
-            play_sfx(&self.game_root, "sfx_menu_right.wav");
+            self.play_sfx("sfx_menu_right.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            play_sfx(&self.game_root, "sfx_menu_back.wav");
+            self.play_sfx("sfx_menu_back.wav");
             self.screen = Screen::Intro;
         }
     }
@@ -1220,7 +1246,7 @@ impl GameApp {
 
         // Handle text input
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            play_sfx(&self.game_root, "sfx_menu_select.wav");
+            self.play_sfx("sfx_menu_select.wav");
             if !self.edit_name.is_empty() {
                 let slot = &mut self.player_slots[self.selected_slot];
                 slot.name = self.edit_name.clone();
@@ -1231,12 +1257,12 @@ impl GameApp {
             self.screen = Screen::Intro;
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            play_sfx(&self.game_root, "sfx_menu_back.wav");
+            self.play_sfx("sfx_menu_back.wav");
             self.edit_name.clear();
             self.screen = Screen::Intro;
         }
         if ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
-            play_sfx(&self.game_root, "sfx_menu_backspace.wav");
+            self.play_sfx("sfx_menu_backspace.wav");
             self.edit_name.pop();
         }
         // Capture text input
@@ -1302,14 +1328,14 @@ impl GameApp {
         // Toggle between the two options (up/down), Enter picks the highlighted.
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
             self.delete_confirm_choice = 0;
-            play_sfx(&self.game_root, "sfx_menu_up.wav");
+            self.play_sfx("sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
             self.delete_confirm_choice = 1;
-            play_sfx(&self.game_root, "sfx_menu_down.wav");
+            self.play_sfx("sfx_menu_down.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            play_sfx(&self.game_root, "sfx_menu_select.wav");
+            self.play_sfx("sfx_menu_select.wav");
             if self.delete_confirm_choice == 0 {
                 // YEAH! -> delete the player and return to the previous screen
                 self.confirm_delete_player();
@@ -1319,7 +1345,7 @@ impl GameApp {
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            play_sfx(&self.game_root, "sfx_menu_back.wav");
+            self.play_sfx("sfx_menu_back.wav");
             self.screen = self.delete_confirm_back;
         }
     }
@@ -1506,16 +1532,16 @@ impl GameApp {
         // Keyboard input.
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
             self.move_results_selection(-1);
-            play_sfx(&self.game_root, "sfx_menu_up.wav");
+            self.play_sfx("sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
             self.move_results_selection(1);
-            play_sfx(&self.game_root, "sfx_menu_down.wav");
+            self.play_sfx("sfx_menu_down.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::Enter))
             && self.result_option_enabled(self.results_selected)
         {
-            play_sfx(&self.game_root, "sfx_menu_select.wav");
+            self.play_sfx("sfx_menu_select.wav");
             let selected = self.results_selected;
             self.activate_result_option(selected);
         }
@@ -1616,7 +1642,7 @@ impl GameApp {
 
         // Handle Escape to open quit confirmation
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            play_sfx(&self.game_root, "sfx_menu_back.wav");
+            self.play_sfx("sfx_menu_back.wav");
             self.screen = Screen::QuitConfirm;
         }
 
@@ -1670,7 +1696,14 @@ impl GameApp {
     fn maybe_reload_settings(&mut self) -> bool {
         if self.reload_signal.load(Ordering::Relaxed) {
             self.reload_signal.store(false, Ordering::Relaxed);
+            let old_cd_vol = self.settings.cd_vol;
             self.settings.reload(&self.settings_path);
+            // afplay keeps the gain it was started with, so restart any
+            // running music when the CD volume changed.
+            if self.settings.cd_vol != old_cd_vol {
+                self.stop_menu_music();
+                self.stop_credits_music();
+            }
             let language = self.settings.language;
             let gxt_path = self.game_root.join(format!("data/{}.gxt", language));
             self.gxt = Gxt::load(&gxt_path)
@@ -1833,11 +1866,15 @@ impl GameApp {
         }
     }
 
-    /// Start looping menu music (D.wav) by spawning afplay.
+    /// Start looping menu music (D.wav) by spawning afplay at the CD volume.
     /// If afplay exits, it will be restarted on the next update call.
     fn start_menu_music(&mut self) {
         let path = self.game_root.join("data/GTAudio").join(MENU_MUSIC);
-        ensure_looping_music(&mut self.menu_music_child, &path);
+        ensure_looping_music(
+            &mut self.menu_music_child,
+            &path,
+            manager_volume(self.settings.cd_vol),
+        );
     }
 
     /// Stop the menu music afplay process.
@@ -1845,23 +1882,32 @@ impl GameApp {
         stop_music_child(&mut self.menu_music_child);
     }
 
-    /// Start looping the credits music (A.wav), restarting afplay when the
-    /// track reaches its end so the roll keeps playing it.
+    /// Start looping the credits music (A.wav) at the CD volume, restarting
+    /// afplay when the track reaches its end so the roll keeps playing it.
     fn start_credits_music(&mut self) {
         let path = self.game_root.join("data/GTAudio").join(CREDITS_MUSIC);
-        ensure_looping_music(&mut self.credits_music_child, &path);
+        ensure_looping_music(
+            &mut self.credits_music_child,
+            &path,
+            manager_volume(self.settings.cd_vol),
+        );
     }
 
     /// Stop the credits music afplay process.
     fn stop_credits_music(&mut self) {
         stop_music_child(&mut self.credits_music_child);
     }
+
+    /// Play a menu sound effect at the configured SFX volume.
+    fn play_sfx(&self, name: &str) {
+        play_sfx_volume(&self.game_root, name, self.settings.sfx_vol);
+    }
 }
 
-/// Keep `slot` playing `path` on repeat: if afplay has exited, clear the
-/// slot and start it again.  Does nothing while the track is still playing
-/// or when the file is missing.
-fn ensure_looping_music(slot: &mut Option<Child>, path: &Path) {
+/// Keep `slot` playing `path` on repeat at `volume` (afplay gain, 0..=1):
+/// if afplay has exited, clear the slot and start it again.  Does nothing
+/// while the track is still playing or when the file is missing.
+fn ensure_looping_music(slot: &mut Option<Child>, path: &Path, volume: f32) {
     let exited = slot
         .as_mut()
         .map(|child| child.try_wait().map(|s| s.is_some()).unwrap_or(false))
@@ -1872,7 +1918,12 @@ fn ensure_looping_music(slot: &mut Option<Child>, path: &Path) {
     if slot.is_some() || !path.exists() {
         return;
     }
-    if let Ok(child) = std::process::Command::new("afplay").arg(path).spawn() {
+    let gain = format!("{:.3}", volume.clamp(0.0, 1.0));
+    if let Ok(child) = std::process::Command::new("afplay")
+        .args(["-v", &gain])
+        .arg(path)
+        .spawn()
+    {
         *slot = Some(child);
     }
 }
@@ -1911,12 +1962,21 @@ fn bring_to_front(pid: u32) {
     drop(handle);
 }
 
-/// Play a short sound effect (WAV) via afplay, fire-and-forget (non-blocking).
-/// Degrades silently if afplay or the file is missing.
-fn play_sfx(game_root: &Path, name: &str) {
+/// Play a short sound effect (WAV) via afplay at the given manager volume
+/// (0..=127), fire-and-forget (non-blocking).  Degrades silently if afplay
+/// or the file is missing.
+fn play_sfx_volume(game_root: &Path, name: &str, volume: u32) {
     let path = game_root.join("data/audio/sfx").join(name);
-    if path.exists() {
-        let _ = std::process::Command::new("afplay").arg(&path).spawn();
+    if !path.exists() {
+        return;
+    }
+    let gain = format!("{:.3}", manager_volume(volume));
+    if let Err(e) = std::process::Command::new("afplay")
+        .args(["-v", &gain])
+        .arg(&path)
+        .spawn()
+    {
+        eprintln!("gta2: could not play {}: {e}", path.display());
     }
 }
 
@@ -2106,11 +2166,11 @@ impl eframe::App for GameApp {
 
                         // Handle input
                         if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            play_sfx(&self.game_root, "sfx_menu_select.wav");
+                            self.play_sfx("sfx_menu_select.wav");
                             self.enter_results();
                         }
                         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            play_sfx(&self.game_root, "sfx_menu_back.wav");
+                            self.play_sfx("sfx_menu_back.wav");
                             self.screen = Screen::Playing;
                         }
                     }
@@ -2614,6 +2674,36 @@ window_height = 768
         assert_eq!(s.window_width, 1024);
         assert_eq!(s.window_height, 768);
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn settings_load_reads_sound_volumes() {
+        let toml = r#"
+[sound]
+cd_vol = 71
+sfx_vol = 102
+do_3d_sound = false
+"#;
+        let tmp = std::env::temp_dir().join("gta2_test_sound.toml");
+        std::fs::write(&tmp, toml).unwrap();
+        let s = Settings::load(&tmp);
+        assert_eq!(s.cd_vol, 71);
+        assert_eq!(s.sfx_vol, 102);
+        let _ = std::fs::remove_file(&tmp);
+
+        // A file without [sound] uses the installer default (127 = full).
+        let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+        assert_eq!(s.cd_vol, 127);
+        assert_eq!(s.sfx_vol, 127);
+    }
+
+    #[test]
+    fn manager_volume_maps_127_to_full_gain() {
+        assert_eq!(manager_volume(0), 0.0);
+        assert_eq!(manager_volume(127), 1.0);
+        assert!((manager_volume(71) - 71.0 / 127.0).abs() < 1e-6);
+        // Out-of-range stored values clamp like the manager's slider.
+        assert_eq!(manager_volume(200), 1.0);
     }
 
     #[test]
