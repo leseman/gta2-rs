@@ -317,6 +317,7 @@ enum MusicTrack {
     None,
     Menu,
     Credits,
+    Ambient,
 }
 
 /// Per-run statistics shown on the results screen.
@@ -423,6 +424,8 @@ struct GameApp {
     menu_music_child: Option<Child>,
     /// afplay process for the credits music (A.wav), if it is running.
     credits_music_child: Option<Child>,
+    /// afplay process for the in-game city ambience (12.wav), if running.
+    ambient_music_child: Option<Child>,
     map_renderer: Option<MapRenderer>,
     gmp_map: Option<GmpMap>,
     /// Whether the current area's map has already been loaded (or a load was
@@ -453,6 +456,8 @@ const CREDITS_SCROLL_SPEED: f32 = 40.0;
 const MENU_MUSIC: &str = "D.wav";
 /// Music track looped while the end credits roll.
 const CREDITS_MUSIC: &str = "A.wav";
+/// Background city ambience looped during areas and bonus stages.
+const AMBIENT_MUSIC: &str = "12.wav";
 
 /// Convert a manager volume (0..=127, 127 = full) to an afplay gain
 /// (0.0..=1.0).  Values above 127 are clamped, matching the manager's
@@ -487,7 +492,9 @@ fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
         | Screen::ViewHighScores
         | Screen::DeleteConfirm
         | Screen::Results => MusicTrack::Menu,
-        Screen::Playing | Screen::QuitConfirm => MusicTrack::None,
+        // The city ambience plays during gameplay and behind the quit
+        // confirmation overlay until the player actually leaves the level.
+        Screen::Playing | Screen::QuitConfirm => MusicTrack::Ambient,
     }
 }
 
@@ -648,6 +655,7 @@ impl GameApp {
             selected_high_score_area,
             menu_music_child: None,
             credits_music_child: None,
+            ambient_music_child: None,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
@@ -734,6 +742,7 @@ impl GameApp {
     /// (A.wav), and resets scroll state.
     fn start_credits(&mut self) {
         self.stop_menu_music();
+        self.stop_ambient_music();
         self.credits_lines = Self::credits_data();
         self.credits_scroll = 0.0;
         self.screen = Screen::Credits;
@@ -766,11 +775,17 @@ impl GameApp {
         self.map_renderer = None;
         self.gmp_map = None;
         self.map_load_attempted = false;
+        // The menu/credits tracks must never bleed into gameplay, and every
+        // area or bonus stage runs over the same city ambience.
+        self.stop_menu_music();
+        self.stop_credits_music();
+        self.start_ambient_music();
     }
 
     /// Return to the PLAY / OPTIONS / QUIT screen.
     fn back_to_main_menu(&mut self) {
         self.play_sfx("sfx_menu_back.wav");
+        self.stop_ambient_music();
         self.screen = Screen::Title;
         self.title_selected = 0;
     }
@@ -778,6 +793,7 @@ impl GameApp {
     /// Switch to the post-game results screen, loading the top high scores
     /// for the area or bonus stage that was just played.
     fn enter_results(&mut self) {
+        self.stop_ambient_music();
         self.results_scores = load_high_scores(&self.game_root, high_score_area(self.current_play));
         self.results_selected = self.first_enabled_result_option();
         self.screen = Screen::Results;
@@ -1723,6 +1739,7 @@ impl GameApp {
             if self.settings.cd_vol != old_cd_vol {
                 self.stop_menu_music();
                 self.stop_credits_music();
+                self.stop_ambient_music();
             }
             let language = self.settings.language;
             let gxt_path = self.game_root.join(format!("data/{}.gxt", language));
@@ -1921,6 +1938,22 @@ impl GameApp {
     /// Stop the credits music afplay process.
     fn stop_credits_music(&mut self) {
         stop_music_child(&mut self.credits_music_child);
+    }
+
+    /// Start looping the city ambience (12.wav) at the CD volume,
+    /// restarting afplay when the track reaches its end.
+    fn start_ambient_music(&mut self) {
+        let path = self.game_root.join("data/GTAudio").join(AMBIENT_MUSIC);
+        ensure_looping_music(
+            &mut self.ambient_music_child,
+            &path,
+            manager_volume(self.settings.cd_vol),
+        );
+    }
+
+    /// Stop the city ambience afplay process.
+    fn stop_ambient_music(&mut self) {
+        stop_music_child(&mut self.ambient_music_child);
     }
 
     /// Play a menu sound effect at the configured SFX volume.
@@ -2144,17 +2177,26 @@ impl eframe::App for GameApp {
         match music_track(self.screen, self.movie.playing) {
             MusicTrack::Menu => {
                 self.stop_credits_music();
+                self.stop_ambient_music();
                 // Restarts afplay if it has exited (looping).
                 self.start_menu_music();
             }
             MusicTrack::Credits => {
                 // Credits music replaces the menu track; never play both.
                 self.stop_menu_music();
+                self.stop_ambient_music();
                 self.start_credits_music();
+            }
+            MusicTrack::Ambient => {
+                // The city ambience replaces all frontend music.
+                self.stop_menu_music();
+                self.stop_credits_music();
+                self.start_ambient_music();
             }
             MusicTrack::None => {
                 self.stop_menu_music();
                 self.stop_credits_music();
+                self.stop_ambient_music();
             }
         }
 
@@ -2213,6 +2255,7 @@ impl eframe::App for GameApp {
         // Never leave afplay/ffmpeg running after the window closes.
         self.stop_menu_music();
         self.stop_credits_music();
+        self.stop_ambient_music();
         self.movie_skip();
     }
 }
@@ -2408,6 +2451,7 @@ mod tests {
             selected_high_score_area: 0,
             menu_music_child: None,
             credits_music_child: None,
+            ambient_music_child: None,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
@@ -2531,19 +2575,26 @@ mod tests {
     }
 
     #[test]
-    fn credits_roll_switches_to_its_own_music() {
+    fn music_track_switches_between_menu_credits_and_ambient() {
         // The credits roll must use A.wav, never the menu track (D.wav).
         assert_eq!(music_track(Screen::Credits, false), MusicTrack::Credits);
         assert_eq!(music_track(Screen::Title, false), MusicTrack::Menu);
         assert_eq!(music_track(Screen::Results, false), MusicTrack::Menu);
 
-        // The game itself and the quit overlay are silent.
-        assert_eq!(music_track(Screen::Playing, false), MusicTrack::None);
-        assert_eq!(music_track(Screen::QuitConfirm, false), MusicTrack::None);
+        // Areas and bonus stages run the city ambience, including behind the
+        // quit-confirmation overlay; results/menus switch back to D.wav.
+        assert_eq!(music_track(Screen::Playing, false), MusicTrack::Ambient);
+        assert_eq!(music_track(Screen::QuitConfirm, false), MusicTrack::Ambient);
 
         // The intro movie carries its own audio, even over a menu screen.
         assert_eq!(music_track(Screen::Title, true), MusicTrack::None);
         assert_eq!(music_track(Screen::Credits, true), MusicTrack::None);
+    }
+
+    #[test]
+    fn ambient_track_is_present() {
+        let path = Path::new(DATA).join("GTAudio").join(AMBIENT_MUSIC);
+        assert!(path.exists(), "missing {}", path.display());
     }
 
     #[test]
@@ -2878,6 +2929,7 @@ text_speed = 3
             selected_high_score_area: 0,
             menu_music_child: None,
             credits_music_child: None,
+            ambient_music_child: None,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
