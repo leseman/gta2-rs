@@ -361,7 +361,7 @@ struct GameApp {
     selected_slot: usize,
     areas: Vec<String>,
     area_cursor: usize, // 0..=2 -> START PLAY IN AREA (area 1..3)
-    current_area: usize, // 0..=2 -> area whose map is loaded (1..3)
+    current_map: MapSelection, // style/map pair currently loaded
     bonus_cursor: usize, // 0..=8 -> BONUS STAGE (letter A..I)
     edit_name: String,
     movie: Movie,
@@ -401,28 +401,51 @@ fn credits_finished(scroll: f32, line_count: usize, screen_height: f32) -> bool 
     scroll > screen_height + CREDITS_LINE_HEIGHT + roll_height
 }
 
-/// File stem for an area's map assets: area 1 = wil, area 2 = ste, area 3 = bil.
-fn area_map_name(area: usize) -> &'static str {
-    match area {
-        1 => "ste",
-        2 => "bil",
-        _ => "wil",
+/// Which style/map pair to load when a game starts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct MapSelection {
+    /// Style file stem (`wil`, `ste`, `bil`) → `data/<style>.sty`.
+    style: &'static str,
+    /// Map file stem → `data/<map>.gmp`.
+    map: &'static str,
+}
+
+impl MapSelection {
+    /// A normal playable area: 0 = area 1 (wil), 1 = area 2 (ste), 2 = area 3 (bil).
+    const fn area(area: usize) -> Self {
+        match area {
+            1 => Self { style: "ste", map: "ste" },
+            2 => Self { style: "bil", map: "bil" },
+            _ => Self { style: "wil", map: "wil" },
+        }
+    }
+
+    /// A bonus stage, indexed A..=I as 0..=8.  Each mission map uses the
+    /// style of the area it belongs to.
+    const fn bonus(stage: usize) -> Self {
+        match stage {
+            0 => Self { style: "wil", map: "lorne2e" }, // A
+            1 => Self { style: "wil", map: "lorne2m" }, // B
+            2 => Self { style: "wil", map: "lorne2h" }, // C
+            3 => Self { style: "ste", map: "mike1e" },  // D
+            4 => Self { style: "ste", map: "mike1m" },  // E
+            5 => Self { style: "ste", map: "mike1h" },  // F
+            6 => Self { style: "bil", map: "mike2e" },  // G
+            7 => Self { style: "bil", map: "mike2m" },  // H
+            _ => Self { style: "bil", map: "mike2h" },  // I
+        }
     }
 }
 
-/// Load the renderer and GMP map for the given area (0..=2).
-fn load_area_map(
-    game_root: &Path,
-    area: usize,
-) -> Result<(MapRenderer, GmpMap), String> {
-    let map_name = area_map_name(area);
-    let sty_path = game_root.join(format!("data/{map_name}.sty"));
-    let gmp_path = game_root.join(format!("data/{map_name}.gmp"));
+/// Load the renderer and GMP map for the given selection.
+fn load_map(game_root: &Path, selection: MapSelection) -> Result<(MapRenderer, GmpMap), String> {
+    let sty_path = game_root.join(format!("data/{}.sty", selection.style));
+    let gmp_path = game_root.join(format!("data/{}.gmp", selection.map));
 
-    let sty_data =
-        std::fs::read(&sty_path).map_err(|e| format!("failed to read {}: {e}", sty_path.display()))?;
-    let gmp_data =
-        std::fs::read(&gmp_path).map_err(|e| format!("failed to read {}: {e}", gmp_path.display()))?;
+    let sty_data = std::fs::read(&sty_path)
+        .map_err(|e| format!("failed to read {}: {e}", sty_path.display()))?;
+    let gmp_data = std::fs::read(&gmp_path)
+        .map_err(|e| format!("failed to read {}: {e}", gmp_path.display()))?;
 
     let sty = StyFile::parse(&sty_data)
         .map_err(|e| format!("failed to parse {}: {e}", sty_path.display()))?;
@@ -430,8 +453,8 @@ fn load_area_map(
         .map_err(|e| format!("failed to parse {}: {e}", gmp_path.display()))?;
 
     let pal_data = sty.extract_palette_data();
-    let renderer =
-        MapRenderer::new(sty, pal_data).map_err(|e| format!("failed to create renderer for {map_name}: {e}"))?;
+    let renderer = MapRenderer::new(sty, pal_data)
+        .map_err(|e| format!("failed to create renderer for {}: {e}", selection.style))?;
 
     Ok((renderer, gmp_map))
 }
@@ -474,7 +497,7 @@ impl GameApp {
             selected_slot: 0,
             areas,
             area_cursor: 0,
-            current_area: 0,
+            current_map: MapSelection::area(0),
             bonus_cursor: 0,
             edit_name: String::new(),
             movie: Movie {
@@ -874,21 +897,18 @@ impl GameApp {
                     self.screen = Screen::ViewHighScores;
                 }
                 3 => {
-                    // START PLAY IN AREA — start the game in the selected area.
-                    // area_cursor: 0..=2 -> area (area_cursor + 1), which maps
-                    // to wil / ste / bil.  Drop any previously loaded map so
-                    // show_playing loads the newly selected area.
-                    self.current_area = self.area_cursor;
+                    // START PLAY IN AREA — area_cursor: 0..=2 -> wil / ste / bil.
+                    // Drop any previously loaded map so show_playing loads
+                    // the newly selected area.
+                    self.current_map = MapSelection::area(self.area_cursor);
                     self.map_renderer = None;
                     self.gmp_map = None;
                     self.map_load_attempted = false;
                     self.screen = Screen::Playing;
                 }
                 4 => {
-                    // BONUS STAGE — start game.
-                    // bonus_cursor: 0..=8 -> bonus stage A..=I.
-                    // Connecting the selection to a specific level is done later.
-                    self.current_area = 0;
+                    // BONUS STAGE — bonus_cursor: 0..=8 -> stages A..=I.
+                    self.current_map = MapSelection::bonus(self.bonus_cursor);
                     self.map_renderer = None;
                     self.gmp_map = None;
                     self.map_load_attempted = false;
@@ -1198,14 +1218,14 @@ impl GameApp {
 
     /// Draw the in-game (playing) screen.
     fn show_playing(&mut self, ui: &mut egui::Ui) {
-        let map_name = area_map_name(self.current_area);
+        let selection = self.current_map;
 
-        // Load the map and renderer for the selected area on first entry.
-        // `map_load_attempted` keeps a missing/broken map from being re-read
-        // on every frame; starting a game resets it.
+        // Load the map and renderer for the selected area/bonus stage on first
+        // entry. `map_load_attempted` keeps a missing/broken map from being
+        // re-read on every frame; starting a game resets it.
         if !self.map_load_attempted {
             self.map_load_attempted = true;
-            match load_area_map(&self.game_root, self.current_area) {
+            match load_map(&self.game_root, self.current_map) {
                 Ok((renderer, gmp_map)) => {
                     self.map_renderer = Some(renderer);
                     self.gmp_map = Some(gmp_map);
@@ -1239,7 +1259,8 @@ impl GameApp {
         ui.heading(&self.label("play", "Play"));
         ui.add_space(8.0);
         ui.label(format!(
-            "Map not loaded. Check data/{map_name}.sty and data/{map_name}.gmp."
+            "Map not loaded. Check data/{}.sty and data/{}.gmp.",
+            selection.style, selection.map
         ));
         ui.add_space(16.0);
         if ui.button("Return to menu").clicked() {
@@ -1871,7 +1892,7 @@ mod tests {
             selected_slot: 0,
             areas: vec![],
             area_cursor: 0,
-            current_area: 0,
+            current_map: MapSelection::area(0),
             bonus_cursor: 0,
             edit_name: String::new(),
             movie: Movie {
@@ -1970,23 +1991,58 @@ mod tests {
 
     #[test]
     fn area_selection_maps_to_expected_map_assets() {
-        assert_eq!(area_map_name(0), "wil"); // area 1
-        assert_eq!(area_map_name(1), "ste"); // area 2
-        assert_eq!(area_map_name(2), "bil"); // area 3
+        for (area, style, map) in [(0usize, "wil", "wil"), (1, "ste", "ste"), (2, "bil", "bil")] {
+            let sel = MapSelection::area(area);
+            assert_eq!((sel.style, sel.map), (style, map), "area {area}");
+        }
         // Out-of-range values fall back to the first area.
-        assert_eq!(area_map_name(3), "wil");
+        assert_eq!(
+            MapSelection::area(3),
+            MapSelection {
+                style: "wil",
+                map: "wil"
+            }
+        );
     }
 
     #[test]
-    fn area_maps_load_for_all_three_areas() {
+    fn bonus_selection_maps_to_expected_map_assets() {
+        // A..=I -> (style, map).
+        let expected = [
+            ("wil", "lorne2e"), // A
+            ("wil", "lorne2m"), // B
+            ("wil", "lorne2h"), // C
+            ("ste", "mike1e"),  // D
+            ("ste", "mike1m"),  // E
+            ("ste", "mike1h"),  // F
+            ("bil", "mike2e"),  // G
+            ("bil", "mike2m"),  // H
+            ("bil", "mike2h"),  // I
+        ];
+        for (stage, (style, map)) in expected.iter().enumerate() {
+            let sel = MapSelection::bonus(stage);
+            assert_eq!((sel.style, sel.map), (*style, *map), "stage {stage}");
+        }
+    }
+
+    #[test]
+    fn all_area_and_bonus_maps_load() {
         let game_root = Path::new(DATA).parent().expect("GTA2 root");
-        for (area, name) in [(0usize, "wil"), (1, "ste"), (2, "bil")] {
-            let (renderer, map) =
-                load_area_map(game_root, area).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert!(!renderer.tiles.is_empty(), "{name}: no tiles parsed");
+        let selections = (0..3)
+            .map(MapSelection::area)
+            .chain((0..9).map(MapSelection::bonus));
+        for sel in selections {
+            let (renderer, map) = load_map(game_root, sel)
+                .unwrap_or_else(|e| panic!("{} / {}: {e}", sel.style, sel.map));
+            assert!(
+                !renderer.tiles.is_empty(),
+                "{}: no tiles parsed",
+                sel.style
+            );
             assert!(
                 map.columns.iter().any(|c| c.is_some()),
-                "{name}: no map columns"
+                "{}: no map columns",
+                sel.map
             );
         }
     }
@@ -2105,7 +2161,7 @@ text_speed = 3
             selected_slot: 0,
             areas: vec![],
             area_cursor: 0,
-            current_area: 0,
+            current_map: MapSelection::area(0),
             bonus_cursor: 0,
             edit_name: String::new(),
             movie: Movie {
