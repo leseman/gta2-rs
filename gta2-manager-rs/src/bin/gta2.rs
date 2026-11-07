@@ -376,9 +376,25 @@ struct GameApp {
     gmp_map: Option<GmpMap>,
     /// Credits roll state.
     credits_lines: Vec<(u8, String)>, // (category, text)
-    credits_ypos: f32,                // current scroll Y position (starts at bottom)
-    credits_line_idx: usize,          // index of the line currently being drawn
-    credits_timer: f32,               // scroll timer
+    /// Distance the roll has scrolled upward, in points.
+    credits_scroll: f32,
+}
+
+/// Height of a single credits line, in points.
+const CREDITS_LINE_HEIGHT: f32 = 22.0;
+/// Scroll speed of the credits roll, in points per second.
+const CREDITS_SCROLL_SPEED: f32 = 40.0;
+
+/// Y position of the first credits line for a given viewport.  The roll
+/// begins just below the bottom edge and moves upward as `scroll` grows.
+fn credits_first_line_y(scroll: f32, screen_bottom: f32) -> f32 {
+    screen_bottom + CREDITS_LINE_HEIGHT - scroll
+}
+
+/// True once the whole roll has scrolled off the top of the viewport.
+fn credits_finished(scroll: f32, line_count: usize, screen_height: f32) -> bool {
+    let roll_height = line_count as f32 * CREDITS_LINE_HEIGHT;
+    scroll > screen_height + CREDITS_LINE_HEIGHT + roll_height
 }
 
 impl GameApp {
@@ -446,9 +462,7 @@ impl GameApp {
             map_renderer: None,
             gmp_map: None,
             credits_lines: Vec::new(),
-            credits_ypos: 0.0,
-            credits_line_idx: 0,
-            credits_timer: 0.0,
+            credits_scroll: 0.0,
         }
     }
 
@@ -525,9 +539,7 @@ impl GameApp {
     fn start_credits(&mut self) {
         self.stop_menu_music();
         self.credits_lines = Self::credits_data();
-        self.credits_ypos = 400.0;
-        self.credits_line_idx = 0;
-        self.credits_timer = 0.0;
+        self.credits_scroll = 0.0;
         self.screen = Screen::Credits;
     }
 
@@ -1068,57 +1080,70 @@ impl GameApp {
     }
 
     /// Draw the credits roll — color-coded lines scrolling upward over a
-    /// black background, matching the original GTA2 end credits.  When all
-    /// lines have scrolled off the top of the screen, the game exits.
+    /// black background, matching the original GTA2 end credits.  Escape
+    /// skips the roll; once every line has scrolled off the top the game
+    /// exits.
     fn show_credits(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let screen_rect = ui.available_rect_before_wrap();
-        let painter = ui.painter_at(screen_rect);
 
-        // Black background.
-        painter.rect_filled(screen_rect, 0.0, egui::Color32::BLACK);
+        let dt = ctx.input(|i| i.predicted_dt).clamp(0.0, 0.1);
+        self.credits_scroll += CREDITS_SCROLL_SPEED * dt;
 
-        // Scroll speed in points per second.
-        let scroll_speed = 40.0;
-        let dt = ctx.input(|i| i.predicted_dt).max(0.0).min(0.1);
-        self.credits_ypos -= scroll_speed * dt;
+        Self::paint_credits(ui, &self.credits_lines, self.credits_scroll);
 
-        let line_height = 22.0;
-        let start_y = screen_rect.bottom() + self.credits_ypos;
-
-        let mut any_visible = false;
-        for (i, (category, text)) in self.credits_lines.iter().enumerate() {
-            let y = start_y + (i as f32) * line_height;
-            if y > -line_height && y < screen_rect.height() {
-                any_visible = true;
-                let color = match *category {
-                    Self::CREDIT_NORMAL => egui::Color32::WHITE,
-                    Self::CREDIT_DEV => egui::Color32::from_rgb(120, 160, 255),
-                    Self::CREDIT_DEPT => egui::Color32::from_rgb(120, 255, 120),
-                    Self::CREDIT_GAME => egui::Color32::YELLOW,
-                    _ => egui::Color32::WHITE,
-                };
-                painter.text(
-                    egui::pos2(screen_rect.center().x, y),
-                    egui::Align2::CENTER_CENTER,
-                    text.clone(),
-                    egui::FontId::default(),
-                    color,
-                );
-            }
-        }
-
-        // Skip with Escape.
+        // Escape skips the rest of the roll.
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.stop_menu_music();
             std::process::exit(0);
         }
 
         // When the last line has scrolled completely off the top, exit.
-        if !any_visible {
+        if credits_finished(
+            self.credits_scroll,
+            self.credits_lines.len(),
+            screen_rect.height(),
+        ) {
+            self.stop_menu_music();
             std::process::exit(0);
         }
 
         // Keep repainting for smooth scrolling.
         ctx.request_repaint();
+    }
+
+    /// Paint the credits lines for the given scroll offset.  Split out from
+    /// `show_credits` so it can be exercised headlessly in tests.
+    fn paint_credits(ui: &mut egui::Ui, lines: &[(u8, String)], scroll: f32) {
+        let screen_rect = ui.available_rect_before_wrap();
+        let painter = ui.painter_at(screen_rect);
+        painter.rect_filled(screen_rect, 0.0, egui::Color32::BLACK);
+
+        let first_y = credits_first_line_y(scroll, screen_rect.bottom());
+        let line_height = CREDITS_LINE_HEIGHT;
+
+        for (i, (category, text)) in lines.iter().enumerate() {
+            // Empty entries are spacers: they advance the roll but draw nothing.
+            if text.is_empty() {
+                continue;
+            }
+            let y = first_y + i as f32 * line_height;
+            if y < screen_rect.top() - line_height || y > screen_rect.bottom() + line_height {
+                continue;
+            }
+            let color = match *category {
+                Self::CREDIT_DEV => egui::Color32::from_rgb(120, 160, 255), // blue
+                Self::CREDIT_DEPT => egui::Color32::from_rgb(120, 255, 120), // green
+                Self::CREDIT_GAME => egui::Color32::YELLOW,
+                _ => egui::Color32::WHITE,
+            };
+            painter.text(
+                egui::pos2(screen_rect.center().x, y),
+                egui::Align2::CENTER_CENTER,
+                text,
+                egui::FontId::proportional(16.0),
+                color,
+            );
+        }
     }
 
     /// Draw the in-game (playing) screen.
@@ -1823,14 +1848,72 @@ mod tests {
             map_renderer: None,
             gmp_map: None,
             credits_lines: Vec::new(),
-            credits_ypos: 0.0,
-            credits_line_idx: 0,
-            credits_timer: 0.0,
+            credits_scroll: 0.0,
         };
         assert_eq!(app.screen, Screen::Title);
         let playing = Screen::Playing;
         assert_ne!(playing, Screen::Intro);
         assert_eq!(playing, Screen::Playing);
+    }
+
+    #[test]
+    fn credits_roll_starts_below_screen_and_only_finishes_after_scrolling() {
+        // The roll must not be considered finished on the first frame, or the
+        // game would exit before a single line is ever drawn.
+        assert!(!credits_finished(0.0, 35, 480.0));
+
+        // The first line starts just below the bottom edge of the viewport.
+        assert_eq!(credits_first_line_y(0.0, 480.0), 480.0 + CREDITS_LINE_HEIGHT);
+
+        // After roughly one line height it is visible on screen.
+        let y = credits_first_line_y(CREDITS_LINE_HEIGHT, 480.0);
+        assert_eq!(y, 480.0);
+
+        // It finishes only once the whole roll has passed above the top.
+        let roll_height = 35.0 * CREDITS_LINE_HEIGHT;
+        let end = 480.0 + CREDITS_LINE_HEIGHT + roll_height;
+        assert!(!credits_finished(end - 1.0, 35, 480.0));
+        assert!(credits_finished(end + 1.0, 35, 480.0));
+    }
+
+    #[test]
+    fn credits_data_has_colored_categories_and_text() {
+        let lines = GameApp::credits_data();
+        assert!(lines.len() > 20);
+        assert!(lines
+            .iter()
+            .any(|(c, t)| *c == GameApp::CREDIT_GAME && t == "GTA2"));
+        assert!(lines
+            .iter()
+            .any(|(c, t)| *c == GameApp::CREDIT_DEV && t == "Mike Dailly"));
+        assert!(lines
+            .iter()
+            .any(|(c, _)| *c == GameApp::CREDIT_DEPT));
+        assert!(lines.iter().any(|(_, t)| t.contains("1999")));
+    }
+
+    #[test]
+    fn credits_roll_paints_visible_text() {
+        let ctx = egui::Context::default();
+        let lines = GameApp::credits_data();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(640.0, 480.0),
+        ));
+        // Scroll far enough that the first lines are on screen.
+        let output = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                GameApp::paint_credits(ui, &lines, 100.0);
+            });
+        });
+
+        let text_shapes = output
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.shape, egui::epaint::Shape::Text(_)))
+            .count();
+        assert!(text_shapes > 0, "credits roll should paint text lines");
     }
 
     #[test]
@@ -1974,9 +2057,7 @@ text_speed = 3
             map_renderer: None,
             gmp_map: None,
             credits_lines: Vec::new(),
-            credits_ypos: 0.0,
-            credits_line_idx: 0,
-            credits_timer: 0.0,
+            credits_scroll: 0.0,
         };
         let language = app.settings.language;
         let gxt_path = app.game_root.join(format!("data/{}.gxt", language));
