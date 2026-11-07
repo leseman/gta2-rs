@@ -361,6 +361,7 @@ struct GameApp {
     selected_slot: usize,
     areas: Vec<String>,
     area_cursor: usize, // 0..=2 -> START PLAY IN AREA (area 1..3)
+    current_area: usize, // 0..=2 -> area whose map is loaded (1..3)
     bonus_cursor: usize, // 0..=8 -> BONUS STAGE (letter A..I)
     edit_name: String,
     movie: Movie,
@@ -374,6 +375,9 @@ struct GameApp {
     menu_music_child: Option<Child>,
     map_renderer: Option<MapRenderer>,
     gmp_map: Option<GmpMap>,
+    /// Whether the current area's map has already been loaded (or a load was
+    /// attempted), so a missing/broken map does not get re-read every frame.
+    map_load_attempted: bool,
     /// Credits roll state.
     credits_lines: Vec<(u8, String)>, // (category, text)
     /// Distance the roll has scrolled upward, in points.
@@ -395,6 +399,41 @@ fn credits_first_line_y(scroll: f32, screen_bottom: f32) -> f32 {
 fn credits_finished(scroll: f32, line_count: usize, screen_height: f32) -> bool {
     let roll_height = line_count as f32 * CREDITS_LINE_HEIGHT;
     scroll > screen_height + CREDITS_LINE_HEIGHT + roll_height
+}
+
+/// File stem for an area's map assets: area 1 = wil, area 2 = ste, area 3 = bil.
+fn area_map_name(area: usize) -> &'static str {
+    match area {
+        1 => "ste",
+        2 => "bil",
+        _ => "wil",
+    }
+}
+
+/// Load the renderer and GMP map for the given area (0..=2).
+fn load_area_map(
+    game_root: &Path,
+    area: usize,
+) -> Result<(MapRenderer, GmpMap), String> {
+    let map_name = area_map_name(area);
+    let sty_path = game_root.join(format!("data/{map_name}.sty"));
+    let gmp_path = game_root.join(format!("data/{map_name}.gmp"));
+
+    let sty_data =
+        std::fs::read(&sty_path).map_err(|e| format!("failed to read {}: {e}", sty_path.display()))?;
+    let gmp_data =
+        std::fs::read(&gmp_path).map_err(|e| format!("failed to read {}: {e}", gmp_path.display()))?;
+
+    let sty = StyFile::parse(&sty_data)
+        .map_err(|e| format!("failed to parse {}: {e}", sty_path.display()))?;
+    let gmp_map = parse_gmp(&gmp_data)
+        .map_err(|e| format!("failed to parse {}: {e}", gmp_path.display()))?;
+
+    let pal_data = sty.extract_palette_data();
+    let renderer =
+        MapRenderer::new(sty, pal_data).map_err(|e| format!("failed to create renderer for {map_name}: {e}"))?;
+
+    Ok((renderer, gmp_map))
 }
 
 impl GameApp {
@@ -435,6 +474,7 @@ impl GameApp {
             selected_slot: 0,
             areas,
             area_cursor: 0,
+            current_area: 0,
             bonus_cursor: 0,
             edit_name: String::new(),
             movie: Movie {
@@ -461,6 +501,7 @@ impl GameApp {
             menu_music_child: None,
             map_renderer: None,
             gmp_map: None,
+            map_load_attempted: false,
             credits_lines: Vec::new(),
             credits_scroll: 0.0,
         }
@@ -833,15 +874,24 @@ impl GameApp {
                     self.screen = Screen::ViewHighScores;
                 }
                 3 => {
-                    // START PLAY IN AREA — start game.
-                    // area_cursor: 0..=2 -> area (area_cursor + 1).
-                    // Connecting the selection to a specific level is done later.
+                    // START PLAY IN AREA — start the game in the selected area.
+                    // area_cursor: 0..=2 -> area (area_cursor + 1), which maps
+                    // to wil / ste / bil.  Drop any previously loaded map so
+                    // show_playing loads the newly selected area.
+                    self.current_area = self.area_cursor;
+                    self.map_renderer = None;
+                    self.gmp_map = None;
+                    self.map_load_attempted = false;
                     self.screen = Screen::Playing;
                 }
                 4 => {
                     // BONUS STAGE — start game.
                     // bonus_cursor: 0..=8 -> bonus stage A..=I.
                     // Connecting the selection to a specific level is done later.
+                    self.current_area = 0;
+                    self.map_renderer = None;
+                    self.gmp_map = None;
+                    self.map_load_attempted = false;
                     self.screen = Screen::Playing;
                 }
                 _ => {}
@@ -1148,21 +1198,19 @@ impl GameApp {
 
     /// Draw the in-game (playing) screen.
     fn show_playing(&mut self, ui: &mut egui::Ui) {
-        // Load map and renderer on first entry
-        if self.map_renderer.is_none() {
-            let sty_data = std::fs::read(self.game_root.join("data/wil.sty"))
-                .unwrap_or_default();
-            let gmp_data = std::fs::read(self.game_root.join("data/wil.gmp"))
-                .unwrap_or_default();
+        let map_name = area_map_name(self.current_area);
 
-            if !sty_data.is_empty() && !gmp_data.is_empty() {
-                let sty = StyFile::parse(&sty_data).expect("wil.sty should parse");
-                let pal_data = sty.extract_palette_data();
-                let renderer = MapRenderer::new(sty, pal_data)
-                    .expect("MapRenderer should create");
-                let gmp_map = parse_gmp(&gmp_data).expect("wil.gmp should parse");
-                self.map_renderer = Some(renderer);
-                self.gmp_map = Some(gmp_map);
+        // Load the map and renderer for the selected area on first entry.
+        // `map_load_attempted` keeps a missing/broken map from being re-read
+        // on every frame; starting a game resets it.
+        if !self.map_load_attempted {
+            self.map_load_attempted = true;
+            match load_area_map(&self.game_root, self.current_area) {
+                Ok((renderer, gmp_map)) => {
+                    self.map_renderer = Some(renderer);
+                    self.gmp_map = Some(gmp_map);
+                }
+                Err(e) => eprintln!("{e}"),
             }
         }
 
@@ -1190,7 +1238,9 @@ impl GameApp {
         // Fallback placeholder
         ui.heading(&self.label("play", "Play"));
         ui.add_space(8.0);
-        ui.label("Map not loaded. Check data/wil.sty and data/wil.gmp.");
+        ui.label(format!(
+            "Map not loaded. Check data/{map_name}.sty and data/{map_name}.gmp."
+        ));
         ui.add_space(16.0);
         if ui.button("Return to menu").clicked() {
             self.screen = Screen::Intro;
@@ -1821,6 +1871,7 @@ mod tests {
             selected_slot: 0,
             areas: vec![],
             area_cursor: 0,
+            current_area: 0,
             bonus_cursor: 0,
             edit_name: String::new(),
             movie: Movie {
@@ -1847,6 +1898,7 @@ mod tests {
             menu_music_child: None,
             map_renderer: None,
             gmp_map: None,
+            map_load_attempted: false,
             credits_lines: Vec::new(),
             credits_scroll: 0.0,
         };
@@ -1914,6 +1966,29 @@ mod tests {
             .filter(|s| matches!(s.shape, egui::epaint::Shape::Text(_)))
             .count();
         assert!(text_shapes > 0, "credits roll should paint text lines");
+    }
+
+    #[test]
+    fn area_selection_maps_to_expected_map_assets() {
+        assert_eq!(area_map_name(0), "wil"); // area 1
+        assert_eq!(area_map_name(1), "ste"); // area 2
+        assert_eq!(area_map_name(2), "bil"); // area 3
+        // Out-of-range values fall back to the first area.
+        assert_eq!(area_map_name(3), "wil");
+    }
+
+    #[test]
+    fn area_maps_load_for_all_three_areas() {
+        let game_root = Path::new(DATA).parent().expect("GTA2 root");
+        for (area, name) in [(0usize, "wil"), (1, "ste"), (2, "bil")] {
+            let (renderer, map) =
+                load_area_map(game_root, area).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(!renderer.tiles.is_empty(), "{name}: no tiles parsed");
+            assert!(
+                map.columns.iter().any(|c| c.is_some()),
+                "{name}: no map columns"
+            );
+        }
     }
 
     #[test]
@@ -2030,6 +2105,7 @@ text_speed = 3
             selected_slot: 0,
             areas: vec![],
             area_cursor: 0,
+            current_area: 0,
             bonus_cursor: 0,
             edit_name: String::new(),
             movie: Movie {
@@ -2056,6 +2132,7 @@ text_speed = 3
             menu_music_child: None,
             map_renderer: None,
             gmp_map: None,
+            map_load_attempted: false,
             credits_lines: Vec::new(),
             credits_scroll: 0.0,
         };
