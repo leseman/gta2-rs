@@ -17,7 +17,7 @@
 //! the lid are drawn.  Painter's algorithm: layers ascending z, cells within a
 //! layer sorted far -> near (Chebyshev distance from the camera centre).
 
-use crate::map::{face_lighting, face_tile, BlockInfo, GmpMap};
+use crate::map::{face_flip, face_lighting, face_rotation, face_tile, BlockInfo, GmpMap};
 use crate::sty::{StyFile, StyTile};
 use eframe::egui;
 
@@ -43,6 +43,33 @@ const TILE_COUNT: usize = 992;
 #[inline]
 fn quad_triangle_indices(base: u32) -> [u32; 6] {
     [base, base + 1, base + 2, base, base + 2, base + 3]
+}
+
+/// Apply a face's flip (bit 13) and rotation (bits 14-15) to its texture
+/// coordinates, matching the original engine's `gbh_DrawTile`: rotate the tile
+/// in 90-degree clockwise steps, then mirror it left-to-right when flipped.
+///
+/// The engine permutes the four UVs (`new[i] = old[P(i)]`) rather than
+/// transforming the values.  This matters for side faces, whose base UVs are
+/// already rotated relative to the tile: permuting keeps the map rotation in
+/// tile space, exactly like the original.
+fn rotate_flip_uvs(uvs: &mut [(f32, f32); 4], face: u16) {
+    // P[i] is the old vertex whose UV ends up on vertex i.
+    let permutation = match (face_rotation(face), face_flip(face)) {
+        (0, false) => [0, 1, 2, 3],
+        (1, false) => [3, 0, 1, 2], // 90 deg clockwise
+        (2, false) => [2, 3, 0, 1], // 180 deg
+        (3, false) => [1, 2, 3, 0], // 270 deg clockwise
+        (0, true) => [1, 0, 3, 2],
+        (1, true) => [0, 3, 2, 1],
+        (2, true) => [3, 2, 1, 0],
+        (3, true) => [2, 1, 0, 3],
+        _ => [0, 1, 2, 3],
+    };
+    let old = *uvs;
+    for (uv, &src) in uvs.iter_mut().zip(permutation.iter()) {
+        *uv = old[src];
+    }
 }
 
 /// Texture cache for map tiles.
@@ -179,15 +206,17 @@ impl MapRenderer {
             )
         };
 
-        // Append a textured quad to the mesh group for `tile_id`, creating the
-        // group (and loading the texture) on first use.
+        // Append a textured quad to the mesh group for `face`'s tile, creating
+        // the group (and loading the texture) on first use.  The face's flip
+        // and rotation bits are applied to the UVs here.
         let add_quad = |groups: &mut HashMap<u16, egui::Mesh>,
                             renderer: &mut MapRenderer,
                             ctx: &egui::Context,
-                            tile_id: u16,
+                            face: u16,
                             pts: [egui::Pos2; 4],
-                            uvs: [(f32, f32); 4],
+                            mut uvs: [(f32, f32); 4],
                             color: egui::Color32| {
+            let tile_id = face_tile(face);
             if tile_id == 0 || tile_id as usize >= TILE_COUNT {
                 return;
             }
@@ -198,6 +227,7 @@ impl MapRenderer {
                 Some(t) => t,
                 None => return,
             };
+            rotate_flip_uvs(&mut uvs, face);
             let mesh = groups.entry(tile_id).or_insert_with(|| {
                 egui::Mesh::with_texture(texture.id())
             });
@@ -261,7 +291,7 @@ impl MapRenderer {
                 // left face (west, x = xf), u along +y, v down from top.
                 add_quad(
                     &mut groups, self, &ctx,
-                    face_tile(block.left),
+                    block.left,
                     [p_bl, p_tl, p_tl_t, p_bl_t],
                     [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
                     wall_color,
@@ -269,7 +299,7 @@ impl MapRenderer {
                 // right face (east, x = x1), u along -y, v down from top.
                 add_quad(
                     &mut groups, self, &ctx,
-                    face_tile(block.right),
+                    block.right,
                     [p_br, p_br_t, p_tr_t, p_tr],
                     [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
                     wall_color,
@@ -277,7 +307,7 @@ impl MapRenderer {
                 // top face (north, y = yf), u along +x, v down from top.
                 add_quad(
                     &mut groups, self, &ctx,
-                    face_tile(block.top),
+                    block.top,
                     [p_bl, p_br, p_br_t, p_bl_t],
                     [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
                     wall_color,
@@ -285,7 +315,7 @@ impl MapRenderer {
                 // bottom face (south, y = y1), u along -x, v down from top.
                 add_quad(
                     &mut groups, self, &ctx,
-                    face_tile(block.bottom),
+                    block.bottom,
                     [p_tl, p_tl_t, p_tr_t, p_tr],
                     [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
                     wall_color,
@@ -302,7 +332,7 @@ impl MapRenderer {
                     );
                     add_quad(
                         &mut groups, self, &ctx,
-                        lid_tile,
+                        block.lid,
                         [p_bl_t, p_br_t, p_tr_t, p_tl_t],
                         [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
                         lid_color,
@@ -426,5 +456,28 @@ mod tests {
             uncovered.len(),
             &uncovered[..uncovered.len().min(4)]
         );
+    }
+
+    /// Rotation/flip must match the original engine's `gbh_DrawTile` UV
+    /// permutation: 90/180/270 degrees clockwise, then a left-right mirror.
+    #[test]
+    fn rotate_flip_uvs_matches_engine() {
+        let base = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        let cases = [
+            (0u16, false, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+            (1, false, [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),
+            (2, false, [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)]),
+            (3, false, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
+            (0, true, [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]),
+            (1, true, [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]),
+            (2, true, [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]),
+            (3, true, [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)]),
+        ];
+        for (rot, flip, expected) in cases {
+            let face = (rot << 14) | ((flip as u16) << 13) | 1;
+            let mut uvs = base;
+            rotate_flip_uvs(&mut uvs, face);
+            assert_eq!(uvs, expected, "rot={rot} flip={flip}");
+        }
     }
 }
