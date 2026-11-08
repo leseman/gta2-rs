@@ -35,6 +35,16 @@ const LID_LIGHT: [f32; 4] = [1.00, 0.88, 0.70, 0.55];
 /// Tile ids >= this are sentinels and must be skipped.
 const TILE_COUNT: usize = 992;
 
+/// Triangle indices for a quad whose four vertices were pushed in ring order
+/// (`base+0` .. `base+3`).  Both triangles must share the `0`-`2` diagonal;
+/// using the `1`-`3` diagonal for the second triangle instead makes the two
+/// triangles overlap on one side and leaves a corner triangle unpainted, which
+/// shows up as black void triangles on the map.
+#[inline]
+fn quad_triangle_indices(base: u32) -> [u32; 6] {
+    [base, base + 1, base + 2, base, base + 2, base + 3]
+}
+
 /// Texture cache for map tiles.
 /// Stores egui TextureHandles indexed by tile_id.
 #[derive(Clone, Default)]
@@ -199,8 +209,9 @@ impl MapRenderer {
                     color,
                 });
             }
-            mesh.add_triangle(base + 0, base + 1, base + 2);
-            mesh.add_triangle(base + 2, base + 1, base + 3);
+            let tri = quad_triangle_indices(base);
+            mesh.add_triangle(tri[0], tri[1], tri[2]);
+            mesh.add_triangle(tri[3], tri[4], tri[5]);
         };
 
         for zb in 0..7i32 {
@@ -357,4 +368,63 @@ fn block_at<'a>(gmp_map: &'a GmpMap, x: i32, y: i32, za: usize) -> Option<&'a Bl
         return None;
     }
     gmp_map.blocks.get(block_id as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn point_in_triangle(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> bool {
+        let d1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
+        let d2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y);
+        let d3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y);
+        let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+        let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+        !(has_neg && has_pos)
+    }
+
+    /// Every point of a quad must be covered by one of its two triangles.
+    ///
+    /// Regression test for the black void triangles seen on map textures: the
+    /// second triangle used to be built along the other diagonal, so the two
+    /// triangles overlapped on the right and left the left corner triangle
+    /// unpainted (showing the void background through it).
+    #[test]
+    fn quad_triangles_cover_the_whole_quad() {
+        let corners = [
+            egui::pos2(0.0, 0.0),
+            egui::pos2(1.0, 0.0),
+            egui::pos2(1.0, 1.0),
+            egui::pos2(0.0, 1.0),
+        ];
+        let idx = quad_triangle_indices(0);
+        let t0 = [
+            corners[idx[0] as usize],
+            corners[idx[1] as usize],
+            corners[idx[2] as usize],
+        ];
+        let t1 = [
+            corners[idx[3] as usize],
+            corners[idx[4] as usize],
+            corners[idx[5] as usize],
+        ];
+
+        let mut uncovered = Vec::new();
+        for yi in 0..=64 {
+            for xi in 0..=64 {
+                let p = egui::pos2(xi as f32 / 64.0, yi as f32 / 64.0);
+                if !point_in_triangle(p, t0[0], t0[1], t0[2])
+                    && !point_in_triangle(p, t1[0], t1[1], t1[2])
+                {
+                    uncovered.push(p);
+                }
+            }
+        }
+        assert!(
+            uncovered.is_empty(),
+            "{} sample points uncovered, e.g. {:?}",
+            uncovered.len(),
+            &uncovered[..uncovered.len().min(4)]
+        );
+    }
 }
