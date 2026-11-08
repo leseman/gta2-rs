@@ -15,13 +15,13 @@
 //! bottom (z) projection to the top (z+1) projection and the lid is drawn on
 //! top.  All four sides (left/west, right/east, top/north, bottom/south) plus
 //! the lid are drawn.  Painter's algorithm: layers ascending z, cells within a
-//! layer sorted far -> near (Chebyshev distance from the camera centre).
+//! layer sorted far -> near (Chebyshev distance from the camera centre), and
+//! faces within a block in the engine's order (left, right, top, bottom, lid).
+//! Everything goes into one mesh so that order is preserved exactly.
 
 use crate::map::{face_flip, face_lighting, face_rotation, face_tile, BlockInfo, GmpMap};
 use crate::sty::{StyFile, StyTile};
 use eframe::egui;
-
-use std::collections::HashMap;
 
 /// Dark fill for undrawn void regions so rare gaps do not look like render bugs.
 const VOID_COLOR: egui::Color32 = egui::Color32::from_rgb(30, 30, 36);
@@ -72,46 +72,73 @@ fn rotate_flip_uvs(uvs: &mut [(f32, f32); 4], face: u16) {
     }
 }
 
-/// Texture cache for map tiles.
-/// Stores egui TextureHandles indexed by tile_id.
+/// Texture atlas for map tiles.
+///
+/// Every 64x64 STY tile lives in a fixed grid slot, so the whole map can be
+/// drawn as a *single* mesh. That is essential for correctness: the original
+/// engine paints every face immediately, in block order, so overlapping
+/// transparent/coplanar tiles blend in a fixed order. Drawing one mesh per
+/// tile and iterating a `HashMap` (as this renderer used to) reorders those
+/// overlaps on every repaint, which shows up as flickering objects.
+const TILE_PX: usize = 64;
+const ATLAS_COLS: usize = 32;
+const ATLAS_ROWS: usize = 32;
+const ATLAS_WIDTH: usize = TILE_PX * ATLAS_COLS;
+const ATLAS_HEIGHT: usize = TILE_PX * ATLAS_ROWS;
+
+/// Half-texel inset, matching the engine's `0.5 .. 63.4999` tile UVs so
+/// NEAREST sampling never bleeds into a neighbouring atlas slot.
+const TILE_UV_LO: f32 = 0.5;
+const TILE_UV_HI: f32 = 63.4999;
+
 #[derive(Clone, Default)]
 pub struct TileTextureCache {
-    textures: Vec<Option<egui::TextureHandle>>,
+    atlas: Option<egui::TextureHandle>,
 }
 
 impl TileTextureCache {
     pub fn new() -> Self {
-        Self {
-            textures: vec![None; 1024], // tile IDs 0-1023
-        }
+        Self { atlas: None }
     }
 
-    /// Get or create a texture for the given tile.
-    pub fn get_or_create(
-        &mut self,
-        ctx: &egui::Context,
-        tile_id: u16,
-        tile: &StyTile,
-    ) -> Option<egui::TextureHandle> {
-        if tile_id as usize >= self.textures.len() {
-            return None;
-        }
-
-        if self.textures[tile_id as usize].is_none() {
+    /// Build the atlas once and return its handle.
+    pub fn atlas(&mut self, ctx: &egui::Context, tiles: &[StyTile]) -> egui::TextureHandle {
+        if self.atlas.is_none() {
+            let mut rgba = vec![0u8; ATLAS_WIDTH * ATLAS_HEIGHT * 4];
+            for (tile_id, tile) in tiles.iter().enumerate().take(TILE_COUNT) {
+                let dst_x = (tile_id % ATLAS_COLS) * TILE_PX;
+                let dst_y = (tile_id / ATLAS_COLS) * TILE_PX;
+                let w = (tile.width as usize).min(TILE_PX);
+                let h = (tile.height as usize).min(TILE_PX);
+                for y in 0..h {
+                    let src = y * tile.width as usize * 4;
+                    let dst = ((dst_y + y) * ATLAS_WIDTH + dst_x) * 4;
+                    rgba[dst..dst + w * 4].copy_from_slice(&tile.pixels[src..src + w * 4]);
+                }
+            }
             let image = egui::ColorImage::from_rgba_unmultiplied(
-                [tile.width as usize, tile.height as usize],
-                &tile.pixels,
+                [ATLAS_WIDTH, ATLAS_HEIGHT],
+                &rgba,
             );
-            let handle = ctx.load_texture(
-                format!("tile_{}", tile_id),
+            self.atlas = Some(ctx.load_texture(
+                "tile_atlas",
                 image,
                 egui::TextureOptions::NEAREST,
-            );
-            self.textures[tile_id as usize] = Some(handle);
+            ));
         }
-
-        self.textures[tile_id as usize].clone()
+        self.atlas.clone().expect("atlas was just created")
     }
+}
+
+/// Map tile-local UV coordinates (0..1) to atlas coordinates for `tile_id`.
+fn atlas_uv(tile_id: u16, u: f32, v: f32) -> egui::Pos2 {
+    let col = (tile_id as usize % ATLAS_COLS) as f32;
+    let row = (tile_id as usize / ATLAS_COLS) as f32;
+    let span = TILE_UV_HI - TILE_UV_LO;
+    egui::pos2(
+        (col * TILE_PX as f32 + TILE_UV_LO + u * span) / ATLAS_WIDTH as f32,
+        (row * TILE_PX as f32 + TILE_UV_LO + v * span) / ATLAS_HEIGHT as f32,
+    )
 }
 
 /// Camera for map viewing, in world-space cell coordinates.
@@ -157,19 +184,33 @@ impl MapRenderer {
         })
     }
 
-    /// Get the tile texture for a given tile ID, creating it if needed.
-    fn tile_texture(&mut self, ctx: &egui::Context, tile_id: u16) -> Option<egui::TextureHandle> {
-        if tile_id as usize >= self.tiles.len() {
-            return None;
-        }
-        let tile = &self.tiles[tile_id as usize];
-        self.texture_cache.get_or_create(ctx, tile_id, tile)
-    }
-
     /// Render the map with authentic semi-3D depth.
     pub fn render(&mut self, ui: &mut egui::Ui, gmp_map: &GmpMap) {
         let ctx = ui.ctx().clone();
         let screen = ui.available_rect_before_wrap();
+
+        // Fill the void background.
+        ui.painter_at(screen).rect_filled(screen, 0.0, VOID_COLOR);
+
+        let atlas = self.texture_cache.atlas(&ctx, &self.tiles);
+        let mesh = self.build_mesh(gmp_map, screen, atlas.id());
+        ui.painter_at(screen).add(egui::Shape::mesh(mesh));
+    }
+
+    /// Build the whole visible map as a single textured mesh.
+    ///
+    /// One mesh is required for correctness: it preserves the original
+    /// engine's painter order (z-layers ascending, far-to-near cells, and
+    /// within a block left, right, top, bottom, lid). Splitting the map into
+    /// one mesh per texture and painting them in `HashMap` order reorders
+    /// overlapping transparent or coplanar faces on every repaint, which
+    /// appears as flickering objects.
+    fn build_mesh(
+        &self,
+        gmp_map: &GmpMap,
+        screen: egui::Rect,
+        texture: egui::TextureId,
+    ) -> egui::Mesh {
         let center = screen.center();
 
         let tile_size = 64.0 * self.camera.zoom;
@@ -179,9 +220,6 @@ impl MapRenderer {
         let cam_height = cam_z + 8.0;
         // So the street surface (lid at z=2) projects at exactly `tile_size` px.
         let screen_scale = tile_size * (cam_z + 6.0);
-
-        // Fill the void background.
-        ui.painter_at(screen).rect_filled(screen, 0.0, VOID_COLOR);
 
         // World-space cell range that can project onto the screen.  Use the
         // shallowest scale (z=0) so every possibly-visible cell is included.
@@ -193,8 +231,7 @@ impl MapRenderer {
         let min_y = ((self.camera.center_y - r as f32).floor() as i32).clamp(0, 255);
         let max_y = ((self.camera.center_y + r as f32).ceil() as i32).clamp(0, 255);
 
-        // One mesh per tile texture, painted separately.
-        let mut groups: HashMap<u16, egui::Mesh> = HashMap::new();
+        let mut mesh = egui::Mesh::with_texture(texture);
 
         let project = |wx: f32, wy: f32, z: f32| -> egui::Pos2 {
             let depth = cam_height - z;
@@ -206,36 +243,24 @@ impl MapRenderer {
             )
         };
 
-        // Append a textured quad to the mesh group for `face`'s tile, creating
-        // the group (and loading the texture) on first use.  The face's flip
-        // and rotation bits are applied to the UVs here.
-        let add_quad = |groups: &mut HashMap<u16, egui::Mesh>,
-                            renderer: &mut MapRenderer,
-                            ctx: &egui::Context,
-                            face: u16,
-                            pts: [egui::Pos2; 4],
-                            mut uvs: [(f32, f32); 4],
-                            color: egui::Color32| {
+        // Append a textured quad for `face` to the mesh. The face's flip and
+        // rotation bits are applied to the UVs, then the tile-local UVs are
+        // mapped into the atlas.
+        let add_quad = |mesh: &mut egui::Mesh,
+                        face: u16,
+                        pts: [egui::Pos2; 4],
+                        mut uvs: [(f32, f32); 4],
+                        color: egui::Color32| {
             let tile_id = face_tile(face);
             if tile_id == 0 || tile_id as usize >= TILE_COUNT {
                 return;
             }
-            if renderer.tiles.get(tile_id as usize).is_none() {
-                return;
-            }
-            let texture = match renderer.tile_texture(ctx, tile_id) {
-                Some(t) => t,
-                None => return,
-            };
             rotate_flip_uvs(&mut uvs, face);
-            let mesh = groups.entry(tile_id).or_insert_with(|| {
-                egui::Mesh::with_texture(texture.id())
-            });
             let base = mesh.vertices.len() as u32;
             for i in 0..4 {
                 mesh.vertices.push(egui::epaint::Vertex {
                     pos: pts[i],
-                    uv: egui::pos2(uvs[i].0, uvs[i].1),
+                    uv: atlas_uv(tile_id, uvs[i].0, uvs[i].1),
                     color,
                 });
             }
@@ -290,7 +315,7 @@ impl MapRenderer {
                 // left, right, top, bottom, then lid.
                 // left face (west, x = xf), u along +y, v down from top.
                 add_quad(
-                    &mut groups, self, &ctx,
+                    &mut mesh,
                     block.left,
                     [p_bl, p_tl, p_tl_t, p_bl_t],
                     [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
@@ -298,7 +323,7 @@ impl MapRenderer {
                 );
                 // right face (east, x = x1), u along -y, v down from top.
                 add_quad(
-                    &mut groups, self, &ctx,
+                    &mut mesh,
                     block.right,
                     [p_br, p_br_t, p_tr_t, p_tr],
                     [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
@@ -306,7 +331,7 @@ impl MapRenderer {
                 );
                 // top face (north, y = yf), u along +x, v down from top.
                 add_quad(
-                    &mut groups, self, &ctx,
+                    &mut mesh,
                     block.top,
                     [p_bl, p_br, p_br_t, p_bl_t],
                     [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
@@ -314,7 +339,7 @@ impl MapRenderer {
                 );
                 // bottom face (south, y = y1), u along -x, v down from top.
                 add_quad(
-                    &mut groups, self, &ctx,
+                    &mut mesh,
                     block.bottom,
                     [p_tl, p_tl_t, p_tr_t, p_tr],
                     [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
@@ -331,7 +356,7 @@ impl MapRenderer {
                         (255.0 * light) as u8,
                     );
                     add_quad(
-                        &mut groups, self, &ctx,
+                        &mut mesh,
                         block.lid,
                         [p_bl_t, p_br_t, p_tr_t, p_tl_t],
                         [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
@@ -341,10 +366,7 @@ impl MapRenderer {
             }
         }
 
-        // Paint each texture group.
-        for (_tile_id, mesh) in groups {
-            ui.painter_at(screen).add(egui::Shape::mesh(mesh));
-        }
+        mesh
     }
 
     /// Handle camera movement from keyboard input.
@@ -478,6 +500,135 @@ mod tests {
             let mut uvs = base;
             rotate_flip_uvs(&mut uvs, face);
             assert_eq!(uvs, expected, "rot={rot} flip={flip}");
+        }
+    }
+
+    /// Atlas UVs must stay inside their tile's slot (with the half-texel
+    /// inset), otherwise NEAREST sampling picks up a neighbouring tile.
+    #[test]
+    fn atlas_uv_stays_inside_its_tile() {
+        for tile_id in [0u16, 1, 31, 32, 33, 500, 991] {
+            let col = tile_id as usize % ATLAS_COLS;
+            let row = tile_id as usize / ATLAS_COLS;
+            for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5)] {
+                let p = atlas_uv(tile_id, u, v);
+                let x = p.x * ATLAS_WIDTH as f32;
+                let y = p.y * ATLAS_HEIGHT as f32;
+                let min_x = (col * TILE_PX) as f32 + TILE_UV_LO;
+                let max_x = (col * TILE_PX) as f32 + TILE_UV_HI;
+                let min_y = (row * TILE_PX) as f32 + TILE_UV_LO;
+                let max_y = (row * TILE_PX) as f32 + TILE_UV_HI;
+                assert!(
+                    x >= min_x - 1e-3 && x <= max_x + 1e-3,
+                    "tile {tile_id} u={u} x={x} outside [{min_x}, {max_x}]"
+                );
+                assert!(
+                    y >= min_y - 1e-3 && y <= max_y + 1e-3,
+                    "tile {tile_id} v={v} y={y} outside [{min_y}, {max_y}]"
+                );
+            }
+        }
+    }
+
+    fn one_block_map(block: BlockInfo) -> GmpMap {
+        use crate::map::Column;
+        let mut base = [[0u16; 256]; 256];
+        let mut columns: Vec<Option<Column>> = vec![None; 256 * 256];
+        base[128][128] = 1;
+        columns[128 * 256 + 128] = Some(Column {
+            height: 1,
+            offset: 0,
+            block_ids: vec![1],
+        });
+        GmpMap {
+            base,
+            columns,
+            // Block 0 is never referenced; block 1 is the one drawn.
+            blocks: vec![
+                BlockInfo {
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                    lid: 0,
+                    arrows: 0,
+                    slope_type: 0,
+                },
+                block,
+            ],
+        }
+    }
+
+    fn test_renderer() -> MapRenderer {
+        MapRenderer {
+            sty_file: StyFile {
+                version: 0,
+                sections: Vec::new(),
+            },
+            tiles: Vec::new(),
+            texture_cache: TileTextureCache::new(),
+            camera: MapCamera::new(),
+        }
+    }
+
+    /// Regression test for the transparent-tile flicker: the same view must
+    /// produce exactly the same mesh every time.  The old renderer grouped
+    /// quads by texture in a `HashMap`, whose iteration order changes between
+    /// repaints, so overlapping transparent/coplanar tiles swapped order.
+    #[test]
+    fn mesh_build_is_deterministic() {
+        let map = one_block_map(BlockInfo {
+            left: 1,
+            right: 2,
+            top: 3,
+            bottom: 4,
+            lid: 5,
+            arrows: 0,
+            slope_type: 0,
+        });
+        let renderer = test_renderer();
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(800.0, 600.0),
+        );
+        let a = renderer.build_mesh(&map, rect, egui::TextureId::default());
+        let b = renderer.build_mesh(&map, rect, egui::TextureId::default());
+        assert_eq!(a.vertices, b.vertices);
+        assert_eq!(a.indices, b.indices);
+    }
+
+    /// Faces must be emitted in the engine's per-block order
+    /// (left, right, top, bottom, lid) so painter blending matches.
+    #[test]
+    fn mesh_keeps_engine_face_order() {
+        let faces = [1u16, 2, 3, 4, 5];
+        let map = one_block_map(BlockInfo {
+            left: faces[0],
+            right: faces[1],
+            top: faces[2],
+            bottom: faces[3],
+            lid: faces[4],
+            arrows: 0,
+            slope_type: 0,
+        });
+        let renderer = test_renderer();
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(800.0, 600.0),
+        );
+        let mesh = renderer.build_mesh(&map, rect, egui::TextureId::default());
+        assert_eq!(mesh.vertices.len(), faces.len() * 4);
+        for (quad, &face) in faces.iter().enumerate() {
+            let uv = mesh.vertices[quad * 4].uv;
+            let col = (uv.x * ATLAS_WIDTH as f32).floor() as usize / TILE_PX;
+            let row = (uv.y * ATLAS_HEIGHT as f32).floor() as usize / TILE_PX;
+            let tile_id = (row * ATLAS_COLS + col) as u16;
+            assert_eq!(
+                tile_id,
+                face_tile(face),
+                "quad {quad} should use face tile {}",
+                face_tile(face)
+            );
         }
     }
 }
