@@ -57,6 +57,39 @@ pub struct ScrLighting {
     pub shading_level: u8,
 }
 
+/// Where a level script spawns the player.
+///
+/// GTA2 stores this as a `PLAYER_PED` command (opcode 5) in the level's
+/// `.scr`. It is not derived from the map centre: each area and bonus stage
+/// has its own hard-coded position. `ScriptThread::SCRCMD_PLAYER_PED_503A20`
+/// passes the record straight to `SpawnPedAt`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerStart {
+    /// World x in tiles.
+    pub x: f32,
+    /// World y in tiles.
+    pub y: f32,
+    /// Feet height in tiles, or `None` when the script uses the 255.0
+    /// "snap to ground" sentinel.
+    pub z: Option<f32>,
+    /// Facing direction in degrees (`Ang16` is 4 units per degree).
+    pub rotation: f32,
+    /// Ped remap / skin number (25 for the player ped).
+    pub remap: u8,
+}
+
+impl PlayerStart {
+    /// Resolve the spawn position against a loaded map, computing the ground
+    /// height when the script asked for it.
+    pub fn position(&self, map: &GmpMap) -> [f32; 3] {
+        let z = self
+            .z
+            .or_else(|| map.ground_z(self.x, self.y))
+            .unwrap_or(0.0);
+        [self.x, self.y, z]
+    }
+}
+
 /// A vertical column of blocks at a single (x,y) ground position.
 #[derive(Debug, Clone)]
 pub struct Column {
@@ -166,6 +199,155 @@ pub fn face_rotation(value: u16) -> u8 {
 #[inline]
 pub fn face_lighting(value: u16) -> u8 {
     ((value >> 10) & 3) as u8
+}
+
+/// Direction in which a gradient-slope lid rises.
+///
+/// Matches `gmp_map_slope::field_0_gradient_direction` / the engine's
+/// `car_surface_type` values (`NORTH_1` .. `EAST_4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlopeDirection {
+    North,
+    South,
+    West,
+    East,
+}
+
+/// A gradient slope block's lid geometry within its 1-unit cell.
+///
+/// The engine's `gGmpSlopes_6F5BA8` table stores a gradient direction, a
+/// gradient size (1, 2 or 8 steps per tile) and a level (which step this
+/// block occupies). `lower` and `higher` are the lid heights at the low and
+/// high edges of the cell, as fractions of one block height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlopeGradient {
+    pub direction: SlopeDirection,
+    pub lower: f32,
+    pub higher: f32,
+}
+
+impl SlopeGradient {
+    /// Lid height at a tile-local position (`x_off`, `y_off` in 0..1).
+    pub fn height(self, x_off: f32, y_off: f32) -> f32 {
+        let t = match self.direction {
+            SlopeDirection::North => 1.0 - y_off,
+            SlopeDirection::South => y_off,
+            SlopeDirection::West => 1.0 - x_off,
+            SlopeDirection::East => x_off,
+        };
+        self.lower + (self.higher - self.lower) * t
+    }
+}
+
+/// Decode a GMP slope byte into a gradient slope, or `None` when the block is
+/// flat or uses one of the special (diagonal wall / triangular / partial)
+/// slope types.
+///
+/// Bits 0-1 are the surface type (air/road/pavement/field); bits 2-7 are the
+/// slope index. Indices 1-8 are half-height (2-step) slopes, 9-40 are
+/// 1/8-height (8-step) slopes, and 41-44 are full-height (1-step) slopes.
+/// Indices 45+ are the special types in `MapSlopes` (0xB4..0xF4) and index 63
+/// (0xFC) means "the slope is in the block above".
+pub fn slope_gradient(slope_type: u8) -> Option<SlopeGradient> {
+    let bits = slope_bits(slope_type);
+    if bits == 0 || bits >= 0xB4 {
+        return None;
+    }
+
+    let idx = (slope_type >> 2) as usize;
+    let (size, level, direction): (usize, usize, SlopeDirection) = if idx <= 8 {
+        let direction = match (idx + 1) / 2 {
+            1 => SlopeDirection::North,
+            2 => SlopeDirection::South,
+            3 => SlopeDirection::West,
+            _ => SlopeDirection::East,
+        };
+        (2, if idx % 2 == 1 { 1 } else { 0 }, direction)
+    } else if idx <= 40 {
+        let k = idx - 9;
+        let direction = match k / 8 + 1 {
+            1 => SlopeDirection::North,
+            2 => SlopeDirection::South,
+            3 => SlopeDirection::West,
+            _ => SlopeDirection::East,
+        };
+        (8, 7 - (k % 8), direction)
+    } else {
+        let direction = match idx - 40 {
+            1 => SlopeDirection::North,
+            2 => SlopeDirection::South,
+            3 => SlopeDirection::West,
+            _ => SlopeDirection::East,
+        };
+        (1, 0, direction)
+    };
+
+    Some(SlopeGradient {
+        direction,
+        lower: (size - level - 1) as f32 / size as f32,
+        higher: (size - level) as f32 / size as f32,
+    })
+}
+
+impl GmpMap {
+    /// The block at absolute level `z` in the column at (x, y).
+    ///
+    /// Returns `None` for out-of-range coordinates, levels outside the
+    /// column, and block id 0 (which the map format uses for air).
+    pub fn block_at(&self, x: i32, y: i32, z: i32) -> Option<&BlockInfo> {
+        if !(0..256).contains(&x) || !(0..256).contains(&y) {
+            return None;
+        }
+        let column = self.columns[y as usize * 256 + x as usize].as_ref()?;
+        let idx = z - column.offset as i32;
+        if idx < 0 {
+            return None;
+        }
+        let block_id = *column.block_ids.get(idx as usize)?;
+        if block_id == 0 {
+            return None;
+        }
+        self.blocks.get(block_id as usize)
+    }
+
+    /// Height of the walkable surface at world position (x, y), in tiles.
+    ///
+    /// Mirrors `Map_0x370::FindGroundZForCoord_4E5B60`: take the highest
+    /// non-air block in the column and return its top. Flat blocks end at
+    /// `level + 1`; gradient slopes interpolate across the cell with
+    /// `UpdateZFromSlopeAtCoord_4E5BF0` (including the 1/64 minimum height).
+    pub fn ground_z(&self, x: f32, y: f32) -> Option<f32> {
+        let xi = x.floor() as i32;
+        let yi = y.floor() as i32;
+        if !(0..256).contains(&xi) || !(0..256).contains(&yi) {
+            return None;
+        }
+        let column = self.columns[yi as usize * 256 + xi as usize].as_ref()?;
+
+        for (i, &block_id) in column.block_ids.iter().enumerate().rev() {
+            if block_id == 0 {
+                continue;
+            }
+            let Some(block) = self.blocks.get(block_id as usize) else {
+                continue;
+            };
+            if block.block_type() == BlockType::Air {
+                continue;
+            }
+            let level = column.offset as i32 + i as i32;
+            return match slope_gradient(block.slope_type) {
+                Some(slope) => {
+                    let mut relative = slope.height(x - xi as f32, y - yi as f32);
+                    if relative == 0.0 {
+                        relative = 1.0 / 64.0;
+                    }
+                    Some(level as f32 + relative)
+                }
+                None => Some(level as f32 + 1.0),
+            };
+        }
+        None
+    }
 }
 
 /// Parse a GMP file's CMAP chunk.
@@ -300,6 +482,63 @@ pub fn parse_scr_lighting(data: &[u8]) -> Option<ScrLighting> {
     }
 
     ambient.map(|ambient| ScrLighting { ambient, shading_level })
+}
+
+/// Parse the player's spawn from a level script.
+///
+/// Returns the first `PLAYER_PED` command (opcode 5), which every shipped
+/// area and bonus script declares as command index 1. Layout:
+///
+/// ```text
+/// +0x00 s16 cmd_this
+/// +0x02 u16 type (= 5)
+/// +0x04 s16 cmd_next
+/// +0x06 s16 return_value
+/// +0x08 u32 ped pointer (filled in at runtime)
+/// +0x0C s32 x  (16.14 fixed point)
+/// +0x10 s32 y
+/// +0x14 s32 z  (255.0 means "snap to ground")
+/// +0x18 u16 rotation (Ang16, 4 units per degree)
+/// +0x1A s16 remap
+/// ```
+pub fn parse_scr_player_start(data: &[u8]) -> Option<PlayerStart> {
+    const BASE_POINTERS: usize = 6000;
+    const SCRIPT_DATA_OFFSET: usize = BASE_POINTERS * 2; // 12000
+    const SCRIPT_DATA_LEN: usize = 65536;
+    if data.len() < SCRIPT_DATA_OFFSET + SCRIPT_DATA_LEN {
+        return None;
+    }
+    let script = &data[SCRIPT_DATA_OFFSET..SCRIPT_DATA_OFFSET + SCRIPT_DATA_LEN];
+
+    for i in 0..BASE_POINTERS {
+        let off = u16::from_le_bytes([data[i * 2], data[i * 2 + 1]]) as usize;
+        if off == 0 || off + 0x1C > script.len() {
+            continue;
+        }
+        let cmd = &script[off..];
+        let ty = u16::from_le_bytes([cmd[2], cmd[3]]);
+        if ty != 5 {
+            continue;
+        }
+
+        let read_i32 = |at: usize| {
+            i32::from_le_bytes([cmd[at], cmd[at + 1], cmd[at + 2], cmd[at + 3]])
+        };
+        let x = read_i32(0x0C) as f32 / 16384.0;
+        let y = read_i32(0x10) as f32 / 16384.0;
+        let z = read_i32(0x14) as f32 / 16384.0;
+        let rotation = u16::from_le_bytes([cmd[0x18], cmd[0x19]]) as f32 / 4.0;
+        let remap = i16::from_le_bytes([cmd[0x1A], cmd[0x1B]]) as u8;
+
+        return Some(PlayerStart {
+            x,
+            y,
+            z: if z == 255.0 { None } else { Some(z) },
+            rotation,
+            remap,
+        });
+    }
+    None
 }
 
 /// Parse a DMAP (32-bit) compressed map chunk.
@@ -671,6 +910,62 @@ mod tests {
                 lighting.shading_level, shading_level,
                 "{name}: shading level"
             );
+        }
+    }
+
+    #[test]
+    fn test_scr_player_starts_match_scripts() {
+        let base = "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data";
+        // (script, x, y, z, rotation) — z None means the 255.0 ground sentinel.
+        let cases = [
+            ("wil", 159.5, 139.5, Some(2.0), 45.0),
+            ("ste", 113.5, 124.7, None, 0.25),
+            ("bil", 44.5, 102.0, Some(2.0), 0.0),
+            ("lorne2e", 125.0, 132.0, None, 0.25),
+            ("lorne2m", 164.0, 203.0, None, 0.25),
+            ("lorne2h", 117.5, 133.5, None, 0.25),
+            ("mike1e", 99.5, 104.5, Some(3.0), 45.0),
+            ("mike1m", 123.5, 83.5, Some(3.0), 45.0),
+            ("mike1h", 75.5, 110.5, Some(3.0), 45.0),
+            ("mike2e", 131.0, 193.5, Some(3.0), 45.0),
+            ("mike2m", 136.5, 135.0, Some(4.0), 45.0),
+            ("mike2h", 105.5, 121.0, Some(3.0), 45.0),
+        ];
+        for (name, x, y, z, rotation) in cases {
+            let data = std::fs::read(format!("{base}/{name}.scr"))
+                .unwrap_or_else(|e| panic!("{name}.scr: {e}"));
+            let start = parse_scr_player_start(&data)
+                .unwrap_or_else(|| panic!("{name}.scr: no PLAYER_PED"));
+            assert!((start.x - x).abs() < 1e-3, "{name}: x {}", start.x);
+            assert!((start.y - y).abs() < 1e-3, "{name}: y {}", start.y);
+            match (start.z, z) {
+                (Some(a), Some(b)) => assert!((a - b).abs() < 1e-3, "{name}: z {a}"),
+                (None, None) => {}
+                (a, b) => panic!("{name}: z {a:?} != {b:?}"),
+            }
+            assert!(
+                (start.rotation - rotation).abs() < 1e-3,
+                "{name}: rotation {}",
+                start.rotation
+            );
+            assert_eq!(start.remap, 25, "{name}: remap");
+        }
+    }
+
+    #[test]
+    fn test_ground_z_at_area_player_starts() {
+        let base = "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data";
+        // All three area starts are on flat level-1 ground, so the walkable
+        // surface is z = 2.0. ste uses the 255 sentinel and must resolve to
+        // the same height.
+        for (name, x, y) in [("wil", 159.5, 139.5), ("ste", 113.5, 124.7), ("bil", 44.5, 102.0)] {
+            let data = std::fs::read(format!("{base}/{name}.gmp"))
+                .unwrap_or_else(|e| panic!("{name}.gmp: {e}"));
+            let map = parse_gmp(&data).expect("gmp should parse");
+            let z = map
+                .ground_z(x, y)
+                .unwrap_or_else(|| panic!("{name}: no ground at ({x}, {y})"));
+            assert!((z - 2.0).abs() < 1e-3, "{name}: ground z {z}");
         }
     }
 }

@@ -431,6 +431,8 @@ struct GameApp {
     /// Whether the current area's map has already been loaded (or a load was
     /// attempted), so a missing/broken map does not get re-read every frame.
     map_load_attempted: bool,
+    /// Scripted player spawn for the loaded level (`PLAYER_PED`), if any.
+    player_start: Option<PlayerStart>,
     /// Credits roll state.
     credits_lines: Vec<(u8, String)>, // (category, text)
     /// Distance the roll has scrolled upward, in points.
@@ -562,7 +564,7 @@ fn load_map(
     game_root: &Path,
     selection: MapSelection,
     lighting: bool,
-) -> Result<(MapRenderer, GmpMap), String> {
+) -> Result<(MapRenderer, GmpMap, Option<PlayerStart>), String> {
     let sty_path = game_root.join(format!("data/{}.sty", selection.style));
     let gmp_path = game_root.join(format!("data/{}.gmp", selection.map));
     let scr_path = game_root.join(format!("data/{}.scr", selection.map));
@@ -579,9 +581,9 @@ fn load_map(
 
     // Shipped levels always have a script; fall back to the engine's common
     // values if a custom map has none.
-    let scr_lighting = std::fs::read(&scr_path)
-        .ok()
-        .and_then(|data| parse_scr_lighting(&data));
+    let scr_data = std::fs::read(&scr_path).ok();
+    let scr_lighting = scr_data.as_deref().and_then(parse_scr_lighting);
+    let player_start = scr_data.as_deref().and_then(parse_scr_player_start);
     let ambient = scr_lighting.map(|s| s.ambient).unwrap_or(0.3);
     let shading_level = scr_lighting.map(|s| s.shading_level).unwrap_or(15);
 
@@ -590,7 +592,13 @@ fn load_map(
         .map_err(|e| format!("failed to create renderer for {}: {e}", selection.style))?;
     renderer.set_lighting(&gmp_map.lights, ambient, shading_level, lighting);
 
-    Ok((renderer, gmp_map))
+    // Spawn the player (the view, for now) at the scripted start instead of
+    // the map centre. `PLAYER_PED` is the authority for this position.
+    if let Some(start) = player_start {
+        renderer.set_camera_center(start.x, start.y);
+    }
+
+    Ok((renderer, gmp_map, player_start))
 }
 
 /// High-score table index for a play mode.  The table has 12 blocks:
@@ -677,6 +685,7 @@ impl GameApp {
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
+            player_start: None,
             credits_lines: Vec::new(),
             credits_scroll: 0.0,
             results_scores: Vec::new(),
@@ -793,6 +802,7 @@ impl GameApp {
         self.map_renderer = None;
         self.gmp_map = None;
         self.map_load_attempted = false;
+        self.player_start = None;
         // The menu/credits tracks must never bleed into gameplay, and every
         // area or bonus stage runs over the same city ambience.
         self.stop_menu_music();
@@ -1681,9 +1691,10 @@ impl GameApp {
         if !self.map_load_attempted {
             self.map_load_attempted = true;
             match load_map(&self.game_root, self.current_map, self.settings.lighting) {
-                Ok((renderer, gmp_map)) => {
+                Ok((renderer, gmp_map, player_start)) => {
                     self.map_renderer = Some(renderer);
                     self.gmp_map = Some(gmp_map);
+                    self.player_start = player_start;
                 }
                 Err(e) => eprintln!("{e}"),
             }
@@ -2477,6 +2488,7 @@ mod tests {
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
+            player_start: None,
             credits_lines: Vec::new(),
             credits_scroll: 0.0,
             results_scores: Vec::new(),
@@ -2765,7 +2777,7 @@ mod tests {
             .map(MapSelection::area)
             .chain((0..9).map(MapSelection::bonus));
         for sel in selections {
-            let (renderer, map) = load_map(game_root, sel, true)
+            let (renderer, map, start) = load_map(game_root, sel, true)
                 .unwrap_or_else(|e| panic!("{} / {}: {e}", sel.style, sel.map));
             assert!(
                 !renderer.tiles.is_empty(),
@@ -2775,6 +2787,12 @@ mod tests {
             assert!(
                 map.columns.iter().any(|c| c.is_some()),
                 "{}: no map columns",
+                sel.map
+            );
+            let start = start.unwrap_or_else(|| panic!("{}: no PLAYER_PED", sel.map));
+            assert!(
+                map.ground_z(start.x, start.y).is_some(),
+                "{}: player start has no ground",
                 sel.map
             );
         }
@@ -2955,6 +2973,7 @@ text_speed = 3
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
+            player_start: None,
             credits_lines: Vec::new(),
             credits_scroll: 0.0,
             results_scores: Vec::new(),

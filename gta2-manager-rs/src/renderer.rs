@@ -20,7 +20,8 @@
 //! Everything goes into one mesh so that order is preserved exactly.
 
 use crate::map::{
-    face_flip, face_lighting, face_rotation, face_tile, slope_bits, BlockInfo, GmpMap, MapLight,
+    face_flip, face_lighting, face_rotation, face_tile, slope_gradient, BlockInfo, GmpMap,
+    MapLight, SlopeDirection, SlopeGradient,
 };
 use crate::sty::{StyFile, StyTile};
 use eframe::egui;
@@ -65,94 +66,6 @@ impl FaceShading {
             ],
         }
     }
-}
-
-/// Direction in which a gradient-slope lid rises.
-///
-/// Matches `gmp_map_slope::field_0_gradient_direction` / the engine's
-/// `car_surface_type` values (`NORTH_1` .. `EAST_4`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SlopeDirection {
-    North,
-    South,
-    West,
-    East,
-}
-
-/// A gradient slope block's lid geometry within its 1-unit cell.
-///
-/// The engine's `gGmpSlopes_6F5BA8` table stores a gradient direction, a
-/// gradient size (1, 2 or 8 steps per tile) and a level (which step this
-/// block occupies).  `lower` and `higher` are the lid heights at the low and
-/// high edges of the cell, as fractions of one block height.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct SlopeGradient {
-    direction: SlopeDirection,
-    lower: f32,
-    higher: f32,
-}
-
-impl SlopeGradient {
-    /// Lid height at a tile-local corner (`x_off`, `y_off` in 0..1).
-    fn height(self, x_off: f32, y_off: f32) -> f32 {
-        let t = match self.direction {
-            SlopeDirection::North => 1.0 - y_off,
-            SlopeDirection::South => y_off,
-            SlopeDirection::West => 1.0 - x_off,
-            SlopeDirection::East => x_off,
-        };
-        self.lower + (self.higher - self.lower) * t
-    }
-}
-
-/// Decode a GMP slope byte into a gradient slope, or `None` when the block is
-/// flat or uses one of the special (diagonal wall / triangular / partial)
-/// slope types.
-///
-/// Bits 0-1 are the surface type (air/road/pavement/field); bits 2-7 are the
-/// slope index.  Indices 1-8 are half-height (2-step) slopes, 9-40 are
-/// 1/8-height (8-step) slopes, and 41-44 are full-height (1-step) slopes.
-/// Indices 45+ are the special types in `MapSlopes` (0xB4..0xF4) and index 63
-/// (0xFC) means "the slope is in the block above".
-fn slope_gradient(slope_type: u8) -> Option<SlopeGradient> {
-    let bits = slope_bits(slope_type);
-    if bits == 0 || bits >= 0xB4 {
-        return None;
-    }
-
-    let idx = (slope_type >> 2) as usize;
-    let (size, level, direction): (usize, usize, SlopeDirection) = if idx <= 8 {
-        let direction = match (idx + 1) / 2 {
-            1 => SlopeDirection::North,
-            2 => SlopeDirection::South,
-            3 => SlopeDirection::West,
-            _ => SlopeDirection::East,
-        };
-        (2, if idx % 2 == 1 { 1 } else { 0 }, direction)
-    } else if idx <= 40 {
-        let k = idx - 9;
-        let direction = match k / 8 + 1 {
-            1 => SlopeDirection::North,
-            2 => SlopeDirection::South,
-            3 => SlopeDirection::West,
-            _ => SlopeDirection::East,
-        };
-        (8, 7 - (k % 8), direction)
-    } else {
-        let direction = match idx - 40 {
-            1 => SlopeDirection::North,
-            2 => SlopeDirection::South,
-            3 => SlopeDirection::West,
-            _ => SlopeDirection::East,
-        };
-        (1, 0, direction)
-    };
-
-    Some(SlopeGradient {
-        direction,
-        lower: (size - level - 1) as f32 / size as f32,
-        higher: (size - level) as f32 / size as f32,
-    })
 }
 
 /// Spatial index for static map lights, matching the engine's 64x64 grid of
@@ -383,6 +296,15 @@ impl MapRenderer {
         self.lighting = enabled;
     }
 
+    /// Place the view at a world position (tile coordinates).
+    ///
+    /// Used to drop the camera on the scripted player spawn when a level
+    /// loads.
+    pub fn set_camera_center(&mut self, x: f32, y: f32) {
+        self.camera.center_x = x;
+        self.camera.center_y = y;
+    }
+
     /// Sum the static point lights at a world position.
     fn light_sum(&self, pos: [f32; 3]) -> [f32; 3] {
         let mut sum = [0.0f32; 3];
@@ -524,7 +446,7 @@ impl MapRenderer {
             let mut cells: Vec<(i32, i32, &BlockInfo)> = Vec::new();
             for y in min_y..=max_y {
                 for x in min_x..=max_x {
-                    if let Some(b) = block_at(gmp_map, x, y, zb as usize) {
+                    if let Some(b) = gmp_map.block_at(x, y, zb) {
                         cells.push((x, y, b));
                     }
                 }
@@ -684,23 +606,6 @@ impl MapRenderer {
             self.camera.depth = (self.camera.depth - 0.5).max(0.5);
         }
     }
-}
-
-/// Get the block at absolute level `za` in the column at (x, y).
-///
-/// `block_ids[i]` sits at absolute z = `offset + i`; valid z range
-/// `[offset, height)`.
-fn block_at<'a>(gmp_map: &'a GmpMap, x: i32, y: i32, za: usize) -> Option<&'a BlockInfo> {
-    if !(0..256).contains(&x) || !(0..256).contains(&y) {
-        return None;
-    }
-    let column = gmp_map.columns[y as usize * 256 + x as usize].as_ref()?;
-    let idx = za.checked_sub(column.offset as usize)?;
-    let block_id = *column.block_ids.get(idx)?;
-    if block_id == 0 {
-        return None;
-    }
-    gmp_map.blocks.get(block_id as usize)
 }
 
 #[cfg(test)]
