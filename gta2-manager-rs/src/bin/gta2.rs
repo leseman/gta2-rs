@@ -222,6 +222,8 @@ struct Settings {
     cd_vol: u32,
     /// `[sound] sfx_vol` — sound-effect volume (0..=127, larger = louder).
     sfx_vol: u32,
+    /// Radio station (0..=5, wraps around). Corresponds to GTA2's in-game radio.
+    radio_station: u32,
 }
 
 impl Settings {
@@ -282,6 +284,8 @@ impl Settings {
             window_height: get_u32("window_height", 480),
             cd_vol: get_vol("cd_vol"),
             sfx_vol: get_vol("sfx_vol"),
+            // Default to station 0 if not set in TOML.
+            radio_station: sound.get("radio_station").and_then(|v| v.as_integer()).unwrap_or(0) as u32,
         }
     }
 
@@ -958,6 +962,12 @@ impl GameApp {
 
         ui.add_space(120.0);
 
+        // Radio station display
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(self.label("radio", "Radio")));
+            ui.label(egui::RichText::new(format!("Station {}", self.settings.radio_station)));
+        });
+
         // Handle keyboard input
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
             if self.title_selected > 0 {
@@ -993,6 +1003,16 @@ impl GameApp {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.play_sfx("sfx_menu_back.wav");
             self.start_credits();
+        }
+
+        // Radio station switching: [previous] and [next]
+        if ui.input(|i| i.key_pressed(egui::Key::OpenBracket)) {
+            self.settings.radio_station = self.settings.radio_station.saturating_sub(1);
+            self.play_sfx("sfx_menu_up.wav");
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::CloseBracket)) {
+            self.settings.radio_station = (self.settings.radio_station + 1) % 6;
+            self.play_sfx("sfx_menu_down.wav");
         }
     }
     /// Draw the intro/main menu — vertical list matching the original GTA2.
