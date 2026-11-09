@@ -962,12 +962,6 @@ impl GameApp {
 
         ui.add_space(120.0);
 
-        // Radio station display
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(self.label("radio", "Radio")));
-            ui.label(egui::RichText::new(format!("Station {}", self.settings.radio_station)));
-        });
-
         // Handle keyboard input
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
             if self.title_selected > 0 {
