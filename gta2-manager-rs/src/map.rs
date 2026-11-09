@@ -90,6 +90,48 @@ pub struct BlockInfo {
     pub slope_type: u8,
 }
 
+impl BlockInfo {
+    /// Surface type stored in the low two bits of the slope byte.
+    pub fn block_type(&self) -> BlockType {
+        BlockType::from_slope_byte(self.slope_type)
+    }
+}
+
+/// Surface type of a block, matching the engine's `gmp_slope_type`.
+///
+/// This lives in the low two bits of the slope byte and tells the game where
+/// peds walk and cars drive; it does not select textures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockType {
+    /// Empty space (walk-through).
+    Air = 0,
+    /// Where cars drive.
+    Road = 1,
+    /// Where peds walk.
+    Pavement = 2,
+    /// Buildings and other areas with no traffic.
+    Field = 3,
+}
+
+impl BlockType {
+    /// Decode the low two bits of a GMP slope byte.
+    #[inline]
+    pub fn from_slope_byte(slope_byte: u8) -> Self {
+        match slope_byte & 3 {
+            0 => Self::Air,
+            1 => Self::Road,
+            2 => Self::Pavement,
+            _ => Self::Field,
+        }
+    }
+}
+
+/// Slope index bits (2-7) of a GMP slope byte.
+#[inline]
+pub fn slope_bits(slope_byte: u8) -> u8 {
+    slope_byte & 0xFC
+}
+
 /// Extract tile graphic number (bits 0-9) from a packed 16-bit face value.
 #[inline]
 pub fn face_tile(value: u16) -> u16 {
@@ -494,6 +536,20 @@ mod tests {
         assert_eq!(face_tile(0x0001), 1);
         assert_eq!(face_tile(0x03FF), 1023);
         assert_eq!(face_tile(0x0000), 0);
+    }
+
+    #[test]
+    fn test_block_type_decoding() {
+        // The low two bits are the surface type; the rest is the slope index.
+        assert_eq!(BlockType::from_slope_byte(0x00), BlockType::Air);
+        assert_eq!(BlockType::from_slope_byte(0xFC), BlockType::Air);
+        assert_eq!(BlockType::from_slope_byte(0x01), BlockType::Road);
+        assert_eq!(BlockType::from_slope_byte(0xA9), BlockType::Road);
+        assert_eq!(BlockType::from_slope_byte(0x02), BlockType::Pavement);
+        assert_eq!(BlockType::from_slope_byte(0x03), BlockType::Field);
+
+        assert_eq!(slope_bits(0xA9), 0xA8);
+        assert_eq!(slope_bits(0x03), 0x00);
     }
 
     #[test]

@@ -20,7 +20,7 @@
 //! Everything goes into one mesh so that order is preserved exactly.
 
 use crate::map::{
-    face_flip, face_lighting, face_rotation, face_tile, BlockInfo, GmpMap, MapLight,
+    face_flip, face_lighting, face_rotation, face_tile, slope_bits, BlockInfo, GmpMap, MapLight,
 };
 use crate::sty::{StyFile, StyTile};
 use eframe::egui;
@@ -115,7 +115,7 @@ impl SlopeGradient {
 /// Indices 45+ are the special types in `MapSlopes` (0xB4..0xF4) and index 63
 /// (0xFC) means "the slope is in the block above".
 fn slope_gradient(slope_type: u8) -> Option<SlopeGradient> {
-    let bits = slope_type & 0xFC;
+    let bits = slope_bits(slope_type);
     if bits == 0 || bits >= 0xB4 {
         return None;
     }
