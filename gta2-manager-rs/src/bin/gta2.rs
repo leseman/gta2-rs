@@ -223,8 +223,12 @@ struct Settings {
     /// `[sound] sfx_vol` — sound-effect volume (0..=127, larger = louder).
     sfx_vol: u32,
     /// Selected radio option: 0-based into `RADIO_STATIONS`, or
-    /// `RADIO_STATION_COUNT` for "Radio off". Persisted; switchable with [ ].
+    /// `RADIO_STATION_COUNT` for "Radio off". Persisted; switchable via controls.
     radio_station: u32,
+    /// `[control] "12"` / `"13"` — DirectInput scancodes for radio prev/next
+    /// (configured in the Manager Control tab). Defaults: [ and ].
+    radio_prev_dik: u16,
+    radio_next_dik: u16,
 }
 
 impl Settings {
@@ -269,6 +273,11 @@ impl Settings {
             .and_then(|v| v.as_table())
             .cloned()
             .unwrap_or_default();
+        let control = table
+            .get("control")
+            .and_then(|v| v.as_table())
+            .cloned()
+            .unwrap_or_default();
         let get_u32 = |k: &str, d: u32| {
             video
                 .get(k)
@@ -286,6 +295,13 @@ impl Settings {
                 .and_then(|v| v.as_integer())
                 .map(|n| n.max(0) as u32)
                 .unwrap_or(127)
+        };
+        let get_dik = |k: &str, d: u16| {
+            control
+                .get(k)
+                .and_then(|v| v.as_integer())
+                .map(|n| (n.max(0) as u16))
+                .unwrap_or(d)
         };
         let language = option
             .get("language")
@@ -311,6 +327,8 @@ impl Settings {
                 .and_then(|v| v.as_integer())
                 .map(|n| (n.max(0) as u32) % RADIO_SELECTION_COUNT)
                 .unwrap_or(0),
+            radio_prev_dik: get_dik("12", 0x001A), // DIK_LBRACKET '['
+            radio_next_dik: get_dik("13", 0x001B), // DIK_RBRACKET ']'
         }
     }
 
@@ -550,6 +568,64 @@ fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
         // confirmation overlay until the player actually leaves the level.
         Screen::Playing | Screen::QuitConfirm => MusicTrack::Ambient,
     }
+}
+
+/// egui key → DirectInput scancode (mirrors manager `controls::egui_key_to_dik`).
+fn egui_key_to_dik(key: egui::Key) -> Option<u16> {
+    use egui::Key as K;
+    Some(match key {
+        K::Escape => 0x01,
+        K::Num1 => 0x02, K::Num2 => 0x03, K::Num3 => 0x04, K::Num4 => 0x05,
+        K::Num5 => 0x06, K::Num6 => 0x07, K::Num7 => 0x08, K::Num8 => 0x09,
+        K::Num9 => 0x0A, K::Num0 => 0x0B,
+        K::Minus => 0x0C,
+        K::Equals => 0x0D,
+        K::Backspace => 0x0E,
+        K::Tab => 0x0F,
+        K::Q => 0x10, K::W => 0x11, K::E => 0x12, K::R => 0x13, K::T => 0x14,
+        K::Y => 0x15, K::U => 0x16, K::I => 0x17, K::O => 0x18, K::P => 0x19,
+        K::OpenBracket => 0x1A,
+        K::CloseBracket => 0x1B,
+        K::Enter => 0x1C,
+        K::A => 0x1E, K::S => 0x1F, K::D => 0x20, K::F => 0x21, K::G => 0x22,
+        K::H => 0x23, K::J => 0x24, K::K => 0x25, K::L => 0x26, K::M => 0x32,
+        K::Semicolon => 0x27,
+        K::Quote => 0x28,
+        K::Backtick => 0x29,
+        K::Backslash => 0x2B,
+        K::Z => 0x2C, K::X => 0x2D, K::C => 0x2E, K::V => 0x2F, K::B => 0x30,
+        K::N => 0x31,
+        K::Comma => 0x33,
+        K::Period => 0x34,
+        K::Slash => 0x35,
+        K::Space => 0x39,
+        K::Home => 0xC7,
+        K::ArrowUp => 0xC8,
+        K::PageUp => 0xC9,
+        K::ArrowLeft => 0xCB,
+        K::ArrowRight => 0xCD,
+        K::End => 0xCF,
+        K::ArrowDown => 0xD0,
+        K::PageDown => 0xD1,
+        K::Insert => 0xD2,
+        K::Delete => 0xD3,
+        _ => return None,
+    })
+}
+
+/// True if a key mapped to `dik` was pressed this frame (non-repeat).
+fn dik_pressed(ui: &egui::Ui, dik: u16) -> bool {
+    ui.input(|i| {
+        i.events.iter().any(|e| match e {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                ..
+            } => egui_key_to_dik(*key) == Some(dik),
+            _ => false,
+        })
+    })
 }
 
 /// True when the user made a fresh input: a key press (not an auto-repeat),
@@ -1047,13 +1123,13 @@ impl GameApp {
             self.start_credits();
         }
 
-        // Radio station switching: [previous] and [next] (includes "Radio off").
-        if ui.input(|i| i.key_pressed(egui::Key::OpenBracket)) {
+        // Radio station switching (configurable via Manager Control tab).
+        if dik_pressed(ui, self.settings.radio_prev_dik) {
             self.settings.radio_station =
                 (self.settings.radio_station + RADIO_SELECTION_COUNT - 1) % RADIO_SELECTION_COUNT;
             self.play_sfx("sfx_menu_up.wav");
         }
-        if ui.input(|i| i.key_pressed(egui::Key::CloseBracket)) {
+        if dik_pressed(ui, self.settings.radio_next_dik) {
             self.settings.radio_station =
                 (self.settings.radio_station + 1) % RADIO_SELECTION_COUNT;
             self.play_sfx("sfx_menu_down.wav");
