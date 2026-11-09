@@ -1123,17 +1123,6 @@ impl GameApp {
             self.start_credits();
         }
 
-        // Radio station switching (configurable via Manager Control tab).
-        if dik_pressed(ui, self.settings.radio_prev_dik) {
-            self.settings.radio_station =
-                (self.settings.radio_station + RADIO_SELECTION_COUNT - 1) % RADIO_SELECTION_COUNT;
-            self.play_sfx("sfx_menu_up.wav");
-        }
-        if dik_pressed(ui, self.settings.radio_next_dik) {
-            self.settings.radio_station =
-                (self.settings.radio_station + 1) % RADIO_SELECTION_COUNT;
-            self.play_sfx("sfx_menu_down.wav");
-        }
     }
     /// Draw the intro/main menu — vertical list matching the original GTA2.
     fn show_intro(&mut self, ui: &mut egui::Ui) {
@@ -1843,6 +1832,17 @@ impl GameApp {
         // Handle camera input
         if let Some(renderer) = self.map_renderer.as_mut() {
             renderer.handle_input(ui);
+        }
+
+        // Radio station switching (configurable via Manager Control tab).
+        // Only active during gameplay (areas and bonus stages).
+        if dik_pressed(ui, self.settings.radio_prev_dik) {
+            self.settings.radio_station =
+                (self.settings.radio_station + RADIO_SELECTION_COUNT - 1) % RADIO_SELECTION_COUNT;
+        }
+        if dik_pressed(ui, self.settings.radio_next_dik) {
+            self.settings.radio_station =
+                (self.settings.radio_station + 1) % RADIO_SELECTION_COUNT;
         }
 
         // Handle Escape to open quit confirmation
