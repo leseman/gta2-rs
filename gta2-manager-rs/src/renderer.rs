@@ -67,6 +67,94 @@ impl FaceShading {
     }
 }
 
+/// Direction in which a gradient-slope lid rises.
+///
+/// Matches `gmp_map_slope::field_0_gradient_direction` / the engine's
+/// `car_surface_type` values (`NORTH_1` .. `EAST_4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlopeDirection {
+    North,
+    South,
+    West,
+    East,
+}
+
+/// A gradient slope block's lid geometry within its 1-unit cell.
+///
+/// The engine's `gGmpSlopes_6F5BA8` table stores a gradient direction, a
+/// gradient size (1, 2 or 8 steps per tile) and a level (which step this
+/// block occupies).  `lower` and `higher` are the lid heights at the low and
+/// high edges of the cell, as fractions of one block height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SlopeGradient {
+    direction: SlopeDirection,
+    lower: f32,
+    higher: f32,
+}
+
+impl SlopeGradient {
+    /// Lid height at a tile-local corner (`x_off`, `y_off` in 0..1).
+    fn height(self, x_off: f32, y_off: f32) -> f32 {
+        let t = match self.direction {
+            SlopeDirection::North => 1.0 - y_off,
+            SlopeDirection::South => y_off,
+            SlopeDirection::West => 1.0 - x_off,
+            SlopeDirection::East => x_off,
+        };
+        self.lower + (self.higher - self.lower) * t
+    }
+}
+
+/// Decode a GMP slope byte into a gradient slope, or `None` when the block is
+/// flat or uses one of the special (diagonal wall / triangular / partial)
+/// slope types.
+///
+/// Bits 0-1 are the surface type (air/road/pavement/field); bits 2-7 are the
+/// slope index.  Indices 1-8 are half-height (2-step) slopes, 9-40 are
+/// 1/8-height (8-step) slopes, and 41-44 are full-height (1-step) slopes.
+/// Indices 45+ are the special types in `MapSlopes` (0xB4..0xF4) and index 63
+/// (0xFC) means "the slope is in the block above".
+fn slope_gradient(slope_type: u8) -> Option<SlopeGradient> {
+    let bits = slope_type & 0xFC;
+    if bits == 0 || bits >= 0xB4 {
+        return None;
+    }
+
+    let idx = (slope_type >> 2) as usize;
+    let (size, level, direction): (usize, usize, SlopeDirection) = if idx <= 8 {
+        let direction = match (idx + 1) / 2 {
+            1 => SlopeDirection::North,
+            2 => SlopeDirection::South,
+            3 => SlopeDirection::West,
+            _ => SlopeDirection::East,
+        };
+        (2, if idx % 2 == 1 { 1 } else { 0 }, direction)
+    } else if idx <= 40 {
+        let k = idx - 9;
+        let direction = match k / 8 + 1 {
+            1 => SlopeDirection::North,
+            2 => SlopeDirection::South,
+            3 => SlopeDirection::West,
+            _ => SlopeDirection::East,
+        };
+        (8, 7 - (k % 8), direction)
+    } else {
+        let direction = match idx - 40 {
+            1 => SlopeDirection::North,
+            2 => SlopeDirection::South,
+            3 => SlopeDirection::West,
+            _ => SlopeDirection::East,
+        };
+        (1, 0, direction)
+    };
+
+    Some(SlopeGradient {
+        direction,
+        lower: (size - level - 1) as f32 / size as f32,
+        higher: (size - level) as f32 / size as f32,
+    })
+}
+
 /// Spatial index for static map lights, matching the engine's 64x64 grid of
 /// 4x4-tile buckets (`LightGrid`). A light is inserted into every bucket its
 /// radius overlaps, so a vertex only has to inspect its own bucket.
@@ -431,7 +519,6 @@ impl MapRenderer {
 
         for zb in 0..7i32 {
             let z_bot = zb as f32;
-            let z_top = zb as f32 + 1.0;
 
             // Gather cells with a block at this absolute level.
             let mut cells: Vec<(i32, i32, &BlockInfo)> = Vec::new();
@@ -463,11 +550,22 @@ impl MapRenderer {
                 let p_br = project(x1, yf, z_bot);
                 let p_tr = project(x1, y1, z_bot);
                 let p_tl = project(xf, y1, z_bot);
-                // Top corners (z = z_top).
-                let p_bl_t = project(xf, yf, z_top);
-                let p_br_t = project(x1, yf, z_top);
-                let p_tr_t = project(x1, y1, z_top);
-                let p_tl_t = project(xf, y1, z_top);
+
+                // Top corners.  A gradient slope's lid is tilted: each
+                // corner sits at a different height inside the block.
+                // Flat blocks keep the full z_bot + 1 height.
+                let slope = slope_gradient(block.slope_type);
+                let top_z = |x_off: f32, y_off: f32| {
+                    z_bot + slope.map_or(1.0, |s| s.height(x_off, y_off))
+                };
+                let z_bl = top_z(0.0, 0.0); // north-west
+                let z_br = top_z(1.0, 0.0); // north-east
+                let z_tr = top_z(1.0, 1.0); // south-east
+                let z_tl = top_z(0.0, 1.0); // south-west
+                let p_bl_t = project(xf, yf, z_bl);
+                let p_br_t = project(x1, yf, z_br);
+                let p_tr_t = project(x1, y1, z_tr);
+                let p_tl_t = project(xf, y1, z_tl);
 
                 // Face order matches RenderFlatBlock_4F66C0:
                 // left, right, top, bottom, then lid.
@@ -479,8 +577,8 @@ impl MapRenderer {
                     [
                         [xf, yf, z_bot],
                         [xf, y1, z_bot],
-                        [xf, y1, z_top],
-                        [xf, yf, z_top],
+                        [xf, y1, z_tl],
+                        [xf, yf, z_bl],
                     ],
                     [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
                     shading.west,
@@ -492,8 +590,8 @@ impl MapRenderer {
                     [p_br, p_br_t, p_tr_t, p_tr],
                     [
                         [x1, yf, z_bot],
-                        [x1, yf, z_top],
-                        [x1, y1, z_top],
+                        [x1, yf, z_br],
+                        [x1, y1, z_tr],
                         [x1, y1, z_bot],
                     ],
                     [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
@@ -507,8 +605,8 @@ impl MapRenderer {
                     [
                         [xf, yf, z_bot],
                         [x1, yf, z_bot],
-                        [x1, yf, z_top],
-                        [xf, yf, z_top],
+                        [x1, yf, z_br],
+                        [xf, yf, z_bl],
                     ],
                     [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
                     shading.north,
@@ -520,15 +618,15 @@ impl MapRenderer {
                     [p_tl, p_tl_t, p_tr_t, p_tr],
                     [
                         [xf, y1, z_bot],
-                        [xf, y1, z_top],
-                        [x1, y1, z_top],
+                        [xf, y1, z_tl],
+                        [x1, y1, z_tr],
                         [x1, y1, z_bot],
                     ],
                     [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
                     shading.south,
                 );
 
-                // Lid (top surface at z = z_top).
+                // Lid (top surface; tilted for gradient slopes).
                 let lid_tile = face_tile(block.lid);
                 if lid_tile != 0 && (lid_tile as usize) < TILE_COUNT {
                     let lid_shade = shading.lid[face_lighting(block.lid) as usize];
@@ -537,10 +635,10 @@ impl MapRenderer {
                         block.lid,
                         [p_bl_t, p_br_t, p_tr_t, p_tl_t],
                         [
-                            [xf, yf, z_top],
-                            [x1, yf, z_top],
-                            [x1, y1, z_top],
-                            [xf, y1, z_top],
+                            [xf, yf, z_bl],
+                            [x1, yf, z_br],
+                            [x1, y1, z_tr],
+                            [xf, y1, z_tl],
                         ],
                         [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
                         lid_shade,
@@ -842,6 +940,124 @@ mod tests {
             (s27.west, s27.east, s27.north, s27.south, s27.lid),
             (183, 66, 102, 147, [201, 183, 147, 102])
         );
+    }
+
+    /// Slope bytes decode to the same direction/size/level entries as the
+    /// engine's `gGmpSlopes_6F5BA8` table.  `slope_type & 3` is the surface
+    /// type and is irrelevant to the geometry.
+    #[test]
+    fn slope_gradient_matches_engine_table() {
+        // Flat surface types and special slopes are not gradient slopes.
+        for flat in [0u8, 1, 2, 3, 0xFC, 0xB4, 0xF4] {
+            assert_eq!(slope_gradient(flat), None, "slope byte {flat:#x}");
+        }
+
+        // 2-step slopes: 1..8, alternating half/full height.
+        assert_eq!(
+            slope_gradient(0x04),
+            Some(SlopeGradient {
+                direction: SlopeDirection::North,
+                lower: 0.0,
+                higher: 0.5,
+            })
+        );
+        assert_eq!(
+            slope_gradient(0x08),
+            Some(SlopeGradient {
+                direction: SlopeDirection::North,
+                lower: 0.5,
+                higher: 1.0,
+            })
+        );
+        assert_eq!(
+            slope_gradient(0x0C),
+            Some(SlopeGradient {
+                direction: SlopeDirection::South,
+                lower: 0.0,
+                higher: 0.5,
+            })
+        );
+
+        // 8-step slopes: indices 9..40.
+        assert_eq!(
+            slope_gradient(0x24),
+            Some(SlopeGradient {
+                direction: SlopeDirection::North,
+                lower: 0.0,
+                higher: 0.125,
+            })
+        );
+        // The selected block in the map editor: raw slope byte 41
+        // (0x29) -> index 10 -> northwards 1/8 slope at level 6.
+        assert_eq!(
+            slope_gradient(41),
+            Some(SlopeGradient {
+                direction: SlopeDirection::North,
+                lower: 0.125,
+                higher: 0.25,
+            })
+        );
+        assert_eq!(
+            slope_gradient(0xA0),
+            Some(SlopeGradient {
+                direction: SlopeDirection::East,
+                lower: 0.875,
+                higher: 1.0,
+            })
+        );
+
+        // 1-step slopes: indices 41..44.
+        let one_step = [
+            (0xA7, SlopeDirection::North),
+            (0xAB, SlopeDirection::South),
+            (0xAF, SlopeDirection::West),
+            (0xB3, SlopeDirection::East),
+        ];
+        for (byte, direction) in one_step {
+            assert_eq!(
+                slope_gradient(byte),
+                Some(SlopeGradient {
+                    direction,
+                    lower: 0.0,
+                    higher: 1.0,
+                }),
+                "slope byte {byte:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn slope_heights_rise_in_the_gradient_direction() {
+        let north = SlopeGradient {
+            direction: SlopeDirection::North,
+            lower: 0.125,
+            higher: 0.25,
+        };
+        assert_eq!(north.height(0.0, 0.0), 0.25);
+        assert_eq!(north.height(1.0, 0.0), 0.25);
+        assert_eq!(north.height(0.0, 1.0), 0.125);
+        assert_eq!(north.height(1.0, 1.0), 0.125);
+
+        let south = SlopeGradient {
+            direction: SlopeDirection::South,
+            ..north
+        };
+        assert_eq!(south.height(0.0, 0.0), 0.125);
+        assert_eq!(south.height(1.0, 1.0), 0.25);
+
+        let west = SlopeGradient {
+            direction: SlopeDirection::West,
+            ..north
+        };
+        assert_eq!(west.height(0.0, 0.0), 0.25);
+        assert_eq!(west.height(1.0, 0.0), 0.125);
+
+        let east = SlopeGradient {
+            direction: SlopeDirection::East,
+            ..north
+        };
+        assert_eq!(east.height(0.0, 0.0), 0.125);
+        assert_eq!(east.height(1.0, 0.0), 0.25);
     }
 
     fn white_light(x: f32, y: f32, z: f32, radius: f32) -> MapLight {
