@@ -1,9 +1,9 @@
 //! Controls tab — rebuilt from `gta2manager.exe` (notes/gta2-re.md §13).
 //!
-//! Mirrors the original Controls page (dialog `0x93`):
-//!   * 11 binding slots in the binding-table order of `0x447320`
-//!     (forward, back, left, right, attack, enter, jump, prev, next,
-//!      special, spec2)
+//! Mirrors the original Controls page (dialog `0x93`), extended with radio
+//! station controls for the Rust rebuild:
+//!   * 13 binding slots in binding-table order: forward, back, left, right,
+//!     attack, enter, jump, prev, next, special, spec2, radio_prev, radio_next
 //!   * key capture: click a row → the next pressed key becomes the binding
 //!     (dup-check `FUN_004011da` rejects keys held by another slot)
 //!   * preset buttons Default/Classic/Controller (`0x4017aa` / `0x40162f` /
@@ -20,45 +20,38 @@ use crate::settings::{Settings, UNSET};
 use eframe::egui;
 use std::path::Path;
 
-/// Binding-table row order of `0x447320` **[confirmed]**.
-pub const ACTIONS: [&str; 11] = [
-    "Forward",        // forward
-    "Backward",       // back
-    "Turn Left",      // left
-    "Turn Right",     // right
-    "Attack (Fire)",  // attack
-    "Enter Car",      // enter
-    "Jump",           // jump
-    "Previous Weapon",// prev
-    "Next Weapon",    // next
-    "Special",        // special
-    "Special 2",      // spec2
+/// Binding-table row order (original 11 + rebuild radio controls).
+pub const ACTIONS: [&str; 13] = [
+    "Forward",            // forward
+    "Backward",           // back
+    "Turn Left",          // left
+    "Turn Right",         // right
+    "Attack (Fire)",      // attack
+    "Enter Car",          // enter
+    "Jump",               // jump
+    "Previous Weapon",    // prev
+    "Next Weapon",        // next
+    "Special",            // special
+    "Special 2",          // spec2
+    "Previous Radio Station", // radio_prev (rebuild)
+    "Next Radio Station",     // radio_next (rebuild)
 ];
 
-/// Default preset (`gta2_install.reg`, handler `0x4017aa`) **[confirmed]**.
+/// Default preset (`gta2_install.reg` slots 0..10) extended with radio keys.
 /// Values are DirectInput scancodes: Up Down Left Right LCtrl Return Space
-/// Z X Tab LAlt.
-pub const DEFAULT_PRESET: [u16; 11] =
-    [0xC8, 0xD0, 0xCB, 0xCD, 0x1D, 0x1C, 0x39, 0x2C, 0x2D, 0x0F, 0x38];
+/// Z X Tab LAlt, plus [ ] for radio prev/next.
+pub const DEFAULT_PRESET: [u16; 13] =
+    [0xC8, 0xD0, 0xCB, 0xCD, 0x1D, 0x1C, 0x39, 0x2C, 0x2D, 0x0F, 0x38, 0x1A, 0x1B];
 
-/// Classic preset (handler `0x40162f`) **[confirmed]**:
-/// U I Z X Space W P LShift Tab S A — the 12th value (D) lands on the dead
-/// cell `0x53C` and no-ops, exactly as in the original.
-pub const CLASSIC_PRESET: [u16; 11] =
-    [0x16, 0x17, 0x2C, 0x2D, 0x39, 0x11, 0x19, 0x2A, 0x0F, 0x1F, 0x1E];
+/// Classic preset (handler `0x40162f`, original 11 slots) extended with radio.
+/// U I Z X Space W P LShift Tab S A, plus [ ].
+pub const CLASSIC_PRESET: [u16; 13] =
+    [0x16, 0x17, 0x2C, 0x2D, 0x39, 0x11, 0x19, 0x2A, 0x0F, 0x1F, 0x1E, 0x1A, 0x1B];
 
-/// Controller preset (handler `0x401941`, fully decoded) **[confirmed]**:
-/// these are the *stored* values (what `FUN_0040143e` writes to
-/// `Control"0".."10"`). Movement + attack/enter go through the joystick
-/// setter `FUN_004015CD`, which ORs in the `0x8000` flag (`0x80E2..=0x80E1`
-/// = stick left/right/up/down, `0x8000/0x8001` = buttons 0/1); jump/prev/
-/// next/special/spec2 go through the keyboard setter `FUN_0040157E` with
-/// raw scancodes (Space, Arrows L/R, L Ctrl, L Shift). The handler performs
-/// one dead 12th write (`0x53C ← 0x2C`) that no-ops in `FUN_004011b0`, and
-/// tail-jumps to the save (`0x401ae7 jmp 0x40143e`). No device check — the
-/// original applies it with no controller attached.
-pub const CONTROLLER_PRESET: [u16; 11] =
-    [0x80E2, 0x80E3, 0x80E0, 0x80E1, 0x8000, 0x8001, 0x39, 0xCB, 0xCD, 0x1D, 0x2A];
+/// Controller preset (handler `0x401941`, original 11 slots) extended with radio.
+/// Movement + attack/enter use joystick flags; rest keyboard; radio uses [ ].
+pub const CONTROLLER_PRESET: [u16; 13] =
+    [0x80E2, 0x80E3, 0x80E0, 0x80E1, 0x8000, 0x8001, 0x39, 0xCB, 0xCD, 0x1D, 0x2A, 0x1A, 0x1B];
 
 /// Names for scans 1..=0x3A (table `0x4473F0`, index = scan) **[confirmed]**.
 /// Row 0 is zero in the table (key 0 invalid).
@@ -409,19 +402,15 @@ mod tests {
 
     #[test]
     fn controller_preset_matches_handler_0x401941() {
-        // Exact stored registry values, decoded from the handler's 12
-        // (cell,key) writes: joystick setter (0x4015cd, stores key|0x8000)
-        // for fwd/back/left/right/attack/enter, keyboard setter (0x40157e,
-        // raw) for the rest. The dead 12th write (0x53C ← 0x2C) is noted
-        // here but not representable (FUN_004011b0 rejects the cell id).
+        // Exact stored registry values for the original 11 slots (handler
+        // 0x401941), extended with rebuild radio defaults ([ and ]).
         assert_eq!(
             CONTROLLER_PRESET,
             [0x80E2, 0x80E3, 0x80E0, 0x80E1, // stick up/down/left/right
              0x8000, 0x8001,                 // buttons 0/1
-             0x39, 0xCB, 0xCD, 0x1D, 0x2A]   // Space, Arrows L/R, LCtrl, LShift
+             0x39, 0xCB, 0xCD, 0x1D, 0x2A,   // Space, Arrows L/R, LCtrl, LShift
+             0x1A, 0x1B]                     // radio prev/next
         );
-        // every cell label must resolve on display, and the preset must
-        // pass the save guard FUN_00401209 (no slot 0xFFFF)
         for &v in CONTROLLER_PRESET.iter() {
             assert!(v != UNSET);
             assert!(key_name(v).is_some(), "controller value {v:#06x}");

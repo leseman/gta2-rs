@@ -63,14 +63,15 @@ impl Default for OptionSection {
 }
 
 /// Control bindings: DirectInput scancodes, mirroring `HKCU\...\GTA2\Control`
-/// values `"0".."10"` in the manager's binding-table order
-/// (forward, back, left, right, attack, enter, jump, prev, next, special,
-/// spec2 — notes §13.3).  `0x8000` bit = joystick input (same encoding as
-/// `FUN_004015CD`, notes §13.4).  `0xFFFF` = unset.
+/// values in the manager's binding-table order.
 ///
-/// Defaults are exactly `gta2_install.reg`; `"11"` (`DIK_RSHIFT`) is written
-/// only by the installer — the manager never touches it — so we keep it out of
-/// the mutable set but persist it byte-identical with real installs.
+/// Mutable action slots (13): forward, back, left, right, attack, enter, jump,
+/// prev, next, special, spec2, radio_prev, radio_next — stored as TOML keys
+/// `"0".."10"`, `"12"`, `"13"`. `0x8000` bit = joystick input (notes §13.4).
+/// `0xFFFF` = unset.
+///
+/// `"11"` (`DIK_RSHIFT`) is written only by the installer — the manager never
+/// touches it — so we keep it out of the mutable set but persist it byte-identical.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ControlSection {
     #[serde(rename = "0",  default = "d0")]  pub s0:  u16,
@@ -84,7 +85,9 @@ pub struct ControlSection {
     #[serde(rename = "8",  default = "d8")]  pub s8:  u16,
     #[serde(rename = "9",  default = "d9")]  pub s9:  u16,
     #[serde(rename = "10", default = "d10")] pub s10: u16,
-    #[serde(rename = "11", default = "d11")] pub s11: u16,
+    #[serde(rename = "11", default = "d11")] pub s11: u16, // installer-only (DIK_RSHIFT)
+    #[serde(rename = "12", default = "d12")] pub s12: u16, // radio prev
+    #[serde(rename = "13", default = "d13")] pub s13: u16, // radio next
 }
 
 fn d0()  -> u16 { 0x00C8 } // forward  DIK_UP
@@ -99,21 +102,26 @@ fn d8()  -> u16 { 0x002D } // next     DIK_X
 fn d9()  -> u16 { 0x000F } // special  DIK_TAB
 fn d10() -> u16 { 0x0038 } // spec2    DIK_LALT
 fn d11() -> u16 { 0x0036 } // (installer only) DIK_RSHIFT
+fn d12() -> u16 { 0x001A } // radio prev DIK_LBRACKET '['
+fn d13() -> u16 { 0x001B } // radio next DIK_RBRACKET ']'
 
 pub const UNSET: u16 = 0xFFFF;
 
 impl Default for ControlSection {
     fn default() -> Self {
         ControlSection { s0: d0(), s1: d1(), s2: d2(), s3: d3(), s4: d4(), s5: d5(),
-                         s6: d6(), s7: d7(), s8: d8(), s9: d9(), s10: d10(), s11: d11() }
+                         s6: d6(), s7: d7(), s8: d8(), s9: d9(), s10: d10(),
+                         s11: d11(), s12: d12(), s13: d13() }
     }
 }
 
 impl ControlSection {
-    /// Slots "0".."10" in binding-table order (the manager's mutable set).
-    pub fn slots(&self) -> [u16; 11] {
+    /// Mutable action slots in binding-table order (13 actions).
+    /// Indices 0..=10 map to TOML `"0".."10"`, 11->`"12"`, 12->`"13"`.
+    /// Installer-only `"11"` (RShift) is excluded.
+    pub fn slots(&self) -> [u16; 13] {
         [self.s0, self.s1, self.s2, self.s3, self.s4, self.s5,
-         self.s6, self.s7, self.s8, self.s9, self.s10]
+         self.s6, self.s7, self.s8, self.s9, self.s10, self.s12, self.s13]
     }
 
     pub fn set_slot(&mut self, idx: usize, value: u16) {
@@ -122,15 +130,15 @@ impl ControlSection {
             3 => self.s3 = value,  4 => self.s4 = value,  5 => self.s5 = value,
             6 => self.s6 = value,  7 => self.s7 = value,  8 => self.s8 = value,
             9 => self.s9 = value, 10 => self.s10 = value,
+            11 => self.s12 = value, 12 => self.s13 = value,
             _ => {} // out of table = dead cell (the manager no-ops too)
         }
     }
 
     /// Duplicate rule of `FUN_004011da`: some *other* slot already holds `key`.
-    /// `idx` indexes the 11 mutable slots.
     pub fn is_duplicate(&self, idx: usize, key: u16) -> bool {
         let slots = self.slots();
-        (0..11).any(|i| i != idx && slots[i] == key)
+        (0..13).any(|i| i != idx && slots[i] == key)
     }
 
     /// Save guard of `FUN_00401209`: only persist when no slot is unset.
@@ -138,9 +146,8 @@ impl ControlSection {
         self.slots().iter().all(|&v| v != UNSET)
     }
 
-    /// Write the whole mutable set at once (used by the presets, which mimic
-    /// the manager's per-slot `FUN_0040157E` + `FUN_0040143E`).
-    pub fn set_all(&mut self, values: [u16; 11]) {
+    /// Write the whole mutable set at once (used by presets).
+    pub fn set_all(&mut self, values: [u16; 13]) {
         for (i, v) in values.into_iter().enumerate() { self.set_slot(i, v); }
     }
 }
@@ -511,11 +518,14 @@ mod tests {
 
     #[test]
     fn control_defaults_match_gta2_install_reg() {
-        // gta2_install.reg Control section, value order "0".."11"
+        // gta2_install.reg Control section, value order "0".."11" (original),
+        // plus rebuild defaults for radio station controls ("12","13").
         let reg = [0xC8, 0xD0, 0xCB, 0xCD, 0x1D, 0x1C, 0x39, 0x2C, 0x2D, 0x0F, 0x38, 0x36];
         let c = ControlSection::default();
-        assert_eq!(c.slots(), reg[..11]);
+        assert_eq!(&c.slots()[..11], &reg[..11]);
         assert_eq!(c.s11, reg[11]);
+        assert_eq!(c.s12, 0x001A); // radio prev '['
+        assert_eq!(c.s13, 0x001B); // radio next ']'
     }
 
     #[test]
@@ -534,7 +544,7 @@ mod tests {
     fn set_out_of_table_slot_noops_like_manager() {
         let mut c = ControlSection::default();
         let before = c.slots();
-        c.set_slot(11, 0x36); // equivalent of the dead cell 0x53C
+        c.set_slot(13, 0x36); // beyond 13 mutable slots = dead cell
         assert_eq!(c.slots(), before);
         assert_eq!(c.s11, 0x0036);
     }
