@@ -8,11 +8,53 @@
 #[derive(Debug, Clone)]
 pub struct GmpMap {
     /// For each (x,y) on the ground: offset into column array, or 0 if air.
-    pub base: [[u16; 256]; 256],
+    ///
+    /// Stored row-major on the heap: a 128 KiB inline array makes
+    /// `parse_gmp`'s return value overflow the 2 MiB test-thread stack in
+    /// debug builds.
+    pub base: Vec<[u16; 256]>,
     /// Parsed columns: indexed by y * 256 + x, None if air at ground level.
     pub columns: Vec<Option<Column>>,
     /// Distinct block definitions referenced by block numbers.
     pub blocks: Vec<BlockInfo>,
+    /// Static point lights from the GMP `LGHT` chunk.
+    pub lights: Vec<MapLight>,
+}
+
+/// A static point light from the GMP `LGHT` chunk.
+///
+/// Record layout (16 bytes, `gmp_map_light`):
+/// `u32 argb` (0x00RRGGBB), `s16 x,y,z,radius` in 1/128 tile units,
+/// `u8 intensity`, `u8 jitter`, `u8 on_time`, `u8 off_time`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MapLight {
+    /// Linear RGB colour, each channel 0..1 (alpha is unused in the file).
+    pub color: [f32; 3],
+    /// World position in tiles.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// Radius in tiles (the file stores 1/128 tile units).
+    pub radius: f32,
+    /// Intensity 0..1.
+    pub intensity: f32,
+    /// Blink timing; 0 on_time means the light is not animated.
+    pub on_time: u8,
+    pub off_time: u8,
+    pub jitter: u8,
+}
+
+/// Per-level lighting parameters stored in the mission script.
+///
+/// The GMP has no ambient field: each level's `.scr` sets the ambient level
+/// with `SET_AMBIENT` (opcode 226) and optionally the global face-shading
+/// level with `SET_SHADING_LEV` (opcode 373) when the level starts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrLighting {
+    /// Ambient level, 0..1.
+    pub ambient: f32,
+    /// Global face-shading level passed to `set_shading_lev_4E9DB0`.
+    pub shading_level: u8,
 }
 
 /// A vertical column of blocks at a single (x,y) ground position.
@@ -93,7 +135,7 @@ pub fn parse_gmp(data: &[u8]) -> Result<GmpMap, String> {
     // PC maps contain both a legacy 16-bit CMAP and the authoritative 32-bit
     // DMAP chunk. The CMAP is limited to 65536 column words and can be
     // truncated, so always prefer DMAP when present.
-    if let Some(dmap_offset) = find_chunk(data, b"DMAP") {
+    let mut map = if let Some(dmap_offset) = find_chunk(data, b"DMAP") {
         if dmap_offset + 8 <= data.len() {
             let dmap_size = u32::from_le_bytes([
                 data[dmap_offset + 4],
@@ -103,16 +145,119 @@ pub fn parse_gmp(data: &[u8]) -> Result<GmpMap, String> {
             ]) as usize;
             if dmap_offset + 8 + dmap_size <= data.len() {
                 let dmap_data = &data[dmap_offset + 8..dmap_offset + 8 + dmap_size];
-                return parse_dmap(dmap_data);
+                parse_dmap(dmap_data)?
+            } else {
+                return Err("DMAP chunk exceeds file size".to_string());
             }
+        } else {
+            return Err("truncated DMAP chunk header".to_string());
+        }
+    } else {
+        // Fallback: CMAP chunk
+        let cmap_offset = find_chunk(data, b"CMAP").ok_or("Neither DMAP nor CMAP chunk found")?;
+        let cmap_size = u32::from_le_bytes([
+            data[cmap_offset + 4],
+            data[cmap_offset + 5],
+            data[cmap_offset + 6],
+            data[cmap_offset + 7],
+        ]) as usize;
+        if cmap_offset + 8 + cmap_size > data.len() {
+            return Err("CMAP chunk exceeds file size".to_string());
+        }
+        let cmap_data = &data[cmap_offset + 8..cmap_offset + 8 + cmap_size];
+        parse_cmap(cmap_data)?
+    };
+
+    map.lights = parse_lights(data);
+    Ok(map)
+}
+
+/// Parse the GMP `LGHT` chunk into static point lights.
+///
+/// `LGHT` records are 16 bytes; coordinates and radius are stored in 1.8.7
+/// fixed point (divide by 128 to get tiles). The alpha byte of the colour is
+/// unused by the engine and is ignored here.
+fn parse_lights(data: &[u8]) -> Vec<MapLight> {
+    let Some(chunk) = find_chunk_data(data, b"LGHT") else {
+        return Vec::new();
+    };
+    let mut lights = Vec::with_capacity(chunk.len() / 16);
+    for rec in chunk.chunks_exact(16) {
+        let argb = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
+        let x = i16::from_le_bytes([rec[4], rec[5]]) as f32 / 128.0;
+        let y = i16::from_le_bytes([rec[6], rec[7]]) as f32 / 128.0;
+        let z = i16::from_le_bytes([rec[8], rec[9]]) as f32 / 128.0;
+        let radius = i16::from_le_bytes([rec[10], rec[11]]) as f32 / 128.0;
+        lights.push(MapLight {
+            color: [
+                ((argb >> 16) & 0xFF) as f32 / 255.0,
+                ((argb >> 8) & 0xFF) as f32 / 255.0,
+                (argb & 0xFF) as f32 / 255.0,
+            ],
+            x,
+            y,
+            z,
+            radius: radius.max(0.0),
+            intensity: rec[12] as f32 / 255.0,
+            jitter: rec[13],
+            on_time: rec[14],
+            off_time: rec[15],
+        });
+    }
+    lights
+}
+
+/// Parse per-level ambient and face-shading level from a GTA2 mission script.
+///
+/// `.scr` layout (`ScriptManager::Load_512330`):
+/// * `u16 base_pointers[6000]` — byte offsets into the script data;
+/// * `u8 script_data[65536]`;
+/// * `u16 string_table_size` + 5118-byte string table.
+///
+/// Commands share an 8-byte header (`s16 this, u16 type, s16 next, s16 ret`).
+/// `SET_AMBIENT` (226) stores an `s32` level in 16.14 fixed point at +8 and a
+/// `u16` fade time at +12; `SET_SHADING_LEV` (373) stores the level in the
+/// `u16` at +10 (the second header's `type` word).
+///
+/// Returns `None` when the file is too short or no `SET_AMBIENT` is present.
+pub fn parse_scr_lighting(data: &[u8]) -> Option<ScrLighting> {
+    const BASE_POINTERS: usize = 6000;
+    const SCRIPT_DATA_OFFSET: usize = BASE_POINTERS * 2; // 12000
+    const SCRIPT_DATA_LEN: usize = 65536;
+    if data.len() < SCRIPT_DATA_OFFSET + SCRIPT_DATA_LEN {
+        return None;
+    }
+    let script = &data[SCRIPT_DATA_OFFSET..SCRIPT_DATA_OFFSET + SCRIPT_DATA_LEN];
+
+    let mut ambient = None;
+    let mut shading_level = 15u8;
+
+    for i in 0..BASE_POINTERS {
+        let off = u16::from_le_bytes([data[i * 2], data[i * 2 + 1]]) as usize;
+        if off == 0 || off + 16 > script.len() {
+            continue;
+        }
+        let cmd = &script[off..];
+        let ty = u16::from_le_bytes([cmd[2], cmd[3]]);
+        match ty {
+            226 => {
+                let level = i32::from_le_bytes([cmd[8], cmd[9], cmd[10], cmd[11]]);
+                let time = u16::from_le_bytes([cmd[12], cmd[13]]);
+                if (0..=16384).contains(&level) && time < 10_000 && ambient.is_none() {
+                    ambient = Some(level as f32 / 16384.0);
+                }
+            }
+            373 => {
+                let level = u16::from_le_bytes([cmd[10], cmd[11]]);
+                if level <= 255 {
+                    shading_level = level as u8;
+                }
+            }
+            _ => {}
         }
     }
 
-    // Fallback: CMAP chunk
-    let cmap_offset = find_chunk(data, b"CMAP").ok_or("Neither DMAP nor CMAP chunk found")?;
-    let cmap_size = u32::from_le_bytes([data[cmap_offset + 4], data[cmap_offset + 5], data[cmap_offset + 6], data[cmap_offset + 7]]) as usize;
-    let cmap_data = &data[cmap_offset + 8..cmap_offset + 8 + cmap_size];
-    parse_cmap(cmap_data)
+    ambient.map(|ambient| ScrLighting { ambient, shading_level })
 }
 
 /// Parse a DMAP (32-bit) compressed map chunk.
@@ -125,7 +270,7 @@ fn parse_dmap(dmap_data: &[u8]) -> Result<GmpMap, String> {
         return Err("DMAP data too short for base array".to_string());
     }
 
-    let mut base = [[0u16; 256]; 256];
+    let mut base = vec![[0u16; 256]; 256];
     let mut base_offsets = vec![0u32; 256 * 256];
     for y in 0..256 {
         for x in 0..256 {
@@ -207,7 +352,7 @@ fn parse_dmap(dmap_data: &[u8]) -> Result<GmpMap, String> {
         blocks.push(read_block(dmap_data, boff));
     }
 
-    Ok(GmpMap { base, columns, blocks })
+    Ok(GmpMap { base, columns, blocks, lights: Vec::new() })
 }
 
 /// Parse a legacy CMAP (16-bit) compressed map chunk.
@@ -218,7 +363,7 @@ fn parse_cmap(cmap_data: &[u8]) -> Result<GmpMap, String> {
         return Err("CMAP data too short for base array".to_string());
     }
 
-    let mut base = [[0u16; 256]; 256];
+    let mut base = vec![[0u16; 256]; 256];
     for y in 0..256 {
         for x in 0..256 {
             base[y][x] = u16::from_le_bytes([cmap_data[y * 512 + x * 2], cmap_data[y * 512 + x * 2 + 1]]);
@@ -286,7 +431,7 @@ fn parse_cmap(cmap_data: &[u8]) -> Result<GmpMap, String> {
         blocks.push(read_block(cmap_data, boff));
     }
 
-    Ok(GmpMap { base, columns, blocks })
+    Ok(GmpMap { base, columns, blocks, lights: Vec::new() })
 }
 
 /// Read one 12-byte block_info record.
@@ -310,6 +455,31 @@ fn find_chunk(data: &[u8], marker: &[u8]) -> Option<usize> {
         if &data[i..i + 4] == marker {
             return Some(i);
         }
+    }
+    None
+}
+
+/// Walk the GMP chunk list from the end of the 6-byte header and return the
+/// payload of the first chunk with `marker`.
+fn find_chunk_data<'a>(data: &'a [u8], marker: &[u8; 4]) -> Option<&'a [u8]> {
+    let mut off = 6usize;
+    while off + 8 <= data.len() {
+        let id = &data[off..off + 4];
+        let size = u32::from_le_bytes([
+            data[off + 4],
+            data[off + 5],
+            data[off + 6],
+            data[off + 7],
+        ]) as usize;
+        let start = off + 8;
+        let end = start.checked_add(size)?;
+        if end > data.len() {
+            return None;
+        }
+        if id == marker {
+            return Some(&data[start..end]);
+        }
+        off = end;
     }
     None
 }
@@ -391,6 +561,60 @@ mod tests {
         if let Some(ref col) = map.columns[0 * 256 + 0] {
             assert!(col.height > 0);
             assert!(!col.block_ids.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_lght_chunk_parses_area_lights() {
+        for (area, expected) in [("wil", 1982usize), ("ste", 1743), ("bil", 1646)] {
+            let path = format!(
+                "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/{area}.gmp"
+            );
+            let data = std::fs::read(&path).expect("area gmp should exist");
+            let map = parse_gmp(&data).expect("area gmp should parse");
+            assert_eq!(map.lights.len(), expected, "{area}: LGHT light count");
+            let first = map.lights[0];
+            assert!(first.radius > 0.0, "{area}: light radius");
+            assert!(first.intensity > 0.0, "{area}: light intensity");
+            assert!(
+                first.color.iter().any(|c| *c > 0.0),
+                "{area}: light colour"
+            );
+        }
+    }
+
+    #[test]
+    fn test_scr_lighting_matches_level_scripts() {
+        let base = "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data";
+        // (script, ambient, shading level)
+        let cases = [
+            ("wil", 0.30, 15),
+            ("ste", 0.30, 20),
+            ("bil", 0.30, 27),
+            ("lorne2e", 0.80, 15),
+            ("lorne2m", 0.80, 15),
+            ("lorne2h", 0.80, 15),
+            ("mike1e", 0.80, 15),
+            ("mike1m", 0.80, 15),
+            ("mike1h", 0.80, 15),
+            ("mike2e", 0.30, 15),
+            ("mike2m", 0.30, 15),
+            ("mike2h", 0.30, 15),
+        ];
+        for (name, ambient, shading_level) in cases {
+            let data = std::fs::read(format!("{base}/{name}.scr"))
+                .unwrap_or_else(|e| panic!("{name}.scr: {e}"));
+            let lighting = parse_scr_lighting(&data)
+                .unwrap_or_else(|| panic!("{name}.scr: no SET_AMBIENT"));
+            assert!(
+                (lighting.ambient - ambient).abs() < 0.01,
+                "{name}: ambient {} != {ambient}",
+                lighting.ambient
+            );
+            assert_eq!(
+                lighting.shading_level, shading_level,
+                "{name}: shading level"
+            );
         }
     }
 }

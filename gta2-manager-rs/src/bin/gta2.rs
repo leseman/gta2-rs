@@ -554,9 +554,18 @@ impl MapSelection {
 }
 
 /// Load the renderer and GMP map for the given selection.
-fn load_map(game_root: &Path, selection: MapSelection) -> Result<(MapRenderer, GmpMap), String> {
+///
+/// The level's `.scr` is also read because the GMP has no ambient field: the
+/// script's `SET_AMBIENT` / `SET_SHADING_LEV` commands define the per-level
+/// lighting baseline. `lighting` is the manager's Noon/Dusk setting.
+fn load_map(
+    game_root: &Path,
+    selection: MapSelection,
+    lighting: bool,
+) -> Result<(MapRenderer, GmpMap), String> {
     let sty_path = game_root.join(format!("data/{}.sty", selection.style));
     let gmp_path = game_root.join(format!("data/{}.gmp", selection.map));
+    let scr_path = game_root.join(format!("data/{}.scr", selection.map));
 
     let sty_data = std::fs::read(&sty_path)
         .map_err(|e| format!("failed to read {}: {e}", sty_path.display()))?;
@@ -568,9 +577,18 @@ fn load_map(game_root: &Path, selection: MapSelection) -> Result<(MapRenderer, G
     let gmp_map = parse_gmp(&gmp_data)
         .map_err(|e| format!("failed to parse {}: {e}", gmp_path.display()))?;
 
+    // Shipped levels always have a script; fall back to the engine's common
+    // values if a custom map has none.
+    let scr_lighting = std::fs::read(&scr_path)
+        .ok()
+        .and_then(|data| parse_scr_lighting(&data));
+    let ambient = scr_lighting.map(|s| s.ambient).unwrap_or(0.3);
+    let shading_level = scr_lighting.map(|s| s.shading_level).unwrap_or(15);
+
     let pal_data = sty.extract_palette_data();
-    let renderer = MapRenderer::new(sty, pal_data)
+    let mut renderer = MapRenderer::new(sty, pal_data)
         .map_err(|e| format!("failed to create renderer for {}: {e}", selection.style))?;
+    renderer.set_lighting(&gmp_map.lights, ambient, shading_level, lighting);
 
     Ok((renderer, gmp_map))
 }
@@ -1662,7 +1680,7 @@ impl GameApp {
         // re-read on every frame; starting a game resets it.
         if !self.map_load_attempted {
             self.map_load_attempted = true;
-            match load_map(&self.game_root, self.current_map) {
+            match load_map(&self.game_root, self.current_map, self.settings.lighting) {
                 Ok((renderer, gmp_map)) => {
                     self.map_renderer = Some(renderer);
                     self.gmp_map = Some(gmp_map);
@@ -1734,6 +1752,10 @@ impl GameApp {
             self.reload_signal.store(false, Ordering::Relaxed);
             let old_cd_vol = self.settings.cd_vol;
             self.settings.reload(&self.settings_path);
+            // The Noon/Dusk toggle applies live to the already-loaded map.
+            if let Some(renderer) = self.map_renderer.as_mut() {
+                renderer.lighting = self.settings.lighting;
+            }
             // afplay keeps the gain it was started with, so restart any
             // running music when the CD volume changed.
             if self.settings.cd_vol != old_cd_vol {
@@ -2743,7 +2765,7 @@ mod tests {
             .map(MapSelection::area)
             .chain((0..9).map(MapSelection::bonus));
         for sel in selections {
-            let (renderer, map) = load_map(game_root, sel)
+            let (renderer, map) = load_map(game_root, sel, true)
                 .unwrap_or_else(|e| panic!("{} / {}: {e}", sel.style, sel.map));
             assert!(
                 !renderer.tiles.is_empty(),

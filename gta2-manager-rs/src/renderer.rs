@@ -19,18 +19,97 @@
 //! faces within a block in the engine's order (left, right, top, bottom, lid).
 //! Everything goes into one mesh so that order is preserved exactly.
 
-use crate::map::{face_flip, face_lighting, face_rotation, face_tile, BlockInfo, GmpMap};
+use crate::map::{
+    face_flip, face_lighting, face_rotation, face_tile, BlockInfo, GmpMap, MapLight,
+};
 use crate::sty::{StyFile, StyTile};
 use eframe::egui;
 
 /// Dark fill for undrawn void regions so rare gaps do not look like render bugs.
 const VOID_COLOR: egui::Color32 = egui::Color32::from_rgb(30, 30, 36);
 
-/// Tint for side (wall) faces, slightly shaded like the original engine.
-const WALL_TINT: egui::Color32 = egui::Color32::from_rgb(205, 205, 205);
+/// Static per-face brightness bytes produced by the engine's
+/// `set_shading_lev_4E9DB0` for the default level 15.
+///
+/// The four values are the left/west, right/east, top/north and bottom/south
+/// face shades; `lid` is indexed by the GMP lid's bits 10-11 (0 = normal,
+/// 1-3 = increasing darkness).
+#[derive(Debug, Clone, Copy)]
+struct FaceShading {
+    west: u8,
+    east: u8,
+    north: u8,
+    south: u8,
+    lid: [u8; 4],
+}
 
-/// Lighting multiplier per lid lighting level (bits 10-11): 0=brightest..3=darkest.
-const LID_LIGHT: [f32; 4] = [1.00, 0.88, 0.70, 0.55];
+impl FaceShading {
+    /// Reproduce `MapRenderer::set_shading_lev_4E9DB0`.
+    fn from_level(level: u8) -> Self {
+        let l = level as i32;
+        let mid = (2 * l / 3) as u8;
+        let base = (255 - 4 * l) as u8;
+        let leva = (5 * (51 - l)) as u8;
+        let top = base.wrapping_add(2 * mid);
+        let lev_v6 = leva.wrapping_sub(mid);
+        Self {
+            west: top,
+            east: leva.wrapping_sub(3 * mid),
+            north: lev_v6,
+            south: base,
+            lid: [
+                base.wrapping_add(3 * mid),
+                top,
+                base,
+                lev_v6,
+            ],
+        }
+    }
+}
+
+/// Spatial index for static map lights, matching the engine's 64x64 grid of
+/// 4x4-tile buckets (`LightGrid`). A light is inserted into every bucket its
+/// radius overlaps, so a vertex only has to inspect its own bucket.
+const LIGHT_GRID_DIM: usize = 64;
+const LIGHT_BUCKET_TILES: f32 = 4.0;
+
+struct LightGrid {
+    buckets: Vec<Vec<u32>>,
+}
+
+impl LightGrid {
+    fn empty() -> Self {
+        Self {
+            buckets: vec![Vec::new(); LIGHT_GRID_DIM * LIGHT_GRID_DIM],
+        }
+    }
+
+    fn new(lights: &[MapLight]) -> Self {
+        let mut grid = Self::empty();
+        for (idx, light) in lights.iter().enumerate() {
+            if light.radius <= 0.0 {
+                continue;
+            }
+            let x0 = ((light.x - light.radius) / LIGHT_BUCKET_TILES).floor() as i32;
+            let x1 = ((light.x + light.radius) / LIGHT_BUCKET_TILES).floor() as i32;
+            let y0 = ((light.y - light.radius) / LIGHT_BUCKET_TILES).floor() as i32;
+            let y1 = ((light.y + light.radius) / LIGHT_BUCKET_TILES).floor() as i32;
+            for by in y0.max(0)..=y1.min(LIGHT_GRID_DIM as i32 - 1) {
+                for bx in x0.max(0)..=x1.min(LIGHT_GRID_DIM as i32 - 1) {
+                    grid.buckets[by as usize * LIGHT_GRID_DIM + bx as usize]
+                        .push(idx as u32);
+                }
+            }
+        }
+        grid
+    }
+
+    fn query(&self, x: f32, y: f32) -> &[u32] {
+        let bx = ((x / LIGHT_BUCKET_TILES).floor() as i32).clamp(0, LIGHT_GRID_DIM as i32 - 1);
+        let by = ((y / LIGHT_BUCKET_TILES).floor() as i32).clamp(0, LIGHT_GRID_DIM as i32 - 1);
+        &self.buckets[by as usize * LIGHT_GRID_DIM + bx as usize]
+    }
+}
 
 /// Tile ids >= this are sentinels and must be skipped.
 const TILE_COUNT: usize = 992;
@@ -171,6 +250,15 @@ pub struct MapRenderer {
     pub tiles: Vec<StyTile>,
     texture_cache: TileTextureCache,
     camera: MapCamera,
+    /// True = Dusk (dynamic lighting pass), false = Noon (flat shading only).
+    pub lighting: bool,
+    /// Ambient level from the level script, 0..1.
+    pub ambient: f32,
+    /// Global face-shading level from the level script (default 15).
+    pub shading_level: u8,
+    /// Static GMP lights (already parsed from `LGHT`).
+    lights: Vec<MapLight>,
+    light_grid: LightGrid,
 }
 
 impl MapRenderer {
@@ -181,7 +269,75 @@ impl MapRenderer {
             tiles,
             texture_cache: TileTextureCache::new(),
             camera: MapCamera::new(),
+            lighting: false,
+            ambient: 0.3,
+            shading_level: 15,
+            lights: Vec::new(),
+            light_grid: LightGrid::empty(),
         })
+    }
+
+    /// Configure the static lighting model for a loaded map.
+    ///
+    /// `ambient` and `shading_level` come from the level's `.scr`; `enabled`
+    /// is the manager's Noon/Dusk setting (`[video] lighting`).
+    pub fn set_lighting(
+        &mut self,
+        lights: &[MapLight],
+        ambient: f32,
+        shading_level: u8,
+        enabled: bool,
+    ) {
+        self.lights = lights.to_vec();
+        self.light_grid = LightGrid::new(&self.lights);
+        self.ambient = ambient;
+        self.shading_level = shading_level;
+        self.lighting = enabled;
+    }
+
+    /// Sum the static point lights at a world position.
+    fn light_sum(&self, pos: [f32; 3]) -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        for &idx in self.light_grid.query(pos[0], pos[1]) {
+            let Some(light) = self.lights.get(idx as usize) else {
+                continue;
+            };
+            let dx = pos[0] - light.x;
+            let dy = pos[1] - light.y;
+            let dz = pos[2] - light.z;
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if d2 > light.radius * light.radius {
+                continue;
+            }
+            let att = (light.radius - d2.sqrt()) / light.radius;
+            if att <= 0.0 {
+                continue;
+            }
+            let k = att * light.intensity;
+            sum[0] += light.color[0] * k;
+            sum[1] += light.color[1] * k;
+            sum[2] += light.color[2] * k;
+        }
+        sum
+    }
+
+    /// Per-vertex colour for a face with static shade byte `shade`.
+    ///
+    /// Noon: `texture * shade/255`.
+    /// Dusk: `min(1, ambient + (shade/255)^2 * sum(light))`.
+    fn shade_color(&self, shade: u8, pos: [f32; 3]) -> egui::Color32 {
+        let shade = shade as f32 / 255.0;
+        if !self.lighting || self.ambient >= 1.0 {
+            let v = (shade * 255.0).round().clamp(0.0, 255.0) as u8;
+            return egui::Color32::from_rgb(v, v, v);
+        }
+        let sum = self.light_sum(pos);
+        let mut rgb = [0u8; 3];
+        for c in 0..3 {
+            let v = self.ambient + shade * shade * sum[c];
+            rgb[c] = (v.min(1.0) * 255.0).round() as u8;
+        }
+        egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
     }
 
     /// Render the map with authentic semi-3D depth.
@@ -243,14 +399,18 @@ impl MapRenderer {
             )
         };
 
+        let shading = FaceShading::from_level(self.shading_level);
+
         // Append a textured quad for `face` to the mesh. The face's flip and
         // rotation bits are applied to the UVs, then the tile-local UVs are
-        // mapped into the atlas.
+        // mapped into the atlas. Each vertex is lit independently from its
+        // world position, exactly like the engine's per-vertex lighting pass.
         let add_quad = |mesh: &mut egui::Mesh,
                         face: u16,
                         pts: [egui::Pos2; 4],
+                        world: [[f32; 3]; 4],
                         mut uvs: [(f32, f32); 4],
-                        color: egui::Color32| {
+                        shade: u8| {
             let tile_id = face_tile(face);
             if tile_id == 0 || tile_id as usize >= TILE_COUNT {
                 return;
@@ -261,7 +421,7 @@ impl MapRenderer {
                 mesh.vertices.push(egui::epaint::Vertex {
                     pos: pts[i],
                     uv: atlas_uv(tile_id, uvs[i].0, uvs[i].1),
-                    color,
+                    color: self.shade_color(shade, world[i]),
                 });
             }
             let tri = quad_triangle_indices(base);
@@ -309,8 +469,6 @@ impl MapRenderer {
                 let p_tr_t = project(x1, y1, z_top);
                 let p_tl_t = project(xf, y1, z_top);
 
-                let wall_color = WALL_TINT;
-
                 // Face order matches RenderFlatBlock_4F66C0:
                 // left, right, top, bottom, then lid.
                 // left face (west, x = xf), u along +y, v down from top.
@@ -318,49 +476,74 @@ impl MapRenderer {
                     &mut mesh,
                     block.left,
                     [p_bl, p_tl, p_tl_t, p_bl_t],
+                    [
+                        [xf, yf, z_bot],
+                        [xf, y1, z_bot],
+                        [xf, y1, z_top],
+                        [xf, yf, z_top],
+                    ],
                     [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
-                    wall_color,
+                    shading.west,
                 );
                 // right face (east, x = x1), u along -y, v down from top.
                 add_quad(
                     &mut mesh,
                     block.right,
                     [p_br, p_br_t, p_tr_t, p_tr],
+                    [
+                        [x1, yf, z_bot],
+                        [x1, yf, z_top],
+                        [x1, y1, z_top],
+                        [x1, y1, z_bot],
+                    ],
                     [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
-                    wall_color,
+                    shading.east,
                 );
                 // top face (north, y = yf), u along +x, v down from top.
                 add_quad(
                     &mut mesh,
                     block.top,
                     [p_bl, p_br, p_br_t, p_bl_t],
+                    [
+                        [xf, yf, z_bot],
+                        [x1, yf, z_bot],
+                        [x1, yf, z_top],
+                        [xf, yf, z_top],
+                    ],
                     [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
-                    wall_color,
+                    shading.north,
                 );
                 // bottom face (south, y = y1), u along -x, v down from top.
                 add_quad(
                     &mut mesh,
                     block.bottom,
                     [p_tl, p_tl_t, p_tr_t, p_tr],
+                    [
+                        [xf, y1, z_bot],
+                        [xf, y1, z_top],
+                        [x1, y1, z_top],
+                        [x1, y1, z_bot],
+                    ],
                     [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
-                    wall_color,
+                    shading.south,
                 );
 
                 // Lid (top surface at z = z_top).
                 let lid_tile = face_tile(block.lid);
                 if lid_tile != 0 && (lid_tile as usize) < TILE_COUNT {
-                    let light = LID_LIGHT[face_lighting(block.lid) as usize];
-                    let lid_color = egui::Color32::from_rgb(
-                        (255.0 * light) as u8,
-                        (255.0 * light) as u8,
-                        (255.0 * light) as u8,
-                    );
+                    let lid_shade = shading.lid[face_lighting(block.lid) as usize];
                     add_quad(
                         &mut mesh,
                         block.lid,
                         [p_bl_t, p_br_t, p_tr_t, p_tl_t],
+                        [
+                            [xf, yf, z_top],
+                            [x1, yf, z_top],
+                            [x1, y1, z_top],
+                            [xf, y1, z_top],
+                        ],
                         [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
-                        lid_color,
+                        lid_shade,
                     );
                 }
             }
@@ -532,7 +715,7 @@ mod tests {
 
     fn one_block_map(block: BlockInfo) -> GmpMap {
         use crate::map::Column;
-        let mut base = [[0u16; 256]; 256];
+        let mut base = vec![[0u16; 256]; 256];
         let mut columns: Vec<Option<Column>> = vec![None; 256 * 256];
         base[128][128] = 1;
         columns[128 * 256 + 128] = Some(Column {
@@ -556,6 +739,7 @@ mod tests {
                 },
                 block,
             ],
+            lights: Vec::new(),
         }
     }
 
@@ -568,6 +752,11 @@ mod tests {
             tiles: Vec::new(),
             texture_cache: TileTextureCache::new(),
             camera: MapCamera::new(),
+            lighting: false,
+            ambient: 0.3,
+            shading_level: 15,
+            lights: Vec::new(),
+            light_grid: LightGrid::empty(),
         }
     }
 
@@ -630,5 +819,79 @@ mod tests {
                 face_tile(face)
             );
         }
+    }
+
+    /// The face-shading table must match `set_shading_lev_4E9DB0` for the
+    /// levels used by the shipped level scripts (15, 20 and 27).
+    #[test]
+    fn face_shading_matches_engine() {
+        let s15 = FaceShading::from_level(15);
+        assert_eq!(
+            (s15.west, s15.east, s15.north, s15.south, s15.lid),
+            (215, 150, 170, 195, [225, 215, 195, 170])
+        );
+
+        let s20 = FaceShading::from_level(20);
+        assert_eq!(
+            (s20.west, s20.east, s20.north, s20.south, s20.lid),
+            (201, 116, 142, 175, [214, 201, 175, 142])
+        );
+
+        let s27 = FaceShading::from_level(27);
+        assert_eq!(
+            (s27.west, s27.east, s27.north, s27.south, s27.lid),
+            (183, 66, 102, 147, [201, 183, 147, 102])
+        );
+    }
+
+    fn white_light(x: f32, y: f32, z: f32, radius: f32) -> MapLight {
+        MapLight {
+            color: [1.0, 1.0, 1.0],
+            x,
+            y,
+            z,
+            radius,
+            intensity: 1.0,
+            on_time: 0,
+            off_time: 0,
+            jitter: 0,
+        }
+    }
+
+    #[test]
+    fn light_sum_falls_off_linearly() {
+        let mut renderer = test_renderer();
+        renderer.set_lighting(&[white_light(10.0, 10.0, 2.0, 4.0)], 0.3, 15, true);
+
+        let at_centre = renderer.light_sum([10.0, 10.0, 2.0]);
+        assert!((at_centre[0] - 1.0).abs() < 1e-5, "{at_centre:?}");
+
+        let halfway = renderer.light_sum([12.0, 10.0, 2.0]);
+        assert!((halfway[0] - 0.5).abs() < 1e-5, "{halfway:?}");
+
+        let at_edge = renderer.light_sum([14.0, 10.0, 2.0]);
+        assert!(at_edge[0].abs() < 1e-5, "{at_edge:?}");
+
+        let outside = renderer.light_sum([20.0, 10.0, 2.0]);
+        assert!(outside[0].abs() < 1e-5, "{outside:?}");
+    }
+
+    #[test]
+    fn shade_color_uses_ambient_and_point_light() {
+        let mut renderer = test_renderer();
+        renderer.set_lighting(&[white_light(10.0, 10.0, 2.0, 4.0)], 0.3, 15, true);
+
+        // Dusk, no light nearby: only ambient remains.
+        let dark = renderer.shade_color(255, [0.0, 0.0, 0.0]);
+        assert_eq!(dark, egui::Color32::from_rgb(77, 77, 77));
+
+        // Dusk at the light centre: ambient + (shade/255)^2 * 1.
+        let lit = renderer.shade_color(255, [10.0, 10.0, 2.0]);
+        assert_eq!(lit, egui::Color32::from_rgb(255, 255, 255));
+
+        // Noon ignores lights and uses the single shade byte.
+        renderer.lighting = false;
+        let noon = renderer.shade_color(128, [10.0, 10.0, 2.0]);
+        assert_eq!(noon, egui::Color32::from_rgb(128, 128, 128));
     }
 }
