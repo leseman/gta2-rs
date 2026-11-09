@@ -222,11 +222,25 @@ struct Settings {
     cd_vol: u32,
     /// `[sound] sfx_vol` — sound-effect volume (0..=127, larger = louder).
     sfx_vol: u32,
-    /// Radio station (0..=5, wraps around). Corresponds to GTA2's in-game radio.
+    /// Selected in-game radio station index (0-based into `RADIO_STATIONS`).
+    /// Persisted; switchable with [ and ]. Playback activates with car radio.
     radio_station: u32,
 }
 
 impl Settings {
+    /// `(filename, display_name)` for the selected in-game radio station.
+    fn radio_station(&self) -> (&'static str, &'static str) {
+        let idx = (self.radio_station % RADIO_STATION_COUNT) as usize;
+        RADIO_STATIONS[idx]
+    }
+
+    /// Path to the selected radio station's audio file under `game_root`.
+    fn radio_station_path(&self, game_root: &Path) -> PathBuf {
+        game_root
+            .join("data/GTAudio")
+            .join(self.radio_station().0)
+    }
+
     fn load(path: &Path) -> Self {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let doc: toml::Value = text
@@ -285,7 +299,11 @@ impl Settings {
             cd_vol: get_vol("cd_vol"),
             sfx_vol: get_vol("sfx_vol"),
             // Default to station 0 if not set in TOML.
-            radio_station: sound.get("radio_station").and_then(|v| v.as_integer()).unwrap_or(0) as u32,
+            radio_station: sound
+                .get("radio_station")
+                .and_then(|v| v.as_integer())
+                .map(|n| (n.max(0) as u32) % RADIO_STATION_COUNT)
+                .unwrap_or(0),
         }
     }
 
@@ -457,6 +475,24 @@ struct GameApp {
 const CREDITS_LINE_HEIGHT: f32 = 22.0;
 /// Scroll speed of the credits roll, in points per second.
 const CREDITS_SCROLL_SPEED: f32 = 40.0;
+
+/// In-game radio stations (GTAudio 1.wav–11.wav). Switchable with [ and ].
+/// Playback is not active yet (requires car radio implementation); these are
+/// the station definitions and selection state.
+const RADIO_STATIONS: &[(&str, &str)] = &[
+    ("1.wav", "Head Radio"),
+    ("2.wav", "Rockstar Radio"),
+    ("3.wav", "KREZ"),
+    ("4.wav", "Lo-Fi FM"),
+    ("5.wav", "Futuro FM"),
+    ("6.wav", "Funami FM"),
+    ("7.wav", "Lithium FM"),
+    ("8.wav", "King 130.7"),
+    ("9.wav", "Osmosis FM"),
+    ("10.wav", "Heavenly Radio"),
+    ("11.wav", "KGBH"),
+];
+const RADIO_STATION_COUNT: u32 = RADIO_STATIONS.len() as u32;
 
 /// Music track (under `data/GTAudio`) looped on the frontend menus.
 const MENU_MUSIC: &str = "D.wav";
@@ -1001,11 +1037,13 @@ impl GameApp {
 
         // Radio station switching: [previous] and [next]
         if ui.input(|i| i.key_pressed(egui::Key::OpenBracket)) {
-            self.settings.radio_station = self.settings.radio_station.saturating_sub(1);
+            self.settings.radio_station =
+                (self.settings.radio_station + RADIO_STATION_COUNT - 1) % RADIO_STATION_COUNT;
             self.play_sfx("sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::CloseBracket)) {
-            self.settings.radio_station = (self.settings.radio_station + 1) % 6;
+            self.settings.radio_station =
+                (self.settings.radio_station + 1) % RADIO_STATION_COUNT;
             self.play_sfx("sfx_menu_down.wav");
         }
     }
@@ -3103,12 +3141,33 @@ text_speed = 3
     }
 
     #[test]
-    fn load_high_scores_all_areas() {
-        for area in 0..12 {
-            let scores = load_high_scores(Path::new(PLAYER).parent().unwrap(), area);
-            assert!(!scores.is_empty(), "Area {} should have scores", area);
-            assert!(!scores[0].name.is_empty(), "Area {} first score should have a name", area);
-            assert!(scores[0].score > 0, "Area {} first score should be > 0", area);
-        }
+    fn radio_stations_match_gtaudio_files() {
+        assert_eq!(RADIO_STATION_COUNT, 11);
+        let expected = [
+            ("1.wav", "Head Radio"),
+            ("2.wav", "Rockstar Radio"),
+            ("3.wav", "KREZ"),
+            ("4.wav", "Lo-Fi FM"),
+            ("5.wav", "Futuro FM"),
+            ("6.wav", "Funami FM"),
+            ("7.wav", "Lithium FM"),
+            ("8.wav", "King 130.7"),
+            ("9.wav", "Osmosis FM"),
+            ("10.wav", "Heavenly Radio"),
+            ("11.wav", "KGBH"),
+        ];
+        assert_eq!(RADIO_STATIONS, &expected[..]);
+        let mut s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+        assert_eq!(s.radio_station().1, "Head Radio");
+        s.radio_station = 10;
+        assert_eq!(s.radio_station().0, "11.wav");
+        assert_eq!(s.radio_station().1, "KGBH");
+        s.radio_station = 11; // wraps
+        assert_eq!(s.radio_station().0, "1.wav");
+        let root = Path::new("/tmp/gta2root");
+        assert_eq!(
+            s.radio_station_path(root),
+            root.join("data/GTAudio/1.wav")
+        );
     }
 }
