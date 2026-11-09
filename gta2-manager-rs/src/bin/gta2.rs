@@ -222,23 +222,30 @@ struct Settings {
     cd_vol: u32,
     /// `[sound] sfx_vol` — sound-effect volume (0..=127, larger = louder).
     sfx_vol: u32,
-    /// Selected in-game radio station index (0-based into `RADIO_STATIONS`).
-    /// Persisted; switchable with [ and ]. Playback activates with car radio.
+    /// Selected radio option: 0-based into `RADIO_STATIONS`, or
+    /// `RADIO_STATION_COUNT` for "Radio off". Persisted; switchable with [ ].
     radio_station: u32,
 }
 
 impl Settings {
-    /// `(filename, display_name)` for the selected in-game radio station.
-    fn radio_station(&self) -> (&'static str, &'static str) {
-        let idx = (self.radio_station % RADIO_STATION_COUNT) as usize;
-        RADIO_STATIONS[idx]
+    /// `(filename, display_name)` for the selected radio station, or `None`
+    /// when "Radio off" is selected.
+    fn radio_station(&self) -> Option<(&'static str, &'static str)> {
+        let idx = (self.radio_station % RADIO_SELECTION_COUNT) as usize;
+        RADIO_STATIONS.get(idx).copied()
     }
 
-    /// Path to the selected radio station's audio file under `game_root`.
-    fn radio_station_path(&self, game_root: &Path) -> PathBuf {
-        game_root
-            .join("data/GTAudio")
-            .join(self.radio_station().0)
+    /// Display name for the current radio selection (station name or "Radio off").
+    fn radio_station_name(&self) -> &'static str {
+        self.radio_station()
+            .map(|(_, name)| name)
+            .unwrap_or(RADIO_OFF_NAME)
+    }
+
+    /// Path to the selected radio station's audio file, or `None` for "Radio off".
+    fn radio_station_path(&self, game_root: &Path) -> Option<PathBuf> {
+        self.radio_station()
+            .map(|(file, _)| game_root.join("data/GTAudio").join(file))
     }
 
     fn load(path: &Path) -> Self {
@@ -298,11 +305,11 @@ impl Settings {
             window_height: get_u32("window_height", 480),
             cd_vol: get_vol("cd_vol"),
             sfx_vol: get_vol("sfx_vol"),
-            // Default to station 0 if not set in TOML.
+            // Default to station 0 (Head Radio) if not set in TOML.
             radio_station: sound
                 .get("radio_station")
                 .and_then(|v| v.as_integer())
-                .map(|n| (n.max(0) as u32) % RADIO_STATION_COUNT)
+                .map(|n| (n.max(0) as u32) % RADIO_SELECTION_COUNT)
                 .unwrap_or(0),
         }
     }
@@ -477,8 +484,8 @@ const CREDITS_LINE_HEIGHT: f32 = 22.0;
 const CREDITS_SCROLL_SPEED: f32 = 40.0;
 
 /// In-game radio stations (GTAudio 1.wav–11.wav). Switchable with [ and ].
-/// Playback is not active yet (requires car radio implementation); these are
-/// the station definitions and selection state.
+/// Includes a "Radio off" option (no music). Playback is not active yet
+/// (requires car radio implementation); these are definitions and selection.
 const RADIO_STATIONS: &[(&str, &str)] = &[
     ("1.wav", "Head Radio"),
     ("2.wav", "Rockstar Radio"),
@@ -492,7 +499,12 @@ const RADIO_STATIONS: &[(&str, &str)] = &[
     ("10.wav", "Heavenly Radio"),
     ("11.wav", "KGBH"),
 ];
+/// Display name for the radio-off selection.
+const RADIO_OFF_NAME: &str = "Radio off";
+/// Number of radio stations (excludes "Radio off").
 const RADIO_STATION_COUNT: u32 = RADIO_STATIONS.len() as u32;
+/// Total selectable options: all stations plus "Radio off".
+const RADIO_SELECTION_COUNT: u32 = RADIO_STATION_COUNT + 1;
 
 /// Music track (under `data/GTAudio`) looped on the frontend menus.
 const MENU_MUSIC: &str = "D.wav";
@@ -1035,15 +1047,15 @@ impl GameApp {
             self.start_credits();
         }
 
-        // Radio station switching: [previous] and [next]
+        // Radio station switching: [previous] and [next] (includes "Radio off").
         if ui.input(|i| i.key_pressed(egui::Key::OpenBracket)) {
             self.settings.radio_station =
-                (self.settings.radio_station + RADIO_STATION_COUNT - 1) % RADIO_STATION_COUNT;
+                (self.settings.radio_station + RADIO_SELECTION_COUNT - 1) % RADIO_SELECTION_COUNT;
             self.play_sfx("sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::CloseBracket)) {
             self.settings.radio_station =
-                (self.settings.radio_station + 1) % RADIO_STATION_COUNT;
+                (self.settings.radio_station + 1) % RADIO_SELECTION_COUNT;
             self.play_sfx("sfx_menu_down.wav");
         }
     }
@@ -3143,6 +3155,7 @@ text_speed = 3
     #[test]
     fn radio_stations_match_gtaudio_files() {
         assert_eq!(RADIO_STATION_COUNT, 11);
+        assert_eq!(RADIO_SELECTION_COUNT, 12);
         let expected = [
             ("1.wav", "Head Radio"),
             ("2.wav", "Rockstar Radio"),
@@ -3157,17 +3170,25 @@ text_speed = 3
             ("11.wav", "KGBH"),
         ];
         assert_eq!(RADIO_STATIONS, &expected[..]);
+        assert_eq!(RADIO_OFF_NAME, "Radio off");
+
         let mut s = Settings::load(Path::new("/nonexistent/gta2.toml"));
-        assert_eq!(s.radio_station().1, "Head Radio");
+        assert_eq!(s.radio_station(), Some(("1.wav", "Head Radio")));
+        assert_eq!(s.radio_station_name(), "Head Radio");
+
         s.radio_station = 10;
-        assert_eq!(s.radio_station().0, "11.wav");
-        assert_eq!(s.radio_station().1, "KGBH");
-        s.radio_station = 11; // wraps
-        assert_eq!(s.radio_station().0, "1.wav");
-        let root = Path::new("/tmp/gta2root");
+        assert_eq!(s.radio_station(), Some(("11.wav", "KGBH")));
+
+        s.radio_station = RADIO_STATION_COUNT; // "Radio off"
+        assert_eq!(s.radio_station(), None);
+        assert_eq!(s.radio_station_name(), "Radio off");
+        assert_eq!(s.radio_station_path(Path::new("/tmp/gta2root")), None);
+
+        s.radio_station = RADIO_SELECTION_COUNT; // wraps to Head Radio
+        assert_eq!(s.radio_station(), Some(("1.wav", "Head Radio")));
         assert_eq!(
-            s.radio_station_path(root),
-            root.join("data/GTAudio/1.wav")
+            s.radio_station_path(Path::new("/tmp/gta2root")),
+            Some(Path::new("/tmp/gta2root").join("data/GTAudio/1.wav"))
         );
     }
 }
