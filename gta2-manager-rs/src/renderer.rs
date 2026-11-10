@@ -14,14 +14,18 @@
 //! Each stored block occupies one world level [z, z+1].  Sides connect the
 //! bottom (z) projection to the top (z+1) projection and the lid is drawn on
 //! top.  All four sides (left/west, right/east, top/north, bottom/south) plus
-//! the lid are drawn.  Painter's algorithm: layers ascending z, cells within a
+//! the lid are drawn, except that `flat` (fence) faces follow the engine's
+//! `RenderFlatBlock_4F66C0` rules: the opposite face is mirrored onto the
+//! flat face's edge and the normal face is suppressed, so a fence is one
+//! two-sided plane instead of two parallel walls.  Painter's algorithm:
+//! layers ascending z, cells within a
 //! layer sorted far -> near (Chebyshev distance from the camera centre), and
 //! faces within a block in the engine's order (left, right, top, bottom, lid).
 //! Everything goes into one mesh so that order is preserved exactly.
 
 use crate::map::{
-    face_flip, face_lighting, face_rotation, face_tile, slope_gradient, BlockInfo, GmpMap,
-    MapLight, SlopeDirection, SlopeGradient,
+    face_flat, face_flip, face_lighting, face_rotation, face_tile, slope_gradient, BlockInfo,
+    GmpMap, MapLight, SlopeDirection, SlopeGradient,
 };
 use crate::sty::{StyFile, StySprite, StyTile};
 use eframe::egui;
@@ -696,12 +700,6 @@ impl MapRenderer {
                 let x1 = xf + 1.0;
                 let y1 = yf + 1.0;
 
-                // Bottom corners (z = z_bot).
-                let p_bl = project(xf, yf, z_bot);
-                let p_br = project(x1, yf, z_bot);
-                let p_tr = project(x1, y1, z_bot);
-                let p_tl = project(xf, y1, z_bot);
-
                 // Top corners.  A gradient slope's lid is tilted: each
                 // corner sits at a different height inside the block.
                 // Flat blocks keep the full z_bot + 1 height.
@@ -718,64 +716,168 @@ impl MapRenderer {
                 let p_tr_t = project(x1, y1, z_tr);
                 let p_tl_t = project(xf, y1, z_tl);
 
+                // Per-face quad emitters.  `x_off`/`y_off` select the edge
+                // (0 = west/north, 1 = east/south) so a flat face's mirrored
+                // copy can be placed on the opposite edge with the correct
+                // slope height.
+                let add_left = |mesh: &mut egui::Mesh, face: u16, x_off: f32| {
+                    let x_edge = xf + x_off;
+                    let z_n = top_z(x_off, 0.0);
+                    let z_f = top_z(x_off, 1.0);
+                    add_quad(
+                        mesh,
+                        face,
+                        [
+                            project(x_edge, yf, z_bot),
+                            project(x_edge, y1, z_bot),
+                            project(x_edge, y1, z_f),
+                            project(x_edge, yf, z_n),
+                        ],
+                        [
+                            [x_edge, yf, z_bot],
+                            [x_edge, y1, z_bot],
+                            [x_edge, y1, z_f],
+                            [x_edge, yf, z_n],
+                        ],
+                        [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+                        shading.west,
+                    );
+                };
+                let add_right = |mesh: &mut egui::Mesh, face: u16, x_off: f32| {
+                    let x_edge = xf + x_off;
+                    let z_n = top_z(x_off, 0.0);
+                    let z_f = top_z(x_off, 1.0);
+                    add_quad(
+                        mesh,
+                        face,
+                        [
+                            project(x_edge, yf, z_bot),
+                            project(x_edge, yf, z_n),
+                            project(x_edge, y1, z_f),
+                            project(x_edge, y1, z_bot),
+                        ],
+                        [
+                            [x_edge, yf, z_bot],
+                            [x_edge, yf, z_n],
+                            [x_edge, y1, z_f],
+                            [x_edge, y1, z_bot],
+                        ],
+                        [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
+                        shading.east,
+                    );
+                };
+                let add_top = |mesh: &mut egui::Mesh, face: u16, y_off: f32| {
+                    let y_edge = yf + y_off;
+                    let z_w = top_z(0.0, y_off);
+                    let z_e = top_z(1.0, y_off);
+                    add_quad(
+                        mesh,
+                        face,
+                        [
+                            project(xf, y_edge, z_bot),
+                            project(x1, y_edge, z_bot),
+                            project(x1, y_edge, z_e),
+                            project(xf, y_edge, z_w),
+                        ],
+                        [
+                            [xf, y_edge, z_bot],
+                            [x1, y_edge, z_bot],
+                            [x1, y_edge, z_e],
+                            [xf, y_edge, z_w],
+                        ],
+                        [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
+                        shading.north,
+                    );
+                };
+                let add_bottom = |mesh: &mut egui::Mesh, face: u16, y_off: f32| {
+                    let y_edge = yf + y_off;
+                    let z_w = top_z(0.0, y_off);
+                    let z_e = top_z(1.0, y_off);
+                    add_quad(
+                        mesh,
+                        face,
+                        [
+                            project(xf, y_edge, z_bot),
+                            project(xf, y_edge, z_w),
+                            project(x1, y_edge, z_e),
+                            project(x1, y_edge, z_bot),
+                        ],
+                        [
+                            [xf, y_edge, z_bot],
+                            [xf, y_edge, z_w],
+                            [x1, y_edge, z_e],
+                            [x1, y_edge, z_bot],
+                        ],
+                        [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
+                        shading.south,
+                    );
+                };
+
+                // A `flat` face (bit 12) is a thin, two-sided plane used for
+                // fences.  The engine never draws both opposite faces of such
+                // a block as two parallel walls: `RenderFlatBlock_4F66C0`
+                // first mirrors the non-flat face onto the flat face's edge
+                // (with the flat flag added), then suppresses the non-flat
+                // face in the normal pass.  The mirrored copy is what makes a
+                // fence visible from the other side, so both copies share the
+                // same edge.  The added flat bit is the engine's `0x80` draw
+                // flag (palette index 0 transparency), which the atlas already
+                // applies to every tile.
+                //
+                // Gradient slopes use the same idea but only duplicate the
+                // faces that are not degenerate in that direction
+                // (`DrawGradientSlopeNorthwards/Southwards/Westwards/Eastwards`).
+                let left_flat = face_flat(block.left);
+                let right_flat = face_flat(block.right);
+                let top_flat = face_flat(block.top);
+                let bottom_flat = face_flat(block.bottom);
+                let (dup_left, dup_right, dup_top, dup_bottom) = match slope {
+                    None => (true, true, true, true),
+                    Some(g) => match g.direction {
+                        SlopeDirection::North => (true, true, false, true),
+                        SlopeDirection::South => (true, true, true, false),
+                        SlopeDirection::West => (false, true, true, true),
+                        SlopeDirection::East => (true, false, true, true),
+                    },
+                };
+
+                if block.left != 0 && block.right != 0 {
+                    // Right is flat: draw the left tile on the east edge.
+                    if right_flat && dup_left {
+                        add_left(&mut mesh, block.left | 0x1000, 1.0);
+                    }
+                    // Left is flat: draw the right tile on the west edge.
+                    if left_flat && dup_right {
+                        add_right(&mut mesh, block.right | 0x1000, 0.0);
+                    }
+                }
+                if block.top != 0 && block.bottom != 0 {
+                    // Bottom is flat: draw the top tile on the south edge.
+                    if bottom_flat && dup_top {
+                        add_top(&mut mesh, block.top | 0x1000, 1.0);
+                    }
+                    // Top is flat: draw the bottom tile on the north edge.
+                    if top_flat && dup_bottom {
+                        add_bottom(&mut mesh, block.bottom | 0x1000, 0.0);
+                    }
+                }
+
                 // Face order matches RenderFlatBlock_4F66C0:
-                // left, right, top, bottom, then lid.
-                // left face (west, x = xf), u along +y, v down from top.
-                add_quad(
-                    &mut mesh,
-                    block.left,
-                    [p_bl, p_tl, p_tl_t, p_bl_t],
-                    [
-                        [xf, yf, z_bot],
-                        [xf, y1, z_bot],
-                        [xf, y1, z_tl],
-                        [xf, yf, z_bl],
-                    ],
-                    [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
-                    shading.west,
-                );
-                // right face (east, x = x1), u along -y, v down from top.
-                add_quad(
-                    &mut mesh,
-                    block.right,
-                    [p_br, p_br_t, p_tr_t, p_tr],
-                    [
-                        [x1, yf, z_bot],
-                        [x1, yf, z_br],
-                        [x1, y1, z_tr],
-                        [x1, y1, z_bot],
-                    ],
-                    [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
-                    shading.east,
-                );
-                // top face (north, y = yf), u along +x, v down from top.
-                add_quad(
-                    &mut mesh,
-                    block.top,
-                    [p_bl, p_br, p_br_t, p_bl_t],
-                    [
-                        [xf, yf, z_bot],
-                        [x1, yf, z_bot],
-                        [x1, yf, z_br],
-                        [xf, yf, z_bl],
-                    ],
-                    [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
-                    shading.north,
-                );
-                // bottom face (south, y = y1), u along -x, v down from top.
-                add_quad(
-                    &mut mesh,
-                    block.bottom,
-                    [p_tl, p_tl_t, p_tr_t, p_tr],
-                    [
-                        [xf, y1, z_bot],
-                        [xf, y1, z_tl],
-                        [x1, y1, z_tr],
-                        [x1, y1, z_bot],
-                    ],
-                    [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
-                    shading.south,
-                );
+                // left, right, top, bottom, then lid.  A non-flat face whose
+                // opposite is flat is suppressed in the normal pass; a flat
+                // face always draws.
+                if block.left != 0 && (block.right == 0 || !right_flat || left_flat) {
+                    add_left(&mut mesh, block.left, 0.0);
+                }
+                if block.right != 0 && (block.left == 0 || !left_flat || right_flat) {
+                    add_right(&mut mesh, block.right, 1.0);
+                }
+                if block.top != 0 && (block.bottom == 0 || !bottom_flat || top_flat) {
+                    add_top(&mut mesh, block.top, 0.0);
+                }
+                if block.bottom != 0 && (block.top == 0 || !top_flat || bottom_flat) {
+                    add_bottom(&mut mesh, block.bottom, 1.0);
+                }
 
                 // Lid (top surface; tilted for gradient slopes).
                 let lid_tile = face_tile(block.lid);
@@ -1041,6 +1143,182 @@ mod tests {
                 face_tile(face)
             );
         }
+    }
+
+    fn quad_tile(mesh: &egui::Mesh, quad: usize) -> u16 {
+        let uv = mesh.vertices[quad * 4].uv;
+        let col = (uv.x * ATLAS_WIDTH as f32).floor() as usize / TILE_PX;
+        let row = (uv.y * ATLAS_HEIGHT as f32).floor() as usize / TILE_PX;
+        (row * ATLAS_COLS + col) as u16
+    }
+
+    fn screen_rect() -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0))
+    }
+
+    /// A fence block has two opposite faces and one of them is `flat`.
+    ///
+    /// The engine (`RenderFlatBlock_4F66C0`) mirrors the non-flat face onto
+    /// the flat face's edge and suppresses the non-flat face, so the fence is
+    /// a single plane, not two parallel walls.  This is the wil `(159,139)`
+    /// z=2 block: `top = 91`, `bottom = 91|wall|flat|flip|rot1`.
+    #[test]
+    fn flat_bottom_face_draws_single_fence_on_south_edge() {
+        let top = 91u16;
+        let bottom = 91u16 | 0x400 | 0x1000 | 0x2000 | (1 << 14);
+        let map = one_block_map(BlockInfo {
+            left: 0,
+            right: 0,
+            top,
+            bottom,
+            lid: 0,
+            arrows: 0,
+            slope_type: 0,
+        });
+        let renderer = test_renderer();
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+
+        // One mirrored copy of `top` plus the flat `bottom`, both at y+1.
+        assert_eq!(mesh.vertices.len(), 2 * 4, "expected exactly two quads");
+        for v in &mesh.vertices {
+            assert!(
+                v.pos.y > 330.0,
+                "fence must sit on the south edge (y=129), got {:?}",
+                v.pos
+            );
+        }
+        assert_eq!(quad_tile(&mesh, 0), top, "mirrored copy uses the top tile");
+        assert_eq!(quad_tile(&mesh, 1), face_tile(bottom));
+    }
+
+    /// Mirror case: a flat left face puts the single fence on the west edge
+    /// and uses the *right* tile for the mirrored copy.
+    #[test]
+    fn flat_left_face_draws_single_fence_on_west_edge() {
+        let left = 5u16 | 0x1000;
+        let right = 6u16;
+        let map = one_block_map(BlockInfo {
+            left,
+            right,
+            top: 0,
+            bottom: 0,
+            lid: 0,
+            arrows: 0,
+            slope_type: 0,
+        });
+        let renderer = test_renderer();
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+
+        assert_eq!(mesh.vertices.len(), 2 * 4, "expected exactly two quads");
+        for v in &mesh.vertices {
+            assert!(
+                v.pos.x < 430.0,
+                "fence must sit on the west edge (x=128), got {:?}",
+                v.pos
+            );
+        }
+        assert_eq!(
+            quad_tile(&mesh, 0),
+            right,
+            "mirrored copy uses the right tile"
+        );
+        assert_eq!(quad_tile(&mesh, 1), face_tile(left));
+    }
+
+    /// Without `flat`, both opposite faces are real walls and stay where they
+    /// are (one on each edge).
+    #[test]
+    fn non_flat_opposite_faces_stay_on_both_edges() {
+        let map = one_block_map(BlockInfo {
+            left: 5,
+            right: 6,
+            top: 0,
+            bottom: 0,
+            lid: 0,
+            arrows: 0,
+            slope_type: 0,
+        });
+        let renderer = test_renderer();
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+
+        assert_eq!(mesh.vertices.len(), 2 * 4);
+        let min_x = mesh.vertices.iter().map(|v| v.pos.x).fold(f32::MAX, f32::min);
+        let max_x = mesh.vertices.iter().map(|v| v.pos.x).fold(f32::MIN, f32::max);
+        assert!(min_x < 410.0, "west wall missing: min_x={min_x}");
+        assert!(max_x > 450.0, "east wall missing: max_x={max_x}");
+    }
+
+    /// On a northwards gradient only the degenerate-free faces are mirrored:
+    /// a flat `top` mirrors `bottom` onto the north edge, and the flat top
+    /// itself draws there too, so the fence stays a single plane.
+    #[test]
+    fn north_slope_flat_top_stays_on_north_edge() {
+        let map = one_block_map(BlockInfo {
+            left: 0,
+            right: 0,
+            top: 5 | 0x1000,
+            bottom: 6,
+            lid: 0,
+            arrows: 0,
+            // Index 1: northwards 2-step slope.
+            slope_type: 0x04,
+        });
+        let renderer = test_renderer();
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+
+        assert_eq!(mesh.vertices.len(), 2 * 4, "expected two quads");
+        for v in &mesh.vertices {
+            assert!(
+                v.pos.y < 330.0,
+                "fence must stay on the north edge (y=128), got {:?}",
+                v.pos
+            );
+        }
+        assert_eq!(quad_tile(&mesh, 0), 6, "mirrored copy uses the bottom tile");
+        assert_eq!(quad_tile(&mesh, 1), 5);
+    }
+
+    /// A flat `bottom` on a northwards gradient is *not* mirrored (the
+    /// engine omits that duplicate), so only the flat face itself remains.
+    #[test]
+    fn north_slope_flat_bottom_has_no_duplicate() {
+        let map = one_block_map(BlockInfo {
+            left: 0,
+            right: 0,
+            top: 6,
+            bottom: 5 | 0x1000,
+            lid: 0,
+            arrows: 0,
+            slope_type: 0x04,
+        });
+        let renderer = test_renderer();
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+
+        assert_eq!(mesh.vertices.len(), 4, "expected one quad");
+        assert_eq!(quad_tile(&mesh, 0), 5);
+        assert!(mesh.vertices.iter().all(|v| v.pos.y > 330.0));
+    }
+
+    /// On a westwards gradient a flat `right` face is not mirrored either;
+    /// only the flat face on the east edge is drawn.
+    #[test]
+    fn west_slope_flat_right_has_no_duplicate() {
+        let map = one_block_map(BlockInfo {
+            left: 5,
+            right: 6 | 0x1000,
+            top: 0,
+            bottom: 0,
+            lid: 0,
+            arrows: 0,
+            // Index 5: westwards 2-step slope.
+            slope_type: 0x14,
+        });
+        let renderer = test_renderer();
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+
+        assert_eq!(mesh.vertices.len(), 4, "expected one quad");
+        assert_eq!(quad_tile(&mesh, 0), 6);
+        assert!(mesh.vertices.iter().all(|v| v.pos.x > 450.0));
     }
 
     /// The face-shading table must match `set_shading_lev_4E9DB0` for the
