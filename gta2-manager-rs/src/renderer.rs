@@ -24,8 +24,8 @@
 //! Everything goes into one mesh so that order is preserved exactly.
 
 use crate::map::{
-    face_flat, face_flip, face_lighting, face_rotation, face_tile, slope_gradient, BlockInfo,
-    GmpMap, MapLight, SlopeDirection, SlopeGradient,
+    face_flat, face_lighting, face_tile, slope_gradient, BlockInfo,
+    GmpMap, MapLight, SlopeDirection,
 };
 use crate::sty::{StyFile, StySprite, StyTile};
 use eframe::egui;
@@ -158,30 +158,75 @@ fn quad_triangle_indices(base: u32) -> [u32; 6] {
     [base, base + 1, base + 2, base, base + 2, base + 3]
 }
 
-/// Apply a face's flip (bit 13) and rotation (bits 14-15) to its texture
-/// coordinates, matching the original engine's `gbh_DrawTile`: rotate the tile
-/// in 90-degree clockwise steps, then mirror it left-to-right when flipped.
+/// Which side of a block a quad belongs to.
 ///
-/// The engine permutes the four UVs (`new[i] = old[P(i)]`) rather than
-/// transforming the values.  This matters for side faces, whose base UVs are
-/// already rotated relative to the tile: permuting keeps the map rotation in
-/// tile space, exactly like the original.
-fn rotate_flip_uvs(uvs: &mut [(f32, f32); 4], face: u16) {
-    // P[i] is the old vertex whose UV ends up on vertex i.
-    let permutation = match (face_rotation(face), face_flip(face)) {
-        (0, false) => [0, 1, 2, 3],
-        (1, false) => [3, 0, 1, 2], // 90 deg clockwise
-        (2, false) => [2, 3, 0, 1], // 180 deg
-        (3, false) => [1, 2, 3, 0], // 270 deg clockwise
-        (0, true) => [1, 0, 3, 2],
-        (1, true) => [0, 3, 2, 1],
-        (2, true) => [3, 2, 1, 0],
-        (3, true) => [2, 1, 0, 3],
-        _ => [0, 1, 2, 3],
+/// The engine uses a different flag table per side
+/// (`kLeftSideFlags_620F24`, `kRightSideFlags_620F44`, `kTopSideFlags_620F64`,
+/// `kBottomSideFlags_620F84`, `kLidFlags_620FA4`).  The tables bake the side's
+/// base texture orientation into the rotation/flip bits, so the same face
+/// value maps to different UVs on different sides.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FaceKind {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Lid,
+}
+
+/// The engine's per-side `draw_4F3FB0` flag tables, indexed by
+/// `face >> 13` (flip bit 13, rotation bits 14-15).
+const FACE_FLAGS: [[u8; 8]; 5] = [
+    // kLeftSideFlags_620F24
+    [0x23, 0x33, 0x43, 0x53, 0x63, 0x73, 0x03, 0x13],
+    // kRightSideFlags_620F44
+    [0x64, 0x74, 0x04, 0x14, 0x24, 0x34, 0x44, 0x54],
+    // kTopSideFlags_620F64
+    [0x41, 0x49, 0x61, 0x69, 0x01, 0x09, 0x21, 0x29],
+    // kBottomSideFlags_620F84
+    [0x02, 0x0A, 0x22, 0x2A, 0x42, 0x4A, 0x62, 0x6A],
+    // kLidFlags_620FA4
+    [0x00, 0x08, 0x20, 0x28, 0x40, 0x48, 0x60, 0x68],
+];
+
+/// Reproduce `MapRenderer::draw_4F3FB0`: turn a draw flag into the four tile
+/// corner UVs `C0..C3` used by `Set_UV_4F4190`.
+fn tile_corners(flags: u8) -> [(f32, f32); 4] {
+    let mut f = flags;
+    let mut corners = match f & 0x60 {
+        0x20 => [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+        0x60 => [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)],
+        _ => {
+            if (f & 0x60) == 0x40 {
+                f ^= 0x18;
+            }
+            [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+        }
     };
-    let old = *uvs;
-    for (uv, &src) in uvs.iter_mut().zip(permutation.iter()) {
-        *uv = old[src];
+    if f & 0x08 != 0 {
+        corners.swap(0, 1);
+        corners.swap(2, 3);
+    }
+    if f & 0x10 != 0 {
+        corners.swap(0, 3);
+        corners.swap(1, 2);
+    }
+    corners
+}
+
+/// Texture UVs for a face in this renderer's quad vertex order.
+///
+/// The engine's vertex order differs per side; each arm reorders `C0..C3`
+/// into the order used by `add_left`/`add_right`/`add_top`/`add_bottom`/lid.
+fn face_uvs(face: u16, kind: FaceKind) -> [(f32, f32); 4] {
+    let idx = ((face >> 13) & 7) as usize;
+    let c = tile_corners(FACE_FLAGS[kind as usize][idx]);
+    match kind {
+        FaceKind::Left => [c[0], c[3], c[2], c[1]],
+        FaceKind::Right => [c[1], c[0], c[3], c[2]],
+        FaceKind::Top => c,
+        FaceKind::Bottom => [c[3], c[0], c[1], c[2]],
+        FaceKind::Lid => c,
     }
 }
 
@@ -645,20 +690,21 @@ impl MapRenderer {
         let shading = FaceShading::from_level(self.shading_level);
 
         // Append a textured quad for `face` to the mesh. The face's flip and
-        // rotation bits are applied to the UVs, then the tile-local UVs are
-        // mapped into the atlas. Each vertex is lit independently from its
-        // world position, exactly like the engine's per-vertex lighting pass.
+        // rotation bits are resolved through the engine's per-side flag table,
+        // then the tile-local UVs are mapped into the atlas. Each vertex is
+        // lit independently from its world position, exactly like the
+        // engine's per-vertex lighting pass.
         let add_quad = |mesh: &mut egui::Mesh,
                         face: u16,
                         pts: [egui::Pos2; 4],
                         world: [[f32; 3]; 4],
-                        mut uvs: [(f32, f32); 4],
+                        kind: FaceKind,
                         shade: u8| {
             let tile_id = face_tile(face);
             if tile_id == 0 || tile_id as usize >= TILE_COUNT {
                 return;
             }
-            rotate_flip_uvs(&mut uvs, face);
+            let uvs = face_uvs(face, kind);
             let base = mesh.vertices.len() as u32;
             for i in 0..4 {
                 mesh.vertices.push(egui::epaint::Vertex {
@@ -739,7 +785,7 @@ impl MapRenderer {
                             [x_edge, y1, z_f],
                             [x_edge, yf, z_n],
                         ],
-                        [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+                        FaceKind::Left,
                         shading.west,
                     );
                 };
@@ -762,7 +808,7 @@ impl MapRenderer {
                             [x_edge, y1, z_f],
                             [x_edge, y1, z_bot],
                         ],
-                        [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
+                        FaceKind::Right,
                         shading.east,
                     );
                 };
@@ -785,7 +831,7 @@ impl MapRenderer {
                             [x1, y_edge, z_e],
                             [xf, y_edge, z_w],
                         ],
-                        [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
+                        FaceKind::Top,
                         shading.north,
                     );
                 };
@@ -808,7 +854,7 @@ impl MapRenderer {
                             [x1, y_edge, z_e],
                             [x1, y_edge, z_bot],
                         ],
-                        [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
+                        FaceKind::Bottom,
                         shading.south,
                     );
                 };
@@ -893,7 +939,7 @@ impl MapRenderer {
                             [x1, y1, z_tr],
                             [xf, y1, z_tl],
                         ],
-                        [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+                        FaceKind::Lid,
                         lid_shade,
                     );
                 }
@@ -931,6 +977,7 @@ impl MapRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::map::SlopeGradient;
 
     fn point_in_triangle(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> bool {
         let d1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
@@ -986,26 +1033,57 @@ mod tests {
         );
     }
 
-    /// Rotation/flip must match the original engine's `gbh_DrawTile` UV
-    /// permutation: 90/180/270 degrees clockwise, then a left-right mirror.
+    /// Every side uses its own engine flag table, and the resulting corner
+    /// order must be reordered into the vertex order used by the matching
+    /// `add_*` closure.  Expected values come from `draw_4F3FB0` +
+    /// `Set_UV_4F4190` (see the `k*SideFlags` tables in `MapRenderer.cpp`).
     #[test]
-    fn rotate_flip_uvs_matches_engine() {
-        let base = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    fn face_uvs_match_engine_tables() {
         let cases = [
-            (0u16, false, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
-            (1, false, [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),
-            (2, false, [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)]),
-            (3, false, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
-            (0, true, [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]),
-            (1, true, [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]),
-            (2, true, [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]),
-            (3, true, [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)]),
+            (FaceKind::Left, 0u16, [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]),
+            (FaceKind::Left, 1u16, [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)]),
+            (FaceKind::Left, 2u16, [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)]),
+            (FaceKind::Left, 3u16, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
+            (FaceKind::Left, 4u16, [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]),
+            (FaceKind::Left, 5u16, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+            (FaceKind::Left, 6u16, [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]),
+            (FaceKind::Left, 7u16, [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),
+            (FaceKind::Right, 0u16, [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)]),
+            (FaceKind::Right, 1u16, [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),
+            (FaceKind::Right, 2u16, [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]),
+            (FaceKind::Right, 3u16, [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)]),
+            (FaceKind::Right, 4u16, [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]),
+            (FaceKind::Right, 5u16, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
+            (FaceKind::Right, 6u16, [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]),
+            (FaceKind::Right, 7u16, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+            (FaceKind::Top, 0u16, [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)]),
+            (FaceKind::Top, 1u16, [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]),
+            (FaceKind::Top, 2u16, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
+            (FaceKind::Top, 3u16, [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)]),
+            (FaceKind::Top, 4u16, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+            (FaceKind::Top, 5u16, [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]),
+            (FaceKind::Top, 6u16, [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),
+            (FaceKind::Top, 7u16, [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]),
+            (FaceKind::Bottom, 0u16, [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),
+            (FaceKind::Bottom, 1u16, [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)]),
+            (FaceKind::Bottom, 2u16, [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)]),
+            (FaceKind::Bottom, 3u16, [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]),
+            (FaceKind::Bottom, 4u16, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
+            (FaceKind::Bottom, 5u16, [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]),
+            (FaceKind::Bottom, 6u16, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+            (FaceKind::Bottom, 7u16, [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]),
+            (FaceKind::Lid, 0u16, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+            (FaceKind::Lid, 1u16, [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]),
+            (FaceKind::Lid, 2u16, [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),
+            (FaceKind::Lid, 3u16, [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]),
+            (FaceKind::Lid, 4u16, [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)]),
+            (FaceKind::Lid, 5u16, [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]),
+            (FaceKind::Lid, 6u16, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
+            (FaceKind::Lid, 7u16, [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)]),
         ];
-        for (rot, flip, expected) in cases {
-            let face = (rot << 14) | ((flip as u16) << 13) | 1;
-            let mut uvs = base;
-            rotate_flip_uvs(&mut uvs, face);
-            assert_eq!(uvs, expected, "rot={rot} flip={flip}");
+        for (kind, index, expected) in cases {
+            let face = index << 13;
+            assert_eq!(face_uvs(face, kind), expected, "kind={kind:?} index={index}");
         }
     }
 
