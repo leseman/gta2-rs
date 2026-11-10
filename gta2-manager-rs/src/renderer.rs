@@ -24,7 +24,7 @@
 //! Everything goes into one mesh so that order is preserved exactly.
 
 use crate::map::{
-    face_flat, face_lighting, face_tile, slope_gradient, BlockInfo,
+    face_flat, face_lighting, face_tile, partial_block_rect, slope_gradient, BlockInfo,
     GmpMap, MapLight, SlopeDirection,
 };
 use crate::sty::{StyFile, StySprite, StyTile};
@@ -214,20 +214,57 @@ fn tile_corners(flags: u8) -> [(f32, f32); 4] {
     corners
 }
 
-/// Texture UVs for a face in this renderer's quad vertex order.
+/// Texture UVs for a face in this renderer's quad vertex order, for a full
+/// 1x1 face.
 ///
-/// The engine's vertex order differs per side; each arm reorders `C0..C3`
-/// into the order used by `add_left`/`add_right`/`add_top`/`add_bottom`/lid.
+/// The engine's `Set_UV_4F4190` computes
+/// `uv = C0 + edge01_frac * (C1 - C0) + edge03_frac * (C3 - C0)`, where the
+/// two fractions select a point inside the face.  Full-block faces use 0/1
+/// for both, which makes the four vertices land on `C0..C3` in the side's own
+/// vertex order.
+#[cfg(test)]
 fn face_uvs(face: u16, kind: FaceKind) -> [(f32, f32); 4] {
+    let ab = FACE_AB[kind as usize];
+    [
+        face_uv(face, kind, ab[0].0, ab[0].1),
+        face_uv(face, kind, ab[1].0, ab[1].1),
+        face_uv(face, kind, ab[2].0, ab[2].1),
+        face_uv(face, kind, ab[3].0, ab[3].1),
+    ]
+}
+
+/// `(edge01_frac, edge03_frac)` for the four vertices of a full 1x1 face, in
+/// this renderer's quad vertex order (see the `add_*` closures).
+#[cfg(test)]
+const FACE_AB: [[(f32, f32); 4]; 5] = [
+    // Left:  (a, b) = (height, y position)
+    [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)],
+    // Right: (a, b) = (height, y position)
+    [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)],
+    // Top:   (a, b) = (x position, height)
+    [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+    // Bottom: (a, b) = (x position, height)
+    [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+    // Lid:   (a, b) = (x position, y position)
+    [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+];
+
+/// Tile UV at a point inside a face, using the engine's `draw_4F3FB0` corners
+/// and `Set_UV_4F4190` interpolation.
+///
+/// `a` and `b` are cell-local fractions: for side walls `a` is the height and
+/// `b` the horizontal position, for top/bottom `a` is the x position and `b`
+/// the height, and for the lid they are x and y.  Partial blocks pass their
+/// sub-rectangle's fractions so the texture is cropped, not stretched.
+fn face_uv(face: u16, kind: FaceKind, a: f32, b: f32) -> (f32, f32) {
     let idx = ((face >> 13) & 7) as usize;
     let c = tile_corners(FACE_FLAGS[kind as usize][idx]);
-    match kind {
-        FaceKind::Left => [c[0], c[3], c[2], c[1]],
-        FaceKind::Right => [c[1], c[0], c[3], c[2]],
-        FaceKind::Top => c,
-        FaceKind::Bottom => [c[3], c[0], c[1], c[2]],
-        FaceKind::Lid => c,
-    }
+    let e1 = (c[1].0 - c[0].0, c[1].1 - c[0].1);
+    let e3 = (c[3].0 - c[0].0, c[3].1 - c[0].1);
+    (
+        c[0].0 + e1.0 * a + e3.0 * b,
+        c[0].1 + e1.1 * a + e3.1 * b,
+    )
 }
 
 /// Texture atlas for map tiles.
@@ -699,17 +736,18 @@ impl MapRenderer {
                         pts: [egui::Pos2; 4],
                         world: [[f32; 3]; 4],
                         kind: FaceKind,
+                        ab: [(f32, f32); 4],
                         shade: u8| {
             let tile_id = face_tile(face);
             if tile_id == 0 || tile_id as usize >= TILE_COUNT {
                 return;
             }
-            let uvs = face_uvs(face, kind);
             let base = mesh.vertices.len() as u32;
             for i in 0..4 {
+                let (u, v) = face_uv(face, kind, ab[i].0, ab[i].1);
                 mesh.vertices.push(egui::epaint::Vertex {
                     pos: pts[i],
-                    uv: atlas_uv(tile_id, uvs[i].0, uvs[i].1),
+                    uv: atlas_uv(tile_id, u, v),
                     color: self.shade_color(shade, world[i]),
                 });
             }
@@ -743,118 +781,135 @@ impl MapRenderer {
             for &(x, y, block) in &cells {
                 let xf = x as f32;
                 let yf = y as f32;
-                let x1 = xf + 1.0;
-                let y1 = yf + 1.0;
-
-                // Top corners.  A gradient slope's lid is tilted: each
-                // corner sits at a different height inside the block.
-                // Flat blocks keep the full z_bot + 1 height.
+                // Gradient slope lid heights.  Partial blocks keep the full
+                // block height, so `slope` is `None` for them.
                 let slope = slope_gradient(block.slope_type);
                 let top_z = |x_off: f32, y_off: f32| {
                     z_bot + slope.map_or(1.0, |s| s.height(x_off, y_off))
                 };
-                let z_bl = top_z(0.0, 0.0); // north-west
-                let z_br = top_z(1.0, 0.0); // north-east
-                let z_tr = top_z(1.0, 1.0); // south-east
-                let z_tl = top_z(0.0, 1.0); // south-west
-                let p_bl_t = project(xf, yf, z_bl);
-                let p_br_t = project(x1, yf, z_br);
-                let p_tr_t = project(x1, y1, z_tr);
-                let p_tl_t = project(xf, y1, z_tl);
 
-                // Per-face quad emitters.  `x_off`/`y_off` select the edge
-                // (0 = west/north, 1 = east/south) so a flat face's mirrored
-                // copy can be placed on the opposite edge with the correct
-                // slope height.
-                let add_left = |mesh: &mut egui::Mesh, face: u16, x_off: f32| {
-                    let x_edge = xf + x_off;
-                    let z_n = top_z(x_off, 0.0);
-                    let z_f = top_z(x_off, 1.0);
+                // Partial blocks (slope indices 53-61) occupy a sub-rectangle
+                // of the cell but keep the full block height.  Their faces sit
+                // on that rectangle's edges, and the tile UVs are cropped to
+                // the matching part of the texture, exactly like the engine's
+                // `DrawPartialBlock*` functions (which call `draw_4F3FB0` +
+                // `Set_UV_4F4190` with the sub-rectangle's fractions).
+                let (px0, px1, py0, py1) = partial_block_rect(block.slope_type)
+                    .unwrap_or((0.0, 1.0, 0.0, 1.0));
+
+                // Per-face quad emitters.  Positions are cell-local fractions.
+                // `ab` holds each vertex's `(edge01, edge03)` texture fraction,
+                // so a partial face samples the correct sub-rectangle of its
+                // tile instead of stretching the whole texture over it.
+                let add_left = |mesh: &mut egui::Mesh,
+                                face: u16,
+                                x_pos: f32,
+                                y0: f32,
+                                y1: f32| {
+                    let x_edge = xf + x_pos;
+                    let z_n = top_z(x_pos, y0);
+                    let z_f = top_z(x_pos, y1);
                     add_quad(
                         mesh,
                         face,
                         [
-                            project(x_edge, yf, z_bot),
-                            project(x_edge, y1, z_bot),
-                            project(x_edge, y1, z_f),
-                            project(x_edge, yf, z_n),
+                            project(x_edge, yf + y0, z_bot),
+                            project(x_edge, yf + y1, z_bot),
+                            project(x_edge, yf + y1, z_f),
+                            project(x_edge, yf + y0, z_n),
                         ],
                         [
-                            [x_edge, yf, z_bot],
-                            [x_edge, y1, z_bot],
-                            [x_edge, y1, z_f],
-                            [x_edge, yf, z_n],
+                            [x_edge, yf + y0, z_bot],
+                            [x_edge, yf + y1, z_bot],
+                            [x_edge, yf + y1, z_f],
+                            [x_edge, yf + y0, z_n],
                         ],
                         FaceKind::Left,
+                        [(0.0, y0), (0.0, y1), (1.0, y1), (1.0, y0)],
                         shading.west,
                     );
                 };
-                let add_right = |mesh: &mut egui::Mesh, face: u16, x_off: f32| {
-                    let x_edge = xf + x_off;
-                    let z_n = top_z(x_off, 0.0);
-                    let z_f = top_z(x_off, 1.0);
+                let add_right = |mesh: &mut egui::Mesh,
+                                 face: u16,
+                                 x_pos: f32,
+                                 y0: f32,
+                                 y1: f32| {
+                    let x_edge = xf + x_pos;
+                    let z_n = top_z(x_pos, y0);
+                    let z_f = top_z(x_pos, y1);
                     add_quad(
                         mesh,
                         face,
                         [
-                            project(x_edge, yf, z_bot),
-                            project(x_edge, yf, z_n),
-                            project(x_edge, y1, z_f),
-                            project(x_edge, y1, z_bot),
+                            project(x_edge, yf + y0, z_bot),
+                            project(x_edge, yf + y0, z_n),
+                            project(x_edge, yf + y1, z_f),
+                            project(x_edge, yf + y1, z_bot),
                         ],
                         [
-                            [x_edge, yf, z_bot],
-                            [x_edge, yf, z_n],
-                            [x_edge, y1, z_f],
-                            [x_edge, y1, z_bot],
+                            [x_edge, yf + y0, z_bot],
+                            [x_edge, yf + y0, z_n],
+                            [x_edge, yf + y1, z_f],
+                            [x_edge, yf + y1, z_bot],
                         ],
                         FaceKind::Right,
+                        [(1.0, y0), (0.0, y0), (0.0, y1), (1.0, y1)],
                         shading.east,
                     );
                 };
-                let add_top = |mesh: &mut egui::Mesh, face: u16, y_off: f32| {
-                    let y_edge = yf + y_off;
-                    let z_w = top_z(0.0, y_off);
-                    let z_e = top_z(1.0, y_off);
+                let add_top = |mesh: &mut egui::Mesh,
+                               face: u16,
+                               x0: f32,
+                               x1: f32,
+                               y_pos: f32| {
+                    let y_edge = yf + y_pos;
+                    let z_w = top_z(x0, y_pos);
+                    let z_e = top_z(x1, y_pos);
                     add_quad(
                         mesh,
                         face,
                         [
-                            project(xf, y_edge, z_bot),
-                            project(x1, y_edge, z_bot),
-                            project(x1, y_edge, z_e),
-                            project(xf, y_edge, z_w),
+                            project(xf + x0, y_edge, z_bot),
+                            project(xf + x1, y_edge, z_bot),
+                            project(xf + x1, y_edge, z_e),
+                            project(xf + x0, y_edge, z_w),
                         ],
                         [
-                            [xf, y_edge, z_bot],
-                            [x1, y_edge, z_bot],
-                            [x1, y_edge, z_e],
-                            [xf, y_edge, z_w],
+                            [xf + x0, y_edge, z_bot],
+                            [xf + x1, y_edge, z_bot],
+                            [xf + x1, y_edge, z_e],
+                            [xf + x0, y_edge, z_w],
                         ],
                         FaceKind::Top,
+                        [(x0, 0.0), (x1, 0.0), (x1, 1.0), (x0, 1.0)],
                         shading.north,
                     );
                 };
-                let add_bottom = |mesh: &mut egui::Mesh, face: u16, y_off: f32| {
-                    let y_edge = yf + y_off;
-                    let z_w = top_z(0.0, y_off);
-                    let z_e = top_z(1.0, y_off);
+                let add_bottom = |mesh: &mut egui::Mesh,
+                                  face: u16,
+                                  x0: f32,
+                                  x1: f32,
+                                  y_pos: f32| {
+                    let y_edge = yf + y_pos;
+                    let z_w = top_z(x0, y_pos);
+                    let z_e = top_z(x1, y_pos);
                     add_quad(
                         mesh,
                         face,
                         [
-                            project(xf, y_edge, z_bot),
-                            project(xf, y_edge, z_w),
-                            project(x1, y_edge, z_e),
-                            project(x1, y_edge, z_bot),
+                            project(xf + x0, y_edge, z_bot),
+                            project(xf + x0, y_edge, z_w),
+                            project(xf + x1, y_edge, z_e),
+                            project(xf + x1, y_edge, z_bot),
                         ],
                         [
-                            [xf, y_edge, z_bot],
-                            [xf, y_edge, z_w],
-                            [x1, y_edge, z_e],
-                            [x1, y_edge, z_bot],
+                            [xf + x0, y_edge, z_bot],
+                            [xf + x0, y_edge, z_w],
+                            [xf + x1, y_edge, z_e],
+                            [xf + x1, y_edge, z_bot],
                         ],
                         FaceKind::Bottom,
+                        [(x0, 1.0), (x0, 0.0), (x1, 0.0), (x1, 1.0)],
                         shading.south,
                     );
                 };
@@ -890,21 +945,21 @@ impl MapRenderer {
                 if block.left != 0 && block.right != 0 {
                     // Right is flat: draw the left tile on the east edge.
                     if right_flat && dup_left {
-                        add_left(&mut mesh, block.left | 0x1000, 1.0);
+                        add_left(&mut mesh, block.left | 0x1000, px1, py0, py1);
                     }
                     // Left is flat: draw the right tile on the west edge.
                     if left_flat && dup_right {
-                        add_right(&mut mesh, block.right | 0x1000, 0.0);
+                        add_right(&mut mesh, block.right | 0x1000, px0, py0, py1);
                     }
                 }
                 if block.top != 0 && block.bottom != 0 {
                     // Bottom is flat: draw the top tile on the south edge.
                     if bottom_flat && dup_top {
-                        add_top(&mut mesh, block.top | 0x1000, 1.0);
+                        add_top(&mut mesh, block.top | 0x1000, px0, px1, py1);
                     }
                     // Top is flat: draw the bottom tile on the north edge.
                     if top_flat && dup_bottom {
-                        add_bottom(&mut mesh, block.bottom | 0x1000, 0.0);
+                        add_bottom(&mut mesh, block.bottom | 0x1000, px0, px1, py0);
                     }
                 }
 
@@ -913,33 +968,43 @@ impl MapRenderer {
                 // opposite is flat is suppressed in the normal pass; a flat
                 // face always draws.
                 if block.left != 0 && (block.right == 0 || !right_flat || left_flat) {
-                    add_left(&mut mesh, block.left, 0.0);
+                    add_left(&mut mesh, block.left, px0, py0, py1);
                 }
                 if block.right != 0 && (block.left == 0 || !left_flat || right_flat) {
-                    add_right(&mut mesh, block.right, 1.0);
+                    add_right(&mut mesh, block.right, px1, py0, py1);
                 }
                 if block.top != 0 && (block.bottom == 0 || !bottom_flat || top_flat) {
-                    add_top(&mut mesh, block.top, 0.0);
+                    add_top(&mut mesh, block.top, px0, px1, py0);
                 }
                 if block.bottom != 0 && (block.top == 0 || !top_flat || bottom_flat) {
-                    add_bottom(&mut mesh, block.bottom, 1.0);
+                    add_bottom(&mut mesh, block.bottom, px0, px1, py1);
                 }
 
                 // Lid (top surface; tilted for gradient slopes).
                 let lid_tile = face_tile(block.lid);
                 if lid_tile != 0 && (lid_tile as usize) < TILE_COUNT {
                     let lid_shade = shading.lid[face_lighting(block.lid) as usize];
+                    let z_00 = top_z(px0, py0);
+                    let z_10 = top_z(px1, py0);
+                    let z_11 = top_z(px1, py1);
+                    let z_01 = top_z(px0, py1);
                     add_quad(
                         &mut mesh,
                         block.lid,
-                        [p_bl_t, p_br_t, p_tr_t, p_tl_t],
                         [
-                            [xf, yf, z_bl],
-                            [x1, yf, z_br],
-                            [x1, y1, z_tr],
-                            [xf, y1, z_tl],
+                            project(xf + px0, yf + py0, z_00),
+                            project(xf + px1, yf + py0, z_10),
+                            project(xf + px1, yf + py1, z_11),
+                            project(xf + px0, yf + py1, z_01),
+                        ],
+                        [
+                            [xf + px0, yf + py0, z_00],
+                            [xf + px1, yf + py0, z_10],
+                            [xf + px1, yf + py1, z_11],
+                            [xf + px0, yf + py1, z_01],
                         ],
                         FaceKind::Lid,
+                        [(px0, py0), (px1, py0), (px1, py1), (px0, py1)],
                         lid_shade,
                     );
                 }
@@ -1698,5 +1763,155 @@ mod tests {
         let expected = [10.0 + rad.sin() * 0.2, 20.0 + rad.cos() * 0.2];
         assert!((p[0] - expected[0]).abs() < 1e-5, "backwards x: {p:?}");
         assert!((p[1] - expected[1]).abs() < 1e-5, "backwards y: {p:?}");
+    }
+
+    fn single_block_map(block: BlockInfo) -> GmpMap {
+        let mut columns = vec![None; 256 * 256];
+        columns[128 * 256 + 128] = Some(crate::map::Column {
+            height: 3,
+            offset: 2,
+            block_ids: vec![1],
+        });
+        GmpMap {
+            base: vec![[0u16; 256]; 256],
+            columns,
+            blocks: vec![
+                BlockInfo {
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                    lid: 0,
+                    arrows: 0,
+                    slope_type: 0,
+                },
+                block,
+            ],
+            lights: Vec::new(),
+        }
+    }
+
+    fn bare_renderer() -> MapRenderer {
+        MapRenderer {
+            sty_file: StyFile {
+                version: 0,
+                sections: Vec::new(),
+            },
+            tiles: Vec::new(),
+            texture_cache: TileTextureCache::new(),
+            camera: MapCamera::new(),
+            player: None,
+            lighting: false,
+            ambient: 0.3,
+            shading_level: 15,
+            lights: Vec::new(),
+            light_grid: LightGrid::empty(),
+        }
+    }
+
+    /// A partial-top block (slope index 55) must inset its south wall to 3/8
+    /// of the cell and crop the side/lid UVs to the occupied strip, while the
+    /// inset south wall itself still shows the full tile.
+    #[test]
+    fn partial_block_faces_are_inset_and_cropped() {
+        let tile = 742u16;
+        let block = |slope_type: u8| BlockInfo {
+            left: tile,
+            right: tile,
+            top: tile,
+            bottom: tile,
+            lid: tile,
+            arrows: 0,
+            slope_type,
+        };
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut renderer = bare_renderer();
+        renderer.camera.center_x = 128.5;
+        renderer.camera.center_y = 128.5;
+
+        let partial = renderer.build_mesh(
+            &single_block_map(block(0xDC | 3)), // partial top, field surface
+            screen,
+            egui::TextureId::Managed(0),
+        );
+        let full = renderer.build_mesh(
+            &single_block_map(block(3)), // flat, field surface
+            screen,
+            egui::TextureId::Managed(0),
+        );
+        assert_eq!(partial.vertices.len(), 20, "five faces, four vertices each");
+        assert_eq!(full.vertices.len(), 20);
+
+        // Quads are appended left, right, top, bottom, lid.
+        const BOTTOM: usize = 3 * 4;
+        const LID: usize = 4 * 4;
+
+        // At zoom 1 one tile is 64 px.  The partial block's south wall sits at
+        // y = 3/8 instead of y = 1, so its base is 5/8 tile further north.
+        let expected_dy = 64.0 * 5.0 / 8.0;
+        for i in [0, 3] {
+            let dy = full.vertices[BOTTOM + i].pos.y - partial.vertices[BOTTOM + i].pos.y;
+            assert!(
+                (dy - expected_dy).abs() < 0.5,
+                "bottom base vertex {i}: expected {expected_dy} px inset, got {dy}"
+            );
+        }
+        // The lid's south edge is inset the same way; its north edge stays.
+        // The lid sits one block higher, so the same 5/8-tile inset projects
+        // slightly larger (64 px/tile at z=2, 70.4 px/tile at z=3).
+        let expected_lid_dy = 64.0 * 5.0 / 8.0 * 11.0 / 10.0;
+        for i in [2, 3] {
+            let dy = full.vertices[LID + i].pos.y - partial.vertices[LID + i].pos.y;
+            assert!(
+                (dy - expected_lid_dy).abs() < 0.5,
+                "lid south vertex {i}: expected {expected_lid_dy} px inset, got {dy}"
+            );
+        }
+        for i in [0, 1] {
+            let dy = (full.vertices[LID + i].pos.y - partial.vertices[LID + i].pos.y).abs();
+            assert!(dy < 0.001, "lid north vertex {i} should not move");
+        }
+
+        // The inset south wall still shows the whole tile.
+        let bottom_uvs = [
+            (0.0, 1.0),
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (1.0, 1.0),
+        ];
+        for i in 0..4 {
+            let expected = atlas_uv(tile, bottom_uvs[i].0, bottom_uvs[i].1);
+            assert!(
+                (partial.vertices[BOTTOM + i].uv - expected).length() < 1e-6,
+                "bottom vertex {i} uv mismatch"
+            );
+        }
+
+        // The lid only covers y 0..3/8, so it samples the top 3/8 of the tile.
+        let lid_uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 3.0 / 8.0), (0.0, 3.0 / 8.0)];
+        for i in 0..4 {
+            let expected = atlas_uv(tile, lid_uvs[i].0, lid_uvs[i].1);
+            assert!(
+                (partial.vertices[LID + i].uv - expected).length() < 1e-6,
+                "lid vertex {i} uv mismatch"
+            );
+        }
+
+        // The west wall spans y 0..3/8, so its horizontal texture axis is
+        // cropped to 3/8 too.
+        let left_uvs = [
+            (0.0, 1.0),
+            (3.0 / 8.0, 1.0),
+            (3.0 / 8.0, 0.0),
+            (0.0, 0.0),
+        ];
+        for i in 0..4 {
+            let expected = atlas_uv(tile, left_uvs[i].0, left_uvs[i].1);
+            assert!(
+                (partial.vertices[i].uv - expected).length() < 1e-6,
+                "left vertex {i} uv mismatch"
+            );
+        }
     }
 }

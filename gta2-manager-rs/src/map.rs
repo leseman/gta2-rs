@@ -289,6 +289,32 @@ pub fn slope_gradient(slope_type: u8) -> Option<SlopeGradient> {
     })
 }
 
+/// Footprint of a partial block within its 1x1 cell, as
+/// `(x_min, x_max, y_min, y_max)` in cell-local units.
+///
+/// Slope indices 53-61 are the "partial block" types (`PARTIAL_BLOCK_LEFT` =
+/// 0xD4 .. `PARTIAL_CENTRE_BLOCK` = 0xF4).  They keep the full block height but
+/// only occupy a 3/8-wide strip or corner (1/4 for the centre block), so the
+/// engine draws their faces on the sub-rectangle's edges and crops the tile
+/// UVs to the matching part of the texture.  Returns `None` for every other
+/// slope type.
+pub fn partial_block_rect(slope_type: u8) -> Option<(f32, f32, f32, f32)> {
+    const T: f32 = 3.0 / 8.0;
+    const F: f32 = 5.0 / 8.0;
+    Some(match slope_bits(slope_type) {
+        0xD4 => (0.0, T, 0.0, 1.0), // PARTIAL_BLOCK_LEFT
+        0xD8 => (F, 1.0, 0.0, 1.0), // PARTIAL_BLOCK_RIGHT
+        0xDC => (0.0, 1.0, 0.0, T), // PARTIAL_BLOCK_TOP
+        0xE0 => (0.0, 1.0, F, 1.0), // PARTIAL_BLOCK_BOTTOM
+        0xE4 => (0.0, T, 0.0, T),   // PARTIAL_TOP_LEFT_CORNER
+        0xE8 => (F, 1.0, 0.0, T),   // PARTIAL_TOP_RIGHT_CORNER
+        0xEC => (F, 1.0, F, 1.0),   // PARTIAL_BOTTOM_RIGHT_CORNER
+        0xF0 => (0.0, T, F, 1.0),   // PARTIAL_BOTTOM_LEFT_CORNER
+        0xF4 => (T, F, T, F),       // PARTIAL_CENTRE_BLOCK
+        _ => return None,
+    })
+}
+
 impl GmpMap {
     /// The block at absolute level `z` in the column at (x, y).
     ///
@@ -789,6 +815,31 @@ mod tests {
 
         assert_eq!(slope_bits(0xA9), 0xA8);
         assert_eq!(slope_bits(0x03), 0x00);
+    }
+
+    #[test]
+    fn test_partial_block_rects_match_engine() {
+        const T: f32 = 3.0 / 8.0;
+        const F: f32 = 5.0 / 8.0;
+        // Slope index in bits 2-7; low two bits are the surface type.
+        let cases = [
+            (53u8, (0.0, T, 0.0, 1.0)),   // partial left
+            (54, (F, 1.0, 0.0, 1.0)),     // partial right
+            (55, (0.0, 1.0, 0.0, T)),     // partial top
+            (56, (0.0, 1.0, F, 1.0)),     // partial bottom
+            (57, (0.0, T, 0.0, T)),       // partial top-left
+            (58, (F, 1.0, 0.0, T)),       // partial top-right
+            (59, (F, 1.0, F, 1.0)),       // partial bottom-right
+            (60, (0.0, T, F, 1.0)),       // partial bottom-left
+            (61, (T, F, T, F)),           // partial centre
+        ];
+        for (idx, rect) in cases {
+            let slope_byte = (idx << 2) | 3; // field surface
+            assert_eq!(partial_block_rect(slope_byte), Some(rect), "slope {idx}");
+        }
+        assert_eq!(partial_block_rect(0x00), None);
+        assert_eq!(partial_block_rect(0xFC), None); // slope in block above
+        assert_eq!(partial_block_rect(0xF8), None); // reserved
     }
 
     #[test]
