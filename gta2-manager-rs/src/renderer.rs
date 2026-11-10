@@ -46,6 +46,16 @@ struct FaceShading {
     north: u8,
     south: u8,
     lid: [u8; 4],
+    /// Diagonal wall facings 45/46/47/48 (`field_10`..`field_13`).
+    diag_up_left: u8,
+    diag_up_right: u8,
+    diag_down_left: u8,
+    diag_down_right: u8,
+    /// Triangular diagonal cut faces 49/50/51/52 (`field_18`..`field_1B`).
+    tri_up_left: u8,
+    tri_up_right: u8,
+    tri_down_left: u8,
+    tri_down_right: u8,
 }
 
 impl FaceShading {
@@ -56,18 +66,24 @@ impl FaceShading {
         let base = (255 - 4 * l) as u8;
         let leva = (5 * (51 - l)) as u8;
         let top = base.wrapping_add(2 * mid);
+        let v2_v6 = mid.wrapping_add(base);
         let lev_v6 = leva.wrapping_sub(mid);
+        let lev_v6_2 = leva.wrapping_sub(2 * mid);
         Self {
             west: top,
             east: leva.wrapping_sub(3 * mid),
             north: lev_v6,
             south: base,
-            lid: [
-                base.wrapping_add(3 * mid),
-                top,
-                base,
-                lev_v6,
-            ],
+            // `GetColour_46B5E0` returns -1 (255) for lighting level 0.
+            lid: [255, top, base, lev_v6],
+            diag_up_left: base,
+            diag_up_right: lev_v6_2,
+            diag_down_left: v2_v6,
+            diag_down_right: lev_v6,
+            tri_up_left: v2_v6,
+            tri_up_right: lev_v6,
+            tri_down_left: top,
+            tri_down_right: leva,
         }
     }
 }
@@ -172,11 +188,20 @@ enum FaceKind {
     Top,
     Bottom,
     Lid,
+    /// Diagonal wall face (`kDiagonalLeftFlags_620FE4`), used by slope types
+    /// 45/47 and the lid of 48.
+    DiagonalLeft,
+    /// Diagonal wall face (`kDiagonalRightFlags_621004`), used by slope types
+    /// 46/48 and the lid of 45.
+    DiagonalRight,
+    /// Diagonal lid triangle (`kDiagonalLidFlags_621024`), used by the lids of
+    /// 46/47 and the triangular diagonals 50/51.
+    DiagonalLid,
 }
 
 /// The engine's per-side `draw_4F3FB0` flag tables, indexed by
 /// `face >> 13` (flip bit 13, rotation bits 14-15).
-const FACE_FLAGS: [[u8; 8]; 5] = [
+const FACE_FLAGS: [[u8; 8]; 8] = [
     // kLeftSideFlags_620F24
     [0x23, 0x33, 0x43, 0x53, 0x63, 0x73, 0x03, 0x13],
     // kRightSideFlags_620F44
@@ -187,6 +212,12 @@ const FACE_FLAGS: [[u8; 8]; 5] = [
     [0x02, 0x0A, 0x22, 0x2A, 0x42, 0x4A, 0x62, 0x6A],
     // kLidFlags_620FA4
     [0x00, 0x08, 0x20, 0x28, 0x40, 0x48, 0x60, 0x68],
+    // kDiagonalLeftFlags_620FE4
+    [0x25, 0x35, 0x45, 0x55, 0x65, 0x75, 0x05, 0x15],
+    // kDiagonalRightFlags_621004
+    [0x65, 0x75, 0x05, 0x15, 0x25, 0x35, 0x45, 0x55],
+    // kDiagonalLidFlags_621024
+    [0x05, 0x0D, 0x25, 0x2D, 0x45, 0x4D, 0x65, 0x6D],
 ];
 
 /// Reproduce `MapRenderer::draw_4F3FB0`: turn a draw flag into the four tile
@@ -236,7 +267,7 @@ fn face_uvs(face: u16, kind: FaceKind) -> [(f32, f32); 4] {
 /// `(edge01_frac, edge03_frac)` for the four vertices of a full 1x1 face, in
 /// this renderer's quad vertex order (see the `add_*` closures).
 #[cfg(test)]
-const FACE_AB: [[(f32, f32); 4]; 5] = [
+const FACE_AB: [[(f32, f32); 4]; 8] = [
     // Left:  (a, b) = (height, y position)
     [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)],
     // Right: (a, b) = (height, y position)
@@ -246,6 +277,10 @@ const FACE_AB: [[(f32, f32); 4]; 5] = [
     // Bottom: (a, b) = (x position, height)
     [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
     // Lid:   (a, b) = (x position, y position)
+    [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+    // Diagonal faces and lids use the engine's raw slot order C0..C3.
+    [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+    [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
     [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
 ];
 
@@ -265,6 +300,48 @@ fn face_uv(face: u16, kind: FaceKind, a: f32, b: f32) -> (f32, f32) {
         c[0].0 + e1.0 * a + e3.0 * b,
         c[0].1 + e1.1 * a + e3.1 * b,
     )
+}
+
+/// Texture UV for a triangular face, matching the engine's
+/// `TransformTriangleUVs_46B910` / `draw_4EA190`.
+///
+/// Triangles do not use the per-side wall tables.  The engine hands
+/// `gbh_DrawTriangle` a fixed canonical set of texel coordinates and then
+/// rewrites them from the face word's own flip and rotation bits, which is
+/// equivalent to mirroring `u` and then rotating the unit square.
+fn triangle_uv(face: u16, mut u: f32, mut v: f32) -> (f32, f32) {
+    if face & 0x2000 != 0 {
+        u = 1.0 - u;
+    }
+    match (face >> 14) & 3 {
+        1 => {
+            let was = u;
+            u = v;
+            v = 1.0 - was;
+        }
+        2 => {
+            u = 1.0 - u;
+            v = 1.0 - v;
+        }
+        3 => {
+            let was = u;
+            u = 1.0 - v;
+            v = was;
+        }
+        _ => {}
+    }
+    (u, v)
+}
+
+/// `Fix16::atan2_fixed_405320` in degrees: 0 = +y (north), 90 = +x (east),
+/// 180 = -y (south), 270 = -x (west).  Rust's `atan2` takes `(y, x)`, so the
+/// engine's `(y, x)` argument order becomes `atan2(dx, dy)`.
+fn engine_angle(dx: f32, dy: f32) -> f32 {
+    let mut angle = dx.atan2(dy).to_degrees();
+    if angle < 0.0 {
+        angle += 360.0;
+    }
+    angle
 }
 
 /// Texture atlas for map tiles.
@@ -784,9 +861,10 @@ impl MapRenderer {
                 // Gradient slope lid heights.  Partial blocks keep the full
                 // block height, so `slope` is `None` for them.
                 let slope = slope_gradient(block.slope_type);
-                let top_z = |x_off: f32, y_off: f32| {
-                    z_bot + slope.map_or(1.0, |s| s.height(x_off, y_off))
+                let top_h = |x_off: f32, y_off: f32| {
+                    slope.map_or(1.0, |s| s.height(x_off, y_off))
                 };
+                let top_z = |x_off: f32, y_off: f32| z_bot + top_h(x_off, y_off);
 
                 // Partial blocks (slope indices 53-61) occupy a sub-rectangle
                 // of the cell but keep the full block height.  Their faces sit
@@ -801,14 +879,24 @@ impl MapRenderer {
                 // `ab` holds each vertex's `(edge01, edge03)` texture fraction,
                 // so a partial face samples the correct sub-rectangle of its
                 // tile instead of stretching the whole texture over it.
+                //
+                // `h0`/`h1` are the height of the top edge at each end of the
+                // face as a fraction of a block.  They place the geometry and
+                // also crop the tile: the engine's ramp path stores
+                // `63.9999 - height*64` into the vertex's texture coordinate,
+                // so a shortened wall shows the bottom of its artwork instead
+                // of squashing the whole tile into it.  Full-height faces pass
+                // 1.0.
                 let add_left = |mesh: &mut egui::Mesh,
                                 face: u16,
                                 x_pos: f32,
                                 y0: f32,
-                                y1: f32| {
+                                y1: f32,
+                                h0: f32,
+                                h1: f32| {
                     let x_edge = xf + x_pos;
-                    let z_n = top_z(x_pos, y0);
-                    let z_f = top_z(x_pos, y1);
+                    let z_n = z_bot + h0;
+                    let z_f = z_bot + h1;
                     add_quad(
                         mesh,
                         face,
@@ -825,7 +913,7 @@ impl MapRenderer {
                             [x_edge, yf + y0, z_n],
                         ],
                         FaceKind::Left,
-                        [(0.0, y0), (0.0, y1), (1.0, y1), (1.0, y0)],
+                        [(0.0, y0), (0.0, y1), (h1, y1), (h0, y0)],
                         shading.west,
                     );
                 };
@@ -833,10 +921,12 @@ impl MapRenderer {
                                  face: u16,
                                  x_pos: f32,
                                  y0: f32,
-                                 y1: f32| {
+                                 y1: f32,
+                                 h0: f32,
+                                 h1: f32| {
                     let x_edge = xf + x_pos;
-                    let z_n = top_z(x_pos, y0);
-                    let z_f = top_z(x_pos, y1);
+                    let z_n = z_bot + h0;
+                    let z_f = z_bot + h1;
                     add_quad(
                         mesh,
                         face,
@@ -853,7 +943,12 @@ impl MapRenderer {
                             [x_edge, yf + y1, z_bot],
                         ],
                         FaceKind::Right,
-                        [(1.0, y0), (0.0, y0), (0.0, y1), (1.0, y1)],
+                        [
+                            (1.0, y0),
+                            (1.0 - h0, y0),
+                            (1.0 - h1, y1),
+                            (1.0, y1),
+                        ],
                         shading.east,
                     );
                 };
@@ -861,10 +956,12 @@ impl MapRenderer {
                                face: u16,
                                x0: f32,
                                x1: f32,
-                               y_pos: f32| {
+                               y_pos: f32,
+                               h0: f32,
+                               h1: f32| {
                     let y_edge = yf + y_pos;
-                    let z_w = top_z(x0, y_pos);
-                    let z_e = top_z(x1, y_pos);
+                    let z_w = z_bot + h0;
+                    let z_e = z_bot + h1;
                     add_quad(
                         mesh,
                         face,
@@ -881,7 +978,7 @@ impl MapRenderer {
                             [xf + x0, y_edge, z_w],
                         ],
                         FaceKind::Top,
-                        [(x0, 0.0), (x1, 0.0), (x1, 1.0), (x0, 1.0)],
+                        [(x0, 0.0), (x1, 0.0), (x1, h1), (x0, h0)],
                         shading.north,
                     );
                 };
@@ -889,10 +986,12 @@ impl MapRenderer {
                                   face: u16,
                                   x0: f32,
                                   x1: f32,
-                                  y_pos: f32| {
+                                  y_pos: f32,
+                                  h0: f32,
+                                  h1: f32| {
                     let y_edge = yf + y_pos;
-                    let z_w = top_z(x0, y_pos);
-                    let z_e = top_z(x1, y_pos);
+                    let z_w = z_bot + h0;
+                    let z_e = z_bot + h1;
                     add_quad(
                         mesh,
                         face,
@@ -909,10 +1008,329 @@ impl MapRenderer {
                             [xf + x1, y_edge, z_bot],
                         ],
                         FaceKind::Bottom,
-                        [(x0, 1.0), (x0, 0.0), (x1, 0.0), (x1, 1.0)],
+                        [
+                            (x0, 1.0),
+                            (x0, 1.0 - h0),
+                            (x1, 1.0 - h1),
+                            (x1, 1.0),
+                        ],
                         shading.south,
                     );
                 };
+
+                // Append a textured triangle.  Triangular faces do not use the
+                // per-side wall tables: their UVs are transformed from a fixed
+                // canonical triangle by the face word's flip/rotation bits
+                // (`TransformTriangleUVs_46B910` / `draw_4EA190`).
+                let add_tri = |mesh: &mut egui::Mesh,
+                               face: u16,
+                               pts: [egui::Pos2; 3],
+                               world: [[f32; 3]; 3],
+                               uvs: [(f32, f32); 3],
+                               shade: u8| {
+                    let tile_id = face_tile(face);
+                    if tile_id == 0 || tile_id as usize >= TILE_COUNT {
+                        return;
+                    }
+                    let base = mesh.vertices.len() as u32;
+                    for i in 0..3 {
+                        mesh.vertices.push(egui::epaint::Vertex {
+                            pos: pts[i],
+                            uv: atlas_uv(tile_id, uvs[i].0, uvs[i].1),
+                            color: self.shade_color(shade, world[i]),
+                        });
+                    }
+                    mesh.add_triangle(base, base + 1, base + 2);
+                };
+
+                let slope_idx = block.slope_type >> 2;
+
+                // Diagonal walls (slope indices 45-48): a triangular prism
+                // with two ordinary walls, one wall across the diagonal cut and
+                // a triangular lid.  See `DrawDiagonalWall_4F02D0` and the
+                // four `DrawDiagonalWall*` / `DrawDiagonal*Face` functions.
+                if (45..=48).contains(&slope_idx) {
+                    let top = z_bot + 1.0;
+                    let nw_b = [xf, yf, z_bot];
+                    let nw_t = [xf, yf, top];
+                    let ne_b = [xf + 1.0, yf, z_bot];
+                    let ne_t = [xf + 1.0, yf, top];
+                    let se_b = [xf + 1.0, yf + 1.0, z_bot];
+                    let se_t = [xf + 1.0, yf + 1.0, top];
+                    let sw_b = [xf, yf + 1.0, z_bot];
+                    let sw_t = [xf, yf + 1.0, top];
+                    let p = |w: [f32; 3]| project(w[0], w[1], w[2]);
+                    let full = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+                    let lid_shade = shading.lid[face_lighting(block.lid) as usize];
+
+                    match slope_idx {
+                        // Solid to the east and south, cut faces north-west.
+                        45 => {
+                            add_right(&mut mesh, block.right, 1.0, 0.0, 1.0, 1.0, 1.0);
+                            if block.left != 0 {
+                                let pts = [p(ne_b), p(ne_t), p(sw_t), p(sw_b)];
+                                let angle = engine_angle(
+                                    pts[1].x - pts[0].x,
+                                    pts[1].y - pts[0].y,
+                                );
+                                if angle < 135.0 || angle > 315.0 {
+                                    add_quad(
+                                        &mut mesh,
+                                        block.left,
+                                        pts,
+                                        [ne_b, ne_t, sw_t, sw_b],
+                                        FaceKind::DiagonalLeft,
+                                        full,
+                                        shading.diag_up_left,
+                                    );
+                                }
+                            }
+                            add_bottom(&mut mesh, block.bottom, 0.0, 1.0, 1.0, 1.0, 1.0);
+                            let corners = [ne_t, se_t, sw_t, ne_t];
+                            add_quad(
+                                &mut mesh,
+                                block.lid,
+                                [p(corners[0]), p(corners[1]), p(corners[2]), p(corners[3])],
+                                corners,
+                                FaceKind::DiagonalRight,
+                                full,
+                                lid_shade,
+                            );
+                        }
+                        // Solid to the west and south, cut faces north-east.
+                        46 => {
+                            add_left(&mut mesh, block.left, 0.0, 0.0, 1.0, 1.0, 1.0);
+                            if block.right != 0 {
+                                let pts = [p(nw_t), p(nw_b), p(se_b), p(se_t)];
+                                let angle = engine_angle(
+                                    pts[1].x - pts[0].x,
+                                    pts[1].y - pts[0].y,
+                                );
+                                if angle > 45.0 && angle < 225.0 {
+                                    add_quad(
+                                        &mut mesh,
+                                        block.right,
+                                        pts,
+                                        [nw_t, nw_b, se_b, se_t],
+                                        FaceKind::DiagonalRight,
+                                        full,
+                                        shading.diag_up_right,
+                                    );
+                                }
+                            }
+                            add_bottom(&mut mesh, block.bottom, 0.0, 1.0, 1.0, 1.0, 1.0);
+                            let corners = [nw_t, se_t, se_t, sw_t];
+                            add_quad(
+                                &mut mesh,
+                                block.lid,
+                                [p(corners[0]), p(corners[1]), p(corners[2]), p(corners[3])],
+                                corners,
+                                FaceKind::DiagonalLid,
+                                full,
+                                lid_shade,
+                            );
+                        }
+                        // Solid to the east and north, cut faces south-west.
+                        47 => {
+                            if block.left != 0 {
+                                let pts = [p(nw_b), p(nw_t), p(se_t), p(se_b)];
+                                let angle = engine_angle(
+                                    pts[1].x - pts[0].x,
+                                    pts[1].y - pts[0].y,
+                                );
+                                if angle > 45.0 && angle < 225.0 {
+                                    add_quad(
+                                        &mut mesh,
+                                        block.left,
+                                        pts,
+                                        [nw_b, nw_t, se_t, se_b],
+                                        FaceKind::DiagonalLeft,
+                                        full,
+                                        shading.diag_down_left,
+                                    );
+                                }
+                            }
+                            add_right(&mut mesh, block.right, 1.0, 0.0, 1.0, 1.0, 1.0);
+                            add_top(&mut mesh, block.top, 0.0, 1.0, 0.0, 1.0, 1.0);
+                            let corners = [nw_t, ne_t, se_t, nw_t];
+                            add_quad(
+                                &mut mesh,
+                                block.lid,
+                                [p(corners[0]), p(corners[1]), p(corners[2]), p(corners[3])],
+                                corners,
+                                FaceKind::DiagonalLid,
+                                full,
+                                lid_shade,
+                            );
+                        }
+                        // 48: solid to the west and north, cut faces south-east.
+                        _ => {
+                            add_left(&mut mesh, block.left, 0.0, 0.0, 1.0, 1.0, 1.0);
+                            if block.right != 0 {
+                                let pts = [p(ne_t), p(ne_b), p(sw_b), p(sw_t)];
+                                let angle = engine_angle(
+                                    pts[1].x - pts[0].x,
+                                    pts[1].y - pts[0].y,
+                                );
+                                if angle < 135.0 || angle > 315.0 {
+                                    add_quad(
+                                        &mut mesh,
+                                        block.right,
+                                        pts,
+                                        [ne_t, ne_b, sw_b, sw_t],
+                                        FaceKind::DiagonalRight,
+                                        full,
+                                        shading.diag_down_right,
+                                    );
+                                }
+                            }
+                            add_top(&mut mesh, block.top, 0.0, 1.0, 0.0, 1.0, 1.0);
+                            let corners = [sw_t, nw_t, ne_t, sw_t];
+                            add_quad(
+                                &mut mesh,
+                                block.lid,
+                                [p(corners[0]), p(corners[1]), p(corners[2]), p(corners[3])],
+                                corners,
+                                FaceKind::DiagonalLeft,
+                                full,
+                                lid_shade,
+                            );
+                        }
+                    }
+                    continue;
+                }
+
+                // Triangular diagonals (slope indices 49-52): corner ramps.
+                // A lid tile of 0x3FF means "no lid": the shape is a peak at
+                // one corner with the diagonal lying on the floor.  Otherwise
+                // it is a chamfer: a triangular lid over three corners and the
+                // fourth corner cut away down to its foot.  See
+                // `DrawTriangularDiagonal_4F0340`, `Draw3SidedDiagonal*` and
+                // `Draw4SidedDiagonal*`.
+                if (49..=52).contains(&slope_idx) {
+                    let special = [0usize, 1, 3, 2][(slope_idx - 49) as usize];
+                    let west_corner = special == 0 || special == 3;
+                    let lidless = face_tile(block.lid) == 0x3FF;
+                    let peak = (special + 2) & 3;
+                    let mut h = [1.0f32; 4];
+                    if lidless {
+                        h = [0.0; 4];
+                        h[peak] = 1.0;
+                    }
+                    let cx = [xf, xf + 1.0, xf + 1.0, xf];
+                    let cy = [yf, yf, yf + 1.0, yf + 1.0];
+                    let at = |c: usize, height: f32| [cx[c], cy[c], z_bot + height];
+                    let p = |w: [f32; 3]| project(w[0], w[1], w[2]);
+
+                    let cut_face = if west_corner {
+                        block.left
+                    } else {
+                        block.right
+                    };
+                    let (tri_world, tri_uv) = if lidless {
+                        let corners = [peak, (peak + 1) & 3, (peak + 3) & 3];
+                        (
+                            [
+                                at(corners[0], 1.0),
+                                at(corners[1], 0.0),
+                                at(corners[2], 0.0),
+                            ],
+                            [(0.5, 0.0), (1.0, 1.0), (0.0, 1.0)],
+                        )
+                    } else {
+                        let corners = [(special + 1) & 3, special, (special + 3) & 3];
+                        (
+                            [
+                                at(corners[0], 1.0),
+                                at(corners[1], 0.0),
+                                at(corners[2], 1.0),
+                            ],
+                            [(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)],
+                        )
+                    };
+                    let tri_pts = [p(tri_world[0]), p(tri_world[1]), p(tri_world[2])];
+                    let tri_uvs = tri_uv.map(|(u, v)| triangle_uv(cut_face, u, v));
+                    let shade = match slope_idx {
+                        49 => shading.tri_up_left,
+                        50 => shading.tri_up_right,
+                        51 => shading.tri_down_left,
+                        _ => shading.tri_down_right,
+                    };
+                    let add_cut = |mesh: &mut egui::Mesh| {
+                        add_tri(mesh, cut_face, tri_pts, tri_world, tri_uvs, shade);
+                    };
+                    let add_away_wall = |mesh: &mut egui::Mesh| {
+                        if west_corner {
+                            add_right(mesh, block.right, 1.0, 0.0, 1.0, h[1], h[2]);
+                        } else {
+                            add_left(mesh, block.left, 0.0, 0.0, 1.0, h[0], h[3]);
+                        }
+                    };
+                    let add_other_wall = |mesh: &mut egui::Mesh| {
+                        if special == 0 || special == 1 {
+                            add_bottom(mesh, block.bottom, 0.0, 1.0, 1.0, h[3], h[2]);
+                        } else {
+                            add_top(mesh, block.top, 0.0, 1.0, 0.0, h[0], h[1]);
+                        }
+                    };
+
+                    if lidless {
+                        // `Draw3SidedDiagonal*`: the two solid walls, then the
+                        // floor-level cut triangle.
+                        add_away_wall(&mut mesh);
+                        add_other_wall(&mut mesh);
+                        add_cut(&mut mesh);
+                    } else {
+                        // `Draw4SidedDiagonal*` draws the cut in a different
+                        // position depending on the type: between the two walls
+                        // for 49/50/52, before both for 51.
+                        if slope_idx == 51 {
+                            add_cut(&mut mesh);
+                            add_away_wall(&mut mesh);
+                            add_other_wall(&mut mesh);
+                        } else {
+                            add_away_wall(&mut mesh);
+                            add_cut(&mut mesh);
+                            add_other_wall(&mut mesh);
+                        }
+                    }
+
+                    if !lidless {
+                        // The lid is an ordinary quad with one corner folded
+                        // onto another (`draw_lid_4EE130` view-rotation states
+                        // 0-3).  Keeping the duplicate corner preserves the
+                        // engine's per-slot UV assignment on the visible
+                        // triangle.
+                        let slots = [
+                            [1usize, 2, 3, 1],
+                            [0, 2, 2, 3],
+                            [0, 1, 2, 0],
+                            [3, 0, 1, 3],
+                        ][(slope_idx - 49) as usize];
+                        let kind = match slope_idx {
+                            49 => FaceKind::DiagonalRight,
+                            52 => FaceKind::DiagonalLeft,
+                            _ => FaceKind::DiagonalLid,
+                        };
+                        let corners = [
+                            at(slots[0], 1.0),
+                            at(slots[1], 1.0),
+                            at(slots[2], 1.0),
+                            at(slots[3], 1.0),
+                        ];
+                        let lid_shade = shading.lid[face_lighting(block.lid) as usize];
+                        add_quad(
+                            &mut mesh,
+                            block.lid,
+                            [p(corners[0]), p(corners[1]), p(corners[2]), p(corners[3])],
+                            corners,
+                            kind,
+                            [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+                            lid_shade,
+                        );
+                    }
+                    continue;
+                }
 
                 // A `flat` face (bit 12) is a thin, two-sided plane used for
                 // fences.  The engine never draws both opposite faces of such
@@ -945,21 +1363,53 @@ impl MapRenderer {
                 if block.left != 0 && block.right != 0 {
                     // Right is flat: draw the left tile on the east edge.
                     if right_flat && dup_left {
-                        add_left(&mut mesh, block.left | 0x1000, px1, py0, py1);
+                        add_left(
+                            &mut mesh,
+                            block.left | 0x1000,
+                            px1,
+                            py0,
+                            py1,
+                            top_h(px1, py0),
+                            top_h(px1, py1),
+                        );
                     }
                     // Left is flat: draw the right tile on the west edge.
                     if left_flat && dup_right {
-                        add_right(&mut mesh, block.right | 0x1000, px0, py0, py1);
+                        add_right(
+                            &mut mesh,
+                            block.right | 0x1000,
+                            px0,
+                            py0,
+                            py1,
+                            top_h(px0, py0),
+                            top_h(px0, py1),
+                        );
                     }
                 }
                 if block.top != 0 && block.bottom != 0 {
                     // Bottom is flat: draw the top tile on the south edge.
                     if bottom_flat && dup_top {
-                        add_top(&mut mesh, block.top | 0x1000, px0, px1, py1);
+                        add_top(
+                            &mut mesh,
+                            block.top | 0x1000,
+                            px0,
+                            px1,
+                            py1,
+                            top_h(px0, py1),
+                            top_h(px1, py1),
+                        );
                     }
                     // Top is flat: draw the bottom tile on the north edge.
                     if top_flat && dup_bottom {
-                        add_bottom(&mut mesh, block.bottom | 0x1000, px0, px1, py0);
+                        add_bottom(
+                            &mut mesh,
+                            block.bottom | 0x1000,
+                            px0,
+                            px1,
+                            py0,
+                            top_h(px0, py0),
+                            top_h(px1, py0),
+                        );
                     }
                 }
 
@@ -968,16 +1418,48 @@ impl MapRenderer {
                 // opposite is flat is suppressed in the normal pass; a flat
                 // face always draws.
                 if block.left != 0 && (block.right == 0 || !right_flat || left_flat) {
-                    add_left(&mut mesh, block.left, px0, py0, py1);
+                    add_left(
+                        &mut mesh,
+                        block.left,
+                        px0,
+                        py0,
+                        py1,
+                        top_h(px0, py0),
+                        top_h(px0, py1),
+                    );
                 }
                 if block.right != 0 && (block.left == 0 || !left_flat || right_flat) {
-                    add_right(&mut mesh, block.right, px1, py0, py1);
+                    add_right(
+                        &mut mesh,
+                        block.right,
+                        px1,
+                        py0,
+                        py1,
+                        top_h(px1, py0),
+                        top_h(px1, py1),
+                    );
                 }
                 if block.top != 0 && (block.bottom == 0 || !bottom_flat || top_flat) {
-                    add_top(&mut mesh, block.top, px0, px1, py0);
+                    add_top(
+                        &mut mesh,
+                        block.top,
+                        px0,
+                        px1,
+                        py0,
+                        top_h(px0, py0),
+                        top_h(px1, py0),
+                    );
                 }
                 if block.bottom != 0 && (block.top == 0 || !top_flat || bottom_flat) {
-                    add_bottom(&mut mesh, block.bottom, px0, px1, py1);
+                    add_bottom(
+                        &mut mesh,
+                        block.bottom,
+                        px0,
+                        px1,
+                        py1,
+                        top_h(px0, py1),
+                        top_h(px1, py1),
+                    );
                 }
 
                 // Lid (top surface; tilted for gradient slopes).
@@ -1145,6 +1627,10 @@ mod tests {
             (FaceKind::Lid, 5u16, [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]),
             (FaceKind::Lid, 6u16, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
             (FaceKind::Lid, 7u16, [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)]),
+            // Diagonal tables: index 0 has no flip/rotation bits.
+            (FaceKind::DiagonalLeft, 0u16, [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),
+            (FaceKind::DiagonalRight, 0u16, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
+            (FaceKind::DiagonalLid, 0u16, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
         ];
         for (kind, index, expected) in cases {
             let face = index << 13;
@@ -1288,11 +1774,15 @@ mod tests {
         }
     }
 
-    fn quad_tile(mesh: &egui::Mesh, quad: usize) -> u16 {
-        let uv = mesh.vertices[quad * 4].uv;
+    fn vertex_tile(mesh: &egui::Mesh, vertex: usize) -> u16 {
+        let uv = mesh.vertices[vertex].uv;
         let col = (uv.x * ATLAS_WIDTH as f32).floor() as usize / TILE_PX;
         let row = (uv.y * ATLAS_HEIGHT as f32).floor() as usize / TILE_PX;
         (row * ATLAS_COLS + col) as u16
+    }
+
+    fn quad_tile(mesh: &egui::Mesh, quad: usize) -> u16 {
+        vertex_tile(mesh, quad * 4)
     }
 
     fn screen_rect() -> egui::Rect {
@@ -1471,20 +1961,185 @@ mod tests {
         let s15 = FaceShading::from_level(15);
         assert_eq!(
             (s15.west, s15.east, s15.north, s15.south, s15.lid),
-            (215, 150, 170, 195, [225, 215, 195, 170])
+            (215, 150, 170, 195, [255, 215, 195, 170])
+        );
+        assert_eq!(
+            (
+                s15.diag_up_left,
+                s15.diag_up_right,
+                s15.diag_down_left,
+                s15.diag_down_right,
+            ),
+            (195, 160, 205, 170)
+        );
+        assert_eq!(
+            (
+                s15.tri_up_left,
+                s15.tri_up_right,
+                s15.tri_down_left,
+                s15.tri_down_right,
+            ),
+            (205, 170, 215, 180)
         );
 
         let s20 = FaceShading::from_level(20);
         assert_eq!(
             (s20.west, s20.east, s20.north, s20.south, s20.lid),
-            (201, 116, 142, 175, [214, 201, 175, 142])
+            (201, 116, 142, 175, [255, 201, 175, 142])
         );
 
         let s27 = FaceShading::from_level(27);
         assert_eq!(
             (s27.west, s27.east, s27.north, s27.south, s27.lid),
-            (183, 66, 102, 147, [201, 183, 147, 102])
+            (183, 66, 102, 147, [255, 183, 147, 102])
         );
+
+        // `GetColour_46B5E0(0)` returns -1, not a shade-table entry.
+        assert_eq!(FaceShading::from_level(0).lid[0], 255);
+    }
+
+    /// Triangular faces are transformed by the face word's own flip and
+    /// rotation bits, not by the per-side wall tables (`draw_4EA190` /
+    /// `TransformTriangleUVs_46B910`).
+    #[test]
+    fn triangle_uv_matches_engine_transform() {
+        let canonical = [(0.5, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        let transform = |bits: u16| canonical.map(|(u, v)| triangle_uv(bits, u, v));
+
+        assert_eq!(transform(0), canonical);
+        // Flip mirrors u.
+        assert_eq!(
+            transform(0x2000),
+            [(0.5, 0.0), (0.0, 1.0), (1.0, 1.0)]
+        );
+        // Quarter turn: (u, v) -> (v, 1 - u).
+        assert_eq!(
+            transform(0x4000),
+            [(0.0, 0.5), (1.0, 0.0), (1.0, 1.0)]
+        );
+        // Half turn.
+        assert_eq!(
+            transform(0x8000),
+            [(0.5, 1.0), (0.0, 0.0), (1.0, 0.0)]
+        );
+        // Three quarters: (u, v) -> (1 - v, u).
+        assert_eq!(
+            transform(0xC000),
+            [(1.0, 0.5), (0.0, 1.0), (0.0, 0.0)]
+        );
+        // Flip first, then rotate.
+        assert_eq!(
+            transform(0x6000),
+            [(0.0, 0.5), (1.0, 1.0), (1.0, 0.0)]
+        );
+    }
+
+    /// `atan2_fixed_405320` measures angles from +y, clockwise through +x.
+    #[test]
+    fn engine_angle_uses_engine_convention() {
+        assert!((engine_angle(0.0, 1.0) - 0.0).abs() < 1e-4);
+        assert!((engine_angle(1.0, 0.0) - 90.0).abs() < 1e-4);
+        assert!((engine_angle(0.0, -1.0) - 180.0).abs() < 1e-4);
+        assert!((engine_angle(-1.0, 0.0) - 270.0).abs() < 1e-4);
+    }
+
+    /// Slope 45 is a diagonal wall: the ordinary east and south walls stay,
+    /// the west tile spans the NE-SW cut, and the lid is a triangle.
+    #[test]
+    fn diagonal_wall_up_left_uses_cut_face_and_triangular_lid() {
+        let map = one_block_map(BlockInfo {
+            left: 7,
+            right: 8,
+            top: 0,
+            bottom: 9,
+            lid: 10,
+            arrows: 0,
+            slope_type: 45 << 2,
+        });
+        let renderer = test_renderer();
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+
+        // Engine order: right, diagonal left, bottom, lid.
+        assert_eq!(mesh.vertices.len(), 4 * 4);
+        assert_eq!(quad_tile(&mesh, 0), 8);
+        assert_eq!(quad_tile(&mesh, 1), 7);
+        assert_eq!(quad_tile(&mesh, 2), 9);
+        assert_eq!(quad_tile(&mesh, 3), 10);
+
+        // The cut runs from the north-east corner to the south-west corner.
+        let cut = &mesh.vertices[4..8];
+        assert!(
+            cut.iter().any(|v| v.pos.x > 440.0 && v.pos.y < 310.0),
+            "missing north-east end: {:?}",
+            cut.iter().map(|v| v.pos).collect::<Vec<_>>()
+        );
+        assert!(
+            cut.iter().any(|v| v.pos.y > 340.0 && v.pos.x < 410.0),
+            "missing south-west end: {:?}",
+            cut.iter().map(|v| v.pos).collect::<Vec<_>>()
+        );
+    }
+
+    /// Slope 49 without a lid is the peak shape: the east and south walls
+    /// slope up to the south-east corner and the cut is a floor-level
+    /// triangle from that peak.  There is no lid.
+    #[test]
+    fn triangular_diagonal_peak_has_two_walls_and_no_lid() {
+        let map = one_block_map(BlockInfo {
+            left: 7,
+            right: 8,
+            top: 0,
+            bottom: 9,
+            lid: 0x3FF,
+            arrows: 0,
+            slope_type: 49 << 2,
+        });
+        let renderer = test_renderer();
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+
+        // Two walls (east, south) and one triangle (west tile).  No lid.
+        assert_eq!(mesh.vertices.len(), 2 * 4 + 3);
+        assert_eq!(quad_tile(&mesh, 0), 8);
+        assert_eq!(quad_tile(&mesh, 1), 9);
+        assert_eq!(vertex_tile(&mesh, 8), 7);
+
+        // Peak at the south-east corner, diagonal feet at SW and NE.
+        let tri = &mesh.vertices[8..11];
+        assert!(tri.iter().any(|v| v.pos.x > 440.0 && v.pos.y > 340.0));
+        assert!(tri.iter().any(|v| v.pos.x < 410.0 && v.pos.y > 340.0));
+        assert!(tri.iter().any(|v| v.pos.x > 440.0 && v.pos.y < 310.0));
+    }
+
+    /// Slope 51 with a lid is the chamfer shape: the east and north walls stay
+    /// full height, the south-west corner is cut away, and the lid is a
+    /// triangle over NW, NE and SE.
+    #[test]
+    fn triangular_diagonal_chamfer_has_lid_triangle() {
+        let map = one_block_map(BlockInfo {
+            left: 7,
+            right: 8,
+            top: 9,
+            bottom: 0,
+            lid: 10,
+            arrows: 0,
+            slope_type: 51 << 2,
+        });
+        let renderer = test_renderer();
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+
+        // Engine order for 51: cut triangle, east wall, north wall, lid.
+        assert_eq!(mesh.vertices.len(), 3 * 4 + 3);
+        assert_eq!(vertex_tile(&mesh, 0), 7);
+        assert_eq!(vertex_tile(&mesh, 3), 8);
+        assert_eq!(vertex_tile(&mesh, 7), 9);
+        assert_eq!(vertex_tile(&mesh, 11), 10);
+
+        // Lid slots for 51 are NW, NE, SE, NW (the last is folded).
+        let lid = &mesh.vertices[11..15];
+        assert!((lid[0].pos.x - 400.0).abs() < 1.0 && (lid[0].pos.y - 300.0).abs() < 1.0);
+        assert!((lid[3].pos.x - lid[0].pos.x).abs() < 1e-3);
+        assert!((lid[3].pos.y - lid[0].pos.y).abs() < 1e-3);
+        assert!(lid[2].pos.x > 440.0 && lid[2].pos.y > 340.0);
     }
 
     /// Slope bytes decode to the same direction/size/level entries as the
@@ -1912,6 +2567,40 @@ mod tests {
                 (partial.vertices[i].uv - expected).length() < 1e-6,
                 "left vertex {i} uv mismatch"
             );
+        }
+    }
+
+    /// The shipped `wil` map contains every diagonal wall (45-48) and
+    /// triangular diagonal (49-52).  Render each one's neighbourhood against
+    /// the real map so the diagonal branches run on real face words and the
+    /// slope dispatch is covered by more than the synthetic unit tests.
+    #[test]
+    fn wil_diagonal_blocks_render() {
+        let data = match std::fs::read("GTA2/data/wil.gmp") {
+            Ok(d) => d,
+            Err(_) => return,
+        };
+        let map = crate::map::parse_gmp(&data).unwrap();
+        let mut samples: [Option<(i32, i32, i32)>; 8] = [None; 8];
+        for y in 0..256 {
+            for x in 0..256 {
+                for z in 0..8 {
+                    if let Some(b) = map.block_at(x, y, z) {
+                        let idx = b.slope_type >> 2;
+                        if (45..=52).contains(&idx) && samples[(idx - 45) as usize].is_none() {
+                            samples[(idx - 45) as usize] = Some((x, y, z));
+                        }
+                    }
+                }
+            }
+        }
+        for sample in samples {
+            let (x, y, _) = sample.expect("wil.gmp is missing a diagonal slope type");
+            let mut renderer = test_renderer();
+            renderer.camera.center_x = x as f32 + 0.5;
+            renderer.camera.center_y = y as f32 + 0.5;
+            // Must not panic while building the diagonal/triangular geometry.
+            let _ = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
         }
     }
 }
