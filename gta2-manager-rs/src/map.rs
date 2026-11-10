@@ -177,6 +177,22 @@ pub fn face_wall(value: u16) -> bool {
     (value >> 10) & 1 == 1
 }
 
+/// Check if a face stops bullets (bit 11, the manual's "bullet wall").
+///
+/// 1 means bullets collide with the face, 0 means they pass through.  This is
+/// independent of [`face_wall`] (bit 10, which stops peds and cars), although
+/// the map format only permits `(wall=1, bullet=1)`, `(wall=1, bullet=0)` and
+/// `(wall=0, bullet=0)`; `(wall=0, bullet=1)` would be a wall that stops
+/// bullets but not peds.  Diagonal slopes must leave both bits clear, and
+/// neither bit may be set on a face with tile 0 or opposite a flat face.
+///
+/// Bullets themselves are not implemented yet; this accessor exists so the
+/// data model is complete and future collision code reads the right bit.
+#[inline]
+pub fn face_bullet_wall(value: u16) -> bool {
+    (value >> 11) & 1 == 1
+}
+
 /// Check if face is flat (bit 12).
 #[inline]
 pub fn face_flat(value: u16) -> bool {
@@ -847,15 +863,23 @@ mod tests {
         // bits 10-15 all set: wall, bullet_wall, flat, flip, rotation=3
         let val = 0xFC00;
         assert!(face_wall(val));
+        assert!(face_bullet_wall(val));
         assert!(face_flat(val));
         assert!(face_flip(val));
         assert_eq!(face_rotation(val), 3);
 
         let val2 = 0x0000;
         assert!(!face_wall(val2));
+        assert!(!face_bullet_wall(val2));
         assert!(!face_flat(val2));
         assert!(!face_flip(val2));
         assert_eq!(face_rotation(val2), 0);
+
+        // Bit 11 is the bullet wall, separate from bit 10's wall collision.
+        assert!(face_wall(0x0400));
+        assert!(!face_bullet_wall(0x0400));
+        assert!(!face_wall(0x0800));
+        assert!(face_bullet_wall(0x0800));
     }
 
     #[test]
