@@ -32,11 +32,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use gta2_manager_rs::map::*;
-use gta2_manager_rs::renderer::MapRenderer;
-use gta2_manager_rs::sty::StyFile;
+use gta2_manager_rs::renderer::{MapRenderer, PlayerInput};
+use gta2_manager_rs::sty::{SpritePalette, StyFile};
 
 /// Bonus stage letters A..=I (shown underneath START PLAY IN AREA).
 const BONUS_LETTERS: &[char] = &['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
+
+/// Local ped sprite for the player's standing frame.
+///
+/// `PLAYER_PED` spawns `player_2` with `graphic_type character_1` (sprite base
+/// 158) and `Char_Anim_state::Standing_2`, whose first frame is offset 53:
+/// 158 + 53 + 0 = 211. Ped graphics start at index 1 of the `SPRB` bases.
+const PLAYER_STANDING_PED: usize = 211;
+/// Default ped remap used by the player (`player_2`), per `SCRCMD_PLAYER_PED`.
+const PLAYER_REMAP: u8 = 25;
 
 /// A loaded GXT file: key -> translated string.
 struct Gxt {
@@ -229,6 +238,12 @@ struct Settings {
     /// (configured in the Manager Control tab). Defaults: [ and ].
     radio_prev_dik: u16,
     radio_next_dik: u16,
+    /// `[control] "0".."3"` — movement bindings (forward, backward, turn
+    /// left, turn right), configured in the Manager Control tab.
+    move_forward_dik: u16,
+    move_backward_dik: u16,
+    turn_left_dik: u16,
+    turn_right_dik: u16,
 }
 
 impl Settings {
@@ -329,6 +344,11 @@ impl Settings {
                 .unwrap_or(0),
             radio_prev_dik: get_dik("12", 0x001A), // DIK_LBRACKET '['
             radio_next_dik: get_dik("13", 0x001B), // DIK_RBRACKET ']'
+            // GNU binding slots 0..3 (DIK arrows by default).
+            move_forward_dik: get_dik("0", 0x00C8),  // DIK_UP
+            move_backward_dik: get_dik("1", 0x00D0), // DIK_DOWN
+            turn_left_dik: get_dik("2", 0x00CB),     // DIK_LEFT
+            turn_right_dik: get_dik("3", 0x00CD),    // DIK_RIGHT
         }
     }
 
@@ -628,6 +648,15 @@ fn dik_pressed(ui: &egui::Ui, dik: u16) -> bool {
     })
 }
 
+/// True while a key mapped to `dik` is held down.
+fn dik_down(ui: &egui::Ui, dik: u16) -> bool {
+    ui.input(|i| {
+        i.keys_down
+            .iter()
+            .any(|&key| egui_key_to_dik(key) == Some(dik))
+    })
+}
+
 /// True when the user made a fresh input: a key press (not an auto-repeat),
 /// a mouse button press, or the start of a touch.  Used to let any button
 /// end the credits roll early.
@@ -716,15 +745,36 @@ fn load_map(
     let shading_level = scr_lighting.map(|s| s.shading_level).unwrap_or(15);
 
     let pal_data = sty.extract_palette_data();
+    let player_sprite = {
+        let remap = player_start.map(|s| s.remap).unwrap_or(PLAYER_REMAP);
+        sty.sprite_graphic_bases().and_then(|bases| {
+            sty.parse_sprite(
+                &pal_data,
+                bases[1] as usize + PLAYER_STANDING_PED,
+                SpritePalette::PedRemap(remap),
+            )
+        })
+    };
     let mut renderer = MapRenderer::new(sty, pal_data)
         .map_err(|e| format!("failed to create renderer for {}: {e}", selection.style))?;
     renderer.set_lighting(&gmp_map.lights, ambient, shading_level, lighting);
 
-    // Spawn the player (the view, for now) at the scripted start instead of
-    // the map centre. `PLAYER_PED` is the authority for this position.
-    if let Some(start) = player_start {
-        renderer.set_camera_center(start.x, start.y);
-    }
+    // Spawn the player at the scripted `PLAYER_PED` position (not the map
+    // centre). `PLAYER_PED` is the authority for both position and facing.
+    // Custom maps without a script fall back to the middle of the map.
+    let (x, y, z, angle) = match player_start {
+        Some(start) => {
+            let [x, y, z] = start.position(&gmp_map);
+            (x, y, z, start.rotation)
+        }
+        None => (
+            128.0,
+            128.0,
+            gmp_map.ground_z(128.0, 128.0).unwrap_or(2.0),
+            0.0,
+        ),
+    };
+    renderer.set_player(x, y, z, angle, player_sprite);
 
     Ok((renderer, gmp_map, player_start))
 }
@@ -1829,9 +1879,20 @@ impl GameApp {
             }
         }
 
-        // Handle camera input
-        if let Some(renderer) = self.map_renderer.as_mut() {
-            renderer.handle_input(ui);
+        // Movement uses the Manager-configured controls; the camera follows
+        // the player. Zoom/height remain on -/= and PageUp/PageDown.
+        let player_input = PlayerInput {
+            forward: dik_down(ui, self.settings.move_forward_dik),
+            backward: dik_down(ui, self.settings.move_backward_dik),
+            turn_left: dik_down(ui, self.settings.turn_left_dik),
+            turn_right: dik_down(ui, self.settings.turn_right_dik),
+        };
+        let dt = ui.input(|i| i.stable_dt);
+        if let Some(gmp_map) = &self.gmp_map {
+            if let Some(renderer) = self.map_renderer.as_mut() {
+                renderer.handle_input(ui);
+                renderer.update_player(player_input, gmp_map, dt);
+            }
         }
 
         // Radio station switching (configurable via Manager Control tab).
@@ -2935,6 +2996,12 @@ mod tests {
                 "{}: player start has no ground",
                 sel.map
             );
+            assert_eq!(
+                renderer.player_position(),
+                Some(start.position(&map)),
+                "{}: player must spawn at the scripted PLAYER_PED",
+                sel.map
+            );
         }
     }
 
@@ -2989,6 +3056,32 @@ do_3d_sound = false
         let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
         assert_eq!(s.cd_vol, 127);
         assert_eq!(s.sfx_vol, 127);
+    }
+
+    #[test]
+    fn settings_load_reads_movement_bindings() {
+        let toml = r#"
+[control]
+"0" = 200
+"1" = 208
+"2" = 203
+"3" = 205
+"#;
+        let tmp = std::env::temp_dir().join("gta2_test_controls.toml");
+        std::fs::write(&tmp, toml).unwrap();
+        let s = Settings::load(&tmp);
+        assert_eq!(s.move_forward_dik, 200);
+        assert_eq!(s.move_backward_dik, 208);
+        assert_eq!(s.turn_left_dik, 203);
+        assert_eq!(s.turn_right_dik, 205);
+        let _ = std::fs::remove_file(&tmp);
+
+        // Missing entries fall back to the arrow keys (DIK_UP/DOWN/LEFT/RIGHT).
+        let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+        assert_eq!(s.move_forward_dik, 0x00C8);
+        assert_eq!(s.move_backward_dik, 0x00D0);
+        assert_eq!(s.turn_left_dik, 0x00CB);
+        assert_eq!(s.turn_right_dik, 0x00CD);
     }
 
     #[test]

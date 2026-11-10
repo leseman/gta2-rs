@@ -58,10 +58,37 @@ pub struct PaletteData {
     pub tile_base: u16,
     /// Virtual palette base for sprites (cumulative tile palette count).
     pub sprite_base: u16,
+    /// Virtual palette base for car remaps (`palette_types_enum::car_remaps_3`).
+    pub car_remap_base: u16,
+    /// Virtual palette base for ped remaps (`palette_types_enum::ped_remaps_4`).
+    pub ped_remap_base: u16,
     /// PALX: virtual palette → physical palette number.
     pub phys_palette: Vec<u16>,
     /// PPAL: physical palettes, 64 per 64K page, colour-major.
     pub ppal: Vec<u8>,
+}
+
+/// Which palette a sprite should be decoded with.
+///
+/// GTA2 selects a sprite's palette independently of its pixel data: normal
+/// sprites use the palette belonging to their own global SPRX entry, while
+/// remapped sprites (cars, peds, ...) use one of the shared remap palettes.
+/// `Sprite::SetRemap` (`sprite.cpp`) sets the palette *type*, not the graphic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpritePalette {
+    /// The sprite's own palette (`palette_types_enum::sprites_2`).
+    Own,
+    /// A shared ped-remap palette (`palette_types_enum::ped_remaps_4`).
+    PedRemap(u8),
+}
+
+/// A decoded sprite graphic: RGBA8 pixels, top row first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StySprite {
+    pub width: u16,
+    pub height: u16,
+    /// `width * height * 4` bytes in RGBA order.
+    pub pixels: Vec<u8>,
 }
 
 impl StyFile {
@@ -171,6 +198,8 @@ impl StyFile {
         Some(PaletteData {
             tile_base: pb[0],
             sprite_base: pb[1],
+            car_remap_base: pb[2],
+            ped_remap_base: pb[3],
             phys_palette,
             ppal: ppal_data,
         })
@@ -206,6 +235,100 @@ impl StyFile {
             *entry = Self::physical_color(&pd.ppal, phys, i);
         }
         palette
+    }
+
+    /// Cumulative SPRX bases for the six sprite categories in `SPRB`:
+    /// car, ped, code object, map object, user and font.
+    ///
+    /// `SPRB` stores counts. The engine converts them with
+    /// `gtx_0x106C::ConvertToVirtualOffsets_5AB1C0`, which yields the first
+    /// base 0 and each following base equal to the sum of the preceding counts.
+    pub fn sprite_graphic_bases(&self) -> Option<[u16; 6]> {
+        let sprb = self.get_section(b"SPRB")?;
+        let mut counts = [0u16; 6];
+        for (i, count) in counts.iter_mut().enumerate() {
+            if sprb.data.len() < (i + 1) * 2 {
+                return None;
+            }
+            *count = u16::from_le_bytes([sprb.data[i * 2], sprb.data[i * 2 + 1]]);
+        }
+        let mut bases = [0u16; 6];
+        let mut cumulative = 0u16;
+        for (base, count) in bases.iter_mut().zip(counts) {
+            *base = cumulative;
+            cumulative = cumulative.saturating_add(count);
+        }
+        Some(bases)
+    }
+
+    /// Number of entries in the `SPRX` sprite index table.
+    pub fn sprite_index_count(&self) -> usize {
+        self.get_section(b"SPRX")
+            .map(|s| s.data.len() / 8)
+            .unwrap_or(0)
+    }
+
+    /// Decode one global `SPRX` sprite entry with the requested palette.
+    ///
+    /// `index` is the global index into `SPRX` (for peds this is
+    /// `sprite_graphic_bases()[1] + local_ped_sprite`). Sprite pixels are
+    /// 8-bit palette indices stored in `SPRG` with a 256-byte row stride,
+    /// exactly like the engine's `sprite_index::CopyPixels_5ABB00`.
+    pub fn parse_sprite(
+        &self,
+        pal_data: &Option<PaletteData>,
+        index: usize,
+        palette: SpritePalette,
+    ) -> Option<StySprite> {
+        let sprx = self.get_section(b"SPRX")?;
+        let sprg = self.get_section(b"SPRG")?;
+        let entry = index.checked_mul(8)?;
+        if entry + 8 > sprx.data.len() {
+            return None;
+        }
+        let data_ptr = u32::from_le_bytes([
+            sprx.data[entry],
+            sprx.data[entry + 1],
+            sprx.data[entry + 2],
+            sprx.data[entry + 3],
+        ]) as usize;
+        let width = sprx.data[entry + 4] as usize;
+        let height = sprx.data[entry + 5] as usize;
+        if width == 0 || height == 0 {
+            return None;
+        }
+
+        let pd = pal_data.as_ref()?;
+        let virtual_palette = match palette {
+            SpritePalette::Own => pd.sprite_base.wrapping_add(index as u16),
+            SpritePalette::PedRemap(remap) => pd.ped_remap_base.wrapping_add(remap as u16),
+        };
+        let colors = Self::palette_for_virtual(pal_data, virtual_palette);
+
+        let mut pixels = vec![0u8; width * height * 4];
+        for y in 0..height {
+            let row = data_ptr + y * 256;
+            if row + width > sprg.data.len() {
+                return None;
+            }
+            for x in 0..width {
+                let color_idx = sprg.data[row + x] as usize;
+                let dst = (y * width + x) * 4;
+                if color_idx != 0 {
+                    let rgb = colors[color_idx];
+                    pixels[dst] = rgb[0];
+                    pixels[dst + 1] = rgb[1];
+                    pixels[dst + 2] = rgb[2];
+                    pixels[dst + 3] = 255;
+                }
+            }
+        }
+
+        Some(StySprite {
+            width: width as u16,
+            height: height as u16,
+            pixels,
+        })
     }
 
     /// Get the RGB palette for a specific tile.
@@ -414,6 +537,54 @@ mod tests {
         // Bases are cumulative sums, so tiles start at 0 and sprites at 992.
         assert_eq!(pal.tile_base, 0, "tile palette base must be 0");
         assert_eq!(pal.sprite_base, 992, "sprite base = number of tile palettes");
+        assert_eq!(pal.car_remap_base, 3081, "car remap base");
+        assert_eq!(pal.ped_remap_base, 3118, "ped remap base");
+    }
+
+    #[test]
+    fn test_sprite_graphic_bases() {
+        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+            .expect("wil.sty should exist");
+        let sty = StyFile::parse(&data).expect("wil.sty should parse");
+
+        // SPRB counts (77 car, 474 ped, 552 code object, ...) become the
+        // cumulative SPRX bases used by gtx_0x106C::GetSpriteTrueIndex.
+        assert_eq!(
+            sty.sprite_graphic_bases(),
+            Some([0, 77, 551, 1103, 1193, 1366])
+        );
+        assert_eq!(sty.sprite_index_count(), 2089);
+    }
+
+    #[test]
+    fn test_parse_ped_sprites() {
+        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+            .expect("wil.sty should exist");
+        let sty = StyFile::parse(&data).expect("wil.sty should parse");
+        let pal = sty.extract_palette_data();
+
+        let bases = sty.sprite_graphic_bases().expect("SPRB");
+        let ped_base = bases[1] as usize;
+
+        // Player standing sprite: character graphic base 158 + standing
+        // offset 53 + frame 0 = local ped 211 (global SPRX 288).
+        let standing = sty
+            .parse_sprite(&pal, ped_base + 211, SpritePalette::PedRemap(25))
+            .expect("ped/211 should decode");
+        assert_eq!((standing.width, standing.height), (18, 16));
+        assert_eq!(standing.pixels.len(), 18 * 16 * 4);
+        assert!(
+            standing.pixels.iter().skip(3).step_by(4).any(|&a| a == 255),
+            "standing sprite should have opaque pixels"
+        );
+
+        // The user-visible "ped/280" sprite (global 357) is the stationary
+        // punch animation frame 7: character base 158 + 115 + 7.
+        let punch = sty
+            .parse_sprite(&pal, ped_base + 280, SpritePalette::PedRemap(25))
+            .expect("ped/280 should decode");
+        assert_eq!((punch.width, punch.height), (20, 16));
+        assert_ne!(punch.pixels, standing.pixels);
     }
 
     #[test]

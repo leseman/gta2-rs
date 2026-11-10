@@ -23,7 +23,7 @@ use crate::map::{
     face_flip, face_lighting, face_rotation, face_tile, slope_gradient, BlockInfo, GmpMap,
     MapLight, SlopeDirection, SlopeGradient,
 };
-use crate::sty::{StyFile, StyTile};
+use crate::sty::{StyFile, StySprite, StyTile};
 use eframe::egui;
 
 /// Dark fill for undrawn void regions so rare gaps do not look like render bugs.
@@ -110,6 +110,35 @@ impl LightGrid {
         let by = ((y / LIGHT_BUCKET_TILES).floor() as i32).clamp(0, LIGHT_GRID_DIM as i32 - 1);
         &self.buckets[by as usize * LIGHT_GRID_DIM + bx as usize]
     }
+}
+
+/// Rotate a sprite's four corners into world XY.
+///
+/// Corner order and rotation match `SpriteShape::UpdateRotatedBoundingBox_5A3550`:
+/// ring order starting at the north-west corner, rotated with the engine's
+/// `Fix16_Point::RotateByAngle_40F6B0` (`x' = x cos + y sin`,
+/// `y' = -x sin + y cos`). `angle` is in degrees, 0 = north.
+fn sprite_world_corners(
+    x: f32,
+    y: f32,
+    angle: f32,
+    width: f32,
+    height: f32,
+) -> [(f32, f32); 4] {
+    let half_w = width / 2.0;
+    let half_h = height / 2.0;
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let local = [
+        (-half_w, -half_h),
+        (half_w, -half_h),
+        (half_w, half_h),
+        (-half_w, half_h),
+    ];
+    let mut corners = [(0.0, 0.0); 4];
+    for (corner, (lx, ly)) in corners.iter_mut().zip(local) {
+        *corner = (x + lx * cos + ly * sin, y - lx * sin + ly * cos);
+    }
+    corners
 }
 
 /// Tile ids >= this are sentinels and must be skipped.
@@ -245,12 +274,66 @@ impl MapCamera {
     }
 }
 
+/// Movement intent for the player, filled from the Manager-configured
+/// controls (`[control] "0".."3"`: forward, backward, turn left, turn right).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayerInput {
+    pub forward: bool,
+    pub backward: bool,
+    pub turn_left: bool,
+    pub turn_right: bool,
+}
+
+/// Walk speed in tiles per second.
+///
+/// The engine stores `Ped::field_1F4_walk_speed` as 1/32 tile per update;
+/// at GTA2's 30 Hz logic rate that is just under one tile per second, which
+/// feels sluggish in a free-running frontend, so use a slightly quicker
+/// fixed speed that keeps the same tank-style controls.
+const PLAYER_WALK_SPEED: f32 = 2.0;
+/// Turn rate in degrees per second.
+const PLAYER_TURN_SPEED: f32 = 180.0;
+
+/// The player character: a single top-down ped sprite drawn flat on the
+/// ground, exactly like `Sprite::Draw_59EFF0` (the whole visual shape is
+/// rotated in the XY plane and projected at the rounded z layer).
+pub struct Player {
+    /// World position in tiles.
+    pub x: f32,
+    pub y: f32,
+    /// Feet height in tiles.
+    pub z: f32,
+    /// Facing direction in degrees (`Ang16` / 4), 0 = north.
+    pub angle: f32,
+    sprite: Option<StySprite>,
+    texture: Option<egui::TextureHandle>,
+}
+
+impl Player {
+    pub fn new(x: f32, y: f32, z: f32, angle: f32, sprite: Option<StySprite>) -> Self {
+        Self {
+            x,
+            y,
+            z,
+            angle,
+            sprite,
+            texture: None,
+        }
+    }
+
+    pub fn position(&self) -> [f32; 3] {
+        [self.x, self.y, self.z]
+    }
+}
+
 /// Renderer for GTA2 maps with authentic semi-3D depth.
 pub struct MapRenderer {
     pub sty_file: StyFile,
     pub tiles: Vec<StyTile>,
     texture_cache: TileTextureCache,
     camera: MapCamera,
+    /// The scripted player character, if the level has a `PLAYER_PED`.
+    player: Option<Player>,
     /// True = Dusk (dynamic lighting pass), false = Noon (flat shading only).
     pub lighting: bool,
     /// Ambient level from the level script, 0..1.
@@ -270,6 +353,7 @@ impl MapRenderer {
             tiles,
             texture_cache: TileTextureCache::new(),
             camera: MapCamera::new(),
+            player: None,
             lighting: false,
             ambient: 0.3,
             shading_level: 15,
@@ -303,6 +387,72 @@ impl MapRenderer {
     pub fn set_camera_center(&mut self, x: f32, y: f32) {
         self.camera.center_x = x;
         self.camera.center_y = y;
+    }
+
+    /// Spawn the player at the scripted `PLAYER_PED` position and make the
+    /// camera follow it.
+    ///
+    /// `sprite` is the decoded top-down ped graphic (local ped 211, i.e. the
+    /// standing frame of `character_1` with the player's remap). When it is
+    /// `None` the player still exists and moves, but nothing is drawn.
+    pub fn set_player(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        angle: f32,
+        sprite: Option<StySprite>,
+    ) {
+        self.player = Some(Player::new(x, y, z, angle, sprite));
+        self.camera.center_x = x;
+        self.camera.center_y = y;
+    }
+
+    /// Current player position, if a player has been spawned.
+    pub fn player_position(&self) -> Option<[f32; 3]> {
+        self.player.as_ref().map(Player::position)
+    }
+
+    /// Apply the tank-style controls and keep the camera on the player.
+    ///
+    /// Forward/backward move along the facing direction, left/right rotate.
+    /// The feet height is re-sampled from the map after moving, so the player
+    /// follows slopes and kerbs like the engine's `FindGroundZForCoord`.
+    pub fn update_player(&mut self, input: PlayerInput, gmp_map: &GmpMap, dt: f32) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        let dt = dt.clamp(0.0, 0.1);
+
+        if input.turn_left {
+            player.angle += PLAYER_TURN_SPEED * dt;
+        }
+        if input.turn_right {
+            player.angle -= PLAYER_TURN_SPEED * dt;
+        }
+        player.angle = player.angle.rem_euclid(360.0);
+
+        let mut direction = 0.0;
+        if input.forward {
+            direction += 1.0;
+        }
+        if input.backward {
+            direction -= 1.0;
+        }
+
+        if direction != 0.0 {
+            // `Ang16` 0 = north (-y); increasing angle turns towards west.
+            let (sin, cos) = player.angle.to_radians().sin_cos();
+            let step = PLAYER_WALK_SPEED * direction * dt;
+            player.x = (player.x - sin * step).clamp(0.0, 255.999);
+            player.y = (player.y - cos * step).clamp(0.0, 255.999);
+            if let Some(z) = gmp_map.ground_z(player.x, player.y) {
+                player.z = z;
+            }
+        }
+
+        self.camera.center_x = player.x;
+        self.camera.center_y = player.y;
     }
 
     /// Sum the static point lights at a world position.
@@ -360,6 +510,85 @@ impl MapRenderer {
 
         let atlas = self.texture_cache.atlas(&ctx, &self.tiles);
         let mesh = self.build_mesh(gmp_map, screen, atlas.id());
+        ui.painter_at(screen).add(egui::Shape::mesh(mesh));
+
+        self.render_player(ui, screen);
+    }
+
+    /// Draw the player sprite after the map mesh.
+    ///
+    /// The sprite is a flat top-down graphic rotated in the XY plane, like
+    /// `Sprite::Draw_59EFF0`: the engine's visual shape is the sprite's pixel
+    /// size converted with `PixelsToFix16` (1/64 tile per pixel), rotated by
+    /// the sprite angle, and projected at `RoundZToLayer(z)`.
+    fn render_player(&mut self, ui: &mut egui::Ui, screen: egui::Rect) {
+        let cam_z = self.camera.depth;
+        let cam_x = self.camera.center_x;
+        let cam_y = self.camera.center_y;
+        let tile_size = 64.0 * self.camera.zoom;
+        let cam_height = cam_z + 8.0;
+        let screen_scale = tile_size * (cam_z + 6.0);
+        let center = screen.center();
+
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        let Some(sprite) = player.sprite.as_ref() else {
+            return;
+        };
+        let width = sprite.width as usize;
+        let height = sprite.height as usize;
+        if width == 0 || height == 0 {
+            return;
+        }
+
+        if player.texture.is_none() {
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([width, height], &sprite.pixels);
+            player.texture = Some(ui.ctx().load_texture(
+                "player_sprite",
+                image,
+                egui::TextureOptions::NEAREST,
+            ));
+        }
+        let Some(texture) = player.texture.as_ref().map(|t| t.id()) else {
+            return;
+        };
+
+        // `RoundZToLayer_4B9C70`: (z + 1/128) truncated to 1/64-tile steps.
+        let z = (player.z * 64.0).round() / 64.0;
+        let width_tiles = width as f32 / 64.0;
+        let height_tiles = height as f32 / 64.0;
+        let corners = sprite_world_corners(
+            player.x,
+            player.y,
+            player.angle,
+            width_tiles,
+            height_tiles,
+        );
+
+        let depth = (cam_height - z).max(0.001);
+        let scale = screen_scale * depth.recip();
+        let mut positions = [egui::Pos2::ZERO; 4];
+        for (i, (wx, wy)) in corners.iter().enumerate() {
+            positions[i] = egui::pos2(
+                (wx - cam_x) * scale + center.x,
+                (wy - cam_y) * scale + center.y,
+            );
+        }
+
+        let uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        let mut mesh = egui::Mesh::with_texture(texture);
+        for i in 0..4 {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: positions[i],
+                uv: egui::pos2(uvs[i].0, uvs[i].1),
+                color: egui::Color32::WHITE,
+            });
+        }
+        let tri = quad_triangle_indices(0);
+        mesh.add_triangle(tri[0], tri[1], tri[2]);
+        mesh.add_triangle(tri[3], tri[4], tri[5]);
         ui.painter_at(screen).add(egui::Shape::mesh(mesh));
     }
 
@@ -572,23 +801,12 @@ impl MapRenderer {
         mesh
     }
 
-    /// Handle camera movement from keyboard input.
+    /// Handle camera zoom/height input.
+    ///
+    /// Panning is gone: the camera follows the player, and the arrow keys are
+    /// the default movement bindings.
     pub fn handle_input(&mut self, ui: &egui::Ui) {
-        let step = 2.0 / self.camera.zoom;
         let input = ui.input(|i| i.clone());
-
-        if input.key_down(egui::Key::ArrowLeft) {
-            self.camera.center_x -= step;
-        }
-        if input.key_down(egui::Key::ArrowRight) {
-            self.camera.center_x += step;
-        }
-        if input.key_down(egui::Key::ArrowUp) {
-            self.camera.center_y -= step;
-        }
-        if input.key_down(egui::Key::ArrowDown) {
-            self.camera.center_y += step;
-        }
 
         // Zoom with minus/equals keys.
         if input.key_down(egui::Key::Minus) {
@@ -755,6 +973,7 @@ mod tests {
             tiles: Vec::new(),
             texture_cache: TileTextureCache::new(),
             camera: MapCamera::new(),
+            player: None,
             lighting: false,
             ambient: 0.3,
             shading_level: 15,
@@ -1014,5 +1233,114 @@ mod tests {
         renderer.lighting = false;
         let noon = renderer.shade_color(128, [10.0, 10.0, 2.0]);
         assert_eq!(noon, egui::Color32::from_rgb(128, 128, 128));
+    }
+
+    fn flat_block() -> BlockInfo {
+        BlockInfo {
+            left: 1,
+            right: 2,
+            top: 3,
+            bottom: 4,
+            lid: 5,
+            arrows: 0,
+            slope_type: 0,
+        }
+    }
+
+    #[test]
+    fn sprite_corner_rotation_matches_engine() {
+        let w = 2.0;
+        let h = 4.0;
+        let check = |angle: f32, expected: [(f32, f32); 4]| {
+            let got = sprite_world_corners(0.0, 0.0, angle, w, h);
+            for (i, (g, e)) in got.iter().zip(expected).enumerate() {
+                assert!(
+                    (g.0 - e.0).abs() < 1e-5 && (g.1 - e.1).abs() < 1e-5,
+                    "angle {angle} corner {i}: got {g:?}, expected {e:?}"
+                );
+            }
+        };
+
+        // `UpdateRotatedBoundingBox_5A3550` special cases (Ang16 0/360/720/1080).
+        check(0.0, [(-1.0, -2.0), (1.0, -2.0), (1.0, 2.0), (-1.0, 2.0)]);
+        check(90.0, [(-2.0, 1.0), (-2.0, -1.0), (2.0, -1.0), (2.0, 1.0)]);
+        check(180.0, [(1.0, 2.0), (-1.0, 2.0), (-1.0, -2.0), (1.0, -2.0)]);
+        check(270.0, [(2.0, -1.0), (2.0, 1.0), (-2.0, 1.0), (-2.0, -1.0)]);
+    }
+
+    #[test]
+    fn player_spawns_at_scripted_position_and_camera_follows() {
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 2.0, 90.0, None);
+
+        assert_eq!(renderer.player_position(), Some([10.0, 20.0, 2.0]));
+        assert_eq!(
+            (renderer.camera.center_x, renderer.camera.center_y),
+            (10.0, 20.0),
+            "camera must start on the player"
+        );
+    }
+
+    #[test]
+    fn player_moves_forward_along_facing() {
+        let map = one_block_map(flat_block());
+        let mut renderer = test_renderer();
+        // Angle 0 = north (-y), like `Ang16` 0.
+        renderer.set_player(10.0, 20.0, 2.0, 0.0, None);
+
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            0.1,
+        );
+
+        let p = renderer.player_position().expect("player");
+        assert!((p[0] - 10.0).abs() < 1e-5, "x should not change: {p:?}");
+        assert!(
+            (p[1] - 19.8).abs() < 1e-5,
+            "forward at angle 0 should decrease y: {p:?}"
+        );
+        assert_eq!(
+            (renderer.camera.center_x, renderer.camera.center_y),
+            (p[0], p[1]),
+            "camera must follow the player"
+        );
+    }
+
+    #[test]
+    fn player_turns_and_backs_up() {
+        let map = one_block_map(flat_block());
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 2.0, 0.0, None);
+
+        // Turning left increases the `Ang16` angle (north -> west).
+        renderer.update_player(
+            PlayerInput {
+                turn_left: true,
+                ..Default::default()
+            },
+            &map,
+            0.1,
+        );
+        let angle = renderer.player.as_ref().unwrap().angle;
+        assert!((angle - 18.0).abs() < 1e-4, "turn rate: {angle}");
+
+        // Backwards at angle 0 moves south (+y).
+        renderer.update_player(
+            PlayerInput {
+                backward: true,
+                ..Default::default()
+            },
+            &map,
+            0.1,
+        );
+        let p = renderer.player_position().expect("player");
+        let rad = angle.to_radians();
+        let expected = [10.0 + rad.sin() * 0.2, 20.0 + rad.cos() * 0.2];
+        assert!((p[0] - expected[0]).abs() < 1e-5, "backwards x: {p:?}");
+        assert!((p[1] - expected[1]).abs() < 1e-5, "backwards y: {p:?}");
     }
 }

@@ -1,52 +1,128 @@
-//! Headless smoke test for the map renderer.
+//! Headless smoke tests for the map renderer.
 //! Confirms render() runs against the real area maps (wil, ste, bil)
-//! without panicking and that STY tiles / GMP columns load correctly.
-//! A regression guard for the map rendering path.
+//! without panicking, that STY tiles / GMP columns load correctly, and that
+//! the player sprite is emitted at the camera centre.
 
-use gta2_manager_rs::map::{parse_gmp, parse_scr_lighting};
+use gta2_manager_rs::map::{parse_gmp, parse_scr_lighting, parse_scr_player_start, GmpMap};
 use gta2_manager_rs::renderer::MapRenderer;
-use gta2_manager_rs::sty::StyFile;
+use gta2_manager_rs::sty::{SpritePalette, StyFile};
+
+/// Local ped sprite for the player's standing frame (`character_1` + 53).
+const PLAYER_STANDING_PED: usize = 211;
+
+/// Load a playable area, spawn its `PLAYER_PED` and decode the player sprite.
+fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
+    let sty_data = std::fs::read(format!("GTA2/data/{area}.sty"))
+        .unwrap_or_else(|e| panic!("{area}.sty: {e}"));
+    let gmp_data = std::fs::read(format!("GTA2/data/{area}.gmp"))
+        .unwrap_or_else(|e| panic!("{area}.gmp: {e}"));
+    let scr_data = std::fs::read(format!("GTA2/data/{area}.scr"))
+        .unwrap_or_else(|e| panic!("{area}.scr: {e}"));
+
+    let sty = StyFile::parse(&sty_data).unwrap_or_else(|e| panic!("{area}.sty parse: {e}"));
+    let gmp_map = parse_gmp(&gmp_data).unwrap_or_else(|e| panic!("{area}.gmp parse: {e}"));
+    assert!(
+        gmp_map.columns.iter().any(|c| c.is_some()),
+        "{area}: no map columns"
+    );
+
+    let lighting = parse_scr_lighting(&scr_data)
+        .unwrap_or_else(|| panic!("{area}.scr: no SET_AMBIENT"));
+    let start = parse_scr_player_start(&scr_data)
+        .unwrap_or_else(|| panic!("{area}.scr: no PLAYER_PED"));
+
+    // Decode the player's standing frame with the ped remap from the script,
+    // then hand it to the renderer at the scripted spawn.
+    let pal_data = sty.extract_palette_data();
+    let ped_base = sty.sprite_graphic_bases().expect("SPRB")[1] as usize;
+    let player_sprite = sty
+        .parse_sprite(
+            &pal_data,
+            ped_base + PLAYER_STANDING_PED,
+            SpritePalette::PedRemap(start.remap),
+        )
+        .expect("player sprite should decode");
+
+    let renderer = std::cell::RefCell::new(
+        MapRenderer::new(sty, pal_data).unwrap_or_else(|e| panic!("{area} renderer: {e}")),
+    );
+    assert!(
+        !renderer.borrow().tiles.is_empty(),
+        "{area}: no STY tiles parsed"
+    );
+    renderer.borrow_mut().set_lighting(
+        &gmp_map.lights,
+        lighting.ambient,
+        lighting.shading_level,
+        true,
+    );
+    let [x, y, z] = start.position(&gmp_map);
+    renderer
+        .borrow_mut()
+        .set_player(x, y, z, start.rotation, Some(player_sprite));
+
+    (renderer, gmp_map)
+}
 
 #[test]
 fn render_headless_smoke() {
     // The three playable areas: 1 = wil, 2 = ste, 3 = bil.
     for area in ["wil", "ste", "bil"] {
-        let sty_data = std::fs::read(format!("GTA2/data/{area}.sty"))
-            .unwrap_or_else(|e| panic!("{area}.sty: {e}"));
-        let gmp_data = std::fs::read(format!("GTA2/data/{area}.gmp"))
-            .unwrap_or_else(|e| panic!("{area}.gmp: {e}"));
-        let sty =
-            StyFile::parse(&sty_data).unwrap_or_else(|e| panic!("{area}.sty parse: {e}"));
-        let pal_data = sty.extract_palette_data();
-        let renderer = std::cell::RefCell::new(
-            MapRenderer::new(sty, pal_data)
-                .unwrap_or_else(|e| panic!("{area} renderer: {e}")),
-        );
-        assert!(
-            !renderer.borrow().tiles.is_empty(),
-            "{area}: no STY tiles parsed"
-        );
-        let gmp_map =
-            parse_gmp(&gmp_data).unwrap_or_else(|e| panic!("{area}.gmp parse: {e}"));
-        assert!(
-            gmp_map.columns.iter().any(|c| c.is_some()),
-            "{area}: no map columns"
-        );
-
-        let scr_data = std::fs::read(format!("GTA2/data/{area}.scr"))
-            .unwrap_or_else(|e| panic!("{area}.scr: {e}"));
-        let lighting = parse_scr_lighting(&scr_data)
-            .unwrap_or_else(|| panic!("{area}.scr: no SET_AMBIENT"));
-        renderer.borrow_mut().set_lighting(
-            &gmp_map.lights,
-            lighting.ambient,
-            lighting.shading_level,
-            true,
-        );
-
+        let (renderer, gmp_map) = load_area(area);
         egui::__run_test_ui(|ui| {
             let _screen = ui.available_rect_before_wrap();
             renderer.borrow_mut().render(ui, &gmp_map);
         });
     }
+}
+
+/// The player must be drawn as its own four-vertex mesh, centred on the
+/// camera (which starts on the player).
+#[test]
+fn player_quad_is_drawn_at_screen_centre() {
+    let (renderer, gmp_map) = load_area("wil");
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(egui::FontDefinitions::empty());
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 600.0),
+        )),
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            renderer.borrow_mut().render(ui, &gmp_map);
+        });
+    });
+
+    // The map mesh has many vertices; only the player quad has exactly four.
+    let mut player_quad = None;
+    for clipped in &output.shapes {
+        if let egui::Shape::Mesh(mesh) = &clipped.shape {
+            if mesh.vertices.len() == 4 {
+                player_quad = Some(mesh);
+            }
+        }
+    }
+    let mesh = player_quad.expect("player quad should be drawn");
+    let (mut cx, mut cy) = (0.0f32, 0.0f32);
+    for vertex in &mesh.vertices {
+        cx += vertex.pos.x / 4.0;
+        cy += vertex.pos.y / 4.0;
+    }
+    assert!(
+        (cx - 400.0).abs() < 1.0 && (cy - 300.0).abs() < 1.0,
+        "player quad centre should be the screen centre, got ({cx}, {cy})"
+    );
+
+    // At zoom 1 one tile is 64 px, so the 18x16 ped sprite spans an
+    // 18x16 px quad. Its diagonal is rotation-invariant.
+    let diagonal = (mesh.vertices[0].pos - mesh.vertices[2].pos).length();
+    let expected = (18.0f32 * 18.0 + 16.0 * 16.0).sqrt();
+    assert!(
+        (diagonal - expected).abs() < 0.5,
+        "player quad diagonal should be {expected} px, got {diagonal}"
+    );
 }
