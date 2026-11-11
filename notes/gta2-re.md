@@ -1458,3 +1458,115 @@ Rust rebuild displays them instead.
 (The Rust launcher stores these as decimal u16 — same numbers as the
 `dword:000000c8` etc. of the registry hive.)
 
+
+---
+
+## 14. Player jump (ped animation + logic) **[implemented in gta2-manager-rs]**
+
+Reverse-engineered from `CriminalRETeam/gta2_re` (`Source/char.cpp`,
+`Source/Player.cpp`, `Source/Ped.cpp`, `Source/sprite.cpp`).
+
+### 14.1 The button
+
+`Player::DoPedControlInputs_566C80` (Player.cpp:1600):
+
+```cpp
+if (field_7E_now_hand_brake_or_jump_pressed == 1 && field_8A_hand_brake_or_jump_changed)
+{
+    if (pPed->field_168_game_object && pPed->field_168_game_object->GetCharState_433A80() != Char_B4_state::Jumping_15 &&
+        pPed->field_21C_bf.bLeftVehicle == 0)
+    {
+        pPed->DoJump_433C40();
+    }
+}
+```
+
+* The input bit is `input_bit::HandbrakeJump` (space, also the car
+  handbrake).  `field_8A_hand_brake_or_jump_changed` is the **rising
+  edge** (`Player.cpp:1290`), so the jump only fires on the key-down
+  frame — holding the button does not re-trigger it.
+* The jump is refused while the ped is already in
+  `Char_B4_state::Jumping_15`, so a second press mid-air is ignored.
+
+### 14.2 Starting the jump
+
+`Char::DoJump_5454D0` (char.cpp:424):
+
+```cpp
+field_10_char_state = Char_B4_state::Jumping_15;
+field_6C_animation_state = Char_Anim_state::Jumping_5;
+field_68_animation_frame = 0;
+field_38_velocity = gRunOrJumpSpeed_6FD7D0;
+field_8C_jump_base_z = Fix16(field_80_sprite_ptr->field_1C_zpos.ToUInt8());
+```
+
+* `gRunOrJumpSpeed_6FD7D0` = `kFP16Four * kFpOne64th` = **4/64 tile per
+  logic tick** = 1.875 tiles/s at 30 Hz.  `Char::state_0_54DDF0`
+  (char.cpp:3489-3521) holds that velocity for the whole jump, so a
+  jumping ped always slides forward along its facing.
+* The jump also sets `field_64_jumping` on the player
+  (`Ped::StateMachineTick_4626B0`, Ped.cpp:4121), which switches the
+  turn acceleration to the jump values.
+
+### 14.3 The animation
+
+`Char::UpdateAnimState_546360`, `case Char_Anim_state::Jumping_5`
+(char.cpp:1376-1496).  The tick does, in order:
+
+1. `field_70_frame_timer++` (at the top of the function, char.cpp:687).
+2. `field_71_frame_delay = 2` for the player, `1` for other peds;
+   frame 5 overrides it to `3`.
+3. The frame's own case:
+   * frame 0 → `field_54_jump_scale_counter = 0`, z += 0.05
+   * frames 1..4 → z += 0.05
+   * frame 5 → `field_71_frame_delay = 3`, `field_54_jump_scale_counter = 12`
+   * frames 6,7 → falling (z is pulled back towards the ground)
+   * frame 8 → **landing**: back to `Char_Anim_state::Standing_2`,
+     `field_68_animation_frame = 0`, sprite id `baseId + 23`.
+4. `field_54_jump_scale_counter++`.
+5. `jumpId = field_68_animation_frame + baseId + 16` — the sprite id is
+   picked **before** the frame counter advances, so the last tick of a
+   frame still shows the old art.
+6. `if (field_70_frame_timer > field_71_frame_delay)` → reset the timer
+   and advance the frame.  A frame is therefore shown for
+   `delay + 1` ticks.
+7. `ApplyScaleToDimensions_59E4C0(...)` — the fake height: the sprite's
+   visual shape is scaled by `1 + counter*0.03` while the counter is
+   below 12, and by `1 + (25 - counter)*0.03` from 12 to 23.
+
+With `baseId` = 158 for `character_1`, the jump animation is the ped
+sprites **174..=181** (`baseId + 16 + frame`), and the landing reuses
+181 (`baseId + 23`).
+
+Resulting tick sequence for the player (30 Hz):
+
+```
+tick  art  scale          tick  art  scale
+  1    0    1.030           14    4    1.390
+  2    0    1.030           15    4    1.360
+  3    0    1.030           16    5    1.360
+  4    1    1.060           17    5    1.360
+  5    1    1.090           18    5    1.360
+  6    1    1.120           19    5    1.360
+  7    2    1.150           20    6    1.330
+  8    2    1.180           21    6    1.300
+  9    2    1.210           22    6    1.270
+ 10    3    1.240           23    7    1.240
+ 11    3    1.270           24    7    1.210
+ 12    3    1.300           25    7    1.180
+ 13    4    1.330           26  LAND    -
+```
+
+The ped keeps its ground z in the renderer; the engine's z bookkeeping
+(`gCharB4_Saved_Zpos`) only drives the fake height, which the sprite
+scale already reproduces.
+
+### 14.4 Rebuild implementation
+
+* `src/renderer.rs`: `PlayerSprites { standing, jump }`, `PlayerAnim`,
+  `JumpAnim`, `PlayerDraw`, `Player::start_jump` / `tick_anim` /
+  `current_frame`, `PlayerInput::jump`, and the 30 Hz tick accumulator
+  in `update_player`.
+* `src/bin/gta2.rs`: reads `[control] "6"` (`Settings::jump_dik`,
+  default `DIK_SPACE` 0x39) and feeds it to `PlayerInput::jump` as a
+  key-down edge (`dik_pressed`).

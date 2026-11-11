@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use gta2_manager_rs::map::*;
-use gta2_manager_rs::renderer::{MapRenderer, PlayerInput};
+use gta2_manager_rs::renderer::{MapRenderer, PlayerInput, PlayerSprites};
 use gta2_manager_rs::sty::{SpritePalette, StyFile};
 
 /// Bonus stage letters A..=I (shown underneath START PLAY IN AREA).
@@ -44,6 +44,15 @@ const BONUS_LETTERS: &[char] = &['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
 /// 158) and `Char_Anim_state::Standing_2`, whose first frame is offset 53:
 /// 158 + 53 + 0 = 211. Ped graphics start at index 1 of the `SPRB` bases.
 const PLAYER_STANDING_PED: usize = 211;
+/// Local ped sprite for the player's first jump frame.
+///
+/// `Char_Anim_state::Jumping_5` uses `baseId + 16 + frame`
+/// (`Char::UpdateAnimState_546360`), so the jump animation is
+/// 158 + 16 + 0 ..= 158 + 16 + 7 = 174..=181. The landing pose is
+/// `baseId + 23` = 181, i.e. the last jump frame.
+const PLAYER_JUMP_PED: usize = 174;
+/// Number of frames in the jump animation.
+const PLAYER_JUMP_FRAMES: usize = 8;
 /// Default ped remap used by the player (`player_2`), per `SCRCMD_PLAYER_PED`.
 const PLAYER_REMAP: u8 = 25;
 
@@ -244,6 +253,9 @@ struct Settings {
     move_backward_dik: u16,
     turn_left_dik: u16,
     turn_right_dik: u16,
+    /// `[control] "6"` — DirectInput scancode for the jump button
+    /// (configured in the Manager Control tab). Defaults: space.
+    jump_dik: u16,
 }
 
 impl Settings {
@@ -349,6 +361,8 @@ impl Settings {
             move_backward_dik: get_dik("1", 0x00D0), // DIK_DOWN
             turn_left_dik: get_dik("2", 0x00CB),     // DIK_LEFT
             turn_right_dik: get_dik("3", 0x00CD),    // DIK_RIGHT
+            // GNU binding slot 6 (the jump button), space by default.
+            jump_dik: get_dik("6", 0x0039), // DIK_SPACE
         }
     }
 
@@ -745,15 +759,28 @@ fn load_map(
     let shading_level = scr_lighting.map(|s| s.shading_level).unwrap_or(15);
 
     let pal_data = sty.extract_palette_data();
-    let player_sprite = {
+    let player_sprites = {
         let remap = player_start.map(|s| s.remap).unwrap_or(PLAYER_REMAP);
-        sty.sprite_graphic_bases().and_then(|bases| {
-            sty.parse_sprite(
+        sty.sprite_graphic_bases().map(|bases| {
+            let ped_base = bases[1] as usize;
+            let standing = sty.parse_sprite(
                 &pal_data,
-                bases[1] as usize + PLAYER_STANDING_PED,
+                ped_base + PLAYER_STANDING_PED,
                 SpritePalette::PedRemap(remap),
-            )
+            );
+            let jump = (0..PLAYER_JUMP_FRAMES)
+                .map(|frame| {
+                    sty.parse_sprite(
+                        &pal_data,
+                        ped_base + PLAYER_JUMP_PED + frame,
+                        SpritePalette::PedRemap(remap),
+                    )
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default();
+            PlayerSprites { standing, jump }
         })
+        .unwrap_or_default()
     };
     let mut renderer = MapRenderer::new(sty, pal_data)
         .map_err(|e| format!("failed to create renderer for {}: {e}", selection.style))?;
@@ -774,7 +801,7 @@ fn load_map(
             0.0,
         ),
     };
-    renderer.set_player(x, y, z, angle, player_sprite);
+    renderer.set_player(x, y, z, angle, player_sprites);
 
     Ok((renderer, gmp_map, player_start))
 }
@@ -1886,6 +1913,10 @@ impl GameApp {
             backward: dik_down(ui, self.settings.move_backward_dik),
             turn_left: dik_down(ui, self.settings.turn_left_dik),
             turn_right: dik_down(ui, self.settings.turn_right_dik),
+            // The engine reacts to the rising edge of the jump bit
+            // (`Player::field_8A_hand_brake_or_jump_changed`), so only the
+            // key-down frame counts.
+            jump: dik_pressed(ui, self.settings.jump_dik),
         };
         let dt = ui.input(|i| i.stable_dt);
         if let Some(gmp_map) = &self.gmp_map {

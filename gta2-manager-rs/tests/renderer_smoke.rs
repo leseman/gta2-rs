@@ -4,11 +4,15 @@
 //! the player sprite is emitted at the camera centre.
 
 use gta2_manager_rs::map::{parse_gmp, parse_scr_lighting, parse_scr_player_start, GmpMap};
-use gta2_manager_rs::renderer::{MapRenderer, PlayerInput};
+use gta2_manager_rs::renderer::{MapRenderer, PlayerInput, PlayerSprites};
 use gta2_manager_rs::sty::{SpritePalette, StyFile};
 
 /// Local ped sprite for the player's standing frame (`character_1` + 53).
 const PLAYER_STANDING_PED: usize = 211;
+/// Local ped sprite for the player's first jump frame (`character_1` + 16).
+const PLAYER_JUMP_PED: usize = 174;
+/// Number of frames in the jump animation.
+const PLAYER_JUMP_FRAMES: usize = 8;
 
 /// Load a playable area, spawn its `PLAYER_PED` and decode the player sprite.
 fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
@@ -42,6 +46,16 @@ fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
             SpritePalette::PedRemap(start.remap),
         )
         .expect("player sprite should decode");
+    let jump_sprites = (0..PLAYER_JUMP_FRAMES)
+        .map(|frame| {
+            sty.parse_sprite(
+                &pal_data,
+                ped_base + PLAYER_JUMP_PED + frame,
+                SpritePalette::PedRemap(start.remap),
+            )
+            .expect("player jump sprite should decode")
+        })
+        .collect();
 
     let renderer = std::cell::RefCell::new(
         MapRenderer::new(sty, pal_data).unwrap_or_else(|e| panic!("{area} renderer: {e}")),
@@ -57,9 +71,16 @@ fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
         true,
     );
     let [x, y, z] = start.position(&gmp_map);
-    renderer
-        .borrow_mut()
-        .set_player(x, y, z, start.rotation, Some(player_sprite));
+    renderer.borrow_mut().set_player(
+        x,
+        y,
+        z,
+        start.rotation,
+        PlayerSprites {
+            standing: Some(player_sprite),
+            jump: jump_sprites,
+        },
+    );
 
     (renderer, gmp_map)
 }
@@ -135,7 +156,7 @@ fn player_stops_at_the_wall_south_of_the_wil_spawn() {
     let [x, y, z] = renderer.borrow().player_position().expect("player");
 
     // `Ang16` 180 faces south (+y).
-    renderer.borrow_mut().set_player(x, y, z, 180.0, None);
+    renderer.borrow_mut().set_player(x, y, z, 180.0, PlayerSprites::default());
     for _ in 0..30 {
         renderer.borrow_mut().update_player(
             PlayerInput {
@@ -166,7 +187,7 @@ fn player_walks_north_from_the_wil_spawn() {
     let [x, y, z] = renderer.borrow().player_position().expect("player");
 
     // `Ang16` 0 faces north (-y).
-    renderer.borrow_mut().set_player(x, y, z, 0.0, None);
+    renderer.borrow_mut().set_player(x, y, z, 0.0, PlayerSprites::default());
     for _ in 0..10 {
         renderer.borrow_mut().update_player(
             PlayerInput {

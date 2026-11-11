@@ -468,13 +468,20 @@ impl MapCamera {
 }
 
 /// Movement intent for the player, filled from the Manager-configured
-/// controls (`[control] "0".."3"`: forward, backward, turn left, turn right).
+/// controls (`[control] "0".."3"`: forward, backward, turn left, turn right,
+/// and `"6"`: jump).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PlayerInput {
     pub forward: bool,
     pub backward: bool,
     pub turn_left: bool,
     pub turn_right: bool,
+    /// The jump button was pressed during this frame.
+    ///
+    /// The engine reacts to the *rising edge* of the jump bit
+    /// (`Player::field_8A_hand_brake_or_jump_changed`), so this must only be
+    /// set on the frame the key goes down.
+    pub jump: bool,
 }
 
 /// Walk speed in tiles per second.
@@ -486,6 +493,111 @@ pub struct PlayerInput {
 const PLAYER_WALK_SPEED: f32 = 2.0;
 /// Turn rate in degrees per second.
 const PLAYER_TURN_SPEED: f32 = 180.0;
+/// Forward speed of a jumping ped, in tiles per second.
+///
+/// `gRunOrJumpSpeed_6FD7D0` is `Fix16(4) * Fix16(1/64)`, i.e. 4/64 of a
+/// tile per logic tick; at 30 ticks per second that is 1.875 tiles/s.
+const PLAYER_JUMP_SPEED: f32 = 1.875;
+/// Engine logic ticks per second.
+///
+/// `Game::GetFrameDurationMs_4B8BB0` returns 33 ms, so the game logic (and
+/// with it every animation frame) runs at ~30 Hz.
+const GAME_TICK: f32 = 1.0 / 30.0;
+/// Ticks a jump animation frame is shown (`field_71_frame_delay` = 2).
+const JUMP_FRAME_DELAY: u32 = 2;
+/// Ticks the apex jump frame is shown (`field_71_frame_delay` = 3 there).
+const JUMP_APEX_DELAY: u32 = 3;
+/// Scale step of the jump animation (`kFpPoint03_6FD9A8` = 0.03).
+const JUMP_SCALE_STEP: f32 = 0.03;
+/// Sprite scale counter at the top of the jump (`field_54_jump_scale_counter`).
+const JUMP_SCALE_PEAK: u32 = 12;
+/// The counter at which the engine stops scaling the sprite down again.
+const JUMP_SCALE_END: u32 = 24;
+/// The frame the jump animation ends on (`field_68_animation_frame` = 8).
+///
+/// The engine's `case 8` of the `Jumping_5` switch is the landing: it puts
+/// the ped back into `Char_B4_state` 1 and shows the landing sprite.
+const JUMP_LANDING_FRAME: u8 = 8;
+/// The sprite scale for a jump animation counter.
+///
+/// The counter climbs while the ped rises and falls back on the way down.
+/// GTA2 draws the ped flat on the ground, so this fake scale is what makes
+/// the jump readable.
+///
+/// `Char::UpdateAnimState_546360` applies no scale at all once the counter
+/// reaches 24, which leaves the ped at the size of counter 23.
+fn jump_scale(counter: u32) -> f32 {
+    if counter < JUMP_SCALE_PEAK {
+        1.0 + JUMP_SCALE_STEP * counter as f32
+    } else {
+        1.0 + JUMP_SCALE_STEP * (25 - counter.min(JUMP_SCALE_END - 1)) as f32
+    }
+}
+
+/// The player's sprite frames.
+///
+/// The engine's `Char::UpdateAnimState_546360` picks the ped's sprite id
+/// from the animation state and the frame counter: the standing pose is
+/// `base + 53 + frame` and the jump animation is `base + 16 + frame`, with
+/// the landing pose at `base + 23`.
+#[derive(Debug, Clone, Default)]
+pub struct PlayerSprites {
+    /// The standing frame.
+    pub standing: Option<StySprite>,
+    /// The eight jump frames, in animation order.
+    pub jump: Vec<StySprite>,
+}
+
+/// One sprite frame of the player together with its uploaded texture.
+struct PlayerFrame {
+    sprite: StySprite,
+    texture: Option<egui::TextureHandle>,
+}
+
+impl PlayerFrame {
+    fn new(sprite: StySprite) -> Self {
+        Self {
+            sprite,
+            texture: None,
+        }
+    }
+}
+
+/// The player's animation state (`Char::field_6C_animation_state`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PlayerAnim {
+    /// `Char_Anim_state::Standing_2`.
+    Standing,
+    /// `Char_Anim_state::Jumping_5`.
+    Jumping(JumpAnim),
+}
+
+/// The jump animation's per-tick bookkeeping.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct JumpAnim {
+    /// The animation frame (`field_68_animation_frame`).
+    frame: u8,
+    /// Ticks spent in the current frame (`field_70_frame_timer`).
+    timer: u32,
+    /// The sprite scale counter (`field_54_jump_scale_counter`).
+    scale_counter: u32,
+    /// The scale applied on the previous tick.
+    scale: f32,
+}
+
+/// What the renderer draws for the player right now.
+#[derive(Debug, Clone, Copy)]
+enum PlayerDraw {
+    /// The standing frame.
+    Standing,
+    /// A jump frame and the scale the engine applies to it.
+    Jump {
+        /// Index into the jump frame list.
+        frame: usize,
+        /// Scale factor for the drawn quad.
+        scale: f32,
+    },
+}
 
 /// The player character: a single top-down ped sprite drawn flat on the
 /// ground, exactly like `Sprite::Draw_59EFF0` (the whole visual shape is
@@ -498,24 +610,139 @@ pub struct Player {
     pub z: f32,
     /// Facing direction in degrees (`Ang16` / 4), 0 = north.
     pub angle: f32,
-    sprite: Option<StySprite>,
-    texture: Option<egui::TextureHandle>,
+    /// The standing frame.
+    standing: Option<PlayerFrame>,
+    /// The jump frames, in animation order.
+    jump: Vec<PlayerFrame>,
+    /// The current animation state.
+    anim: PlayerAnim,
+    /// What to draw right now.
+    draw: PlayerDraw,
+    /// Engine logic ticks accumulated since the last animation update.
+    tick_accum: f32,
 }
 
 impl Player {
-    pub fn new(x: f32, y: f32, z: f32, angle: f32, sprite: Option<StySprite>) -> Self {
+    pub fn new(x: f32, y: f32, z: f32, angle: f32, sprites: PlayerSprites) -> Self {
         Self {
             x,
             y,
             z,
             angle,
-            sprite,
-            texture: None,
+            standing: sprites.standing.map(PlayerFrame::new),
+            jump: sprites.jump.into_iter().map(PlayerFrame::new).collect(),
+            anim: PlayerAnim::Standing,
+            draw: PlayerDraw::Standing,
+            tick_accum: 0.0,
         }
     }
 
     pub fn position(&self) -> [f32; 3] {
         [self.x, self.y, self.z]
+    }
+
+    /// True while the ped is airborne.
+    pub fn is_jumping(&self) -> bool {
+        !matches!(self.anim, PlayerAnim::Standing)
+    }
+
+    /// Start the jump animation (`Char::DoJump_5454D0`).
+    ///
+    /// The engine only starts a jump from the ground; a second press while
+    /// airborne is ignored (`Player::DoPedControlInputs_566C80`).
+    fn start_jump(&mut self) {
+        if self.anim != PlayerAnim::Standing {
+            return;
+        }
+        self.anim = PlayerAnim::Jumping(JumpAnim {
+            frame: 0,
+            timer: 0,
+            scale_counter: 0,
+            scale: 1.0,
+        });
+    }
+
+    /// Advance the animation by one engine logic tick.
+    ///
+    /// Mirrors the `Char_Anim_state::Jumping_5` case of
+    /// `Char::UpdateAnimState_546360`:
+    ///
+    /// * the frame timer is bumped first (the engine does that at the top
+    ///   of `UpdateAnimState_546360`);
+    /// * frame 8 is the landing: the ped goes back to
+    ///   `Char_Anim_state::Standing_2` and shows the landing sprite
+    ///   (`baseId + 23`) for a single tick, at the scale of the tick
+    ///   before it;
+    /// * the current frame's case then runs — frame 0 resets the scale
+    ///   counter, frame 5 pins it to the apex value and lengthens the
+    ///   frame delay to 3 ticks;
+    /// * the scale counter is incremented and the scale computed from it
+    ///   (`Sprite::ApplyScaleToDimensions_59E4C0`);
+    /// * the sprite id for the tick is the frame *before* the counter
+    ///   advances, so the last tick of a frame still shows the old art;
+    /// * the frame counter advances once the frame timer passes the
+    ///   frame delay, i.e. a frame is shown for `delay + 1` ticks.
+    fn tick_anim(&mut self) {
+        match self.anim {
+            PlayerAnim::Standing => {
+                self.draw = PlayerDraw::Standing;
+            }
+            PlayerAnim::Jumping(mut jump) => {
+                jump.timer += 1;
+                if jump.frame >= JUMP_LANDING_FRAME {
+                    // The landing. The engine's sprite id (`baseId + 23`)
+                    // is the same art as the last jump frame, so the
+                    // scale of the previous tick is kept.
+                    self.draw = match self.jump.len().checked_sub(1) {
+                        Some(frame) => PlayerDraw::Jump {
+                            frame,
+                            scale: jump.scale,
+                        },
+                        None => PlayerDraw::Standing,
+                    };
+                    self.anim = PlayerAnim::Standing;
+                    return;
+                }
+                // The frame delay of the *current* frame
+                // (`field_71_frame_delay`): 2 ticks for the player, 3 on
+                // the apex frame.
+                let delay = match jump.frame {
+                    0 => {
+                        jump.scale_counter = 0;
+                        JUMP_FRAME_DELAY
+                    }
+                    5 => {
+                        jump.scale_counter = JUMP_SCALE_PEAK;
+                        JUMP_APEX_DELAY
+                    }
+                    _ => JUMP_FRAME_DELAY,
+                };
+                jump.scale_counter += 1;
+                let scale = jump_scale(jump.scale_counter);
+                jump.scale = scale;
+                // The engine picks the sprite id before the frame counter
+                // advances, so the last tick of a frame still shows the
+                // old art.
+                let frame = jump.frame as usize;
+                self.draw = match self.jump.get(frame) {
+                    Some(_) => PlayerDraw::Jump { frame, scale },
+                    None => PlayerDraw::Standing,
+                };
+                if jump.timer > delay {
+                    jump.timer = 0;
+                    jump.frame += 1;
+                }
+                self.anim = PlayerAnim::Jumping(jump);
+            }
+        }
+    }
+
+    /// The frame to draw and the scale the engine applies to it.
+    fn current_frame(&mut self) -> Option<(&mut PlayerFrame, f32)> {
+        match self.draw {
+            PlayerDraw::Standing => self.standing.as_mut().map(|f| (f, 1.0)),
+            PlayerDraw::Jump { frame, scale } => self.jump.get_mut(frame).map(|f| (f, scale)),
+        }
     }
 }
 
@@ -620,18 +847,20 @@ impl MapRenderer {
     /// Spawn the player at the scripted `PLAYER_PED` position and make the
     /// camera follow it.
     ///
-    /// `sprite` is the decoded top-down ped graphic (local ped 211, i.e. the
-    /// standing frame of `character_1` with the player's remap). When it is
-    /// `None` the player still exists and moves, but nothing is drawn.
+    /// `sprites` holds the decoded top-down ped graphics: the standing frame
+    /// (local ped 211, i.e. the standing frame of `character_1` with the
+    /// player's remap) and the eight jump frames (local ped 174..181).
+    /// When the standing frame is `None` the player still exists and moves,
+    /// but nothing is drawn.
     pub fn set_player(
         &mut self,
         x: f32,
         y: f32,
         z: f32,
         angle: f32,
-        sprite: Option<StySprite>,
+        sprites: PlayerSprites,
     ) {
-        self.player = Some(Player::new(x, y, z, angle, sprite));
+        self.player = Some(Player::new(x, y, z, angle, sprites));
         self.camera.center_x = x;
         self.camera.center_y = y;
     }
@@ -639,6 +868,11 @@ impl MapRenderer {
     /// Current player position, if a player has been spawned.
     pub fn player_position(&self) -> Option<[f32; 3]> {
         self.player.as_ref().map(Player::position)
+    }
+
+    /// True while the player ped is airborne (mid-jump).
+    pub fn player_is_jumping(&self) -> bool {
+        self.player.as_ref().is_some_and(Player::is_jumping)
     }
 
     /// Apply the tank-style controls and keep the camera on the player.
@@ -652,11 +886,19 @@ impl MapRenderer {
     /// walls are solid along their cut, and the destination ground may not be
     /// more than [`crate::map::MAX_STEP_UP`] above the player.  Each axis is
     /// tried separately so the player slides along walls instead of sticking.
+    ///
+    /// The jump button starts the jump animation (`Char::DoJump_5454D0`); it
+    /// is ignored while the ped is already airborne.  The animation itself
+    /// advances on the engine's 30 Hz logic tick, like the game's.
     pub fn update_player(&mut self, input: PlayerInput, gmp_map: &GmpMap, dt: f32) {
         let Some(player) = self.player.as_mut() else {
             return;
         };
         let dt = dt.clamp(0.0, 0.1);
+
+        if input.jump {
+            player.start_jump();
+        }
 
         if input.turn_left {
             player.angle += PLAYER_TURN_SPEED * dt;
@@ -666,26 +908,50 @@ impl MapRenderer {
         }
         player.angle = player.angle.rem_euclid(360.0);
 
-        let mut direction = 0.0;
-        if input.forward {
-            direction += 1.0;
-        }
-        if input.backward {
-            direction -= 1.0;
-        }
-
-        if direction != 0.0 {
-            // `Ang16` 0 = north (-y); increasing angle turns towards west.
+        if player.is_jumping() {
+            // A jumping ped keeps moving along its facing at the jump
+            // speed: `Char::DoJump_5454D0` sets `field_38_velocity` to
+            // `gRunOrJumpSpeed_6FD7D0` (4/64 of a tile per logic tick)
+            // and `Char::state_0_54DDF0` holds it there for the whole
+            // jump, no matter which way the player is steering.
             let (sin, cos) = player.angle.to_radians().sin_cos();
-            let step = PLAYER_WALK_SPEED * direction * dt;
-            let dx = -sin * step;
-            let dy = -cos * step;
-            let (x, y) = try_move(gmp_map, player.x, player.y, player.z, dx, dy);
+            let step = PLAYER_JUMP_SPEED * dt;
+            let (x, y) = try_move(gmp_map, player.x, player.y, player.z, -sin * step, -cos * step);
             player.x = x;
             player.y = y;
-            if let Some(z) = gmp_map.ground_z_near(player.x, player.y, player.z) {
-                player.z = z;
+        } else {
+            let mut direction = 0.0;
+            if input.forward {
+                direction += 1.0;
             }
+            if input.backward {
+                direction -= 1.0;
+            }
+
+            if direction != 0.0 {
+                // `Ang16` 0 = north (-y); increasing angle turns towards west.
+                let (sin, cos) = player.angle.to_radians().sin_cos();
+                let step = PLAYER_WALK_SPEED * direction * dt;
+                let dx = -sin * step;
+                let dy = -cos * step;
+                let (x, y) = try_move(gmp_map, player.x, player.y, player.z, dx, dy);
+                player.x = x;
+                player.y = y;
+            }
+        }
+
+        // `Char::ManageZCoordAndSlopes_548590` runs for a jumping ped too,
+        // so the feet height keeps following the ground.
+        if let Some(z) = gmp_map.ground_z_near(player.x, player.y, player.z) {
+            player.z = z;
+        }
+
+        // The jump animation runs on the game's 30 Hz logic tick
+        // (`Game::GetFrameDurationMs_4B8BB0` returns 33 ms).
+        player.tick_accum += dt;
+        while player.tick_accum >= GAME_TICK {
+            player.tick_accum -= GAME_TICK;
+            player.tick_anim();
         }
 
         self.camera.center_x = player.x;
@@ -798,32 +1064,35 @@ impl MapRenderer {
         let Some(player) = self.player.as_mut() else {
             return;
         };
-        let Some(sprite) = player.sprite.as_ref() else {
+        let Some((frame, anim_scale)) = player.current_frame() else {
             return;
         };
-        let width = sprite.width as usize;
-        let height = sprite.height as usize;
+        let width = frame.sprite.width as usize;
+        let height = frame.sprite.height as usize;
         if width == 0 || height == 0 {
             return;
         }
 
-        if player.texture.is_none() {
+        if frame.texture.is_none() {
             let image =
-                egui::ColorImage::from_rgba_unmultiplied([width, height], &sprite.pixels);
-            player.texture = Some(ui.ctx().load_texture(
+                egui::ColorImage::from_rgba_unmultiplied([width, height], &frame.sprite.pixels);
+            frame.texture = Some(ui.ctx().load_texture(
                 "player_sprite",
                 image,
                 egui::TextureOptions::NEAREST,
             ));
         }
-        let Some(texture) = player.texture.as_ref().map(|t| t.id()) else {
+        let Some(texture) = frame.texture.as_ref().map(|t| t.id()) else {
             return;
         };
 
         // `RoundZToLayer_4B9C70`: (z + 1/128) truncated to 1/64-tile steps.
         let z = (player.z * 64.0).round() / 64.0;
-        let width_tiles = width as f32 / 64.0;
-        let height_tiles = height as f32 / 64.0;
+        // The engine scales the sprite's visual shape during a jump
+        // (`Sprite::ApplyScaleToDimensions_59E4C0`), which is what makes the
+        // jump readable in the flat top-down view.
+        let width_tiles = width as f32 / 64.0 * anim_scale;
+        let height_tiles = height as f32 / 64.0 * anim_scale;
         let corners = sprite_world_corners(
             player.x,
             player.y,
@@ -2574,13 +2843,250 @@ mod tests {
     #[test]
     fn player_spawns_at_scripted_position_and_camera_follows() {
         let mut renderer = test_renderer();
-        renderer.set_player(10.0, 20.0, 2.0, 90.0, None);
+        renderer.set_player(10.0, 20.0, 2.0, 90.0, PlayerSprites::default());
 
         assert_eq!(renderer.player_position(), Some([10.0, 20.0, 2.0]));
         assert_eq!(
             (renderer.camera.center_x, renderer.camera.center_y),
             (10.0, 20.0),
             "camera must start on the player"
+        );
+    }
+
+    /// A player with a standing frame and the eight jump frames.
+    fn jumping_player_sprites() -> PlayerSprites {
+        let frame = |w: u16, h: u16| StySprite {
+            width: w,
+            height: h,
+            pixels: vec![255; w as usize * h as usize * 4],
+        };
+        PlayerSprites {
+            standing: Some(frame(18, 16)),
+            jump: (0..8).map(|_| frame(20, 20)).collect(),
+        }
+    }
+
+    /// The jump is edge triggered: `Player::DoPedControlInputs_566C80` only
+    /// jumps on the rising edge of the jump bit, and
+    /// `Char::DoJump_5454D0` ignores a second press while airborne.
+    #[test]
+    fn jump_starts_on_the_press_edge_and_is_ignored_in_mid_air() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites());
+
+        assert!(!renderer.player_is_jumping());
+
+        // The press edge starts the jump.
+        renderer.update_player(
+            PlayerInput {
+                jump: true,
+                ..Default::default()
+            },
+            &map,
+            0.016,
+        );
+        assert!(renderer.player_is_jumping());
+
+        // Holding the button down must not restart the jump.
+        renderer.update_player(
+            PlayerInput {
+                jump: true,
+                ..Default::default()
+            },
+            &map,
+            0.016,
+        );
+        assert!(renderer.player_is_jumping());
+    }
+
+    /// The jump animation runs on the engine's 30 Hz logic tick
+    /// (`Game::GetFrameDurationMs_4B8BB0` returns 33 ms), not on every
+    /// rendered frame.
+    #[test]
+    fn jump_animation_advances_on_the_30hz_logic_tick() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites());
+
+        renderer.update_player(
+            PlayerInput {
+                jump: true,
+                ..Default::default()
+            },
+            &map,
+            0.016,
+        );
+        assert_eq!(
+            renderer.player.as_ref().unwrap().anim,
+            PlayerAnim::Jumping(JumpAnim {
+                frame: 0,
+                timer: 0,
+                scale_counter: 0,
+                scale: 1.0,
+            }),
+            "the jump starts on frame 0"
+        );
+
+        // A frame that is shorter than the logic tick does not advance it.
+        renderer.player.as_mut().unwrap().tick_accum = 0.0;
+        renderer.update_player(PlayerInput::default(), &map, 0.01);
+        assert!(
+            matches!(renderer.player.as_ref().unwrap().anim, PlayerAnim::Jumping(_)),
+            "the animation must not advance between logic ticks"
+        );
+
+        // One full logic tick advances the frame timer.
+        renderer.player.as_mut().unwrap().tick_accum = 0.0;
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        assert_eq!(
+            renderer.player.as_ref().unwrap().anim,
+            PlayerAnim::Jumping(JumpAnim {
+                frame: 0,
+                timer: 1,
+                scale_counter: 1,
+                scale: jump_scale(1),
+            }),
+            "one logic tick bumps the frame timer"
+        );
+    }
+
+    /// The whole jump: eight animation frames plus the landing, after which
+    /// the ped stands again.
+    #[test]
+    fn jump_runs_through_its_frames_and_lands() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites());
+
+        renderer.update_player(
+            PlayerInput {
+                jump: true,
+                ..Default::default()
+            },
+            &map,
+            0.016,
+        );
+
+        // Step the game in 30 Hz logic ticks and record the drawn frame.
+        let mut frames = Vec::new();
+        for _ in 0..40 {
+            let player = renderer.player.as_mut().expect("player");
+            player.tick_accum = 0.0;
+            renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+            let player = renderer.player.as_ref().expect("player");
+            frames.push(match player.draw {
+                PlayerDraw::Standing => None,
+                PlayerDraw::Jump { frame, .. } => Some(frame),
+            });
+        }
+
+        // The jump frames run 0..7 and are followed by the landing, which
+        // reuses the last jump frame's art (`baseId + 23`).  The engine
+        // draws a frame for `frame_delay + 1` ticks.
+        assert_eq!(
+            frames[0..9],
+            [
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(2),
+                Some(2),
+                Some(2),
+            ],
+            "each frame is shown for `frame_delay + 1` ticks"
+        );
+        // Frame 5 is shown for four ticks (its delay is 3).
+        assert_eq!(
+            frames[15..19],
+            [Some(5), Some(5), Some(5), Some(5)],
+            "the apex frame is shown for `frame_delay + 1` ticks"
+        );
+        // The landing shows the last jump frame's art.
+        assert_eq!(frames[25], Some(7));
+        // And then the ped stands again.
+        assert_eq!(frames[26], None, "the ped stands after landing");
+        assert!(!renderer.player_is_jumping());
+    }
+
+    /// `Sprite::ApplyScaleToDimensions_59E4C0`: the ped grows while it rises
+    /// and shrinks again on the way down, which is what makes the flat
+    /// top-down jump readable.
+    #[test]
+    fn jump_scales_the_ped_up_and_back_down() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites());
+
+        renderer.update_player(
+            PlayerInput {
+                jump: true,
+                ..Default::default()
+            },
+            &map,
+            0.016,
+        );
+
+        let mut scales = Vec::new();
+        for _ in 0..30 {
+            let player = renderer.player.as_mut().expect("player");
+            player.tick_accum = 0.0;
+            renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+            let player = renderer.player.as_ref().expect("player");
+            scales.push(match player.draw {
+                PlayerDraw::Standing => 1.0,
+                PlayerDraw::Jump { scale, .. } => scale,
+            });
+        }
+
+        // The scale counter is reset on frame 0 and pinned to 12 on frame 5.
+        assert!((scales[0] - jump_scale(1)).abs() < 1e-6, "{scales:?}");
+        assert!((scales[15] - jump_scale(13)).abs() < 1e-6, "{scales:?}");
+        // The apex is the biggest scale of the jump.
+        let peak = scales.iter().cloned().fold(0.0f32, f32::max);
+        assert!(
+            (peak - jump_scale(JUMP_SCALE_PEAK)).abs() < 0.02,
+            "the jump peaks around the apex scale: {scales:?}"
+        );
+        // And it shrinks again towards the landing.
+        assert!(
+            scales[24] < scales[15],
+            "the ped shrinks again on the way down: {scales:?}"
+        );
+    }
+
+    /// `Char::DoJump_5454D0` gives the ped the jump speed
+    /// (`gRunOrJumpSpeed_6FD7D0` = 4/64 of a tile per logic tick), so a
+    /// jump carries the player forward along its facing.
+    #[test]
+    fn jump_carries_the_player_forward() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites());
+
+        let start = renderer.player_position().expect("player");
+        renderer.update_player(
+            PlayerInput {
+                jump: true,
+                ..Default::default()
+            },
+            &map,
+            0.01,
+        );
+        let end = renderer.player_position().expect("player");
+
+        // Angle 0 faces north (-y).
+        assert!(
+            end[1] < start[1],
+            "a jumping ped moves along its facing: {start:?} -> {end:?}"
+        );
+        let moved = (start[1] - end[1]).abs();
+        assert!(
+            (moved - PLAYER_JUMP_SPEED * 0.01).abs() < 1e-4,
+            "the jump uses the engine's jump speed: moved {moved}"
         );
     }
 
@@ -2619,11 +3125,14 @@ mod tests {
             128.5,
             2.0,
             0.0,
-            Some(StySprite {
-                width: 18,
-                height: 16,
-                pixels: vec![255; 18 * 16 * 4],
-            }),
+            PlayerSprites {
+                standing: Some(StySprite {
+                    width: 18,
+                    height: 16,
+                    pixels: vec![255; 18 * 16 * 4],
+                }),
+                jump: Vec::new(),
+            },
         );
 
         let ctx = egui::Context::default();
@@ -2686,7 +3195,7 @@ mod tests {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
         // Angle 0 = north (-y), like `Ang16` 0.
-        renderer.set_player(10.0, 20.0, 2.0, 0.0, None);
+        renderer.set_player(10.0, 20.0, 2.0, 0.0, PlayerSprites::default());
 
         renderer.update_player(
             PlayerInput {
@@ -2714,7 +3223,7 @@ mod tests {
     fn player_turns_and_backs_up() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        renderer.set_player(10.0, 20.0, 2.0, 0.0, None);
+        renderer.set_player(10.0, 20.0, 2.0, 0.0, PlayerSprites::default());
 
         // Turning left increases the `Ang16` angle (north -> west).
         renderer.update_player(
@@ -2767,7 +3276,7 @@ mod tests {
 
         let mut renderer = test_renderer();
         // Angle 270 faces east (+x).
-        renderer.set_player(10.5, 20.5, 1.0, 270.0, None);
+        renderer.set_player(10.5, 20.5, 1.0, 270.0, PlayerSprites::default());
         for _ in 0..10 {
             renderer.update_player(
                 PlayerInput {
@@ -2807,7 +3316,7 @@ mod tests {
         });
 
         let mut renderer = test_renderer();
-        renderer.set_player(10.5, 20.5, 1.0, 270.0, None);
+        renderer.set_player(10.5, 20.5, 1.0, 270.0, PlayerSprites::default());
         for _ in 0..10 {
             renderer.update_player(
                 PlayerInput {
