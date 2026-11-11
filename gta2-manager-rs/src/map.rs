@@ -305,6 +305,15 @@ pub fn slope_gradient(slope_type: u8) -> Option<SlopeGradient> {
     })
 }
 
+/// The cell boundary a move crosses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Crossing {
+    /// Between two columns (an x boundary).
+    Vertical,
+    /// Between two rows (a y boundary).
+    Horizontal,
+}
+
 /// One of the four vertical faces of a block.
 ///
 /// The engine names them relative to the cell: `left` is the west face at
@@ -586,94 +595,154 @@ impl GmpMap {
     ) -> bool {
         let feet_level = z.floor() as i32;
         let above_level = collision_level(z);
-        let mut levels = [feet_level, above_level];
-        if levels[0] == levels[1] {
-            levels[1] = i32::MIN;
-        }
+        let fx = from_x.floor() as i32;
+        let fy = from_y.floor() as i32;
+        let tx = to_x.floor() as i32;
+        let ty = to_y.floor() as i32;
 
-        for level in levels {
-            if level == i32::MIN {
-                continue;
-            }
-            if self.wall_blocks_move_at_level(from_x, from_y, to_x, to_y, level) {
-                return true;
-            }
+        if tx != fx
+            && self.wall_blocks_crossing(
+                fx, fy, tx, ty, feet_level, above_level, Crossing::Vertical,
+            )
+        {
+            return true;
         }
-        false
-    }
-
-    fn wall_blocks_move_at_level(
-        &self,
-        from_x: f32,
-        from_y: f32,
-        to_x: f32,
-        to_y: f32,
-        level: i32,
-    ) -> bool {
-        let from_xi = from_x.floor() as i32;
-        let from_yi = from_y.floor() as i32;
-        let to_xi = to_x.floor() as i32;
-        let to_yi = to_y.floor() as i32;
-
-        if to_xi != from_xi {
-            let lo = from_xi.min(to_xi);
-            let hi = from_xi.max(to_xi);
-            if self.source_face_blocks(lo, to_yi, level, FaceSide::Right, SlopeDirection::East)
-                || self.face_wall_at(hi, to_yi, level, FaceSide::Left)
-            {
-                return true;
-            }
-        }
-        if to_yi != from_yi {
-            let lo = from_yi.min(to_yi);
-            let hi = from_yi.max(to_yi);
-            if self.source_face_blocks(to_xi, lo, level, FaceSide::Bottom, SlopeDirection::South)
-                || self.face_wall_at(to_xi, hi, level, FaceSide::Top)
-            {
-                return true;
-            }
+        if ty != fy
+            && self.wall_blocks_crossing(
+                fx, fy, tx, ty, feet_level, above_level, Crossing::Horizontal,
+            )
+        {
+            return true;
         }
         // Diagonal walls are solid regardless of their wall bits.  Only the
         // destination is tested so a ped that somehow starts inside the solid
         // half can still move out.
-        self.diagonal_solid_at(to_x, to_y, level)
+        self.diagonal_solid_at(to_x, to_y, feet_level)
+            || (above_level != feet_level && self.diagonal_solid_at(to_x, to_y, above_level))
     }
 
-    /// Whether the wall bit on the far face of the cell the ped is leaving
-    /// blocks the move.
+    /// Whether the cell boundary the move crosses is blocked by a wall.
     ///
-    /// The engine ignores that bit when the ped walks *up* a slope:
-    /// `Map_0x370::IsMoveOntoSlopeTileBlocked_4E0130` decides the "step up"
-    /// case of a slope whose gradient level is 0 - the top step, which
-    /// reaches the full height of its block - by looking at the block above
-    /// the target instead of at the slope's own high-side face.
-    ///
-    /// GTA2 stores the wall bit on the high side of a slope to keep peds that
-    /// are *below* it out (the bit sits on the face of the placeholder block
-    /// below the slope as well).  If it were also honoured while walking up,
-    /// every slope would be a dead end - the `wil` map has a staircase of
-    /// two half-height slopes onto a raised platform whose top step carries
-    /// exactly that wall bit.
-    fn source_face_blocks(
+    /// `crossing` selects the boundary: a vertical one (between two
+    /// columns) or a horizontal one (between two rows).
+    fn wall_blocks_crossing(
         &self,
-        x: i32,
-        y: i32,
-        level: i32,
-        side: FaceSide,
-        rise: SlopeDirection,
+        fx: i32,
+        fy: i32,
+        tx: i32,
+        ty: i32,
+        feet_level: i32,
+        above_level: i32,
+        crossing: Crossing,
     ) -> bool {
-        let Some(block) = self.block_at(x, y, level) else {
-            return false;
+        // The cell the ped is leaving, the face of it on the boundary, the
+        // cell it is entering and the face of that one.
+        let (src_x, src_y, src_face, dst_x, dst_y, dst_face) = match crossing {
+            Crossing::Vertical => {
+                if tx > fx {
+                    (fx, fy, FaceSide::Right, tx, ty, FaceSide::Left)
+                } else {
+                    (fx, fy, FaceSide::Left, tx, ty, FaceSide::Right)
+                }
+            }
+            Crossing::Horizontal => {
+                if ty > fy {
+                    (fx, fy, FaceSide::Bottom, tx, ty, FaceSide::Top)
+                } else {
+                    (fx, fy, FaceSide::Top, tx, ty, FaceSide::Bottom)
+                }
+            }
         };
-        if let Some(slope) = slope_gradient(block.slope_type) {
-            // `higher == 1.0` means the top step of the slope: the ped steps
-            // up onto the level above, so the slope's high side is not a
-            // wall for it.
-            if slope.higher >= 1.0 && slope.direction == rise {
-                return false;
+
+        if !self.is_step_up(src_x, src_y, dst_x, dst_y, feet_level, above_level, crossing) {
+            if self.face_wall_at(src_x, src_y, feet_level, src_face)
+                || self.face_wall_at(dst_x, dst_y, feet_level, dst_face)
+            {
+                return true;
             }
         }
-        face_wall(block.face(side))
+        if above_level != feet_level
+            && (self.face_wall_at(src_x, src_y, above_level, src_face)
+                || self.face_wall_at(dst_x, dst_y, above_level, dst_face))
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Whether the move is the engine's "step up" case.
+    ///
+    /// `Map_0x370::IsMoveOntoSlopeTileBlocked_4E0130` decides the move up the
+    /// top step of a slope separately from the normal case: the ped lands on
+    /// the level *above* the target, so only the faces of that level can
+    /// block it.  The faces at the ped's current level - the slope's own
+    /// high-side wall and the target's wall - are below its new position and
+    /// are ignored.
+    ///
+    /// The engine's conditions:
+    ///
+    /// * the cell the ped is leaving holds a slope that rises in the
+    ///   direction of the move and whose gradient level is 0 (the top step,
+    ///   the one that reaches the full height of its block);
+    /// * the target cell has a level at `z + 1` - the engine looks up the
+    ///   block *above* the target and checks its near face.
+    fn is_step_up(
+        &self,
+        src_x: i32,
+        src_y: i32,
+        dst_x: i32,
+        dst_y: i32,
+        feet_level: i32,
+        above_level: i32,
+        crossing: Crossing,
+    ) -> bool {
+        if above_level == feet_level {
+            return false;
+        }
+        let rise = match crossing {
+            Crossing::Vertical => {
+                if dst_x > src_x {
+                    SlopeDirection::East
+                } else {
+                    SlopeDirection::West
+                }
+            }
+            Crossing::Horizontal => {
+                if dst_y > src_y {
+                    SlopeDirection::South
+                } else {
+                    SlopeDirection::North
+                }
+            }
+        };
+        let Some(block) = self.block_at(src_x, src_y, feet_level) else {
+            return false;
+        };
+        let Some(slope) = slope_gradient(block.slope_type) else {
+            return false;
+        };
+        // `higher == 1.0` is the engine's "gradient level 0": the top step of
+        // the slope, which reaches the full height of its block.
+        if slope.higher < 1.0 || slope.direction != rise {
+            return false;
+        }
+        // The target cell must have a level at `z + 1`.
+        self.has_level(dst_x, dst_y, above_level)
+    }
+
+    /// Whether the column at (x, y) has a block level at `level`.
+    ///
+    /// The engine's `GetEffectiveBlock_4DFE60` returns the block record of
+    /// every level inside the column - including the "air" ones - and `NULL`
+    /// only outside it.
+    pub fn has_level(&self, x: i32, y: i32, level: i32) -> bool {
+        if !(0..256).contains(&x) || !(0..256).contains(&y) {
+            return false;
+        }
+        let Some(column) = self.columns[y as usize * 256 + x as usize].as_ref() else {
+            return false;
+        };
+        level >= column.offset as i32 && level < column.height as i32
     }
 }
 
@@ -1293,7 +1362,8 @@ mod tests {
     /// The engine's rule (`Map_0x370::IsMoveOntoSlopeTileBlocked_4E0130`):
     /// for a slope whose gradient level is 0 - the top step, which reaches
     /// the full height of its block - the step up is decided by the block
-    /// above the target, not by the slope's own face.
+    /// *above* the target, so the faces at the ped's current level do not
+    /// block it at all.
     #[test]
     fn walking_up_a_slope_ignores_the_wall_on_its_high_side() {
         // Slope index 4 = the upper half of a 2-step slope rising to the
@@ -1305,12 +1375,13 @@ mod tests {
         let mut placeholder = test_block(0xFC);
         placeholder.bottom = 0x0400;
         let map = collision_map(
-            &[(10, 10, 3, &[1, 2]), (10, 11, 4, &[3])],
+            &[(10, 10, 3, &[1, 2]), (10, 11, 4, &[3, 4])],
             vec![
                 test_block(0),    // id 0 = air
                 placeholder,      // level 3
                 slope,            // level 4
                 test_block(0x03), // level 4 of the cell south of it
+                test_block(0x00), // level 5: the block the ped lands on
             ],
         );
         // The ped stands on the slope (its top edge is at z = 5) and walks
@@ -1321,19 +1392,51 @@ mod tests {
         assert!(map.wall_blocks_move(10.5, 10.95, 10.5, 11.05, 3.0));
     }
 
-    /// The step up onto a platform is still blocked when the *target* has a
-    /// wall on the face the ped would cross.
+    /// The step up onto a platform is still blocked when the block *above* the
+    /// target has a wall on the face the ped would cross - that is the face
+    /// the engine checks in its step-up case.
     #[test]
     fn a_wall_on_the_target_still_blocks_the_step_up() {
         let mut slope = test_block(0x13);
         slope.bottom = 0x0400;
-        let mut target = test_block(0x03);
-        target.top = 0x0400;
+        // The block above the target: its north face is the one the ped
+        // crosses when it walks south.
+        let mut above = test_block(0x00);
+        above.top = 0x0400;
         let map = collision_map(
-            &[(10, 10, 3, &[1, 2]), (10, 11, 4, &[3])],
-            vec![test_block(0), test_block(0xFC), slope, target],
+            &[(10, 10, 3, &[1, 2]), (10, 11, 4, &[3, 4])],
+            vec![
+                test_block(0),
+                test_block(0xFC),
+                slope,
+                test_block(0x03),
+                above,
+            ],
         );
         assert!(map.wall_blocks_move(10.5, 10.95, 10.5, 11.05, 4.975));
+    }
+
+    /// The wall on the target's *current* level does not block the step up:
+    /// the ped lands on the level above, so that face is below its new
+    /// position.  This is the `wil` platform at (166,119), whose level 5
+    /// field carries a wall on its south edge.
+    #[test]
+    fn a_wall_below_the_step_up_does_not_block_it() {
+        let mut slope = test_block(0x13);
+        slope.bottom = 0x0400;
+        let mut field = test_block(0x03);
+        field.top = 0x0400;
+        let map = collision_map(
+            &[(10, 10, 3, &[1, 2]), (10, 11, 4, &[3, 4])],
+            vec![
+                test_block(0),
+                test_block(0xFC),
+                slope,
+                field,
+                test_block(0x00),
+            ],
+        );
+        assert!(!map.wall_blocks_move(10.5, 10.95, 10.5, 11.05, 4.975));
     }
 
     /// A slope that only reaches half the block height (the lower step) keeps
@@ -1344,12 +1447,13 @@ mod tests {
         let mut slope = test_block(0x0F);
         slope.bottom = 0x0400;
         let map = collision_map(
-            &[(10, 10, 3, &[1, 2]), (10, 11, 4, &[3])],
+            &[(10, 10, 3, &[1, 2]), (10, 11, 4, &[3, 4])],
             vec![
                 test_block(0),
                 test_block(0xFC),
                 slope,
                 test_block(0x03),
+                test_block(0x00),
             ],
         );
         assert!(map.wall_blocks_move(10.5, 10.95, 10.5, 11.05, 4.975));

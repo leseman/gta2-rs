@@ -1919,32 +1919,68 @@ walking up turned the staircase into a dead end.
 ### 18.3 The rebuild
 
 `GmpMap::wall_blocks_move_at_level` checked the wall bit of the face the
-ped is leaving, like every other face.  It now skips that bit when the
-cell the ped leaves holds a slope that rises in the direction of the move
-and reaches the full height of its block (`slope.higher >= 1.0`, which is
-the engine's "gradient level 0"):
+ped is leaving, like every other face.  The engine instead has a separate
+"step up" case that *replaces* the normal check:
 
-```rust
-fn source_face_blocks(&self, x, y, level, side, rise) -> bool {
-    let Some(block) = self.block_at(x, y, level) else { return false };
-    if let Some(slope) = slope_gradient(block.slope_type) {
-        if slope.higher >= 1.0 && slope.direction == rise {
-            return false;      // the engine's step-up case bypasses this face
-        }
+```cpp
+else if (pSlope->field_2_gradient_level == 0)
+{
+    pNext = GetEffectiveBlock_4DFE60(x, y + 1, z + 1);
+    if (pNext && (pNext->field_4_top & block_face::wall))
+    {
+        break;                                  // blocked by the target
     }
-    face_wall(block.face(side))
+    if (GetEffectiveBlock_4DFE60(x, y + 1, z + 1))
+    {
+        if (bReportStepUp) *pSlopeZDelta = 1;
+        return false;                           // step up: allowed
+    }
+    ...
 }
 ```
 
-The target's own face is still checked, so a wall in front of the ped
-still blocks the step up, and the lower steps of a slope keep their wall.
+Two conditions and one consequence:
 
-### 18.4 Result
+* the cell the ped is leaving holds a **slope that rises in the direction
+  of the move** and whose **gradient level is 0** - the top step, the one
+  that reaches the full height of its block (`slope.higher == 1.0` in the
+  rebuild's `SlopeGradient`);
+* the target cell has a **level at `z + 1`** (the engine looks the block
+  record up; the rebuild's `GmpMap::has_level` does the same, counting the
+  "air" levels the engine also returns);
+* the ped **lands on the level above**, so the faces at its current level
+  - the slope's own high-side wall *and* the target's wall - are below its
+  new position and cannot block it.  Only the faces of the level above
+  are consulted.
 
-The ped now walks up the two slopes onto the platform (z = 5) and the
-railings on the platform's east and south edges still keep it on the
-platform.  Tests: three unit tests in `src/map.rs` (slope up, wall on the
-target, lower step) and one against the real `wil` map in
-`tests/renderer_smoke.rs`.
+The rebuild now implements this in `GmpMap::wall_blocks_move` /
+`wall_blocks_crossing` / `is_step_up`: the crossed boundary is checked per
+axis, and for a step up the checks at the ped's current level are skipped
+while the checks at the level above remain.
+
+### 18.4 The two map cases
+
+**The platform at (160,132)** - reached from the north through two
+half-height slopes.  The top slope (level 4, slope byte 0x13) carries a
+wall bit on its south face; the field north of it does not.  The ped was
+stopped at the top of the slope by that bit.
+
+**The field at (166,119)** - reached from the south through two
+half-height slopes (level 5, slope bytes 0x0F and 0x13, rising north).
+Here it is the *target* that carries the wall: the level 5 field has a
+wall on its south edge, so that peds below the platform cannot walk into
+its side.  The ped climbing the slope was stopped by that bit.
+
+Both are the same rule: a wall bit that belongs to the level *below* the
+ped's destination must not block a step up onto the level above.
+
+### 18.5 Result
+
+The ped walks up the slopes onto the platform (z = 5) and onto the field
+(z = 6), and the railings and the platform edges still keep it where it
+belongs.  Tests: four unit tests in `src/map.rs` (step up, wall on the
+target above, wall below the step up, lower step of a slope) and two
+against the real `wil` map in `tests/renderer_smoke.rs`.
+
 
 

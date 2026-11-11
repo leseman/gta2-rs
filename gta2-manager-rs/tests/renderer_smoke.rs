@@ -261,3 +261,44 @@ fn player_walks_up_the_slopes_onto_the_wil_platform() {
     );
 }
 
+/// The field at (166,119) in `wil` sits on top of a staircase of two
+/// half-height slopes.  The field's own south edge carries a wall bit - it
+/// keeps peds that are *below* the platform out - but the ped climbing the
+/// slope has to be allowed to step up onto it: the engine decides that step
+/// by the block above the target
+/// (`Map_0x370::IsMoveOntoSlopeTileBlocked_4E0130`).
+#[test]
+fn player_walks_up_the_slopes_onto_the_wil_field_at_166_119() {
+    let (renderer, gmp_map) = load_area("wil");
+
+    renderer
+        .borrow_mut()
+        .set_player(166.5, 122.5, 5.0, 0.0, PlayerSprites::default());
+
+    // `Ang16` 0 faces north (-y): walk up the slopes onto the field.
+    for _ in 0..50 {
+        renderer.borrow_mut().update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &gmp_map,
+            1.0 / 30.0,
+        );
+    }
+
+    let p = renderer.borrow().player_position().expect("player");
+    assert!(
+        p[1] < 120.0,
+        "the player should have walked past the slopes, got {p:?}"
+    );
+    assert!(
+        p[1] > 119.0,
+        "the player should still be on the field, got {p:?}"
+    );
+    assert!(
+        (p[2] - 6.0).abs() < 0.01,
+        "the field's surface is at z = 6, got {p:?}"
+    );
+}
+
