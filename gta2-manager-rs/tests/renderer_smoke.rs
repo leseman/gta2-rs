@@ -157,3 +157,34 @@ fn player_stops_at_the_wall_south_of_the_wil_spawn() {
         "ped must not climb onto the wall block: start z {z}, got {p:?}"
     );
 }
+
+/// The opposite direction from the same spawn is open, so collision must not
+/// freeze the ped in place.
+#[test]
+fn player_walks_north_from_the_wil_spawn() {
+    let (renderer, gmp_map) = load_area("wil");
+    let [x, y, z] = renderer.borrow().player_position().expect("player");
+
+    // `Ang16` 0 faces north (-y).
+    renderer.borrow_mut().set_player(x, y, z, 0.0, None);
+    for _ in 0..10 {
+        renderer.borrow_mut().update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &gmp_map,
+            0.1,
+        );
+    }
+
+    let p = renderer.borrow().player_position().expect("player");
+    assert!(
+        p[1] < y - 0.5,
+        "open north side should let the ped walk, start {y}, got {p:?}"
+    );
+    assert!(
+        (p[2] - z).abs() < 1e-3,
+        "ped should stay on the pavement, start z {z}, got {p:?}"
+    );
+}
