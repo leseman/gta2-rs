@@ -794,6 +794,9 @@ fn load_map(
     let mut renderer = MapRenderer::new(sty, pal_data)
         .map_err(|e| format!("failed to create renderer for {}: {e}", selection.style))?;
     renderer.set_lighting(&gmp_map.lights, ambient, shading_level, lighting);
+    // The map's tile animations (`ANIM` chunk): the engine registers them
+    // with its `TileAnimManager` when the map is loaded.
+    renderer.set_tile_animations(&gmp_map.tile_animations);
 
     // Spawn the player at the scripted `PLAYER_PED` position (not the map
     // centre). `PLAYER_PED` is the authority for both position and facing.

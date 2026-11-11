@@ -37,6 +37,7 @@ use crate::map::{
     GmpMap, MapLight, SlopeDirection,
 };
 use crate::sty::{StyFile, StySprite, StyTile};
+use crate::tile_anim::TileAnimations;
 use eframe::egui;
 
 /// Dark fill for undrawn void regions so rare gaps do not look like render bugs.
@@ -662,8 +663,6 @@ pub struct Player {
     speed: f32,
     /// Current turn rate in degrees per second (`Ped::field_8_turn_speed`).
     turn_speed: f32,
-    /// Engine logic ticks accumulated since the last animation update.
-    tick_accum: f32,
 }
 
 impl Player {
@@ -679,7 +678,6 @@ impl Player {
             draw: PlayerDraw::Standing,
             speed: 0.0,
             turn_speed: 0.0,
-            tick_accum: 0.0,
         }
     }
 
@@ -844,6 +842,10 @@ pub struct MapRenderer {
     /// Static GMP lights (already parsed from `LGHT`).
     lights: Vec<MapLight>,
     light_grid: LightGrid,
+    /// The map's tile animations and their playback state (`ANIM` chunk).
+    tile_animations: TileAnimations,
+    /// Engine logic ticks accumulated since the last tick update.
+    tick_accum: f32,
 }
 
 impl MapRenderer {
@@ -860,7 +862,27 @@ impl MapRenderer {
             shading_level: 15,
             lights: Vec::new(),
             light_grid: LightGrid::empty(),
+            tile_animations: TileAnimations::default(),
+            tick_accum: 0.0,
         })
+    }
+
+    /// Start the map's tile animations (`ANIM` chunk).
+    ///
+    /// The engine registers them with its `TileAnimManager` when the map is
+    /// loaded (`Map_0x370::load_anim_4E9280`); the base tile of every
+    /// animation is remapped to the current frame's tile.
+    pub fn set_tile_animations(&mut self, animations: &[crate::map::TileAnimation]) {
+        self.tile_animations = TileAnimations::new(animations);
+    }
+
+    /// The tile that `tile` currently shows.
+    ///
+    /// The tile animations remap their base tile to the current frame, like
+    /// the engine's global tile mapping table
+    /// (`gtx_0x106C::SetTileRemap_5AA930`).
+    pub fn animated_tile(&self, tile: u16) -> u16 {
+        self.tile_animations.remap(tile)
     }
 
     /// Configure the static lighting model for a loaded map.
@@ -950,10 +972,23 @@ impl MapRenderer {
     /// is ignored while the ped is already airborne.  The animation itself
     /// advances on the engine's 30 Hz logic tick, like the game's.
     pub fn update_player(&mut self, input: PlayerInput, gmp_map: &GmpMap, dt: f32) {
+        let dt = dt.clamp(0.0, 0.1);
+
+        // The game logic runs at 30 Hz (`Game::GetFrameDurationMs_4B8BB0`).
+        // The tile animations advance on that tick, like the engine's
+        // `Game::UpdateGame_4B9410` does, and so does the jump animation.
+        self.tick_accum += dt;
+        while self.tick_accum >= GAME_TICK {
+            self.tick_accum -= GAME_TICK;
+            self.tile_animations.update();
+            if let Some(player) = self.player.as_mut() {
+                player.tick_anim();
+            }
+        }
+
         let Some(player) = self.player.as_mut() else {
             return;
         };
-        let dt = dt.clamp(0.0, 0.1);
 
         if input.jump {
             player.start_jump();
@@ -1028,12 +1063,9 @@ impl MapRenderer {
         }
 
         // The jump animation runs on the game's 30 Hz logic tick
-        // (`Game::GetFrameDurationMs_4B8BB0` returns 33 ms).
-        player.tick_accum += dt;
-        while player.tick_accum >= GAME_TICK {
-            player.tick_accum -= GAME_TICK;
-            player.tick_anim();
-        }
+        // (`Game::GetFrameDurationMs_4B8BB0` returns 33 ms); the tick itself
+        // is driven at the top of this function, together with the tile
+        // animations.
 
         self.camera.center_x = player.x;
         self.camera.center_y = player.y;
@@ -1292,7 +1324,9 @@ impl MapRenderer {
                         kind: FaceKind,
                         ab: [(f32, f32); 4],
                         shade: u8| {
-            let tile_id = face_tile(face);
+            // The engine remaps the base tile of every tile animation to
+            // the current frame (`gtx_0x106C::SetTileRemap_5AA930`).
+            let tile_id = self.tile_animations.remap(face_tile(face));
             if tile_id == 0 || tile_id as usize >= TILE_COUNT {
                 return;
             }
@@ -1505,7 +1539,7 @@ impl MapRenderer {
                                world: [[f32; 3]; 3],
                                uvs: [(f32, f32); 3],
                                shade: u8| {
-                    let tile_id = face_tile(face);
+                    let tile_id = self.tile_animations.remap(face_tile(face));
                     if tile_id == 0 || tile_id as usize >= TILE_COUNT {
                         return;
                     }
@@ -1965,7 +1999,7 @@ impl MapRenderer {
                 }
 
                 // Lid (top surface; tilted for gradient slopes).
-                let lid_tile = face_tile(block.lid);
+                let lid_tile = self.tile_animations.remap(face_tile(block.lid));
                 if lid_tile != 0 && (lid_tile as usize) < TILE_COUNT {
                     let lid_shade = shading.lid[face_lighting(block.lid) as usize];
                     let z_00 = top_z(px0, py0);
@@ -2194,6 +2228,7 @@ mod tests {
                 block,
             ],
             lights: Vec::new(),
+            tile_animations: Vec::new(),
         }
     }
 
@@ -2229,6 +2264,7 @@ mod tests {
                 block(2, 0x03), // field (roof)
             ],
             lights: Vec::new(),
+            tile_animations: Vec::new(),
         }
     }
 
@@ -2247,6 +2283,8 @@ mod tests {
             shading_level: 15,
             lights: Vec::new(),
             light_grid: LightGrid::empty(),
+            tile_animations: TileAnimations::default(),
+            tick_accum: 0.0,
         }
     }
 
@@ -3019,7 +3057,7 @@ mod tests {
         );
 
         // A frame that is shorter than the logic tick does not advance it.
-        renderer.player.as_mut().unwrap().tick_accum = 0.0;
+        renderer.tick_accum = 0.0;
         renderer.update_player(PlayerInput::default(), &map, 0.01);
         assert!(
             matches!(renderer.player.as_ref().unwrap().anim, PlayerAnim::Jumping(_)),
@@ -3027,7 +3065,7 @@ mod tests {
         );
 
         // One full logic tick advances the frame timer.
-        renderer.player.as_mut().unwrap().tick_accum = 0.0;
+        renderer.tick_accum = 0.0;
         renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
         assert_eq!(
             renderer.player.as_ref().unwrap().anim,
@@ -3061,8 +3099,7 @@ mod tests {
         // Step the game in 30 Hz logic ticks and record the drawn frame.
         let mut frames = Vec::new();
         for _ in 0..40 {
-            let player = renderer.player.as_mut().expect("player");
-            player.tick_accum = 0.0;
+            renderer.tick_accum = 0.0;
             renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
             let player = renderer.player.as_ref().expect("player");
             frames.push(match player.draw {
@@ -3122,8 +3159,7 @@ mod tests {
 
         let mut scales = Vec::new();
         for _ in 0..30 {
-            let player = renderer.player.as_mut().expect("player");
-            player.tick_accum = 0.0;
+            renderer.tick_accum = 0.0;
             renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
             let player = renderer.player.as_ref().expect("player");
             scales.push(match player.draw {
@@ -3547,6 +3583,7 @@ mod tests {
                 block,
             ],
             lights: Vec::new(),
+            tile_animations: Vec::new(),
         }
     }
 
@@ -3589,10 +3626,52 @@ mod tests {
             shading_level: 15,
             lights: Vec::new(),
             light_grid: LightGrid::empty(),
+            tile_animations: TileAnimations::default(),
+            tick_accum: 0.0,
         }
     }
 
-    /// A partial-top block (slope index 55) must inset its south wall to 3/8
+    /// A tile animation remaps its base tile to the current frame, so the
+    /// drawn mesh changes when the animation advances - the engine does the
+    /// same with its global tile mapping table
+    /// (`gtx_0x106C::SetTileRemap_5AA930`).
+    #[test]
+    fn an_animated_tile_changes_the_mesh() {
+        use crate::map::TileAnimation;
+
+        let mut renderer = bare_renderer();
+        renderer.set_tile_animations(&[TileAnimation {
+            base: 88,
+            frame_rate: 1,
+            repeat: 0,
+            tiles: vec![88, 89],
+        }]);
+        let map = one_block_map(BlockInfo {
+            left: 88,
+            right: 88,
+            top: 88,
+            bottom: 88,
+            lid: 88,
+            arrows: 0,
+            slope_type: 0x03,
+        });
+        let screen = screen_rect();
+
+        // The lid is the last quad of the block.
+        const LID: usize = 4 * 4;
+        let before = renderer.build_mesh(&map, screen, egui::TextureId::default());
+        let uv_before = before.vertices[LID].uv;
+
+        // One logic tick advances the animation to its second frame.
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        let after = renderer.build_mesh(&map, screen, egui::TextureId::default());
+        let uv_after = after.vertices[LID].uv;
+
+        assert!(
+            (uv_before - uv_after).length() > 1e-6,
+            "the animated tile must draw a different tile: {uv_before:?} vs {uv_after:?}"
+        );
+    }
     /// of the cell and crop the side/lid UVs to the occupied strip, while the
     /// inset south wall itself still shows the full tile.
     #[test]

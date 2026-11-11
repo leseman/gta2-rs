@@ -70,6 +70,11 @@ fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
         lighting.shading_level,
         true,
     );
+    // The map's tile animations (`ANIM` chunk), like the game does when it
+    // loads a level.
+    renderer
+        .borrow_mut()
+        .set_tile_animations(&gmp_map.tile_animations);
     let [x, y, z] = start.position(&gmp_map);
     renderer.borrow_mut().set_player(
         x,
@@ -259,6 +264,47 @@ fn player_walks_up_the_slopes_onto_the_wil_platform() {
         p[1] < 133.0,
         "the railing must stop the ped at the platform's edge, got {p:?}"
     );
+}
+
+/// The `wil` map stores tile animations in its `ANIM` chunk (moving water,
+/// flickering signs).  The engine registers them with its `TileAnimManager`,
+/// which remaps the base tile of every animation to the current frame and
+/// advances the frames on the 30 Hz logic tick.
+#[test]
+fn wil_tile_animations_are_played() {
+    let (renderer, gmp_map) = load_area("wil");
+
+    // The water animation: base tile 608, 11 frames, two logic ticks each.
+    let water = gmp_map
+        .tile_animations
+        .iter()
+        .find(|a| a.base == 608)
+        .expect("wil.gmp has a water animation");
+    assert_eq!(water.tiles.len(), 11);
+    assert_eq!(water.frame_rate, 2);
+    assert_eq!(water.tiles[1], 609);
+
+    // The first frame is shown until the frame rate has passed.
+    assert_eq!(renderer.borrow().animated_tile(608), 608);
+    renderer
+        .borrow_mut()
+        .update_player(PlayerInput::default(), &gmp_map, 1.0 / 30.0);
+    assert_eq!(
+        renderer.borrow().animated_tile(608),
+        608,
+        "still the first frame after one logic tick"
+    );
+    renderer
+        .borrow_mut()
+        .update_player(PlayerInput::default(), &gmp_map, 1.0 / 30.0);
+    assert_eq!(
+        renderer.borrow().animated_tile(608),
+        609,
+        "the second frame after two logic ticks"
+    );
+
+    // Tiles that do not animate are not remapped.
+    assert_eq!(renderer.borrow().animated_tile(42), 42);
 }
 
 /// The field at (166,119) in `wil` sits on top of a staircase of two

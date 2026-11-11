@@ -19,6 +19,38 @@ pub struct GmpMap {
     pub blocks: Vec<BlockInfo>,
     /// Static point lights from the GMP `LGHT` chunk.
     pub lights: Vec<MapLight>,
+    /// Tile animations from the GMP `ANIM` chunk.
+    pub tile_animations: Vec<TileAnimation>,
+}
+
+/// A tile animation from the GMP `ANIM` chunk.
+///
+/// The engine's `gmp_tile_animation` (map_0x370.hpp:244) is a variable
+/// length record:
+///
+/// ```text
+/// u16 base;         // the tile in the map that is remapped to the frames
+/// u8  frame_rate;   // logic ticks each frame is shown for
+/// u8  repeat;       // number of plays, 0 = forever
+/// u8  anim_length;  // number of tiles in the animation
+/// u8  unused;
+/// u16 tiles[anim_length];
+/// ```
+///
+/// The engine registers every animation with `TileAnimManager` and remaps
+/// the base tile to the current frame's tile
+/// (`TileAnim::ApplyCurrentFrame_5BC150` -> `gtx_0x106C::SetTileRemap_5AA930`),
+/// so every use of the base tile in the map shows the same frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TileAnimation {
+    /// The base tile - the tile in the map that is remapped to the frames.
+    pub base: u16,
+    /// How many logic ticks each frame is shown for.
+    pub frame_rate: u8,
+    /// How often the animation is played; 0 means forever.
+    pub repeat: u8,
+    /// The tiles that make up the animation.
+    pub tiles: Vec<u16>,
 }
 
 /// A static point light from the GMP `LGHT` chunk.
@@ -789,7 +821,54 @@ pub fn parse_gmp(data: &[u8]) -> Result<GmpMap, String> {
     };
 
     map.lights = parse_lights(data);
+    map.tile_animations = parse_tile_animations(data);
     Ok(map)
+}
+
+/// Parse the GMP `ANIM` chunk into tile animations.
+///
+/// The chunk is a list of variable length records
+/// (`Map_0x370::load_anim_4E9280` -> `AddTileAnimations_4E9160`):
+///
+/// ```text
+/// u16 base; u8 frame_rate; u8 repeat; u8 anim_length; u8 unused;
+/// u16 tiles[anim_length];
+/// ```
+///
+/// The engine walks the chunk with the record size
+/// `6 + 2 * anim_length` bytes.
+fn parse_tile_animations(data: &[u8]) -> Vec<TileAnimation> {
+    let Some(chunk) = find_chunk_data(data, b"ANIM") else {
+        return Vec::new();
+    };
+    let mut anims = Vec::new();
+    let mut pos = 0usize;
+    while pos + 6 <= chunk.len() {
+        let base = u16::from_le_bytes([chunk[pos], chunk[pos + 1]]);
+        let frame_rate = chunk[pos + 2];
+        let repeat = chunk[pos + 3];
+        let anim_length = chunk[pos + 4] as usize;
+        // field_5 is unused; the tiles follow the 6 byte header.
+        let tiles_start = pos + 6;
+        let tiles_end = tiles_start + anim_length * 2;
+        if tiles_end > chunk.len() {
+            // Truncated record: stop instead of reading past the chunk.
+            break;
+        }
+        let mut tiles = Vec::with_capacity(anim_length);
+        for i in 0..anim_length {
+            let at = tiles_start + i * 2;
+            tiles.push(u16::from_le_bytes([chunk[at], chunk[at + 1]]));
+        }
+        anims.push(TileAnimation {
+            base,
+            frame_rate,
+            repeat,
+            tiles,
+        });
+        pos = tiles_end;
+    }
+    anims
 }
 
 /// Parse the GMP `LGHT` chunk into static point lights.
@@ -1029,7 +1108,13 @@ fn parse_dmap(dmap_data: &[u8]) -> Result<GmpMap, String> {
         blocks.push(read_block(dmap_data, boff));
     }
 
-    Ok(GmpMap { base, columns, blocks, lights: Vec::new() })
+    Ok(GmpMap {
+        base,
+        columns,
+        blocks,
+        lights: Vec::new(),
+        tile_animations: Vec::new(),
+    })
 }
 
 /// Parse a legacy CMAP (16-bit) compressed map chunk.
@@ -1108,7 +1193,13 @@ fn parse_cmap(cmap_data: &[u8]) -> Result<GmpMap, String> {
         blocks.push(read_block(cmap_data, boff));
     }
 
-    Ok(GmpMap { base, columns, blocks, lights: Vec::new() })
+    Ok(GmpMap {
+        base,
+        columns,
+        blocks,
+        lights: Vec::new(),
+        tile_animations: Vec::new(),
+    })
 }
 
 /// Read one 12-byte block_info record.
@@ -1263,6 +1354,7 @@ mod tests {
             columns: cols,
             blocks,
             lights: Vec::new(),
+            tile_animations: Vec::new(),
         }
     }
 

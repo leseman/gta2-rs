@@ -1982,5 +1982,86 @@ belongs.  Tests: four unit tests in `src/map.rs` (step up, wall on the
 target above, wall below the step up, lower step of a slope) and two
 against the real `wil` map in `tests/renderer_smoke.rs`.
 
+## 19. Tile animations (the `ANIM` chunk) **[implemented in gta2-manager-rs]**
+
+### 19.1 The format
+
+The GMP file has an `ANIM` chunk with a list of variable length records
+(`gmp_tile_animation`, map_0x370.hpp:244):
+
+```text
+u16 base;         // the tile in the map that is remapped to the frames
+u8  frame_rate;   // game frames each frame of the animation is shown for
+u8  repeat;       // number of plays, 0 = forever
+u8  anim_length;  // number of tiles in the animation
+u8  unused;
+u16 tiles[anim_length];
+```
+
+The engine walks the chunk with the record size `6 + 2 * anim_length`
+bytes (`Map_0x370::AddTileAnimations_4E9160`).
+
+The chunk is present in every shipped area:
+
+| map   | ANIM bytes | animations |
+|-------|-----------|------------|
+| wil   | 242       | 11         |
+| ste   | 206       | 14         |
+| bil   | 1276      | 16         |
+
+For example `wil` has the water (base 608, 11 frames, frame rate 2), a
+four frame one (base 745), an eight frame one (base 152) and a number of
+flickering signs (bases 731..733, 742, 743, 753, 755, 759).  All of them
+have `repeat == 0`, i.e. they loop forever.  5089 cells of `wil` use one
+of the animated tiles.
+
+### 19.2 The engine's playback
+
+`TileAnimManager.cpp`:
+
+* `TileAnim::InitFromGmpAnim_5BC190` copies the record; the last frame
+  index is `anim_length - 1`.
+* `TileAnim::Start_5BC1D0` shows the first frame and arms the timer with
+  `frame_rate`.
+* `TileAnim::PoolUpdate_5BC1F0` decrements the timer on every game frame
+  and advances the animation when it reaches zero; at the end of the
+  animation it either loops or stops (`repeat` counts the plays down).
+* `TileAnim::ApplyCurrentFrame_5BC150` **remaps** the base tile to the
+  current frame's tile:
+
+  ```cpp
+  gGtx_0x106C_703DD4->SetTileRemap_5AA930(field_10_base, field_C_ptr->field_6_tiles[field_8_current_frame]);
+  ```
+
+  `gtx_0x106C::SetTileRemap_5AA930` writes into the global tile mapping
+  table (`field_0_tile_mapping`, the identity for tiles 0..991), so
+  *every* use of the base tile in the map shows the same frame - that is
+  how the water animates everywhere at once.
+
+The manager is updated from `Game::UpdateGame_4B9410`, i.e. once per
+30 Hz logic tick - the same tick the ped's jump animation runs on.
+
+### 19.3 The rebuild
+
+* `src/map.rs`: `parse_tile_animations` reads the `ANIM` chunk into
+  `GmpMap::tile_animations: Vec<TileAnimation>`.
+* `src/tile_anim.rs` (new): `TileAnimations` holds the playback state and
+  the `remap()` lookup, mirroring `TileAnim`.
+* `src/renderer.rs`: `MapRenderer::set_tile_animations` starts them with
+  the map; the 30 Hz tick of `update_player` advances them; every tile
+  lookup (the four side faces, the lid and the triangular faces) goes
+  through the remap.
+* `src/bin/gta2.rs`: `load_map` hands the map's animations to the
+  renderer.
+
+### 19.4 Result
+
+The water, the flickering signs and the other animated tiles now animate
+in the rebuild, at the engine's speed (the frame rate counts 30 Hz logic
+ticks).  Tests: four unit tests for the playback in `src/tile_anim.rs`, a
+mesh level test in `src/renderer.rs` (the drawn tile changes) and one
+against the real `wil` map in `tests/renderer_smoke.rs`.
+
+
 
 
