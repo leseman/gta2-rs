@@ -25,10 +25,11 @@
 //! layers ascending z, cells within a
 //! layer sorted far -> near (Chebyshev distance from the camera centre), and
 //! faces within a block in the engine's order (left, right, top, bottom, lid).
-//! Everything goes into one mesh so that order is preserved exactly.
+//! Each z-layer is one mesh so sprites can be drawn between layer meshes in
+//! the engine's order, preserving painter order exactly.
 
 use crate::map::{
-    face_flat, face_lighting, face_tile, partial_block_rect, slope_gradient, BlockInfo,
+    face_flat, face_lighting, face_tile, partial_block_rect, slope_gradient, BlockInfo, BlockType,
     GmpMap, MapLight, SlopeDirection,
 };
 use crate::sty::{StyFile, StySprite, StyTile};
@@ -167,6 +168,31 @@ fn sprite_world_corners(
 
 /// Tile ids >= this are sentinels and must be skipped.
 const TILE_COUNT: usize = 992;
+
+/// Block layer a sprite belongs to, from `Sprite::ComputeZLayer_5A1BD0`.
+///
+/// The engine truncates `z - 1` and adds `CheckSlopeTopInFootprint_5A1A60`.
+/// A sprite standing on a fractional-height gradient slope is lifted one layer
+/// so the slope's own lid does not paint over it; a slope stored in the block
+/// above (`IS_SLOPE_IN_BLOCK_ABOVE`) lifts it two.
+fn sprite_layer(gmp_map: &GmpMap, x: f32, y: f32, z: f32) -> i32 {
+    let mut layer = (z - 1.0).floor() as i32;
+    if z.fract().abs() > 1e-4 {
+        let block = gmp_map.block_at(x.floor() as i32, y.floor() as i32, z.floor() as i32);
+        if let Some(block) = block {
+            // `IS_SLOPE_IN_BLOCK_ABOVE`: the slope is stored in the block
+            // above, so the sprite is lifted two layers.
+            if block.slope_type & 0xFC == 0xFC {
+                layer += 2;
+            } else if block.block_type() != BlockType::Air
+                && slope_gradient(block.slope_type).is_some()
+            {
+                layer += 1;
+            }
+        }
+    }
+    layer
+}
 
 /// Triangle indices for a quad whose four vertices were pushed in ring order
 /// (`base+0` .. `base+3`).  Both triangles must share the `0`-`2` diagonal;
@@ -720,13 +746,41 @@ impl MapRenderer {
         ui.painter_at(screen).rect_filled(screen, 0.0, VOID_COLOR);
 
         let atlas = self.texture_cache.atlas(&ctx, &self.tiles);
-        let mesh = self.build_mesh(gmp_map, screen, atlas.id());
-        ui.painter_at(screen).add(egui::Shape::mesh(mesh));
-
-        self.render_player(ui, screen);
+        // Match `MapRenderer::Draw_4F6A20`: for every block level L the engine
+        // draws the blocks of L, then the sprites whose `ComputeZLayer` is L,
+        // then the blocks of L+1.  Interleaving the meshes and sprites the
+        // same way lets a block above the player (a tunnel roof, a bridge)
+        // mask it, while a transparent block (fences, stairs) blends over it.
+        for layer in 0..7 {
+            let mesh =
+                self.build_mesh_layers(gmp_map, screen, atlas.id(), layer..layer + 1);
+            ui.painter_at(screen).add(egui::Shape::mesh(mesh));
+            self.render_sprites_at_layer(ui, screen, gmp_map, layer);
+        }
     }
 
-    /// Draw the player sprite after the map mesh.
+    /// Draw the sprites that belong to block layer `layer`.
+    ///
+    /// The engine sorts sprites into per-layer trees (`SpriteRenderer`) and
+    /// draws layer L between the blocks of L and L+1.  Future sprites (cars,
+    /// powerups, ...) should be added here with [`sprite_layer`] as the key.
+    fn render_sprites_at_layer(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: egui::Rect,
+        gmp_map: &GmpMap,
+        layer: i32,
+    ) {
+        let player_layer = self
+            .player
+            .as_ref()
+            .map(|player| sprite_layer(gmp_map, player.x, player.y, player.z));
+        if player_layer == Some(layer) {
+            self.render_player(ui, screen);
+        }
+    }
+
+    /// Draw the player sprite.
     ///
     /// The sprite is a flat top-down graphic rotated in the XY plane, like
     /// `Sprite::Draw_59EFF0`: the engine's visual shape is the sprite's pixel
@@ -805,17 +859,33 @@ impl MapRenderer {
 
     /// Build the whole visible map as a single textured mesh.
     ///
+    /// Kept for tests; the live renderer uses [`Self::build_mesh_layers`] to
+    /// draw one mesh per z-layer so sprites can be interleaved at the engine's
+    /// layer boundaries.
+    #[cfg(test)]
+    fn build_mesh(
+        &self,
+        gmp_map: &GmpMap,
+        screen: egui::Rect,
+        texture: egui::TextureId,
+    ) -> egui::Mesh {
+        self.build_mesh_layers(gmp_map, screen, texture, 0..7)
+    }
+
+    /// Build the blocks of `layers` (block base levels) as one textured mesh.
+    ///
     /// One mesh is required for correctness: it preserves the original
     /// engine's painter order (z-layers ascending, far-to-near cells, and
     /// within a block left, right, top, bottom, lid). Splitting the map into
     /// one mesh per texture and painting them in `HashMap` order reorders
     /// overlapping transparent or coplanar faces on every repaint, which
     /// appears as flickering objects.
-    fn build_mesh(
+    fn build_mesh_layers(
         &self,
         gmp_map: &GmpMap,
         screen: egui::Rect,
         texture: egui::TextureId,
+        layers: std::ops::Range<i32>,
     ) -> egui::Mesh {
         let center = screen.center();
 
@@ -881,7 +951,7 @@ impl MapRenderer {
             mesh.add_triangle(tri[3], tri[4], tri[5]);
         };
 
-        for zb in 0..7i32 {
+        for zb in layers {
             let z_bot = zb as f32;
 
             // Gather cells with a block at this absolute level.
@@ -1768,6 +1838,41 @@ mod tests {
         }
     }
 
+    /// A single column with a pavement at level 1 and a roof at level 3.
+    ///
+    /// The player stands on the pavement (`z = 2.0`, so `sprite_layer` is 1)
+    /// and must be masked by the roof's layer-3 block.
+    fn tunnel_map() -> GmpMap {
+        let mut base = vec![[0u16; 256]; 256];
+        let mut columns: Vec<Option<crate::map::Column>> = vec![None; 256 * 256];
+        base[128][128] = 1;
+        columns[128 * 256 + 128] = Some(crate::map::Column {
+            height: 4,
+            offset: 1,
+            // Level 1: pavement, level 2: air, level 3: roof.
+            block_ids: vec![1, 0, 2],
+        });
+        let block = |tile: u16, slope_type: u8| BlockInfo {
+            left: tile,
+            right: tile,
+            top: tile,
+            bottom: tile,
+            lid: tile,
+            arrows: 0,
+            slope_type,
+        };
+        GmpMap {
+            base,
+            columns,
+            blocks: vec![
+                block(0, 0),
+                block(1, 0x02), // pavement
+                block(2, 0x03), // field (roof)
+            ],
+            lights: Vec::new(),
+        }
+    }
+
     fn test_renderer() -> MapRenderer {
         MapRenderer {
             sty_file: StyFile {
@@ -2476,6 +2581,103 @@ mod tests {
             (renderer.camera.center_x, renderer.camera.center_y),
             (10.0, 20.0),
             "camera must start on the player"
+        );
+    }
+
+    /// `Sprite::ComputeZLayer_5A1BD0`: `z - 1` truncated, plus one layer when
+    /// standing on a fractional-height gradient slope.
+    #[test]
+    fn sprite_layer_follows_the_engine_z_order() {
+        let map = tunnel_map();
+        // Flat street level.
+        assert_eq!(sprite_layer(&map, 128.5, 128.5, 2.0), 1);
+        assert_eq!(sprite_layer(&map, 128.5, 128.5, 3.0), 2);
+        assert_eq!(sprite_layer(&map, 128.5, 128.5, 1.5), 0);
+
+        // A gradient slope at z=1.5 lifts the sprite one layer so the slope's
+        // own lid cannot paint over it.
+        let mut sloped = map.clone();
+        sloped.blocks[1].slope_type = 0x05;
+        assert_eq!(sprite_layer(&sloped, 128.5, 128.5, 1.5), 1);
+
+        // `IS_SLOPE_IN_BLOCK_ABOVE` (slope index 63) lifts it two layers.
+        let mut above = map.clone();
+        above.blocks[1].slope_type = 0xFC;
+        assert_eq!(sprite_layer(&above, 128.5, 128.5, 1.5), 2);
+    }
+
+    /// The player is a sprite in block layer 1, so it must be painted after
+    /// the level-1 pavement and before the level-3 roof.  The old renderer
+    /// drew the whole map first, which made the player visible through the
+    /// tunnel roof.
+    #[test]
+    fn player_sprite_is_drawn_between_its_layer_and_the_layer_above() {
+        let map = tunnel_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(
+            128.5,
+            128.5,
+            2.0,
+            0.0,
+            Some(StySprite {
+                width: 18,
+                height: 16,
+                pixels: vec![255; 18 * 16 * 4],
+            }),
+        );
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::empty());
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                renderer.render(ui, &map);
+            });
+        });
+
+        // Map meshes carry atlas UVs, so the pavement (tile 1) and roof
+        // (tile 2) can be told apart; the player quad is the only four-vertex
+        // mesh.
+        let in_tile = |mesh: &egui::Mesh, tile: u16| {
+            let lo = atlas_uv(tile, 0.0, 0.0);
+            let hi = atlas_uv(tile, 1.0, 1.0);
+            mesh.vertices.iter().any(|v| {
+                v.uv.x >= lo.x - 1e-4
+                    && v.uv.x <= hi.x + 1e-4
+                    && v.uv.y >= lo.y - 1e-4
+                    && v.uv.y <= hi.y + 1e-4
+            })
+        };
+        let meshes: Vec<&egui::Mesh> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Mesh(mesh) if !mesh.vertices.is_empty() => Some(mesh.as_ref()),
+                _ => None,
+            })
+            .collect();
+
+        let player = meshes
+            .iter()
+            .position(|mesh| mesh.vertices.len() == 4)
+            .expect("player quad should be drawn");
+        let pavement = meshes
+            .iter()
+            .position(|mesh| in_tile(mesh, 1))
+            .expect("level-1 pavement should be drawn");
+        let roof = meshes
+            .iter()
+            .position(|mesh| in_tile(mesh, 2))
+            .expect("level-3 roof should be drawn");
+        assert!(
+            pavement < player && player < roof,
+            "expected pavement < player < roof, got {pavement} / {player} / {roof}"
         );
     }
 
