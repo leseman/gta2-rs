@@ -93,6 +93,34 @@ recreated — an egui window titled "GTA2" with the intro options **Play /
 Options / Quit**. Next steps: wire the buttons to the real engine behaviours,
 then the game loop, rendering, audio, etc.
 
+### Installing the rebuilt binaries (`./install.sh`)
+
+After `cargo build --release`, install the two binaries into the unified
+directory with
+
+```sh
+./install.sh              # -> gta2-unified/gta2 and gta2-unified/gta2-manager-rs
+```
+
+**Do not use a plain `cp` for this.** `cp` writes into the destination
+inode, and macOS then refuses to execute that file: the process is killed
+at launch with
+
+```
+SIGKILL (Code Signature Invalid)   /   termination: "Invalid Page"
+```
+
+(`~/Library/Logs/DiagnosticReports/gta2-*.ips`). `codesign -v` still says
+the file is valid — the embedded ad-hoc signature is fine, it is the
+kernel's cached validation of the *old* inode that is stale. Renaming the
+new file into place gives it a fresh inode and it is validated from
+scratch, which is what `install.sh` does (copy to `<name>.new`, then
+`mv`).
+
+The symptom is confusing: the manager reports
+`launched Rust GTA2 (pid 12345)` — the process was created and then
+killed by the kernel before it could open its window.
+
 ## Settings file (`gta2.toml`)
 
 ```toml

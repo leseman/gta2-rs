@@ -1788,3 +1788,70 @@ running game by logging the ped's position every frame:
 
 i.e. the ramp and the top speed of `Char::state_0_54DDF0` are reproduced
 exactly in the real application.
+
+## 17. macOS: "launched Rust GTA2 (pid ...)" but no window
+
+Not a game bug — the kernel kills the process before it can create its
+window.
+
+### 17.1 The symptom
+
+The manager's **Launch Game** button reports
+
+```
+launched Rust GTA2 (pid 27859) — cwd /Users/.../gta2-unified
+```
+
+but no window ever appears. The process is gone right away.
+
+### 17.2 The cause
+
+`~/Library/Logs/DiagnosticReports/gta2-*.ips` shows:
+
+```json
+"exception" : {"type":"EXC_BAD_ACCESS","signal":"SIGKILL (Code Signature Invalid)"},
+"termination" : {"namespace":"CODESIGNING","indicator":"Invalid Page"}
+```
+
+The crash is in `dyld4::ExternallyViewableState::createMinimalInfo` while
+mapping the executable's `__TEXT` page: the kernel refuses to execute the
+file.
+
+The binaries are ad-hoc signed by the linker (`flags=0x20002(adhoc,
+linker-signed)`), and the signature is embedded in the file, so a copy of
+a freshly built binary is valid. The problem is *how* it was copied:
+
+```sh
+cp target/release/gta2 gta2-unified/gta2      # in-place, same inode
+```
+
+`cp` truncates and rewrites the **existing inode**. The kernel keeps the
+code-signature validation of the old file for that inode, the new content
+does not match it, and every later `exec` of that path dies with "Invalid
+Page". `codesign -v` still reports the file as valid, because the
+embedded signature *is* valid - only the kernel's cached decision for the
+inode is stale.
+
+Renaming a fresh copy into place gives the file a **new inode**, so it is
+validated from scratch and runs normally:
+
+```sh
+cp target/release/gta2 gta2-unified/gta2.new
+mv gta2-unified/gta2.new gta2-unified/gta2
+```
+
+`install.sh` does this for both binaries (the manager and the game).
+
+### 17.3 Notes
+
+* `setup-unified.sh` was never affected: it removes the whole
+  `gta2-unified/` directory first, so the binaries always land on fresh
+  inodes.
+* The same failure killed `git` while it added the 6.8 MB game binary to
+  the index (`git-*.ips` reports the same "Code Signature Invalid"), which
+  is why `git add`/`git commit` appeared to hang and die with exit code
+  137. Adding the binary through `git hash-object --stdin` +
+  `git update-index --cacheinfo` avoids reading the file by path.
+* The original GTA2 (`gta2.exe` under wine) is unaffected: it is not a
+  signed Mach-O binary.
+
