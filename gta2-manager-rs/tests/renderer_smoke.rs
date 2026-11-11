@@ -217,3 +217,47 @@ fn player_walks_north_from_the_wil_spawn() {
         "ped should stay on the pavement, start z {z}, got {p:?}"
     );
 }
+
+/// The raised platform at (160,132) in `wil` is reached through two
+/// half-height slopes.  The top slope carries a wall bit on its high side -
+/// it keeps peds on the street out - and the engine ignores that bit when
+/// the ped walks *up* the slope
+/// (`Map_0x370::IsMoveOntoSlopeTileBlocked_4E0130`).  Honouring it would
+/// make the staircase a dead end.
+#[test]
+fn player_walks_up_the_slopes_onto_the_wil_platform() {
+    let (renderer, gmp_map) = load_area("wil");
+
+    // On the pavement north of the slopes, at their lower edge (z = 4).
+    renderer
+        .borrow_mut()
+        .set_player(160.5, 129.5, 4.0, 180.0, PlayerSprites::default());
+
+    // `Ang16` 180 faces south (+y): walk down the slopes onto the platform.
+    for _ in 0..60 {
+        renderer.borrow_mut().update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &gmp_map,
+            1.0 / 30.0,
+        );
+    }
+
+    let p = renderer.borrow().player_position().expect("player");
+    assert!(
+        p[1] > 132.0,
+        "the player should have walked onto the platform, got {p:?}"
+    );
+    assert!(
+        (p[2] - 5.0).abs() < 0.01,
+        "the platform's surface is at z = 5, got {p:?}"
+    );
+    // The railing on the south edge of the platform keeps the ped on it.
+    assert!(
+        p[1] < 133.0,
+        "the railing must stop the ped at the platform's edge, got {p:?}"
+    );
+}
+

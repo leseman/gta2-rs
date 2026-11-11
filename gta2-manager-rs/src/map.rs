@@ -618,7 +618,7 @@ impl GmpMap {
         if to_xi != from_xi {
             let lo = from_xi.min(to_xi);
             let hi = from_xi.max(to_xi);
-            if self.face_wall_at(lo, to_yi, level, FaceSide::Right)
+            if self.source_face_blocks(lo, to_yi, level, FaceSide::Right, SlopeDirection::East)
                 || self.face_wall_at(hi, to_yi, level, FaceSide::Left)
             {
                 return true;
@@ -627,7 +627,7 @@ impl GmpMap {
         if to_yi != from_yi {
             let lo = from_yi.min(to_yi);
             let hi = from_yi.max(to_yi);
-            if self.face_wall_at(to_xi, lo, level, FaceSide::Bottom)
+            if self.source_face_blocks(to_xi, lo, level, FaceSide::Bottom, SlopeDirection::South)
                 || self.face_wall_at(to_xi, hi, level, FaceSide::Top)
             {
                 return true;
@@ -637,6 +637,43 @@ impl GmpMap {
         // destination is tested so a ped that somehow starts inside the solid
         // half can still move out.
         self.diagonal_solid_at(to_x, to_y, level)
+    }
+
+    /// Whether the wall bit on the far face of the cell the ped is leaving
+    /// blocks the move.
+    ///
+    /// The engine ignores that bit when the ped walks *up* a slope:
+    /// `Map_0x370::IsMoveOntoSlopeTileBlocked_4E0130` decides the "step up"
+    /// case of a slope whose gradient level is 0 - the top step, which
+    /// reaches the full height of its block - by looking at the block above
+    /// the target instead of at the slope's own high-side face.
+    ///
+    /// GTA2 stores the wall bit on the high side of a slope to keep peds that
+    /// are *below* it out (the bit sits on the face of the placeholder block
+    /// below the slope as well).  If it were also honoured while walking up,
+    /// every slope would be a dead end - the `wil` map has a staircase of
+    /// two half-height slopes onto a raised platform whose top step carries
+    /// exactly that wall bit.
+    fn source_face_blocks(
+        &self,
+        x: i32,
+        y: i32,
+        level: i32,
+        side: FaceSide,
+        rise: SlopeDirection,
+    ) -> bool {
+        let Some(block) = self.block_at(x, y, level) else {
+            return false;
+        };
+        if let Some(slope) = slope_gradient(block.slope_type) {
+            // `higher == 1.0` means the top step of the slope: the ped steps
+            // up onto the level above, so the slope's high side is not a
+            // wall for it.
+            if slope.higher >= 1.0 && slope.direction == rise {
+                return false;
+            }
+        }
+        face_wall(block.face(side))
     }
 }
 
@@ -1247,6 +1284,75 @@ mod tests {
             ],
         );
         assert!(map.wall_blocks_move(10.5, 10.5, 11.5, 10.5, 1.0));
+    }
+
+    /// A slope's high-side face carries a wall bit to keep peds that are
+    /// *below* the slope out.  Walking *up* the slope must ignore it, or
+    /// every slope would be a dead end.
+    ///
+    /// The engine's rule (`Map_0x370::IsMoveOntoSlopeTileBlocked_4E0130`):
+    /// for a slope whose gradient level is 0 - the top step, which reaches
+    /// the full height of its block - the step up is decided by the block
+    /// above the target, not by the slope's own face.
+    #[test]
+    fn walking_up_a_slope_ignores_the_wall_on_its_high_side() {
+        // Slope index 4 = the upper half of a 2-step slope rising to the
+        // south (0x13), with a wall on its south face.
+        let mut slope = test_block(0x13);
+        slope.bottom = 0x0400;
+        // The placeholder block below the slope carries the same wall, which
+        // is what keeps peds on the street out.
+        let mut placeholder = test_block(0xFC);
+        placeholder.bottom = 0x0400;
+        let map = collision_map(
+            &[(10, 10, 3, &[1, 2]), (10, 11, 4, &[3])],
+            vec![
+                test_block(0),    // id 0 = air
+                placeholder,      // level 3
+                slope,            // level 4
+                test_block(0x03), // level 4 of the cell south of it
+            ],
+        );
+        // The ped stands on the slope (its top edge is at z = 5) and walks
+        // south onto the platform: allowed.
+        assert!(!map.wall_blocks_move(10.5, 10.95, 10.5, 11.05, 4.975));
+        // The wall bit is still there for everyone else: the same face blocks
+        // a ped that is *below* the slope.
+        assert!(map.wall_blocks_move(10.5, 10.95, 10.5, 11.05, 3.0));
+    }
+
+    /// The step up onto a platform is still blocked when the *target* has a
+    /// wall on the face the ped would cross.
+    #[test]
+    fn a_wall_on_the_target_still_blocks_the_step_up() {
+        let mut slope = test_block(0x13);
+        slope.bottom = 0x0400;
+        let mut target = test_block(0x03);
+        target.top = 0x0400;
+        let map = collision_map(
+            &[(10, 10, 3, &[1, 2]), (10, 11, 4, &[3])],
+            vec![test_block(0), test_block(0xFC), slope, target],
+        );
+        assert!(map.wall_blocks_move(10.5, 10.95, 10.5, 11.05, 4.975));
+    }
+
+    /// A slope that only reaches half the block height (the lower step) keeps
+    /// its high-side wall bit, exactly like the engine.
+    #[test]
+    fn the_lower_step_of_a_slope_keeps_its_wall() {
+        // Slope index 3 = the lower half of a 2-step slope rising south.
+        let mut slope = test_block(0x0F);
+        slope.bottom = 0x0400;
+        let map = collision_map(
+            &[(10, 10, 3, &[1, 2]), (10, 11, 4, &[3])],
+            vec![
+                test_block(0),
+                test_block(0xFC),
+                slope,
+                test_block(0x03),
+            ],
+        );
+        assert!(map.wall_blocks_move(10.5, 10.95, 10.5, 11.05, 4.975));
     }
 
     #[test]

@@ -1855,3 +1855,96 @@ mv gta2-unified/gta2.new gta2-unified/gta2
 * The original GTA2 (`gta2.exe` under wine) is unaffected: it is not a
   signed Mach-O binary.
 
+## 18. Slopes: the wall bit on a slope's high side **[implemented in gta2-manager-rs]**
+
+### 18.1 The report
+
+In `wil` the raised platform at cell (160,132) could not be entered: the
+ped stopped at the top of the staircase.  The blocks there:
+
+```
+(160,132) L2 pavement (lid 83)
+          L3 air
+          L4 field, lid 87 FLAT          <- the walkable surface, z = 5
+          L5 railings: left/top tile 88, right/bottom tile 88 WALL+FLAT
+(160,131) L3 "slope is in the block above" (0xFC), bottom face WALL
+          L4 half-slope (0x13, rising south), bottom face WALL
+(160,130) L3 "above" (0xFC)
+          L4 half-slope (0x0F, rising south)
+```
+
+The platform is reached from the north through two half-height slopes
+(z = 4 -> 4.5 -> 5.0).
+
+### 18.2 The engine's rule
+
+`Map_0x370::IsMoveOntoSlopeTileBlocked_4E0130` decides a horizontal move.
+For a *slope* the wall bit on the slope's own faces is not simply
+honoured - the engine has a separate "step up" case (map_0x370.cpp, the
+`path_direction::down_2` branch, mirrored in the other three directions):
+
+```cpp
+else if (pSlope->field_2_gradient_level == 0)
+{
+    pNext = GetEffectiveBlock_4DFE60(x, y + 1, z + 1);
+    if (pNext && (pNext->field_4_top & block_face::wall))
+    {
+        break;                                  // blocked by the target
+    }
+    if (GetEffectiveBlock_4DFE60(x, y + 1, z + 1))
+    {
+        if (bReportStepUp) *pSlopeZDelta = 1;
+        return false;                           // step up: allowed
+    }
+    ...
+}
+if (pBlock->field_6_bottom & block_face::wall)
+{
+    break;                                      // the slope's own face
+}
+```
+
+So for a slope whose **gradient level is 0** - the top step, the one that
+reaches the full height of its block - the move is decided by the block
+*above the target* (which is where the ped ends up), and the wall bit on
+the slope's high-side face is skipped.  For the lower steps of the same
+slope the bit is still honoured.
+
+GTA2 stores that wall bit on the high side of a slope to keep peds that
+are *below* it out: the placeholder block under the slope (slope byte
+0xFC, "the slope is in the block above") carries the same bit on the same
+face.  In `wil` the top slope at (160,131) has it - and honouring it while
+walking up turned the staircase into a dead end.
+
+### 18.3 The rebuild
+
+`GmpMap::wall_blocks_move_at_level` checked the wall bit of the face the
+ped is leaving, like every other face.  It now skips that bit when the
+cell the ped leaves holds a slope that rises in the direction of the move
+and reaches the full height of its block (`slope.higher >= 1.0`, which is
+the engine's "gradient level 0"):
+
+```rust
+fn source_face_blocks(&self, x, y, level, side, rise) -> bool {
+    let Some(block) = self.block_at(x, y, level) else { return false };
+    if let Some(slope) = slope_gradient(block.slope_type) {
+        if slope.higher >= 1.0 && slope.direction == rise {
+            return false;      // the engine's step-up case bypasses this face
+        }
+    }
+    face_wall(block.face(side))
+}
+```
+
+The target's own face is still checked, so a wall in front of the ped
+still blocks the step up, and the lower steps of a slope keep their wall.
+
+### 18.4 Result
+
+The ped now walks up the two slopes onto the platform (z = 5) and the
+railings on the platform's east and south edges still keep it on the
+platform.  Tests: three unit tests in `src/map.rs` (slope up, wall on the
+target, lower step) and one against the real `wil` map in
+`tests/renderer_smoke.rs`.
+
+
