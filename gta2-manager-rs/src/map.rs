@@ -305,6 +305,111 @@ pub fn slope_gradient(slope_type: u8) -> Option<SlopeGradient> {
     })
 }
 
+/// One of the four vertical faces of a block.
+///
+/// The engine names them relative to the cell: `left` is the west face at
+/// `x`, `right` the east face at `x + 1`, `top` the north face at `y` and
+/// `bottom` the south face at `y + 1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaceSide {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl BlockInfo {
+    /// The packed 16-bit value of one vertical face.
+    #[inline]
+    pub fn face(&self, side: FaceSide) -> u16 {
+        match side {
+            FaceSide::Left => self.left,
+            FaceSide::Right => self.right,
+            FaceSide::Top => self.top,
+            FaceSide::Bottom => self.bottom,
+        }
+    }
+}
+
+/// Largest height difference, in tiles, that the player can step up in one
+/// move.
+///
+/// This keeps kerbs, 1/8 and 1/2-height slopes walkable while refusing to
+/// climb a full block.  Without it, `ground_z` would teleport a ped onto the
+/// roof of any building it walked into.
+pub const MAX_STEP_UP: f32 = 0.5;
+
+/// The block level that occupies the space just above a feet height.
+///
+/// A flat block at level `L` has its top at `L + 1`, so a player standing on
+/// it (`z = L + 1`) collides with the block at level `L + 1`.  Gradient slopes
+/// put the feet at `L + h`, so rounding up selects the block above the slope.
+/// The small epsilon absorbs the fixed-point rounding in `ground_z`.
+#[inline]
+pub fn collision_level(z: f32) -> i32 {
+    (z - 1e-3).ceil() as i32
+}
+
+/// Whether a cell-local point lies in the solid half of a diagonal-wall block.
+///
+/// Diagonal walls (slope indices 45-48) and the lidless 3-sided triangular
+/// diagonals (49-52 with lid tile `0x3FF`) are always solid along their cut,
+/// regardless of the wall/bullet bits: the engine places a temporary invisible
+/// dummy object on the diagonal.  The four types put the solid half at:
+///
+/// | type    | solid half             |
+/// |---------|------------------------|
+/// | 45 / 49 | south-east (`u+v > 1`) |
+/// | 46 / 50 | south-west (`u < v`)   |
+/// | 47 / 51 | north-east (`u > v`)   |
+/// | 48 / 52 | north-west (`u+v < 1`) |
+///
+/// Four-sided triangular diagonals are chamfers, not diagonal walls, so they
+/// are not treated as diagonal collision.
+pub fn diagonal_solid_half(block: &BlockInfo, x_off: f32, y_off: f32) -> bool {
+    let lidless = face_tile(block.lid) == 0x3FF;
+    match block.slope_type >> 2 {
+        45 => x_off + y_off > 1.0,
+        46 => x_off < y_off,
+        47 => x_off > y_off,
+        48 => x_off + y_off < 1.0,
+        49 if lidless => x_off + y_off > 1.0,
+        50 if lidless => x_off < y_off,
+        51 if lidless => x_off > y_off,
+        52 if lidless => x_off + y_off < 1.0,
+        _ => false,
+    }
+}
+
+/// Top of a block as a walkable surface, or `None` when it cannot be stood on.
+///
+/// Diagonal walls and triangular diagonals are excluded: their tops are not
+/// covered by the engine's dummy collision object, so the game expects level
+/// designers to stop peds from reaching them.  Partial blocks only support a
+/// position inside their sub-cell footprint.
+fn walkable_top(block: &BlockInfo, level: i32, x_off: f32, y_off: f32) -> Option<f32> {
+    let slope_idx = block.slope_type >> 2;
+    if (45..=52).contains(&slope_idx) {
+        return None;
+    }
+    if let Some((x0, x1, y0, y1)) = partial_block_rect(block.slope_type) {
+        if x_off < x0 || x_off > x1 || y_off < y0 || y_off > y1 {
+            return None;
+        }
+        return Some(level as f32 + 1.0);
+    }
+    match slope_gradient(block.slope_type) {
+        Some(slope) => {
+            let mut relative = slope.height(x_off, y_off);
+            if relative == 0.0 {
+                relative = 1.0 / 64.0;
+            }
+            Some(level as f32 + relative)
+        }
+        None => Some(level as f32 + 1.0),
+    }
+}
+
 /// Footprint of a partial block within its 1x1 cell, as
 /// `(x_min, x_max, y_min, y_max)` in cell-local units.
 ///
@@ -358,6 +463,10 @@ impl GmpMap {
     /// non-air block in the column and return its top. Flat blocks end at
     /// `level + 1`; gradient slopes interpolate across the cell with
     /// `UpdateZFromSlopeAtCoord_4E5BF0` (including the 1/64 minimum height).
+    ///
+    /// This is the raw ground query used when a level spawns the player.  It
+    /// can return a roof that is far above the player, so movement uses
+    /// [`Self::ground_z_near`] instead.
     pub fn ground_z(&self, x: f32, y: f32) -> Option<f32> {
         let xi = x.floor() as i32;
         let yi = y.floor() as i32;
@@ -389,6 +498,145 @@ impl GmpMap {
             };
         }
         None
+    }
+
+    /// Height of the highest walkable surface at (x, y) that a player at
+    /// `from_z` can reach without climbing more than [`MAX_STEP_UP`].
+    ///
+    /// Unlike [`Self::ground_z`] this ignores diagonal-wall tops and surfaces
+    /// above the player's step height, so walking into a building stops at the
+    /// pavement instead of teleporting onto the roof.  It still allows walking
+    /// under an overhang: only the surfaces below `from_z + MAX_STEP_UP` are
+    /// considered, so a bridge deck above the player is ignored.
+    ///
+    /// Returns `None` when the column has no reachable walkable surface (air,
+    /// out of bounds, or only a wall top).
+    pub fn ground_z_near(&self, x: f32, y: f32, from_z: f32) -> Option<f32> {
+        let xi = x.floor() as i32;
+        let yi = y.floor() as i32;
+        if !(0..256).contains(&xi) || !(0..256).contains(&yi) {
+            return None;
+        }
+        let column = self.columns[yi as usize * 256 + xi as usize].as_ref()?;
+        let x_off = x - xi as f32;
+        let y_off = y - yi as f32;
+        let limit = from_z + MAX_STEP_UP;
+
+        for (i, &block_id) in column.block_ids.iter().enumerate().rev() {
+            if block_id == 0 {
+                continue;
+            }
+            let Some(block) = self.blocks.get(block_id as usize) else {
+                continue;
+            };
+            if block.block_type() == BlockType::Air {
+                continue;
+            }
+            let level = column.offset as i32 + i as i32;
+            let Some(top) = walkable_top(block, level, x_off, y_off) else {
+                continue;
+            };
+            if top <= limit + 1e-4 {
+                return Some(top);
+            }
+        }
+        None
+    }
+
+    /// Whether the vertical face `side` of the block at (x, y, level) has the
+    /// wall bit (bit 10), which stops peds, cars and objects.
+    #[inline]
+    pub fn face_wall_at(&self, x: i32, y: i32, level: i32, side: FaceSide) -> bool {
+        self.block_at(x, y, level)
+            .map_or(false, |block| face_wall(block.face(side)))
+    }
+
+    /// Whether (x, y) is inside the solid half of a diagonal-wall block at
+    /// `level`.
+    #[inline]
+    pub fn diagonal_solid_at(&self, x: f32, y: f32, level: i32) -> bool {
+        let xi = x.floor() as i32;
+        let yi = y.floor() as i32;
+        let Some(block) = self.block_at(xi, yi, level) else {
+            return false;
+        };
+        diagonal_solid_half(block, x - xi as f32, y - yi as f32)
+    }
+
+    /// Whether a move from (from_x, from_y) to (to_x, to_y) at feet height
+    /// `z` crosses a wall face or a diagonal wall.
+    ///
+    /// The player is a point.  Both faces on each crossed cell boundary are
+    /// checked, because a wall bit may be stored on either the solid block or
+    /// the tile behind the diagonal.  Axis-separated callers get exact results;
+    /// a diagonal move checks the destination row/column.
+    ///
+    /// Two block levels are tested: the one containing the feet and the one
+    /// above.  On flat ground (`z = L + 1`) both are `L + 1`, the block that
+    /// carries the wall faces.  On a gradient slope (`z = L + h`) they are `L`
+    /// and `L + 1`, so the slope's own side faces and the wall above it both
+    /// collide.
+    pub fn wall_blocks_move(
+        &self,
+        from_x: f32,
+        from_y: f32,
+        to_x: f32,
+        to_y: f32,
+        z: f32,
+    ) -> bool {
+        let feet_level = z.floor() as i32;
+        let above_level = collision_level(z);
+        let mut levels = [feet_level, above_level];
+        if levels[0] == levels[1] {
+            levels[1] = i32::MIN;
+        }
+
+        for level in levels {
+            if level == i32::MIN {
+                continue;
+            }
+            if self.wall_blocks_move_at_level(from_x, from_y, to_x, to_y, level) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn wall_blocks_move_at_level(
+        &self,
+        from_x: f32,
+        from_y: f32,
+        to_x: f32,
+        to_y: f32,
+        level: i32,
+    ) -> bool {
+        let from_xi = from_x.floor() as i32;
+        let from_yi = from_y.floor() as i32;
+        let to_xi = to_x.floor() as i32;
+        let to_yi = to_y.floor() as i32;
+
+        if to_xi != from_xi {
+            let lo = from_xi.min(to_xi);
+            let hi = from_xi.max(to_xi);
+            if self.face_wall_at(lo, to_yi, level, FaceSide::Right)
+                || self.face_wall_at(hi, to_yi, level, FaceSide::Left)
+            {
+                return true;
+            }
+        }
+        if to_yi != from_yi {
+            let lo = from_yi.min(to_yi);
+            let hi = from_yi.max(to_yi);
+            if self.face_wall_at(to_xi, lo, level, FaceSide::Bottom)
+                || self.face_wall_at(to_xi, hi, level, FaceSide::Top)
+            {
+                return true;
+            }
+        }
+        // Diagonal walls are solid regardless of their wall bits.  Only the
+        // destination is tested so a ped that somehow starts inside the solid
+        // half can still move out.
+        self.diagonal_solid_at(to_x, to_y, level)
     }
 }
 
@@ -880,6 +1128,182 @@ mod tests {
         assert!(!face_bullet_wall(0x0400));
         assert!(!face_wall(0x0800));
         assert!(face_bullet_wall(0x0800));
+    }
+
+    fn test_block(slope_type: u8) -> BlockInfo {
+        BlockInfo {
+            left: 0,
+            right: 0,
+            top: 0,
+            bottom: 0,
+            lid: 0,
+            arrows: 0,
+            slope_type,
+        }
+    }
+
+    /// A map whose columns are given as `(x, y, offset, block ids)`.
+    fn collision_map(columns: &[(i32, i32, u8, &[u16])], blocks: Vec<BlockInfo>) -> GmpMap {
+        let mut cols = vec![None; 256 * 256];
+        for &(x, y, offset, ids) in columns {
+            cols[(y * 256 + x) as usize] = Some(Column {
+                height: offset + ids.len() as u8,
+                offset,
+                block_ids: ids.to_vec(),
+            });
+        }
+        GmpMap {
+            base: vec![[0u16; 256]; 256],
+            columns: cols,
+            blocks,
+            lights: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn collision_level_rounds_up_from_the_feet() {
+        // Flat ground at level L has its top at L + 1: the block above is the
+        // one that carries the wall faces.
+        assert_eq!(collision_level(1.0), 1);
+        assert_eq!(collision_level(2.0), 2);
+        // A gradient slope puts the feet between levels; the block above the
+        // slope is the one that can block.
+        assert_eq!(collision_level(2.5), 3);
+        assert_eq!(collision_level(1.875), 2);
+        // Fixed-point rounding just under an integer must not select the
+        // ground block itself.
+        assert_eq!(collision_level(1.9999), 2);
+    }
+
+    #[test]
+    fn ground_z_near_refuses_to_climb_a_full_block() {
+        // Level 0 pavement (top 1) with a level 1 field block (top 2) above.
+        let map = collision_map(
+            &[(10, 10, 0, &[1, 2])],
+            vec![test_block(0), test_block(0x02), test_block(0x03)],
+        );
+        // From the pavement the roof is 1 tile up: too high to step onto.
+        assert_eq!(map.ground_z_near(10.5, 10.5, 1.0), Some(1.0));
+        // From just below the roof (a slope/kerb), it is reachable.
+        assert_eq!(map.ground_z_near(10.5, 10.5, 1.6), Some(2.0));
+        // The raw query still reports the roof.
+        assert_eq!(map.ground_z(10.5, 10.5), Some(2.0));
+    }
+
+    #[test]
+    fn ground_z_near_rejects_columns_with_no_reachable_ground() {
+        // A lone level 1 block has no lower surface.
+        let map = collision_map(&[(10, 10, 1, &[1])], vec![test_block(0), test_block(0x03)]);
+        assert_eq!(map.ground_z_near(10.5, 10.5, 1.0), None);
+        assert_eq!(map.ground_z_near(10.5, 10.5, 1.6), Some(2.0));
+    }
+
+    #[test]
+    fn ground_z_near_respects_partial_block_footprints() {
+        // Partial-left block (slope index 53): occupied x in [0, 3/8].
+        let map = collision_map(
+            &[(10, 10, 0, &[1])],
+            vec![test_block(0), test_block(0xD7)], // 0xD4 | field surface
+        );
+        assert_eq!(map.ground_z_near(10.1, 10.5, 1.0), Some(1.0));
+        assert_eq!(map.ground_z_near(10.8, 10.5, 1.0), None);
+    }
+
+    #[test]
+    fn wall_bit_blocks_a_crossed_cell_boundary() {
+        // Cell (10,10) has a wall on its east face at level 1.
+        let mut wall = test_block(0);
+        wall.right = 0x0400;
+        let map = collision_map(
+            &[(10, 10, 0, &[1, 2]), (11, 10, 0, &[3])],
+            vec![
+                test_block(0),
+                test_block(0x02),
+                wall,
+                test_block(0x02),
+            ],
+        );
+        // Standing on level 0 (top 1), the level 1 wall is at collision level 1.
+        assert!(map.wall_blocks_move(10.5, 10.5, 11.5, 10.5, 1.0));
+        // The same move at a height below the wall is not blocked by it.
+        assert!(!map.wall_blocks_move(10.5, 10.5, 11.5, 10.5, 0.0));
+        // Moving away from the wall is fine.
+        assert!(!map.wall_blocks_move(10.5, 10.5, 9.5, 10.5, 1.0));
+    }
+
+    #[test]
+    fn wall_bit_on_the_neighbour_also_blocks() {
+        // The wall may be stored on the tile behind the boundary.
+        let mut wall = test_block(0);
+        wall.left = 0x0400;
+        let map = collision_map(
+            &[(10, 10, 0, &[1, 2]), (11, 10, 0, &[3, 4])],
+            vec![
+                test_block(0),
+                test_block(0x02),
+                test_block(0),
+                test_block(0x02),
+                wall,
+            ],
+        );
+        assert!(map.wall_blocks_move(10.5, 10.5, 11.5, 10.5, 1.0));
+    }
+
+    #[test]
+    fn diagonal_solid_halves_match_the_cut() {
+        let block = |idx: u8, lid: u16| BlockInfo {
+            lid,
+            ..test_block((idx << 2) | 3)
+        };
+        // 45/49 solid south-east (u + v > 1).
+        for idx in [45u8, 49] {
+            let b = block(idx, if idx >= 49 { 0x3FF } else { 0 });
+            assert!(!diagonal_solid_half(&b, 0.25, 0.25));
+            assert!(diagonal_solid_half(&b, 0.75, 0.75));
+        }
+        // 46/50 solid south-west (u < v).
+        for idx in [46u8, 50] {
+            let b = block(idx, if idx >= 49 { 0x3FF } else { 0 });
+            assert!(diagonal_solid_half(&b, 0.25, 0.75));
+            assert!(!diagonal_solid_half(&b, 0.75, 0.25));
+        }
+        // 47/51 solid north-east (u > v).
+        for idx in [47u8, 51] {
+            let b = block(idx, if idx >= 49 { 0x3FF } else { 0 });
+            assert!(diagonal_solid_half(&b, 0.75, 0.25));
+            assert!(!diagonal_solid_half(&b, 0.25, 0.75));
+        }
+        // 48/52 solid north-west (u + v < 1).
+        for idx in [48u8, 52] {
+            let b = block(idx, if idx >= 49 { 0x3FF } else { 0 });
+            assert!(diagonal_solid_half(&b, 0.25, 0.25));
+            assert!(!diagonal_solid_half(&b, 0.75, 0.75));
+        }
+        // A four-sided triangular diagonal is a chamfer, not a diagonal wall.
+        assert!(!diagonal_solid_half(&block(49, 0x1234), 0.75, 0.75));
+    }
+
+    #[test]
+    fn diagonal_wall_blocks_without_a_wall_bit() {
+        // Diagonal wall (45) at level 1 with no wall bits at all.
+        let mut diag = test_block(45 << 2 | 3);
+        diag.left = 0;
+        diag.right = 0;
+        diag.top = 0;
+        diag.bottom = 0;
+        let map = collision_map(
+            &[(10, 10, 0, &[1, 2]), (11, 10, 0, &[3])],
+            vec![
+                test_block(0),
+                test_block(0x02),
+                diag,
+                test_block(0x02),
+            ],
+        );
+        // The south-east half of cell (10,10) is solid: a move from the
+        // north-west half into it is blocked even though every wall bit is 0.
+        assert!(!map.wall_blocks_move(10.2, 10.2, 10.4, 10.4, 1.0));
+        assert!(map.wall_blocks_move(10.2, 10.2, 10.8, 10.8, 1.0));
     }
 
     #[test]

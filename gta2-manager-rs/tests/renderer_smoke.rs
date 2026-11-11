@@ -4,7 +4,7 @@
 //! the player sprite is emitted at the camera centre.
 
 use gta2_manager_rs::map::{parse_gmp, parse_scr_lighting, parse_scr_player_start, GmpMap};
-use gta2_manager_rs::renderer::MapRenderer;
+use gta2_manager_rs::renderer::{MapRenderer, PlayerInput};
 use gta2_manager_rs::sty::{SpritePalette, StyFile};
 
 /// Local ped sprite for the player's standing frame (`character_1` + 53).
@@ -124,5 +124,36 @@ fn player_quad_is_drawn_at_screen_centre() {
     assert!(
         (diagonal - expected).abs() < 0.5,
         "player quad diagonal should be {expected} px, got {diagonal}"
+    );
+}
+
+/// The `wil` spawn has a wall bit on the south boundary at collision level 2.
+/// Walking south must stop at the wall instead of climbing onto the block.
+#[test]
+fn player_stops_at_the_wall_south_of_the_wil_spawn() {
+    let (renderer, gmp_map) = load_area("wil");
+    let [x, y, z] = renderer.borrow().player_position().expect("player");
+
+    // `Ang16` 180 faces south (+y).
+    renderer.borrow_mut().set_player(x, y, z, 180.0, None);
+    for _ in 0..30 {
+        renderer.borrow_mut().update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &gmp_map,
+            0.1,
+        );
+    }
+
+    let p = renderer.borrow().player_position().expect("player");
+    assert!(
+        p[1] < 140.0 + 1e-3,
+        "south wall at y=140 should stop the ped, got {p:?}"
+    );
+    assert!(
+        (p[2] - z).abs() < 1e-3,
+        "ped must not climb onto the wall block: start z {z}, got {p:?}"
     );
 }

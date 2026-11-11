@@ -489,6 +489,41 @@ impl Player {
     }
 }
 
+/// Whether the player may occupy the destination at its current feet height.
+///
+/// Wall and diagonal checks come first, then the ground query: the
+/// destination must have a walkable surface within the step-up limit.
+fn can_move(map: &GmpMap, from_x: f32, from_y: f32, to_x: f32, to_y: f32, z: f32) -> bool {
+    if map.wall_blocks_move(from_x, from_y, to_x, to_y, z) {
+        return false;
+    }
+    map.ground_z_near(to_x, to_y, z).is_some()
+}
+
+/// Try a full move, then each axis on its own, so the player slides along a
+/// wall instead of stopping dead when walking diagonally into it.
+fn try_move(map: &GmpMap, x: f32, y: f32, z: f32, dx: f32, dy: f32) -> (f32, f32) {
+    let clamp = |v: f32| v.clamp(0.0, 255.999);
+    let nx = clamp(x + dx);
+    let ny = clamp(y + dy);
+    if can_move(map, x, y, nx, ny, z) {
+        return (nx, ny);
+    }
+    if dx != 0.0 {
+        let sx = clamp(x + dx);
+        if can_move(map, x, y, sx, y, z) {
+            return (sx, y);
+        }
+    }
+    if dy != 0.0 {
+        let sy = clamp(y + dy);
+        if can_move(map, x, y, x, sy, z) {
+            return (x, sy);
+        }
+    }
+    (x, y)
+}
+
 /// Renderer for GTA2 maps with authentic semi-3D depth.
 pub struct MapRenderer {
     pub sty_file: StyFile,
@@ -581,6 +616,12 @@ impl MapRenderer {
     /// Forward/backward move along the facing direction, left/right rotate.
     /// The feet height is re-sampled from the map after moving, so the player
     /// follows slopes and kerbs like the engine's `FindGroundZForCoord`.
+    ///
+    /// Map collision is checked before the move is committed: a crossed cell
+    /// boundary blocks when either adjacent face has the wall bit, diagonal
+    /// walls are solid along their cut, and the destination ground may not be
+    /// more than [`crate::map::MAX_STEP_UP`] above the player.  Each axis is
+    /// tried separately so the player slides along walls instead of sticking.
     pub fn update_player(&mut self, input: PlayerInput, gmp_map: &GmpMap, dt: f32) {
         let Some(player) = self.player.as_mut() else {
             return;
@@ -607,9 +648,12 @@ impl MapRenderer {
             // `Ang16` 0 = north (-y); increasing angle turns towards west.
             let (sin, cos) = player.angle.to_radians().sin_cos();
             let step = PLAYER_WALK_SPEED * direction * dt;
-            player.x = (player.x - sin * step).clamp(0.0, 255.999);
-            player.y = (player.y - cos * step).clamp(0.0, 255.999);
-            if let Some(z) = gmp_map.ground_z(player.x, player.y) {
+            let dx = -sin * step;
+            let dy = -cos * step;
+            let (x, y) = try_move(gmp_map, player.x, player.y, player.z, dx, dy);
+            player.x = x;
+            player.y = y;
+            if let Some(z) = gmp_map.ground_z_near(player.x, player.y, player.z) {
                 player.z = z;
             }
         }
@@ -2311,17 +2355,6 @@ mod tests {
         assert_eq!(noon, egui::Color32::from_rgb(128, 128, 128));
     }
 
-    fn flat_block() -> BlockInfo {
-        BlockInfo {
-            left: 1,
-            right: 2,
-            top: 3,
-            bottom: 4,
-            lid: 5,
-            arrows: 0,
-            slope_type: 0,
-        }
-    }
 
     #[test]
     fn sprite_corner_rotation_matches_engine() {
@@ -2359,7 +2392,7 @@ mod tests {
 
     #[test]
     fn player_moves_forward_along_facing() {
-        let map = one_block_map(flat_block());
+        let map = walkable_flat_map();
         let mut renderer = test_renderer();
         // Angle 0 = north (-y), like `Ang16` 0.
         renderer.set_player(10.0, 20.0, 2.0, 0.0, None);
@@ -2388,7 +2421,7 @@ mod tests {
 
     #[test]
     fn player_turns_and_backs_up() {
-        let map = one_block_map(flat_block());
+        let map = walkable_flat_map();
         let mut renderer = test_renderer();
         renderer.set_player(10.0, 20.0, 2.0, 0.0, None);
 
@@ -2420,6 +2453,89 @@ mod tests {
         assert!((p[1] - expected[1]).abs() < 1e-5, "backwards y: {p:?}");
     }
 
+    /// Walking into a full block must not lift the player onto its roof.  The
+    /// old code used the raw `ground_z`, which returned the highest block top
+    /// in the column and teleported the ped up a whole storey.
+    #[test]
+    fn player_does_not_climb_a_full_block() {
+        let mut map = walkable_flat_map();
+        map.columns[20 * 256 + 11] = Some(crate::map::Column {
+            height: 2,
+            offset: 0,
+            block_ids: vec![1, 2],
+        });
+        map.blocks.push(BlockInfo {
+            left: 0,
+            right: 0,
+            top: 0,
+            bottom: 0,
+            lid: 0,
+            arrows: 0,
+            slope_type: 0x03, // field block, top at z = 2
+        });
+
+        let mut renderer = test_renderer();
+        // Angle 270 faces east (+x).
+        renderer.set_player(10.5, 20.5, 1.0, 270.0, None);
+        for _ in 0..10 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                0.1,
+            );
+        }
+
+        let p = renderer.player_position().expect("player");
+        assert!(
+            p[2] < 1.5,
+            "player must stay on the pavement, not climb the block: {p:?}"
+        );
+    }
+
+    /// A wall bit on the boundary stops the move instead of letting the ped
+    /// step through (and then up) the block.
+    #[test]
+    fn player_stops_at_a_walled_block() {
+        let mut map = walkable_flat_map();
+        map.columns[20 * 256 + 11] = Some(crate::map::Column {
+            height: 2,
+            offset: 0,
+            block_ids: vec![1, 2],
+        });
+        map.blocks.push(BlockInfo {
+            left: 0x0400, // wall on the west face
+            right: 0,
+            top: 0,
+            bottom: 0,
+            lid: 0,
+            arrows: 0,
+            slope_type: 0x03,
+        });
+
+        let mut renderer = test_renderer();
+        renderer.set_player(10.5, 20.5, 1.0, 270.0, None);
+        for _ in 0..10 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                0.1,
+            );
+        }
+
+        let p = renderer.player_position().expect("player");
+        assert!(
+            p[0] < 11.0,
+            "wall at x=11 should stop the ped, got {p:?}"
+        );
+        assert!((p[2] - 1.0).abs() < 1e-4, "z must not change: {p:?}");
+    }
+
     fn single_block_map(block: BlockInfo) -> GmpMap {
         let mut columns = vec![None; 256 * 256];
         columns[128 * 256 + 128] = Some(crate::map::Column {
@@ -2444,6 +2560,30 @@ mod tests {
             ],
             lights: Vec::new(),
         }
+    }
+
+    /// A map with a flat, walkable pavement block (level 0, top at z = 1)
+    /// everywhere, for movement/collision tests.
+    fn walkable_flat_map() -> GmpMap {
+        let mut map = one_block_map(BlockInfo {
+            left: 1,
+            right: 2,
+            top: 3,
+            bottom: 4,
+            lid: 5,
+            arrows: 0,
+            slope_type: 0x02, // pavement
+        });
+        for y in 0..256 {
+            for x in 0..256 {
+                map.columns[y * 256 + x] = Some(crate::map::Column {
+                    height: 1,
+                    offset: 0,
+                    block_ids: vec![1],
+                });
+            }
+        }
+        map
     }
 
     fn bare_renderer() -> MapRenderer {
