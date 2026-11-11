@@ -448,6 +448,18 @@ fn atlas_uv(tile_id: u16, u: f32, v: f32) -> egui::Pos2 {
     )
 }
 
+/// The signed difference between two angles in degrees, in (-180, 180].
+///
+/// The angles follow the engine's `Ang16`: 0 = north, growing towards
+/// west.
+fn angle_difference(target: f32, current: f32) -> f32 {
+    let mut diff = (target - current).rem_euclid(360.0);
+    if diff > 180.0 {
+        diff -= 360.0;
+    }
+    diff
+}
+
 /// Camera for map viewing, in world-space cell coordinates.
 #[derive(Debug, Clone, Copy)]
 pub struct MapCamera {
@@ -486,7 +498,7 @@ impl MapCamera {
 /// Movement intent for the player, filled from the Manager-configured
 /// controls (`[control] "0".."3"`: forward, backward, turn left, turn right,
 /// and `"6"`: jump).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PlayerInput {
     pub forward: bool,
     pub backward: bool,
@@ -498,6 +510,13 @@ pub struct PlayerInput {
     /// (`Player::field_8A_hand_brake_or_jump_changed`), so this must only be
     /// set on the frame the key goes down.
     pub jump: bool,
+    /// The direction the player sprite should face, in degrees
+    /// (`Ang16` / 4, 0 = north).
+    ///
+    /// This is the direction of the mouse pointer on the ground plane, so
+    /// the ped can be steered with the mouse like in a third person game.
+    /// When it is set it takes over from the turn keys.
+    pub aim: Option<f32>,
 }
 
 /// Engine logic ticks per second.
@@ -534,6 +553,17 @@ const PLAYER_TURN_SPEED: f32 = 48.0 * 0.25 / GAME_TICK;
 /// `Ang16` per logic tick, i.e. 5 degrees per tick: the full turn rate is
 /// reached after 2.4 ticks.
 const PLAYER_TURN_ACCEL: f32 = 20.0 * 0.25 / (GAME_TICK * GAME_TICK);
+/// How fast the mouse steering turns towards the pointer, in degrees per
+/// second and degree of angle.
+///
+/// The wanted turn speed is the missing angle times this factor, limited by
+/// [`PLAYER_TURN_SPEED`]: a 90 degree error turns at the engine's maximum
+/// rate.
+const PLAYER_AIM_GAIN: f32 = 4.0;
+/// The angle the mouse steering ignores, in degrees.
+///
+/// A dead zone keeps a jittery mouse from making the sprite twitch.
+const PLAYER_AIM_DEAD_ZONE: f32 = 0.5;
 /// The engine's default camera zoom.
 ///
 /// `kDefaultZoom_6766D4` is `Fix16(0x38CC, 0)` = 0x38CC / 16384.
@@ -846,6 +876,11 @@ pub struct MapRenderer {
     tile_animations: TileAnimations,
     /// Engine logic ticks accumulated since the last tick update.
     tick_accum: f32,
+    /// The rectangle the map was last drawn into.
+    ///
+    /// The mouse position is in window coordinates, so the pointer has to be
+    /// moved into this rectangle before it can be unprojected.
+    screen_rect: egui::Rect,
 }
 
 impl MapRenderer {
@@ -864,6 +899,7 @@ impl MapRenderer {
             light_grid: LightGrid::empty(),
             tile_animations: TileAnimations::default(),
             tick_accum: 0.0,
+            screen_rect: egui::Rect::NOTHING,
         })
     }
 
@@ -912,9 +948,51 @@ impl MapRenderer {
         self.camera.center_y = y;
     }
 
-    /// The map camera (position, zoom and height).
+    /// The camera (position, zoom and height).
     pub fn camera(&self) -> &MapCamera {
         &self.camera
+    }
+
+    /// The rectangle the map was last drawn into.
+    ///
+    /// The mouse position is reported in window coordinates, so the pointer
+    /// has to be moved into this rectangle before it can be unprojected.
+    pub fn screen_rect(&self) -> egui::Rect {
+        self.screen_rect
+    }
+
+    /// The angle the player sprite should face to look at a point on the
+    /// screen, in degrees (`Ang16` / 4, 0 = north).
+    ///
+    /// `pointer` is a position in the same coordinate space as `screen`
+    /// (egui reports the pointer in window coordinates, and the render area
+    /// is a rectangle in the same space).  It is unprojected onto the ground
+    /// plane at the player's height - the inverse of
+    /// `MapRenderer::ProjectVert_46BC70` - so that the ped can be steered
+    /// with the mouse.
+    ///
+    /// `None` when there is no player or when the pointer is on the ped.
+    pub fn aim_angle(&self, screen: egui::Rect, pointer: egui::Pos2) -> Option<f32> {        let player = self.player.as_ref()?;
+        let cam_height = self.camera.depth + 8.0;
+        let depth = (cam_height - player.z).max(0.001);
+        let scale = self.screen_scale(screen.width()) * depth.recip();
+        if scale <= 0.0 {
+            return None;
+        }
+        let center = screen.center();
+        let wx = (pointer.x - center.x) / scale + self.camera.center_x;
+        let wy = (pointer.y - center.y) / scale + self.camera.center_y;
+        let dx = wx - player.x;
+        let dy = wy - player.y;
+        if dx.abs() < 1e-4 && dy.abs() < 1e-4 {
+            // The pointer is on the ped: keep the current facing.
+            return None;
+        }
+        // The engine's `Ang16` counts 4 units per degree and grows from
+        // north towards west, so the facing is
+        // `-(atan2(dy, dx) in degrees) - 90`.
+        let phi = dy.atan2(dx).to_degrees();
+        Some((-phi - 90.0).rem_euclid(360.0))
     }
 
     /// Spawn the player at the scripted `PLAYER_PED` position and make the
@@ -941,6 +1019,11 @@ impl MapRenderer {
     /// Current player position, if a player has been spawned.
     pub fn player_position(&self) -> Option<[f32; 3]> {
         self.player.as_ref().map(Player::position)
+    }
+
+    /// The player's facing direction in degrees (`Ang16` / 4, 0 = north).
+    pub fn player_angle(&self) -> Option<f32> {
+        self.player.as_ref().map(|p| p.angle)
     }
 
     /// True while the player ped is airborne (mid-jump).
@@ -996,24 +1079,42 @@ impl MapRenderer {
 
         // `Player::HandleControls_5668D0`: the turn speed ramps towards the
         // maximum and is zeroed when no turn key is held.
-        let turn_target = if input.turn_left {
-            PLAYER_TURN_SPEED
-        } else if input.turn_right {
-            -PLAYER_TURN_SPEED
+        //
+        // With the mouse the ped turns towards the pointer instead.  The
+        // wanted turn speed is proportional to the angle that is still
+        // missing and limited by the engine's maximum turn rate
+        // (`kMaxTurnSpeed_6FE700`), so the sprite eases into the direction
+        // of the pointer.  The engine's acceleration ramp is only used for
+        // the turn keys: a ramped speed would fight the proportional one
+        // around the target and make the sprite jitter.
+        if let Some(aim) = input.aim {
+            let error = angle_difference(aim, player.angle);
+            player.turn_speed = if error.abs() < PLAYER_AIM_DEAD_ZONE {
+                0.0
+            } else {
+                (error * PLAYER_AIM_GAIN).clamp(-PLAYER_TURN_SPEED, PLAYER_TURN_SPEED)
+            };
+            player.angle += player.turn_speed * dt;
         } else {
-            0.0
-        };
-        if turn_target == 0.0 {
-            player.turn_speed = 0.0;
-        } else {
-            let dir = (turn_target - player.turn_speed).signum();
-            player.turn_speed =
-                (player.turn_speed + dir * PLAYER_TURN_ACCEL * dt).clamp(
-                    -PLAYER_TURN_SPEED,
-                    PLAYER_TURN_SPEED,
-                );
+            let turn_target = if input.turn_left {
+                PLAYER_TURN_SPEED
+            } else if input.turn_right {
+                -PLAYER_TURN_SPEED
+            } else {
+                0.0
+            };
+            if turn_target == 0.0 {
+                player.turn_speed = 0.0;
+            } else {
+                let dir = (turn_target - player.turn_speed).signum();
+                player.turn_speed =
+                    (player.turn_speed + dir * PLAYER_TURN_ACCEL * dt).clamp(
+                        -PLAYER_TURN_SPEED,
+                        PLAYER_TURN_SPEED,
+                    );
+            }
+            player.angle += player.turn_speed * dt;
         }
-        player.angle += player.turn_speed * dt;
         player.angle = player.angle.rem_euclid(360.0);
 
         if player.is_jumping() {
@@ -1120,6 +1221,9 @@ impl MapRenderer {
     pub fn render(&mut self, ui: &mut egui::Ui, gmp_map: &GmpMap) {
         let ctx = ui.ctx().clone();
         let screen = ui.available_rect_before_wrap();
+        // Remember the area: the mouse steering unprojects the pointer into
+        // it (see `MapRenderer::aim_angle`).
+        self.screen_rect = screen;
 
         // Fill the void background.
         ui.painter_at(screen).rect_filled(screen, 0.0, VOID_COLOR);
@@ -2285,6 +2389,7 @@ mod tests {
             light_grid: LightGrid::empty(),
             tile_animations: TileAnimations::default(),
             tick_accum: 0.0,
+            screen_rect: egui::Rect::NOTHING,
         }
     }
 
@@ -3628,6 +3733,7 @@ mod tests {
             light_grid: LightGrid::empty(),
             tile_animations: TileAnimations::default(),
             tick_accum: 0.0,
+            screen_rect: egui::Rect::NOTHING,
         }
     }
 
@@ -3672,6 +3778,91 @@ mod tests {
             "the animated tile must draw a different tile: {uv_before:?} vs {uv_after:?}"
         );
     }
+
+    /// The ped turns towards the mouse pointer.
+    ///
+    /// The wanted turn speed is proportional to the angle that is still
+    /// missing and limited by the engine's maximum turn rate
+    /// (`kMaxTurnSpeed_6FE700`), so the sprite turns smoothly towards the
+    /// pointer and stops there.
+    #[test]
+    fn the_player_turns_towards_the_mouse() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 2.0, 0.0, PlayerSprites::default());
+
+        // `Ang16` 90 degrees is west (the angle grows from north towards
+        // west).
+        for _ in 0..60 {
+            renderer.update_player(
+                PlayerInput {
+                    aim: Some(90.0),
+                    ..Default::default()
+                },
+                &map,
+                1.0 / 30.0,
+            );
+        }
+        let angle = renderer.player.as_ref().unwrap().angle;
+        assert!(
+            (angle - 90.0).abs() < 1.0,
+            "the ped should face the pointer: {angle}"
+        );
+
+        // The turn keys are ignored while the mouse steers.
+        renderer.update_player(
+            PlayerInput {
+                aim: Some(90.0),
+                turn_left: true,
+                ..Default::default()
+            },
+            &map,
+            1.0 / 30.0,
+        );
+        let angle = renderer.player.as_ref().unwrap().angle;
+        assert!(
+            (angle - 90.0).abs() < 1.0,
+            "the mouse steering wins over the turn keys: {angle}"
+        );
+    }
+
+    /// The mouse position is unprojected onto the ground plane, so the ped
+    /// faces the way the pointer is.
+    #[test]
+    fn the_mouse_aim_follows_the_pointer() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 2.0, 0.0, PlayerSprites::default());
+        renderer.camera.center_x = 10.0;
+        renderer.camera.center_y = 20.0;
+        let screen = screen_rect();
+        let centre = screen.center();
+
+        // North of the ped (the screen y axis points down, the world y axis
+        // points south).
+        let north = egui::pos2(centre.x, centre.y - 100.0);
+        assert_eq!(renderer.aim_angle(screen, north), Some(0.0));
+
+        // West of the ped.
+        let west = egui::pos2(centre.x - 100.0, centre.y);
+        let angle = renderer.aim_angle(screen, west).expect("aim");
+        assert!((angle - 90.0).abs() < 0.01, "west: {angle}");
+
+        // South of the ped.
+        let south = egui::pos2(centre.x, centre.y + 100.0);
+        let angle = renderer.aim_angle(screen, south).expect("aim");
+        assert!((angle - 180.0).abs() < 0.01, "south: {angle}");
+
+        // East of the ped.
+        let east = egui::pos2(centre.x + 100.0, centre.y);
+        let angle = renderer.aim_angle(screen, east).expect("aim");
+        assert!((angle - 270.0).abs() < 0.01, "east: {angle}");
+
+        // The pointer on the ped itself: no aim, the facing is kept.
+        assert_eq!(renderer.aim_angle(screen, centre), None);
+    }
+
+    /// A partial-top block (slope index 55) must inset its south wall to 3/8
     /// of the cell and crop the side/lid UVs to the occupied strip, while the
     /// inset south wall itself still shows the full tile.
     #[test]

@@ -680,6 +680,21 @@ fn dik_down(ui: &egui::Ui, dik: u16) -> bool {
     })
 }
 
+/// The direction the player sprite should face: the mouse pointer on the
+/// ground plane.
+///
+/// The map is drawn in a `CentralPanel`, and egui reports the pointer in
+/// window coordinates - the same space the panel's rectangle is in, so the
+/// pointer can be unprojected directly.
+fn mouse_aim(ui: &egui::Ui, renderer: &MapRenderer) -> Option<f32> {
+    let pointer = ui.input(|i| i.pointer.hover_pos())?;
+    let screen = renderer.screen_rect();
+    if screen.is_negative() || screen.width() <= 0.0 {
+        return None;
+    }
+    renderer.aim_angle(screen, pointer)
+}
+
 /// True when the user made a fresh input: a key press (not an auto-repeat),
 /// a mouse button press, or the start of a touch.  Used to let any button
 /// end the credits roll early.
@@ -1922,6 +1937,14 @@ impl GameApp {
 
         // Movement uses the Manager-configured controls; the camera follows
         // the player. Zoom/height remain on -/= and PageUp/PageDown.
+        //
+        // The mouse steers the sprite: the ped turns towards the pointer on
+        // the ground, like in a third person game.  The turn keys are used
+        // when the pointer is outside the window.
+        let aim = self
+            .map_renderer
+            .as_ref()
+            .and_then(|renderer| mouse_aim(ui, renderer));
         let player_input = PlayerInput {
             forward: dik_down(ui, self.settings.move_forward_dik),
             backward: dik_down(ui, self.settings.move_backward_dik),
@@ -1931,6 +1954,7 @@ impl GameApp {
             // (`Player::field_8A_hand_brake_or_jump_changed`), so only the
             // key-down frame counts.
             jump: dik_pressed(ui, self.settings.jump_dik),
+            aim,
         };
         let dt = self.frame_dt;
         if let Some(gmp_map) = &self.gmp_map {
@@ -3013,9 +3037,79 @@ mod tests {
         );
     }
 
+    /// The mouse steers the player: the pointer position on the map is
+    /// unprojected onto the ground and the ped turns towards it.
     #[test]
-    fn bonus_selection_maps_to_expected_map_assets() {
-        // A..=I -> (style, map).
+    fn the_mouse_steers_the_player() {
+        let root = Path::new("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs");
+        let sty_data = std::fs::read(root.join("GTA2/data/wil.sty")).expect("wil.sty");
+        let gmp_data = std::fs::read(root.join("GTA2/data/wil.gmp")).expect("wil.gmp");
+        let sty = StyFile::parse(&sty_data).expect("wil.sty parses");
+        let pal_data = sty.extract_palette_data();
+        let gmp = parse_gmp(&gmp_data).expect("wil.gmp parses");
+        let mut renderer = MapRenderer::new(sty, pal_data).expect("renderer");
+        // The scripted spawn, with the camera on the player.
+        renderer.set_player(159.5, 139.5, 2.0, 0.0, PlayerSprites::default());
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::empty());
+        let screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let base_input = egui::RawInput {
+            screen_rect: Some(screen_rect),
+            ..Default::default()
+        };
+
+        // The first frame draws the map, so the renderer knows the rectangle
+        // of the panel it was drawn into.
+        let mut panel = egui::Rect::NOTHING;
+        ctx.run(base_input.clone(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                renderer.render(ui, &gmp);
+                panel = renderer.screen_rect();
+            });
+        });
+        assert!(panel.width() > 0.0, "the map should have been drawn");
+
+        // The pointer 100 points west of the middle of the panel (which is
+        // where the camera, and with it the player, is).
+        let pointer = egui::pos2(panel.center().x - 100.0, panel.center().y);
+        let input = egui::RawInput {
+            events: vec![egui::Event::PointerMoved(pointer)],
+            ..base_input
+        };
+
+        let mut aim = None;
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                renderer.render(ui, &gmp);
+                aim = mouse_aim(ui, &renderer);
+            });
+        });
+
+        let aim = aim.expect("the pointer should give an aim");
+        // West of the ped is `Ang16` 90 degrees.
+        assert!((aim - 90.0).abs() < 2.0, "aim: {aim}");
+
+        // The ped turns towards it.
+        for _ in 0..60 {
+            renderer.update_player(
+                PlayerInput {
+                    aim: Some(aim),
+                    ..Default::default()
+                },
+                &gmp,
+                1.0 / 30.0,
+            );
+        }
+        let angle = renderer.player_angle().expect("player angle");
+        assert!(
+            (angle - 90.0).abs() < 1.0,
+            "the ped should face the pointer: {angle}"
+        );
+    }
+
+    #[test]
+    fn bonus_selection_maps_to_expected_map_assets() {        // A..=I -> (style, map).
         let expected = [
             ("wil", "lorne2e"), // A
             ("wil", "lorne2m"), // B

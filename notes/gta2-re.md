@@ -2062,6 +2062,66 @@ ticks).  Tests: four unit tests for the playback in `src/tile_anim.rs`, a
 mesh level test in `src/renderer.rs` (the drawn tile changes) and one
 against the real `wil` map in `tests/renderer_smoke.rs`.
 
+## 20. Mouse steering (rebuild extension) **[implemented in gta2-manager-rs]**
+
+### 20.1 What it does
+
+The player's sprite turns towards the mouse pointer, so the ped can be
+steered like in a third person game: the movement keys still move the ped
+along its facing, and the facing follows the pointer.
+
+The original GTA2 has no mouse steering - it is a keyboard game with the
+tank controls (`Player::HandleControls_5668D0` reads the turn keys).  This
+is a rebuild extension, like the rest of the control scheme.
+
+### 20.2 Unprojecting the pointer
+
+The pointer is reported by egui in window coordinates, and the map is
+drawn into a `CentralPanel`, so the panel's rectangle (which the renderer
+remembers from the last frame) is the frame of reference.  The inverse of
+the engine's projection (`MapRenderer::ProjectVert_46BC70`,
+
+```cpp
+pVert->z = 1 / (cam_z + 8 - z);
+pVert->x = (x - cam_x) * screen_scale.x * pVert->z + center_x;
+```
+
+) turns the pointer back into a world position on the ground plane at the
+player's height:
+
+```rust
+let scale = self.screen_scale(screen.width()) * (cam_height - player.z).recip();
+let wx = (pointer.x - center.x) / scale + self.camera.center_x;
+let wy = (pointer.y - center.y) / scale + self.camera.center_y;
+```
+
+The engine's `Ang16` counts four units per degree and grows from north
+towards west, so the facing is `-(atan2(dy, dx) in degrees) - 90`.
+
+### 20.3 The turn
+
+The wanted turn speed is the angle that is still missing times a gain,
+limited by the engine's maximum turn rate (`kMaxTurnSpeed_6FE700` = 48
+`Ang16` per tick = 363.6 degrees/s), with a small dead zone so a
+jittery mouse does not make the sprite twitch.  The engine's turn
+*acceleration* ramp (`field_A_turn_accel`) is only used for the turn keys:
+a ramped speed fights the proportional one around the target and makes
+the sprite oscillate.
+
+While the pointer is over the window the mouse steers and the turn keys
+are ignored; without a pointer (the mouse outside the window) the keys
+turn the ped as before.
+
+### 20.4 Result
+
+The ped walks where the pointer points: `W` walks along the facing, the
+jump carries the ped along the facing as well, and the sprite turns
+smoothly into the direction of the pointer.  Tests: the unprojection for
+all four directions and the turn convergence in `src/renderer.rs`, and
+the whole chain (a real egui pointer event -> the aim -> the ped's
+angle) in `src/bin/gta2.rs`.
+
+
 
 
 
