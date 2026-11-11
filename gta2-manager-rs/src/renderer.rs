@@ -17,7 +17,11 @@
 //! the lid are drawn, except that `flat` (fence) faces follow the engine's
 //! `RenderFlatBlock_4F66C0` rules: the opposite face is mirrored onto the
 //! flat face's edge and the normal face is suppressed, so a fence is one
-//! two-sided plane instead of two parallel walls.  Painter's algorithm:
+//! two-sided plane instead of two parallel walls.  The two copies are
+//! coplanar and face opposite ways, so only the copy facing the camera is
+//! emitted (the engine's `draw_*` functions cull by projected-vertex
+//! inversion); otherwise the away-facing copy bleeds through the transparent
+//! parts of the near one.  Painter's algorithm:
 //! layers ascending z, cells within a
 //! layer sorted far -> near (Chebyshev distance from the camera centre), and
 //! faces within a block in the engine's order (left, right, top, bottom, lid).
@@ -1404,9 +1408,22 @@ impl MapRenderer {
                     },
                 };
 
+                // The two copies of a flat-face pair are coplanar and face
+                // opposite ways.  Each `draw_*` function in the engine culls
+                // the face when its projected top/bottom vertices invert,
+                // which is exactly "the camera is behind this face".  Drawing
+                // both would let the away-facing copy show through the
+                // transparent parts of the near one (the clock decals are the
+                // clearest example).  `add_left`/`add_top` face west/north and
+                // `add_right`/`add_bottom` face east/south.
+                let edge_west = xf + px0;
+                let edge_east = xf + px1;
+                let edge_north = yf + py0;
+                let edge_south = yf + py1;
+
                 if block.left != 0 && block.right != 0 {
                     // Right is flat: draw the left tile on the east edge.
-                    if right_flat && dup_left {
+                    if right_flat && dup_left && edge_east >= cam_x {
                         add_left(
                             &mut mesh,
                             block.left | 0x1000,
@@ -1418,7 +1435,7 @@ impl MapRenderer {
                         );
                     }
                     // Left is flat: draw the right tile on the west edge.
-                    if left_flat && dup_right {
+                    if left_flat && dup_right && edge_west < cam_x {
                         add_right(
                             &mut mesh,
                             block.right | 0x1000,
@@ -1432,7 +1449,7 @@ impl MapRenderer {
                 }
                 if block.top != 0 && block.bottom != 0 {
                     // Bottom is flat: draw the top tile on the south edge.
-                    if bottom_flat && dup_top {
+                    if bottom_flat && dup_top && edge_south >= cam_y {
                         add_top(
                             &mut mesh,
                             block.top | 0x1000,
@@ -1444,7 +1461,7 @@ impl MapRenderer {
                         );
                     }
                     // Top is flat: draw the bottom tile on the north edge.
-                    if top_flat && dup_bottom {
+                    if top_flat && dup_bottom && edge_north < cam_y {
                         add_bottom(
                             &mut mesh,
                             block.bottom | 0x1000,
@@ -1460,8 +1477,11 @@ impl MapRenderer {
                 // Face order matches RenderFlatBlock_4F66C0:
                 // left, right, top, bottom, then lid.  A non-flat face whose
                 // opposite is flat is suppressed in the normal pass; a flat
-                // face always draws.
-                if block.left != 0 && (block.right == 0 || !right_flat || left_flat) {
+                // face always draws, but only from the side it faces.
+                if block.left != 0
+                    && (block.right == 0 || !right_flat || left_flat)
+                    && (!left_flat || edge_west >= cam_x)
+                {
                     add_left(
                         &mut mesh,
                         block.left,
@@ -1472,7 +1492,10 @@ impl MapRenderer {
                         top_h(px0, py1),
                     );
                 }
-                if block.right != 0 && (block.left == 0 || !left_flat || right_flat) {
+                if block.right != 0
+                    && (block.left == 0 || !left_flat || right_flat)
+                    && (!right_flat || edge_east < cam_x)
+                {
                     add_right(
                         &mut mesh,
                         block.right,
@@ -1483,7 +1506,10 @@ impl MapRenderer {
                         top_h(px1, py1),
                     );
                 }
-                if block.top != 0 && (block.bottom == 0 || !bottom_flat || top_flat) {
+                if block.top != 0
+                    && (block.bottom == 0 || !bottom_flat || top_flat)
+                    && (!top_flat || edge_north >= cam_y)
+                {
                     add_top(
                         &mut mesh,
                         block.top,
@@ -1494,7 +1520,10 @@ impl MapRenderer {
                         top_h(px1, py0),
                     );
                 }
-                if block.bottom != 0 && (block.top == 0 || !top_flat || bottom_flat) {
+                if block.bottom != 0
+                    && (block.top == 0 || !top_flat || bottom_flat)
+                    && (!bottom_flat || edge_south < cam_y)
+                {
                     add_bottom(
                         &mut mesh,
                         block.bottom,
@@ -1855,8 +1884,9 @@ mod tests {
         let renderer = test_renderer();
         let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
 
-        // One mirrored copy of `top` plus the flat `bottom`, both at y+1.
-        assert_eq!(mesh.vertices.len(), 2 * 4, "expected exactly two quads");
+        // The camera sits north of the south edge, so only the copy that
+        // faces north survives the engine's projected-vertex cull.
+        assert_eq!(mesh.vertices.len(), 4, "expected exactly one quad");
         for v in &mesh.vertices {
             assert!(
                 v.pos.y > 330.0,
@@ -1864,12 +1894,12 @@ mod tests {
                 v.pos
             );
         }
-        assert_eq!(quad_tile(&mesh, 0), top, "mirrored copy uses the top tile");
-        assert_eq!(quad_tile(&mesh, 1), face_tile(bottom));
+        assert_eq!(quad_tile(&mesh, 0), top, "visible copy uses the top tile");
     }
 
-    /// Mirror case: a flat left face puts the single fence on the west edge
-    /// and uses the *right* tile for the mirrored copy.
+    /// Mirror case: a flat left face puts the single fence on the west edge.
+    /// The camera is exactly on that edge, so the flat face itself is the
+    /// copy that faces it.
     #[test]
     fn flat_left_face_draws_single_fence_on_west_edge() {
         let left = 5u16 | 0x1000;
@@ -1886,7 +1916,7 @@ mod tests {
         let renderer = test_renderer();
         let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
 
-        assert_eq!(mesh.vertices.len(), 2 * 4, "expected exactly two quads");
+        assert_eq!(mesh.vertices.len(), 4, "expected exactly one quad");
         for v in &mesh.vertices {
             assert!(
                 v.pos.x < 430.0,
@@ -1894,12 +1924,67 @@ mod tests {
                 v.pos
             );
         }
-        assert_eq!(
-            quad_tile(&mesh, 0),
+        assert_eq!(quad_tile(&mesh, 0), face_tile(left));
+    }
+
+    /// The two copies of a flat pair are coplanar and face opposite ways.
+    /// Moving the camera across the plane must swap which copy is drawn,
+    /// never draw both (the clock decals showed both, so the away-facing
+    /// copy bled through the transparent parts of the near one).
+    #[test]
+    fn flat_pair_draws_only_the_copy_facing_the_camera() {
+        let left = 5u16;
+        let right = 6u16 | 0x1000;
+        let map = one_block_map(BlockInfo {
+            left,
             right,
-            "mirrored copy uses the right tile"
-        );
-        assert_eq!(quad_tile(&mesh, 1), face_tile(left));
+            top: 0,
+            bottom: 0,
+            lid: 0,
+            arrows: 0,
+            slope_type: 0,
+        });
+
+        let mut renderer = test_renderer();
+        // West of the east edge: the mirrored left tile faces west.
+        renderer.camera.center_x = 127.0;
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+        assert_eq!(mesh.vertices.len(), 4, "west side: one quad");
+        assert_eq!(quad_tile(&mesh, 0), left);
+
+        // East of the edge: the flat right face is the visible copy.
+        renderer.camera.center_x = 131.0;
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+        assert_eq!(mesh.vertices.len(), 4, "east side: one quad");
+        assert_eq!(quad_tile(&mesh, 0), face_tile(right));
+    }
+
+    #[test]
+    fn flat_pair_on_a_horizontal_plane_follows_the_camera_side() {
+        let top = 8u16;
+        let bottom = 7u16 | 0x1000;
+        let map = one_block_map(BlockInfo {
+            left: 0,
+            right: 0,
+            top,
+            bottom,
+            lid: 0,
+            arrows: 0,
+            slope_type: 0,
+        });
+
+        let mut renderer = test_renderer();
+        // North of the south edge: the mirrored top tile faces north.
+        renderer.camera.center_y = 127.0;
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+        assert_eq!(mesh.vertices.len(), 4, "north side: one quad");
+        assert_eq!(quad_tile(&mesh, 0), top);
+
+        // South of the edge: the flat bottom face is the visible copy.
+        renderer.camera.center_y = 131.0;
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+        assert_eq!(mesh.vertices.len(), 4, "south side: one quad");
+        assert_eq!(quad_tile(&mesh, 0), face_tile(bottom));
     }
 
     /// Without `flat`, both opposite faces are real walls and stay where they
@@ -1926,8 +2011,8 @@ mod tests {
     }
 
     /// On a northwards gradient only the degenerate-free faces are mirrored:
-    /// a flat `top` mirrors `bottom` onto the north edge, and the flat top
-    /// itself draws there too, so the fence stays a single plane.
+    /// a flat `top` mirrors `bottom` onto the north edge.  From the north the
+    /// flat top itself is the copy that faces the camera.
     #[test]
     fn north_slope_flat_top_stays_on_north_edge() {
         let map = one_block_map(BlockInfo {
@@ -1943,7 +2028,7 @@ mod tests {
         let renderer = test_renderer();
         let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
 
-        assert_eq!(mesh.vertices.len(), 2 * 4, "expected two quads");
+        assert_eq!(mesh.vertices.len(), 4, "expected one quad");
         for v in &mesh.vertices {
             assert!(
                 v.pos.y < 330.0,
@@ -1951,14 +2036,14 @@ mod tests {
                 v.pos
             );
         }
-        assert_eq!(quad_tile(&mesh, 0), 6, "mirrored copy uses the bottom tile");
-        assert_eq!(quad_tile(&mesh, 1), 5);
+        assert_eq!(quad_tile(&mesh, 0), 5);
     }
 
     /// A flat `bottom` on a northwards gradient is *not* mirrored (the
-    /// engine omits that duplicate), so only the flat face itself remains.
+    /// engine omits that duplicate).  The remaining flat face is only
+    /// visible from south of the south edge.
     #[test]
-    fn north_slope_flat_bottom_has_no_duplicate() {
+    fn north_slope_flat_bottom_only_draws_from_the_south() {
         let map = one_block_map(BlockInfo {
             left: 0,
             right: 0,
@@ -1968,18 +2053,20 @@ mod tests {
             arrows: 0,
             slope_type: 0x04,
         });
-        let renderer = test_renderer();
+        let mut renderer = test_renderer();
         let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+        assert_eq!(mesh.vertices.len(), 0, "culled from the north");
 
-        assert_eq!(mesh.vertices.len(), 4, "expected one quad");
+        renderer.camera.center_y = 131.0;
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+        assert_eq!(mesh.vertices.len(), 4, "expected one quad from the south");
         assert_eq!(quad_tile(&mesh, 0), 5);
-        assert!(mesh.vertices.iter().all(|v| v.pos.y > 330.0));
     }
 
     /// On a westwards gradient a flat `right` face is not mirrored either;
-    /// only the flat face on the east edge is drawn.
+    /// the remaining flat face is only visible from east of the east edge.
     #[test]
-    fn west_slope_flat_right_has_no_duplicate() {
+    fn west_slope_flat_right_only_draws_from_the_east() {
         let map = one_block_map(BlockInfo {
             left: 5,
             right: 6 | 0x1000,
@@ -1990,12 +2077,14 @@ mod tests {
             // Index 5: westwards 2-step slope.
             slope_type: 0x14,
         });
-        let renderer = test_renderer();
+        let mut renderer = test_renderer();
         let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+        assert_eq!(mesh.vertices.len(), 0, "culled from the west");
 
-        assert_eq!(mesh.vertices.len(), 4, "expected one quad");
+        renderer.camera.center_x = 131.0;
+        let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+        assert_eq!(mesh.vertices.len(), 4, "expected one quad from the east");
         assert_eq!(quad_tile(&mesh, 0), 6);
-        assert!(mesh.vertices.iter().all(|v| v.pos.x > 450.0));
     }
 
     /// The face-shading table must match `set_shading_lev_4E9DB0` for the
