@@ -460,6 +460,63 @@ fn angle_difference(target: f32, current: f32) -> f32 {
     diff
 }
 
+/// Draw a flat top-down sprite at a world position.
+///
+/// `Sprite::Draw_59EFF0`: the sprite's visual shape is its pixel size
+/// converted with `PixelsToFix16` (1/64 tile per pixel), rotated by
+/// `angle` degrees in the XY plane, and projected at the given height.
+/// `shape_scale` scales the visual shape - the engine does that during a
+/// jump (`Sprite::ApplyScaleToDimensions_59E4C0`).
+#[allow(clippy::too_many_arguments)]
+fn draw_flat_sprite(
+    ui: &mut egui::Ui,
+    screen: egui::Rect,
+    camera: &MapCamera,
+    screen_scale: f32,
+    texture: egui::TextureId,
+    sprite: &StySprite,
+    x: f32,
+    y: f32,
+    z: f32,
+    angle: f32,
+    shape_scale: f32,
+) {
+    let width = sprite.width as usize;
+    let height = sprite.height as usize;
+    if width == 0 || height == 0 {
+        return;
+    }
+    let cam_height = camera.depth + 8.0;
+    let center = screen.center();
+    let width_tiles = width as f32 / 64.0 * shape_scale;
+    let height_tiles = height as f32 / 64.0 * shape_scale;
+    let corners = sprite_world_corners(x, y, angle, width_tiles, height_tiles);
+
+    let depth = (cam_height - z).max(0.001);
+    let scale = screen_scale * depth.recip();
+    let mut positions = [egui::Pos2::ZERO; 4];
+    for (i, (wx, wy)) in corners.iter().enumerate() {
+        positions[i] = egui::pos2(
+            (wx - camera.center_x) * scale + center.x,
+            (wy - camera.center_y) * scale + center.y,
+        );
+    }
+
+    let uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    let mut mesh = egui::Mesh::with_texture(texture);
+    for i in 0..4 {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: positions[i],
+            uv: egui::pos2(uvs[i].0, uvs[i].1),
+            color: egui::Color32::WHITE,
+        });
+    }
+    let tri = quad_triangle_indices(0);
+    mesh.add_triangle(tri[0], tri[1], tri[2]);
+    mesh.add_triangle(tri[3], tri[4], tri[5]);
+    ui.painter_at(screen).add(egui::Shape::mesh(mesh));
+}
+
 /// Camera for map viewing, in world-space cell coordinates.
 #[derive(Debug, Clone, Copy)]
 pub struct MapCamera {
@@ -874,6 +931,10 @@ pub struct MapRenderer {
     light_grid: LightGrid,
     /// The map's tile animations and their playback state (`ANIM` chunk).
     tile_animations: TileAnimations,
+    /// The map's objects (`MOBJ` chunk) with their decoded sprites.
+    map_objects: Vec<MapObjectSprite>,
+    /// The palette data, needed to decode the map object sprites.
+    pal_data: Option<crate::sty::PaletteData>,
     /// Engine logic ticks accumulated since the last tick update.
     tick_accum: f32,
     /// The rectangle the map was last drawn into.
@@ -881,6 +942,16 @@ pub struct MapRenderer {
     /// The mouse position is in window coordinates, so the pointer has to be
     /// moved into this rectangle before it can be unprojected.
     screen_rect: egui::Rect,
+}
+
+/// A map object with its decoded sprite.
+struct MapObjectSprite {
+    /// The record from the `MOBJ` chunk.
+    object: crate::map::MapObject,
+    /// The object's graphic.
+    sprite: StySprite,
+    /// The uploaded texture.
+    texture: Option<egui::TextureHandle>,
 }
 
 impl MapRenderer {
@@ -898,9 +969,39 @@ impl MapRenderer {
             lights: Vec::new(),
             light_grid: LightGrid::empty(),
             tile_animations: TileAnimations::default(),
+            map_objects: Vec::new(),
+            pal_data: pal_data.clone(),
             tick_accum: 0.0,
             screen_rect: egui::Rect::NOTHING,
         })
+    }
+
+    /// Load the map's objects (`MOBJ` chunk) and decode their sprites.
+    ///
+    /// The object type selects a sprite from the style file's map object
+    /// range: the engine's
+    /// `ObjectDefinitions::CreateMapObjectDefinitions_533300` walks the
+    /// `OBJI` section and gives every object type a slice of the map object
+    /// sprites, so an object's first sprite is the sum of the sprite counts
+    /// of all the entries before it.
+    pub fn set_map_objects(&mut self, objects: &[crate::map::MapObject]) {
+        self.map_objects.clear();
+        for object in objects {
+            let Some(index) = self.sty_file.map_object_sprite(object.object_type) else {
+                continue;
+            };
+            let Some(sprite) =
+                self.sty_file
+                    .parse_sprite(&self.pal_data, index, crate::sty::SpritePalette::Own)
+            else {
+                continue;
+            };
+            self.map_objects.push(MapObjectSprite {
+                object: *object,
+                sprite,
+                texture: None,
+            });
+        }
     }
 
     /// Start the map's tile animations (`ANIM` chunk).
@@ -1254,12 +1355,76 @@ impl MapRenderer {
         gmp_map: &GmpMap,
         layer: i32,
     ) {
+        self.render_map_objects(ui, screen, gmp_map, layer);
         let player_layer = self
             .player
             .as_ref()
             .map(|player| sprite_layer(gmp_map, player.x, player.y, player.z));
         if player_layer == Some(layer) {
             self.render_player(ui, screen);
+        }
+    }
+
+    /// Draw the map objects of block layer `layer`.
+    ///
+    /// `Map_0x370::SpawnMapObjects_4DFB90` turns every record of the `MOBJ`
+    /// chunk into a physics object: it sits on the ground at its position
+    /// (`FindGroundZForCoord_4E5B60`, the highest block of the column) and
+    /// is drawn as a flat sprite, rotated by the object's angle.
+    fn render_map_objects(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: egui::Rect,
+        gmp_map: &GmpMap,
+        layer: i32,
+    ) {
+        if self.map_objects.is_empty() {
+            return;
+        }
+        let camera = self.camera;
+        let screen_scale = self.screen_scale(screen.width());
+        for object in &mut self.map_objects {
+            let Some(z) = gmp_map.ground_z(object.object.x, object.object.y) else {
+                continue;
+            };
+            if sprite_layer(gmp_map, object.object.x, object.object.y, z) != layer {
+                continue;
+            }
+            let width = object.sprite.width as usize;
+            let height = object.sprite.height as usize;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            if object.texture.is_none() {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [width, height],
+                    &object.sprite.pixels,
+                );
+                object.texture = Some(ui.ctx().load_texture(
+                    "map_object",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+            let Some(texture) = object.texture.as_ref().map(|t| t.id()) else {
+                continue;
+            };
+            // `RoundZToLayer_4B9C70`: (z + 1/128) truncated to 1/64-tile
+            // steps.
+            let z = (z * 64.0).round() / 64.0;
+            draw_flat_sprite(
+                ui,
+                screen,
+                &camera,
+                screen_scale,
+                texture,
+                &object.sprite,
+                object.object.x,
+                object.object.y,
+                z,
+                object.object.rotation,
+                1.0,
+            );
         }
     }
 
@@ -1281,16 +1446,13 @@ impl MapRenderer {
     /// size converted with `PixelsToFix16` (1/64 tile per pixel), rotated by
     /// the sprite angle, and projected at `RoundZToLayer(z)`.
     fn render_player(&mut self, ui: &mut egui::Ui, screen: egui::Rect) {
-        let cam_z = self.camera.depth;
-        let cam_x = self.camera.center_x;
-        let cam_y = self.camera.center_y;
-        let cam_height = cam_z + 8.0;
+        let camera = self.camera;
         let screen_scale = self.screen_scale(screen.width());
-        let center = screen.center();
 
         let Some(player) = self.player.as_mut() else {
             return;
         };
+        let (x, y, z, angle) = (player.x, player.y, player.z, player.angle);
         let Some((frame, anim_scale)) = player.current_frame() else {
             return;
         };
@@ -1314,43 +1476,23 @@ impl MapRenderer {
         };
 
         // `RoundZToLayer_4B9C70`: (z + 1/128) truncated to 1/64-tile steps.
-        let z = (player.z * 64.0).round() / 64.0;
+        let z = (z * 64.0).round() / 64.0;
         // The engine scales the sprite's visual shape during a jump
         // (`Sprite::ApplyScaleToDimensions_59E4C0`), which is what makes the
         // jump readable in the flat top-down view.
-        let width_tiles = width as f32 / 64.0 * anim_scale;
-        let height_tiles = height as f32 / 64.0 * anim_scale;
-        let corners = sprite_world_corners(
-            player.x,
-            player.y,
-            player.angle,
-            width_tiles,
-            height_tiles,
+        draw_flat_sprite(
+            ui,
+            screen,
+            &camera,
+            screen_scale,
+            texture,
+            &frame.sprite,
+            x,
+            y,
+            z,
+            angle,
+            anim_scale,
         );
-
-        let depth = (cam_height - z).max(0.001);
-        let scale = screen_scale * depth.recip();
-        let mut positions = [egui::Pos2::ZERO; 4];
-        for (i, (wx, wy)) in corners.iter().enumerate() {
-            positions[i] = egui::pos2(
-                (wx - cam_x) * scale + center.x,
-                (wy - cam_y) * scale + center.y,
-            );
-        }
-
-        let uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
-        let mut mesh = egui::Mesh::with_texture(texture);
-        for i in 0..4 {
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: positions[i],
-                uv: egui::pos2(uvs[i].0, uvs[i].1),
-                color: egui::Color32::WHITE,
-            });
-        }
-        let tri = quad_triangle_indices(0);
-        mesh.add_triangle(tri[0], tri[1], tri[2]);
-        mesh.add_triangle(tri[3], tri[4], tri[5]);
-        ui.painter_at(screen).add(egui::Shape::mesh(mesh));
     }
 
     /// Build the whole visible map as a single textured mesh.
@@ -2333,6 +2475,7 @@ mod tests {
             ],
             lights: Vec::new(),
             tile_animations: Vec::new(),
+            map_objects: Vec::new(),
         }
     }
 
@@ -2369,6 +2512,7 @@ mod tests {
             ],
             lights: Vec::new(),
             tile_animations: Vec::new(),
+            map_objects: Vec::new(),
         }
     }
 
@@ -2388,6 +2532,8 @@ mod tests {
             lights: Vec::new(),
             light_grid: LightGrid::empty(),
             tile_animations: TileAnimations::default(),
+            map_objects: Vec::new(),
+            pal_data: None,
             tick_accum: 0.0,
             screen_rect: egui::Rect::NOTHING,
         }
@@ -3689,6 +3835,7 @@ mod tests {
             ],
             lights: Vec::new(),
             tile_animations: Vec::new(),
+            map_objects: Vec::new(),
         }
     }
 
@@ -3732,6 +3879,8 @@ mod tests {
             lights: Vec::new(),
             light_grid: LightGrid::empty(),
             tile_animations: TileAnimations::default(),
+            map_objects: Vec::new(),
+            pal_data: None,
             tick_accum: 0.0,
             screen_rect: egui::Rect::NOTHING,
         }

@@ -2121,6 +2121,88 @@ all four directions and the turn convergence in `src/renderer.rs`, and
 the whole chain (a real egui pointer event -> the aim -> the ped's
 angle) in `src/bin/gta2.rs`.
 
+## 21. Map objects (the `MOBJ` chunk) **[implemented in gta2-manager-rs]**
+
+### 21.1 The format
+
+The GMP file has an `MOBJ` chunk with six byte records
+(`gmp_map_object`, map_0x370.hpp):
+
+```text
+u16 x;           // the position, 1.8.7 fixed point
+u16 y;
+u8  rotation;    // Ang8: 0..255 maps the circle onto 0..360 degrees
+u8  object_type; // the index into the style file's object info
+```
+
+The position is the map's 1.8.7 fixed point format: the upper nine bits
+are the block (with a sign) and the lower seven bits the position inside
+it.  The engine reads it with `Fix16::ctor_462ED0`, which shifts the
+value left by seven and treats it as a `Fix16` (a 2.14 fixed point
+number), so the stored value is the position in 1/128 of a tile - the
+same format the `LGHT` chunk uses.
+
+The object type indexes the style file's object info: the `OBJI` section
+of the `.sty` file lists, for every object type, how many sprites the
+object uses.  The engine's
+`ObjectDefinitions::CreateMapObjectDefinitions_533300` walks that list
+and gives every type a slice of the map object sprites
+(`sprite_types_enum::map_obj_5`), so an object's first sprite is the sum
+of the sprite counts of all the entries before it.
+
+The shipped maps use very few objects:
+
+| map            | objects | type | what          |
+|----------------|---------|------|---------------|
+| ste            | 10      | 3    | traffic cones |
+| mike1e/h/m     | 8 each  | 21   | roadblocks    |
+| wil, bil       | 0       |      |               |
+
+(`objects::cone_3` and `objects::roadblock_21` in the engine's
+`objects` enum.)
+
+### 21.2 The engine's behaviour
+
+`Map_0x370::SpawnMapObjects_4DFB90` creates a physics object for every
+record:
+
+```cpp
+Fix16 x_pos = Fix16::ctor_462ED0(pMapObjects->field_0_x);
+Fix16 y_pos = Fix16::ctor_462ED0(pMapObjects->field_2_y);
+Ang16 rotation = pMapObjects->field_4_rotation.convert_to_ang16();
+rotation.Normalize();
+gObject_5C_6F8F84->NewPhysicsObj_5299B0(pMapObjects->field_5_object_type,
+                                         x_pos, y_pos,
+                                         Map_0x370::FindGroundZForCoord_4E5B60(x_pos, y_pos),
+                                         rotation);
+```
+
+So the object sits on the ground at its position (the height comes from
+the highest block of the column) and is drawn as a flat sprite, rotated
+by its angle - exactly like the ped.
+
+### 21.3 The rebuild
+
+* `src/map.rs`: `parse_map_objects` reads the `MOBJ` chunk into
+  `GmpMap::map_objects` (`MapObject` with the world position, the
+  rotation in degrees and the object type).
+* `src/sty.rs`: `map_object_info` reads the `OBJI` section and
+  `map_object_sprite` returns the global sprite index of an object type.
+* `src/renderer.rs`: `set_map_objects` decodes the sprites,
+  `render_map_objects` draws them in the block layer they belong to
+  (`sprite_layer`), on the ground (`ground_z`, the engine's
+  `FindGroundZForCoord`), rotated by the object's angle.  The flat
+  sprite drawing was factored out of the player into `draw_flat_sprite`
+  and is now shared.
+
+### 21.4 Result
+
+The traffic cones of `ste` and the roadblocks of the `mike1` bonus stages
+are now in the world.  Tests: the `OBJI` sprite ranges in `src/sty.rs`,
+and the records, the ground height and the drawn size of the cones
+against the real `ste` map in `tests/renderer_smoke.rs`.
+
+
 
 
 

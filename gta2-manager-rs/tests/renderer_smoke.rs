@@ -75,6 +75,10 @@ fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
     renderer
         .borrow_mut()
         .set_tile_animations(&gmp_map.tile_animations);
+    // The map's objects (`MOBJ` chunk).
+    renderer
+        .borrow_mut()
+        .set_map_objects(&gmp_map.map_objects);
     let [x, y, z] = start.position(&gmp_map);
     renderer.borrow_mut().set_player(
         x,
@@ -305,6 +309,68 @@ fn wil_tile_animations_are_played() {
 
     // Tiles that do not animate are not remapped.
     assert_eq!(renderer.borrow().animated_tile(42), 42);
+}
+
+/// The `ste` map stores ten traffic cones in its `MOBJ` chunk.  The engine
+/// spawns them as physics objects that sit on the ground
+/// (`Map_0x370::SpawnMapObjects_4DFB90`), and they have to be drawn.
+#[test]
+fn ste_map_objects_are_drawn() {
+    let (renderer, gmp_map) = load_area("ste");
+    assert_eq!(gmp_map.map_objects.len(), 10, "ste.gmp has ten traffic cones");
+
+    let cone = gmp_map.map_objects[0];
+    // The position is a 1.8.7 fixed point number: the cones stand on the
+    // pavement at the south end of the map.
+    assert!((cone.x - 50.0).abs() < 1e-4, "cone x: {}", cone.x);
+    assert!((cone.y - 162.375).abs() < 1e-4, "cone y: {}", cone.y);
+    assert_eq!(cone.object_type, 3, "a traffic cone");
+    assert_eq!(cone.rotation, 0.0, "the cones are not rotated");
+    // They sit on the ground, not in mid air.
+    assert_eq!(gmp_map.ground_z(cone.x, cone.y), Some(2.0));
+
+    // Move the camera onto the cones and look for their sprites.
+    renderer.borrow_mut().set_camera_center(cone.x, cone.y);
+    let ctx = egui::Context::default();
+    ctx.set_fonts(egui::FontDefinitions::empty());
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let input = egui::RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            renderer.borrow_mut().render(ui, &gmp_map);
+        });
+    });
+
+    // A sprite is a four vertex mesh; the cones are at the camera centre.
+    let centre = screen.center();
+    let mut cone_quad = None;
+    for clipped in &output.shapes {
+        if let egui::Shape::Mesh(mesh) = &clipped.shape {
+            if mesh.vertices.len() != 4 {
+                continue;
+            }
+            let cx: f32 = mesh.vertices.iter().map(|v| v.pos.x).sum::<f32>() / 4.0;
+            let cy: f32 = mesh.vertices.iter().map(|v| v.pos.y).sum::<f32>() / 4.0;
+            if (cx - centre.x).abs() < 40.0 && (cy - centre.y).abs() < 40.0 {
+                cone_quad = Some(mesh);
+            }
+        }
+    }
+    let mesh = cone_quad.expect("the traffic cones should be drawn");
+
+    // The cone's graphic is 14x10 pixels; the engine converts the pixel
+    // size with `PixelsToFix16` (1/64 tile per pixel) and projects it like
+    // every other sprite.
+    let px_per_tile = screen.width() * 0.887451 / (1.0 + 8.0 - 2.0);
+    let expected = 14.0 / 64.0 * px_per_tile;
+    let edge = (mesh.vertices[0].pos - mesh.vertices[1].pos).length();
+    assert!(
+        (edge - expected).abs() < 1.0,
+        "the cone should be {expected} px wide, got {edge}"
+    );
 }
 
 /// The field at (166,119) in `wil` sits on top of a staircase of two

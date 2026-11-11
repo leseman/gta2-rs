@@ -812,6 +812,9 @@ fn load_map(
     // The map's tile animations (`ANIM` chunk): the engine registers them
     // with its `TileAnimManager` when the map is loaded.
     renderer.set_tile_animations(&gmp_map.tile_animations);
+    // The map's objects (`MOBJ` chunk): the engine spawns them as physics
+    // objects that sit on the ground (`SpawnMapObjects_4DFB90`).
+    renderer.set_map_objects(&gmp_map.map_objects);
 
     // Spawn the player at the scripted `PLAYER_PED` position (not the map
     // centre). `PLAYER_PED` is the authority for both position and facing.

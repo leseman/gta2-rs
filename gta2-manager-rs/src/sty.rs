@@ -82,6 +82,16 @@ pub enum SpritePalette {
     PedRemap(u8),
 }
 
+/// One entry of the `OBJI` section: an object type and its sprite count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StyObjectInfo {
+    /// The object type (the engine's "model" - the index a map object
+    /// record uses).
+    pub object_type: u8,
+    /// How many sprites the object uses.
+    pub sprites: u8,
+}
+
 /// A decoded sprite graphic: RGBA8 pixels, top row first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StySprite {
@@ -268,6 +278,54 @@ impl StyFile {
             .unwrap_or(0)
     }
 
+    /// The map object info of the `OBJI` section.
+    ///
+    /// Every entry is two bytes: the object type (the engine's "model") and
+    /// the number of sprites the object uses.  The engine's
+    /// `ObjectDefinitions::CreateMapObjectDefinitions_533300` walks the list
+    /// and gives every object type a slice of the map object sprites, so the
+    /// first sprite of an object is the sum of the sprite counts of all the
+    /// entries before it.
+    pub fn map_object_info(&self) -> Vec<StyObjectInfo> {
+        let Some(section) = self.get_section(b"OBJI") else {
+            return Vec::new();
+        };
+        let mut info = Vec::with_capacity(section.data.len() / 2);
+        for rec in section.data.chunks_exact(2) {
+            info.push(StyObjectInfo {
+                object_type: rec[0],
+                sprites: rec[1],
+            });
+        }
+        info
+    }
+
+    /// The global sprite index of a map object type's first sprite.
+    ///
+    /// `None` when the style file has no object info for that type.  The
+    /// sprites of the map objects live in their own range of the sprite
+    /// table (`sprite_types_enum::map_obj_5`).
+    pub fn map_object_sprite(&self, object_type: u8) -> Option<usize> {
+        let info = self.map_object_info();
+        let mut sprite = 0usize;
+        for entry in &info {
+            if entry.object_type == object_type {
+                let base = self.sprite_graphic_bases()?[3] as usize;
+                return Some(base + sprite);
+            }
+            sprite += entry.sprites as usize;
+        }
+        None
+    }
+
+    /// The number of sprites a map object type uses.
+    pub fn map_object_sprite_count(&self, object_type: u8) -> Option<usize> {
+        self.map_object_info()
+            .into_iter()
+            .find(|entry| entry.object_type == object_type)
+            .map(|entry| entry.sprites as usize)
+    }
+
     /// Decode one global `SPRX` sprite entry with the requested palette.
     ///
     /// `index` is the global index into `SPRX` (for peds this is
@@ -433,9 +491,40 @@ mod tests {
         assert!(section_types.contains(&b"SPRB"), "Should have SPRB section");
     }
 
+    /// The `OBJI` section gives every map object type its own slice of the
+    /// map object sprites (`ObjectDefinitions::CreateMapObjectDefinitions_533300`).
     #[test]
-    fn test_parse_wil_sty() {
+    fn map_object_info_gives_every_type_a_sprite_range() {
         let data =
+            std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+                .expect("wil.sty should exist");
+        let sty = StyFile::parse(&data).expect("wil.sty should parse");
+
+        let info = sty.map_object_info();
+        assert_eq!(info.len(), 24, "the map objects of the shipped style file");
+        // The sprite counts add up to the number of map object sprites.
+        let total: u32 = info.iter().map(|e| e.sprites as u32).sum();
+        let bases = sty.sprite_graphic_bases().expect("SPRB");
+        assert_eq!(total as u16, bases[4] - bases[3]);
+
+        // Every type gets its own first sprite, and the ranges follow each
+        // other.
+        let mut expected = bases[3] as usize;
+        for entry in &info {
+            assert_eq!(
+                sty.map_object_sprite(entry.object_type),
+                Some(expected),
+                "type {}",
+                entry.object_type
+            );
+            expected += entry.sprites as usize;
+        }
+        // A type the style file does not know has no sprite.
+        assert_eq!(sty.map_object_sprite(200), None);
+    }
+
+    #[test]
+    fn test_parse_wil_sty() {        let data =
             std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
                 .expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");

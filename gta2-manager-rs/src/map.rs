@@ -21,10 +21,59 @@ pub struct GmpMap {
     pub lights: Vec<MapLight>,
     /// Tile animations from the GMP `ANIM` chunk.
     pub tile_animations: Vec<TileAnimation>,
+    /// Map objects from the GMP `MOBJ` chunk.
+    pub map_objects: Vec<MapObject>,
 }
 
-/// A tile animation from the GMP `ANIM` chunk.
+/// A map object from the GMP `MOBJ` chunk.
 ///
+/// The engine's `gmp_map_object` (map_0x370.hpp) is a six byte record:
+///
+/// ```text
+/// u16 x;          // the position, 1.7.9 fixed point (see `MapObject::new`)
+/// u16 y;
+/// u8  rotation;   // Ang8: 0..255 maps the circle onto 0..360 degrees
+/// u8  object_type;// the index into the style file's object info
+/// ```
+///
+/// `Map_0x370::SpawnMapObjects_4DFB90` turns every record into a physics
+/// object that sits on the ground at its position:
+/// `FindGroundZForCoord_4E5B60` gives the height, so the object is never
+/// placed in mid air.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MapObject {
+    /// World position in tiles.
+    pub x: f32,
+    /// World position in tiles.
+    pub y: f32,
+    /// The rotation in degrees (0 = north, growing clockwise).
+    pub rotation: f32,
+    /// The object type - the index into the style file's object info.
+    pub object_type: u8,
+}
+
+impl MapObject {
+    /// Decode one `MOBJ` record.
+    ///
+    /// The position is a 16 bit fixed point number in the map's 1.8.7
+    /// format: the upper nine bits are the block (with a sign) and the
+    /// lower seven bits the position inside it.  The engine reads it with
+    /// `Fix16::ctor_462ED0`, which shifts the value left by seven and
+    /// treats it as a `Fix16` (a 2.14 fixed point number), so the stored
+    /// value is the position in 1/128 of a tile.
+    pub fn new(x: u16, y: u16, rotation: u8, object_type: u8) -> Self {
+        Self {
+            x: x as f32 / 128.0,
+            y: y as f32 / 128.0,
+            // `Ang8::convert_to_ang16` maps the 256 steps of an `Ang8` onto
+            // the 1440 units of an `Ang16`.
+            rotation: rotation as f32 * 360.0 / 256.0,
+            object_type,
+        }
+    }
+}
+
+/// A tile animation from the GMP `ANIM` chunk.///
 /// The engine's `gmp_tile_animation` (map_0x370.hpp:244) is a variable
 /// length record:
 ///
@@ -822,7 +871,25 @@ pub fn parse_gmp(data: &[u8]) -> Result<GmpMap, String> {
 
     map.lights = parse_lights(data);
     map.tile_animations = parse_tile_animations(data);
+    map.map_objects = parse_map_objects(data);
     Ok(map)
+}
+
+/// Parse the GMP `MOBJ` chunk into map objects.
+///
+/// The chunk holds six byte records (`Map_0x370::load_mobj_4E91A0`):
+/// `u16 x, u16 y, u8 rotation, u8 object_type`.
+fn parse_map_objects(data: &[u8]) -> Vec<MapObject> {
+    let Some(chunk) = find_chunk_data(data, b"MOBJ") else {
+        return Vec::new();
+    };
+    let mut objects = Vec::with_capacity(chunk.len() / 6);
+    for rec in chunk.chunks_exact(6) {
+        let x = u16::from_le_bytes([rec[0], rec[1]]);
+        let y = u16::from_le_bytes([rec[2], rec[3]]);
+        objects.push(MapObject::new(x, y, rec[4], rec[5]));
+    }
+    objects
 }
 
 /// Parse the GMP `ANIM` chunk into tile animations.
@@ -1114,6 +1181,7 @@ fn parse_dmap(dmap_data: &[u8]) -> Result<GmpMap, String> {
         blocks,
         lights: Vec::new(),
         tile_animations: Vec::new(),
+        map_objects: Vec::new(),
     })
 }
 
@@ -1199,6 +1267,7 @@ fn parse_cmap(cmap_data: &[u8]) -> Result<GmpMap, String> {
         blocks,
         lights: Vec::new(),
         tile_animations: Vec::new(),
+        map_objects: Vec::new(),
     })
 }
 
@@ -1355,6 +1424,7 @@ mod tests {
             blocks,
             lights: Vec::new(),
             tile_animations: Vec::new(),
+            map_objects: Vec::new(),
         }
     }
 
