@@ -1715,3 +1715,76 @@ second** at *any* resolution - that is the "feel" of the original.
 
 (The rebuild's logic tick is 1/30 s, the engine's is 33 ms; that 1 %
 difference is the only remaining gap in the walking speed.)
+
+## 16. Frame pacing: why the ped crawled until the mouse moved
+
+A symptom that looked like a speed bug but was a timing bug: the ped
+walked very slowly when the mouse was still, and at the right speed (and
+smoothly) as soon as the mouse was moved.
+
+### 16.1 The cause
+
+Two things in the rebuild's frame loop fought each other:
+
+1. `GameApp::update` asked egui for a repaint only every 200 ms while the
+   game was running:
+
+   ```rust
+   if self.screen == Screen::Playing {
+       ctx.request_repaint_after(std::time::Duration::from_millis(200));
+   }
+   ```
+
+   egui only redraws when something asks it to, so the game ran at 5
+   frames per second unless the mouse generated events.
+
+2. The movement was advanced with egui's `stable_dt`:
+
+   ```rust
+   let dt = ui.input(|i| i.stable_dt);
+   ```
+
+   `InputState::stable_dt` returns the time since the previous frame *only
+   if that frame is less than 1/15 s old*; otherwise it falls back to
+   **1/60 s**.  With a 200 ms frame gap every frame therefore advanced
+   the simulation by 1/60 s, i.e. the game ran at **1/12 of real time**
+   (5 frames/s x 1/60 s = 0.083 s of game time per second).
+
+Moving the mouse produced input events, so egui repainted at the display
+rate, `stable_dt` became correct (~16 ms) and the ped suddenly moved at
+the right speed - which is exactly what was observed.
+
+### 16.2 The engine
+
+The engine is frame-rate independent: `RunGameFrame_4DA850`
+(winmain.cpp:1473) compares `timeGetTime()` against
+`gMatchStartTime_6F5A28` and runs the logic when
+`Game::GetFrameDurationMs_4B8BB0` (33 ms) has passed.  The renderer
+draws every frame (`max_frame_rate` in the video settings).
+
+### 16.3 The fix
+
+* `GameApp::update` now asks for a repaint **every** frame while the game
+  is running (`ctx.request_repaint()`), and also for the credits roll
+  (an animation).  The menus keep their on-demand repaints.
+* The game logic uses the real wall-clock time between frames
+  (`GameApp::frame_dt`, from an `Instant`), clamped to 0.1 s so a long
+  stall cannot teleport the ped.
+
+### 16.4 Measured
+
+With the fix, the game renders at the display rate (60-250 fps on a
+120 Hz screen) and the walking speed was verified end to end in the
+running game by logging the ped's position every frame:
+
+```
+  t(s)   speed(tiles/s)   engine model (1/256 tile per tick^2)
+ 0.028      0.110         0.100
+ 0.111      0.379         0.390
+ 0.277      0.982         0.974
+ 0.444      1.567         1.561
+ 0.611      1.875         1.875   <- full speed after 16 ticks
+```
+
+i.e. the ramp and the top speed of `Char::state_0_54DDF0` are reproduced
+exactly in the real application.

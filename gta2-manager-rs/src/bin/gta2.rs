@@ -528,6 +528,15 @@ struct GameApp {
     stats_best: GameStats,
     /// Score for the current run (bonus stage results).
     current_score: u32,
+    /// Wall-clock time of the previous frame.
+    last_frame: Instant,
+    /// Seconds elapsed since the previous frame.
+    ///
+    /// The game logic must advance with real time, not with egui's
+    /// `stable_dt`: that value falls back to 1/60 s whenever the last
+    /// frame was more than 1/15 s old, so a game that only repaints a few
+    /// times per second would run in slow motion.
+    frame_dt: f32,
 }
 
 /// Height of a single credits line, in points.
@@ -898,6 +907,8 @@ impl GameApp {
             stats_last: GameStats::default(),
             stats_best: GameStats::default(),
             current_score: 0,
+            last_frame: Instant::now(),
+            frame_dt: 1.0 / 60.0,
         }
     }
 
@@ -1649,7 +1660,7 @@ impl GameApp {
     fn show_credits(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let screen_rect = ui.available_rect_before_wrap();
 
-        let dt = ctx.input(|i| i.predicted_dt).clamp(0.0, 0.1);
+        let dt = self.frame_dt;
         self.credits_scroll += CREDITS_SCROLL_SPEED * dt;
 
         Self::paint_credits(ui, &self.credits_lines, self.credits_scroll);
@@ -1918,7 +1929,7 @@ impl GameApp {
             // key-down frame counts.
             jump: dik_pressed(ui, self.settings.jump_dik),
         };
-        let dt = ui.input(|i| i.stable_dt);
+        let dt = self.frame_dt;
         if let Some(gmp_map) = &self.gmp_map {
             if let Some(renderer) = self.map_renderer.as_mut() {
                 renderer.handle_input(ui);
@@ -2394,8 +2405,23 @@ fn probe_movie_size(path: &Path) -> (u32, u32) {
 
 impl eframe::App for GameApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The game logic advances with real time.  egui's `stable_dt` cannot
+        // be used for that: it falls back to 1/60 s whenever the previous
+        // frame is more than 1/15 s old, so a game that repaints only a few
+        // times per second would run in slow motion.
+        self.frame_dt = self.last_frame.elapsed().as_secs_f32().min(0.1);
+        self.last_frame = Instant::now();
+
         if self.screen == Screen::Playing {
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            // The original renders every frame (`max_frame_rate` in the
+            // video settings), so the game must repaint continuously:
+            // without it the simulation only advances when the user moves
+            // the mouse or presses a key.
+            ctx.request_repaint();
+        }
+        if self.screen == Screen::Credits {
+            // The credits roll is an animation, so it needs frames too.
+            ctx.request_repaint();
         }
         if self.movie.playing {
             // The movie frame only changes when ffmpeg produces a new frame;
@@ -2728,6 +2754,8 @@ mod tests {
             stats_last: GameStats::default(),
             stats_best: GameStats::default(),
             current_score: 0,
+            last_frame: Instant::now(),
+            frame_dt: 1.0 / 60.0,
         }
     }
 
@@ -3245,6 +3273,8 @@ text_speed = 3
             stats_last: GameStats::default(),
             stats_best: GameStats::default(),
             current_score: 0,
+            last_frame: Instant::now(),
+            frame_dt: 1.0 / 60.0,
         };
         let language = app.settings.language;
         let gxt_path = app.game_root.join(format!("data/{}.gxt", language));
