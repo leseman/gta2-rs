@@ -112,8 +112,10 @@ fn player_quad_is_drawn_at_screen_centre() {
         )),
         ..Default::default()
     };
+    let mut screen_width = 0.0f32;
     let output = ctx.run(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
+            screen_width = ui.available_rect_before_wrap().width();
             renderer.borrow_mut().render(ui, &gmp_map);
         });
     });
@@ -138,10 +140,16 @@ fn player_quad_is_drawn_at_screen_centre() {
         "player quad centre should be the screen centre, got ({cx}, {cy})"
     );
 
-    // At zoom 1 one tile is 64 px, so the 18x16 ped sprite spans an
-    // 18x16 px quad. Its diagonal is rotation-invariant.
+    // The engine's projection: `screen_px_width * zoom` divided by
+    // `cam_z + 8 - z` gives the pixels per tile, and the sprite's visual
+    // shape is its pixel size converted with `PixelsToFix16` (1/64 tile per
+    // pixel).  The 18x16 ped sprite therefore spans 18/64 and 16/64 tiles.
+    let renderer = renderer.borrow();
+    let z = renderer.player_position().expect("player")[2];
+    let camera = renderer.camera();
+    let px_per_tile = screen_width * camera.zoom / (camera.depth + 8.0 - z);
     let diagonal = (mesh.vertices[0].pos - mesh.vertices[2].pos).length();
-    let expected = (18.0f32 * 18.0 + 16.0 * 16.0).sqrt();
+    let expected = (18.0f32 * 18.0 + 16.0 * 16.0).sqrt() / 64.0 * px_per_tile;
     assert!(
         (diagonal - expected).abs() < 0.5,
         "player quad diagonal should be {expected} px, got {diagonal}"

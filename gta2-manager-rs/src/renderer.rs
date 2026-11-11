@@ -8,8 +8,12 @@
 //!     inv_depth(z) = 1 / (cam_z + 8 - z)
 //!     sx = (x - cam_x) * screen_scale * inv_depth(z) + center_x
 //!     sy = (y - cam_y) * screen_scale * inv_depth(z) + center_y
-//! where `screen_scale = tile_size * (cam_z + 6)` so the street surface
-//! (block index 1, lid at z=2) renders at exactly `tile_size` pixels.
+//! where `screen_scale = screen_px_width * zoom` is the engine's
+//! `Camera::field_60_screen_scale.x` (`Camera::UpdateBoundaries_435B90`).
+//! The scale therefore follows the window width: the same number of tiles is
+//! on screen at any resolution, so the ped's apparent speed does not depend
+//! on the window size.  With the engine's zoom (0.887451) and its street
+//! camera height (z = 1) that is 7.89 tiles across a 640 px wide window.
 //!
 //! Each stored block occupies one world level [z, z+1].  Sides connect the
 //! bottom (z) projection to the top (z+1) projection and the lid is drawn on
@@ -444,16 +448,27 @@ fn atlas_uv(tile_id: u16, u: f32, v: f32) -> egui::Pos2 {
 }
 
 /// Camera for map viewing, in world-space cell coordinates.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct MapCamera {
     /// World cell x at the centre of the screen.
     pub center_x: f32,
     /// World cell y at the centre of the screen.
     pub center_y: f32,
-    /// Zoom multiplier (1.0 = one 64px tile = 64 screen points at street level).
+    /// Zoom factor (`Camera::field_98_cur_pos.field_C_zoom`).
+    ///
+    /// The engine's default is `kDefaultZoom_6766D4` (0.887451).
     pub zoom: f32,
-    /// Camera height (cam_z).  ~5.0 gives a readable GTA2 city look.
+    /// Camera height (cam_z, `Camera::field_98_cur_pos.field_8_z`).
+    ///
+    /// The engine follows the ped from `Max(ped_z - 2, 1)`, so a ped on the
+    /// street is seen from z = 1.
     pub depth: f32,
+}
+
+impl Default for MapCamera {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MapCamera {
@@ -461,8 +476,8 @@ impl MapCamera {
         Self {
             center_x: 128.0,
             center_y: 128.0,
-            zoom: 1.0,
-            depth: 5.0,
+            zoom: ENGINE_DEFAULT_ZOOM,
+            depth: ENGINE_STREET_CAM_Z,
         }
     }
 }
@@ -484,25 +499,50 @@ pub struct PlayerInput {
     pub jump: bool,
 }
 
-/// Walk speed in tiles per second.
-///
-/// The engine stores `Ped::field_1F4_walk_speed` as 1/32 tile per update;
-/// at GTA2's 30 Hz logic rate that is just under one tile per second, which
-/// feels sluggish in a free-running frontend, so use a slightly quicker
-/// fixed speed that keeps the same tank-style controls.
-const PLAYER_WALK_SPEED: f32 = 2.0;
-/// Turn rate in degrees per second.
-const PLAYER_TURN_SPEED: f32 = 180.0;
-/// Forward speed of a jumping ped, in tiles per second.
-///
-/// `gRunOrJumpSpeed_6FD7D0` is `Fix16(4) * Fix16(1/64)`, i.e. 4/64 of a
-/// tile per logic tick; at 30 ticks per second that is 1.875 tiles/s.
-const PLAYER_JUMP_SPEED: f32 = 1.875;
 /// Engine logic ticks per second.
 ///
 /// `Game::GetFrameDurationMs_4B8BB0` returns 33 ms, so the game logic (and
 /// with it every animation frame) runs at ~30 Hz.
 const GAME_TICK: f32 = 1.0 / 30.0;
+/// The player's forward speed in tiles per second.
+///
+/// The player's ped is moved by `Char::state_0_54DDF0`, which ramps
+/// `Char::field_38_velocity` up to `field_3C_run_or_jump_speed` =
+/// `gRunOrJumpSpeed_6FD7D0` = `Fix16(4) * Fix16(1/64)`, i.e. 4/64 of a tile
+/// per logic tick: 1.875 tiles/s at 30 Hz.  The same constant drives the
+/// jump - `Char::DoJump_5454D0` sets the very same velocity.
+const PLAYER_WALK_SPEED: f32 = (4.0 / 64.0) / GAME_TICK;
+/// Acceleration of the walking speed, in tiles per second squared.
+///
+/// `Char::state_0_54DDF0` raises the velocity by `kFpOne256th_6FD99C`
+/// (1/256 of a tile) per logic tick.  The velocity itself is a distance per
+/// tick, so the per-second acceleration is 1/256 tile per tick per tick,
+/// i.e. 1/256 / tick^2: the ped needs 16 ticks (0.53 s) to reach the full
+/// walking speed.
+const PLAYER_SPEED_ACCEL: f32 = (1.0 / 256.0) / (GAME_TICK * GAME_TICK);
+/// Maximum turn rate in degrees per second.
+///
+/// `Player::HandleControls_5668D0` clamps `field_8_turn_speed` to
+/// `kMaxTurnSpeed_6FE700` = 48 `Ang16` per logic tick.  `Ang16` counts 1440
+/// units per full circle, so 48 `Ang16` are 12 degrees per tick.
+const PLAYER_TURN_SPEED: f32 = 48.0 * 0.25 / GAME_TICK;
+/// Turn acceleration in degrees per second squared.
+///
+/// `Player::InitPlayerPed_565490` sets `field_A_turn_accel` to
+/// `kJumpTurnAccel_6FE74C + (kAng3_6FE750 + kJumpTurnAccel_6FE74C)` = 20
+/// `Ang16` per logic tick, i.e. 5 degrees per tick: the full turn rate is
+/// reached after 2.4 ticks.
+const PLAYER_TURN_ACCEL: f32 = 20.0 * 0.25 / (GAME_TICK * GAME_TICK);
+/// The engine's default camera zoom.
+///
+/// `kDefaultZoom_6766D4` is `Fix16(0x38CC, 0)` = 0x38CC / 16384.
+const ENGINE_DEFAULT_ZOOM: f32 = 0x38CC as f32 / 16384.0;
+/// The engine's camera height above a ped walking on the street.
+///
+/// `Camera::UpdateFollowPedCamera_436540` puts the camera at
+/// `Max(ped_z - 2, 1)`; a ped on the street stands at z = 2, so the camera
+/// sits at z = 1.
+const ENGINE_STREET_CAM_Z: f32 = 1.0;
 /// Ticks a jump animation frame is shown (`field_71_frame_delay` = 2).
 const JUMP_FRAME_DELAY: u32 = 2;
 /// Ticks the apex jump frame is shown (`field_71_frame_delay` = 3 there).
@@ -618,6 +658,10 @@ pub struct Player {
     anim: PlayerAnim,
     /// What to draw right now.
     draw: PlayerDraw,
+    /// Current walking speed in tiles per second (`Char::field_38_velocity`).
+    speed: f32,
+    /// Current turn rate in degrees per second (`Ped::field_8_turn_speed`).
+    turn_speed: f32,
     /// Engine logic ticks accumulated since the last animation update.
     tick_accum: f32,
 }
@@ -633,6 +677,8 @@ impl Player {
             jump: sprites.jump.into_iter().map(PlayerFrame::new).collect(),
             anim: PlayerAnim::Standing,
             draw: PlayerDraw::Standing,
+            speed: 0.0,
+            turn_speed: 0.0,
             tick_accum: 0.0,
         }
     }
@@ -844,6 +890,11 @@ impl MapRenderer {
         self.camera.center_y = y;
     }
 
+    /// The map camera (position, zoom and height).
+    pub fn camera(&self) -> &MapCamera {
+        &self.camera
+    }
+
     /// Spawn the player at the scripted `PLAYER_PED` position and make the
     /// camera follow it.
     ///
@@ -887,6 +938,14 @@ impl MapRenderer {
     /// more than [`crate::map::MAX_STEP_UP`] above the player.  Each axis is
     /// tried separately so the player slides along walls instead of sticking.
     ///
+    /// The walking speed follows `Char::state_0_54DDF0`: it ramps up by
+    /// 1/256 of a tile per logic tick until it reaches
+    /// `gRunOrJumpSpeed_6FD7D0` (4/64 of a tile per tick) and is cleared as
+    /// soon as the move direction is zero.  The turn rate follows
+    /// `Player::HandleControls_5668D0`: it ramps up to
+    /// `kMaxTurnSpeed_6FE700` (12 degrees per logic tick) and is cleared when
+    /// neither turn key is held.
+    ///
     /// The jump button starts the jump animation (`Char::DoJump_5454D0`); it
     /// is ignored while the ped is already airborne.  The animation itself
     /// advances on the engine's 30 Hz logic tick, like the game's.
@@ -900,12 +959,26 @@ impl MapRenderer {
             player.start_jump();
         }
 
-        if input.turn_left {
-            player.angle += PLAYER_TURN_SPEED * dt;
+        // `Player::HandleControls_5668D0`: the turn speed ramps towards the
+        // maximum and is zeroed when no turn key is held.
+        let turn_target = if input.turn_left {
+            PLAYER_TURN_SPEED
+        } else if input.turn_right {
+            -PLAYER_TURN_SPEED
+        } else {
+            0.0
+        };
+        if turn_target == 0.0 {
+            player.turn_speed = 0.0;
+        } else {
+            let dir = (turn_target - player.turn_speed).signum();
+            player.turn_speed =
+                (player.turn_speed + dir * PLAYER_TURN_ACCEL * dt).clamp(
+                    -PLAYER_TURN_SPEED,
+                    PLAYER_TURN_SPEED,
+                );
         }
-        if input.turn_right {
-            player.angle -= PLAYER_TURN_SPEED * dt;
-        }
+        player.angle += player.turn_speed * dt;
         player.angle = player.angle.rem_euclid(360.0);
 
         if player.is_jumping() {
@@ -915,7 +988,7 @@ impl MapRenderer {
             // and `Char::state_0_54DDF0` holds it there for the whole
             // jump, no matter which way the player is steering.
             let (sin, cos) = player.angle.to_radians().sin_cos();
-            let step = PLAYER_JUMP_SPEED * dt;
+            let step = PLAYER_WALK_SPEED * dt;
             let (x, y) = try_move(gmp_map, player.x, player.y, player.z, -sin * step, -cos * step);
             player.x = x;
             player.y = y;
@@ -929,14 +1002,22 @@ impl MapRenderer {
             }
 
             if direction != 0.0 {
+                // `Char::state_0_54DDF0` ramps the velocity up to
+                // `field_3C_run_or_jump_speed` by 1/256 of a tile per tick.
+                player.speed = (player.speed + PLAYER_SPEED_ACCEL * dt)
+                    .min(PLAYER_WALK_SPEED);
                 // `Ang16` 0 = north (-y); increasing angle turns towards west.
                 let (sin, cos) = player.angle.to_radians().sin_cos();
-                let step = PLAYER_WALK_SPEED * direction * dt;
+                let step = player.speed * direction * dt;
                 let dx = -sin * step;
                 let dy = -cos * step;
                 let (x, y) = try_move(gmp_map, player.x, player.y, player.z, dx, dy);
                 player.x = x;
                 player.y = y;
+            } else {
+                // The engine clears the velocity as soon as the move
+                // direction is zero.
+                player.speed = 0.0;
             }
         }
 
@@ -1046,6 +1127,17 @@ impl MapRenderer {
         }
     }
 
+    /// The engine's screen scale (`Camera::field_60_screen_scale.x`).
+    ///
+    /// `Camera::UpdateBoundaries_435B90` sets it to the window width times
+    /// the camera zoom, and `MapRenderer::ProjectVert_46BC70` divides it by
+    /// `cam_z + 8 - z`.  Because the scale follows the window width, the
+    /// number of tiles on the screen - and with it the apparent speed of the
+    /// ped - stays the same at every resolution, exactly like the original.
+    fn screen_scale(&self, screen_width: f32) -> f32 {
+        screen_width * self.camera.zoom
+    }
+
     /// Draw the player sprite.
     ///
     /// The sprite is a flat top-down graphic rotated in the XY plane, like
@@ -1056,9 +1148,8 @@ impl MapRenderer {
         let cam_z = self.camera.depth;
         let cam_x = self.camera.center_x;
         let cam_y = self.camera.center_y;
-        let tile_size = 64.0 * self.camera.zoom;
         let cam_height = cam_z + 8.0;
-        let screen_scale = tile_size * (cam_z + 6.0);
+        let screen_scale = self.screen_scale(screen.width());
         let center = screen.center();
 
         let Some(player) = self.player.as_mut() else {
@@ -1158,18 +1249,17 @@ impl MapRenderer {
     ) -> egui::Mesh {
         let center = screen.center();
 
-        let tile_size = 64.0 * self.camera.zoom;
         let cam_z = self.camera.depth;
         let cam_x = self.camera.center_x;
         let cam_y = self.camera.center_y;
         let cam_height = cam_z + 8.0;
-        // So the street surface (lid at z=2) projects at exactly `tile_size` px.
-        let screen_scale = tile_size * (cam_z + 6.0);
+        // `Camera::field_60_screen_scale.x`: the window width times the zoom.
+        let screen_scale = self.screen_scale(screen.width());
 
         // World-space cell range that can project onto the screen.  Use the
         // shallowest scale (z=0) so every possibly-visible cell is included.
         let max_half = screen.width().max(screen.height()) * 0.5;
-        let scale_min = tile_size * (cam_z + 6.0) / (cam_z + 8.0);
+        let scale_min = screen_scale / cam_height;
         let r = (max_half / scale_min).ceil() as i32 + 2;
         let min_x = ((self.camera.center_x - r as f32).floor() as i32).clamp(0, 255);
         let max_x = ((self.camera.center_x + r as f32).ceil() as i32).clamp(0, 255);
@@ -3085,7 +3175,7 @@ mod tests {
         );
         let moved = (start[1] - end[1]).abs();
         assert!(
-            (moved - PLAYER_JUMP_SPEED * 0.01).abs() < 1e-4,
+            (moved - PLAYER_WALK_SPEED * 0.01).abs() < 1e-4,
             "the jump uses the engine's jump speed: moved {moved}"
         );
     }
@@ -3190,6 +3280,12 @@ mod tests {
         );
     }
 
+    /// The ped walks along its facing and the camera follows.
+    ///
+    /// `Char::state_0_54DDF0` ramps the walking speed up by 1/256 of a tile
+    /// per logic tick, so the first step only covers a fraction of a tile;
+    /// after 16 ticks (0.53 s) the ped is at the engine's full speed of
+    /// 4/64 of a tile per tick (1.875 tiles/s).
     #[test]
     fn player_moves_forward_along_facing() {
         let map = walkable_flat_map();
@@ -3206,10 +3302,12 @@ mod tests {
             0.1,
         );
 
+        // The engine raises the velocity first and moves with it afterwards.
+        let first_step = PLAYER_SPEED_ACCEL * 0.1 * 0.1;
         let p = renderer.player_position().expect("player");
         assert!((p[0] - 10.0).abs() < 1e-5, "x should not change: {p:?}");
         assert!(
-            (p[1] - 19.8).abs() < 1e-5,
+            (p[1] - (20.0 - first_step)).abs() < 1e-5,
             "forward at angle 0 should decrease y: {p:?}"
         );
         assert_eq!(
@@ -3217,8 +3315,36 @@ mod tests {
             (p[0], p[1]),
             "camera must follow the player"
         );
+
+        // 16 logic ticks later the ped is at the engine's top speed.
+        for _ in 0..16 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+        }
+        let player = renderer.player.as_ref().unwrap();
+        assert!(
+            (player.speed - PLAYER_WALK_SPEED).abs() < 1e-4,
+            "top walking speed: {}",
+            player.speed
+        );
+        assert!(
+            (PLAYER_WALK_SPEED - 1.875).abs() < 1e-3,
+            "the engine walks 4/64 of a tile per 33 ms tick"
+        );
     }
 
+    /// The ped turns at the engine's ramped turn rate.
+    ///
+    /// `Player::HandleControls_5668D0` raises `field_8_turn_speed` by
+    /// `field_A_turn_accel` = 20 `Ang16` per logic tick and clamps it to
+    /// `kMaxTurnSpeed_6FE700` = 48 `Ang16` (12 degrees) per tick.  The
+    /// rotation itself follows the turn speed once per tick.
     #[test]
     fn player_turns_and_backs_up() {
         let map = walkable_flat_map();
@@ -3232,10 +3358,74 @@ mod tests {
                 ..Default::default()
             },
             &map,
-            0.1,
+            GAME_TICK,
         );
-        let angle = renderer.player.as_ref().unwrap().angle;
-        assert!((angle - 18.0).abs() < 1e-4, "turn rate: {angle}");
+        let player = renderer.player.as_ref().unwrap();
+        assert!(
+            (player.turn_speed - 150.0).abs() < 1e-3,
+            "turn speed after one tick: {}",
+            player.turn_speed
+        );
+        assert!((player.angle - 5.0).abs() < 1e-3, "turn rate: {}", player.angle);
+
+        // The second tick doubles the rate, the third reaches the maximum.
+        renderer.update_player(
+            PlayerInput {
+                turn_left: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        let player = renderer.player.as_ref().unwrap();
+        assert!(
+            (player.turn_speed - 300.0).abs() < 1e-3,
+            "turn speed after two ticks: {}",
+            player.turn_speed
+        );
+        assert!((player.angle - 15.0).abs() < 1e-3, "turn rate: {}", player.angle);
+
+        renderer.update_player(
+            PlayerInput {
+                turn_left: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        let player = renderer.player.as_ref().unwrap();
+        assert!(
+            (player.turn_speed - PLAYER_TURN_SPEED).abs() < 1e-3,
+            "top turn speed: {}",
+            player.turn_speed
+        );
+        assert!((player.angle - 27.0).abs() < 1e-3, "turn rate: {}", player.angle);
+
+        // Releasing the turn key stops the rotation at once.
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        let player = renderer.player.as_ref().unwrap();
+        assert_eq!(player.turn_speed, 0.0, "turn speed must be cleared");
+    }
+
+    /// Walking backwards moves along the facing in the opposite direction.
+    #[test]
+    fn player_walks_backwards_along_facing() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 2.0, 0.0, PlayerSprites::default());
+
+        // Run the walking speed up to the engine's top speed.
+        for _ in 0..16 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+        }
+        let y = renderer.player_position().expect("player")[1];
 
         // Backwards at angle 0 moves south (+y).
         renderer.update_player(
@@ -3244,13 +3434,11 @@ mod tests {
                 ..Default::default()
             },
             &map,
-            0.1,
+            GAME_TICK,
         );
         let p = renderer.player_position().expect("player");
-        let rad = angle.to_radians();
-        let expected = [10.0 + rad.sin() * 0.2, 20.0 + rad.cos() * 0.2];
-        assert!((p[0] - expected[0]).abs() < 1e-5, "backwards x: {p:?}");
-        assert!((p[1] - expected[1]).abs() < 1e-5, "backwards y: {p:?}");
+        let expected = y + PLAYER_WALK_SPEED * GAME_TICK;
+        assert!((p[1] - expected).abs() < 1e-4, "backwards y: {p:?}");
     }
 
     /// Walking into a full block must not lift the player onto its roof.  The
@@ -3442,9 +3630,13 @@ mod tests {
         const BOTTOM: usize = 3 * 4;
         const LID: usize = 4 * 4;
 
-        // At zoom 1 one tile is 64 px.  The partial block's south wall sits at
-        // y = 3/8 instead of y = 1, so its base is 5/8 tile further north.
-        let expected_dy = 64.0 * 5.0 / 8.0;
+        // The partial block's south wall sits at y = 3/8 instead of y = 1, so
+        // its base is 5/8 tile further north.  The tile size follows the
+        // engine's screen scale: `screen_px_width * zoom` divided by
+        // `cam_z + 8 - z`.
+        let screen_scale = renderer.screen_scale(screen.width());
+        let tile_px = screen_scale / (renderer.camera.depth + 8.0 - 2.0);
+        let expected_dy = tile_px * 5.0 / 8.0;
         for i in [0, 3] {
             let dy = full.vertices[BOTTOM + i].pos.y - partial.vertices[BOTTOM + i].pos.y;
             assert!(
@@ -3454,8 +3646,9 @@ mod tests {
         }
         // The lid's south edge is inset the same way; its north edge stays.
         // The lid sits one block higher, so the same 5/8-tile inset projects
-        // slightly larger (64 px/tile at z=2, 70.4 px/tile at z=3).
-        let expected_lid_dy = 64.0 * 5.0 / 8.0 * 11.0 / 10.0;
+        // slightly larger (the scale grows with z).
+        let lid_tile_px = screen_scale / (renderer.camera.depth + 8.0 - 3.0);
+        let expected_lid_dy = lid_tile_px * 5.0 / 8.0;
         for i in [2, 3] {
             let dy = full.vertices[LID + i].pos.y - partial.vertices[LID + i].pos.y;
             assert!(

@@ -1570,3 +1570,148 @@ scale already reproduces.
 * `src/bin/gta2.rs`: reads `[control] "6"` (`Settings::jump_dik`,
   default `DIK_SPACE` 0x39) and feeds it to `PlayerInput::jump` as a
   key-down edge (`dik_pressed`).
+
+## 15. Walking speed and the screen scale **[implemented in gta2-manager-rs]**
+
+*Why the ped felt too slow*, and why it was not the speed but the
+projection.
+
+### 15.1 The engine's walking speed
+
+The player's ped is moved by `Char::state_0_54DDF0` (char.cpp:3480-3600).
+The relevant branch (char.cpp:3525-3548):
+
+```cpp
+if (field_7C_pPed->GetMoveDirection_45C9B0() > kFP16Zero_6FD9E4)
+{
+    if (field_38_velocity == kZeroVelocity_6FD7C0)
+    {
+        this->field_38_velocity = this->field_3C_run_or_jump_speed;
+    }
+    else
+    {
+        if (field_38_velocity < field_3C_run_or_jump_speed)
+            this->field_38_velocity += kFpOne256th_6FD99C;   // +1/256 tile/tick
+        else if (field_38_velocity > field_3C_run_or_jump_speed)
+            this->field_38_velocity -= kFpOne256th_6FD99C;
+    }
+}
+```
+
+* `field_3C_run_or_jump_speed` = `gRunOrJumpSpeed_6FD7D0` (char.cpp:70) =
+  `Fix16(4) * Fix16(1/64)` = **4/64 tile per logic tick** = 1.89 tiles/s
+  at the engine's 33 ms tick.
+* The velocity is a *distance per tick* (`Char::ApplyMovement_54CC40`
+  adds it straight to the position), so the top speed is 4/64 of a tile
+  per 33 ms tick.
+* The speed ramps up by `kFpOne256th_6FD99C` = 1/256 tile per tick, i.e.
+  **16 ticks (0.53 s)** from standstill to the full walking speed, and it
+  is cleared at once when the move direction returns to zero
+  (char.cpp:3593).
+
+`Ped::field_1F4_walk_speed` = `kFpOneThirtySecond_678434` (1/32 tile per
+tick) and `field_1F0_max_speed` = `kFpOneSixteenth_678448` (1/16 tile per
+tick) are the **AI ped** speeds, not the player's.
+
+### 15.2 The engine's turn rate
+
+`Player::HandleControls_5668D0` (Player.cpp:1514-1581) ramps
+`field_8_turn_speed` by `field_A_turn_accel` and clamps it:
+
+* `field_A_turn_accel` = `kJumpTurnAccel_6FE74C + (kAng3_6FE750 +
+  kJumpTurnAccel_6FE74C)` = 20 `Ang16` per tick (Player.cpp:864).
+* `kMaxTurnSpeed_6FE700` = 48 `Ang16` per tick; `Ang16` normalises to
+  1440 per circle, so that is **12 degrees per tick = 363.6 degrees/s**,
+  reached after 2.4 ticks.
+* The rotation itself follows the turn speed once per tick
+  (char.cpp:3487 `field_40_rotation += GetTurnSpeed_45C900()`), and the
+  turn speed is zeroed when neither turn key is held.
+
+### 15.3 The engine's projection (the real cause)
+
+`Camera::UpdateBoundaries_435B90` (Camera.cpp:371-376):
+
+```cpp
+field_60_screen_scale.x = Fix16(field_68_screen_px_width) * field_98_cur_pos.field_C_zoom;
+field_60_screen_scale.y = Fix16(640) * field_98_cur_pos.field_C_zoom;
+```
+
+and `MapRenderer::ProjectVert_46BC70` (MapRenderer.cpp:139-140):
+
+```cpp
+pVert->x = xpos * field_60_screen_scale.x * pVert->z + screen_px_center_x;
+pVert->y = ypos * field_60_screen_scale.x * pVert->z + screen_px_center_y;
+// pVert->z = 1 / (cam_z + 8 - z)
+```
+
+So the screen scale is the **window width times the zoom**: the number of
+tiles on the screen does not depend on the resolution.
+
+The camera parameters come from `Camera::UpdateFollowPedCamera_436540`:
+
+* `zpos = Max(pPed->get_cam_z() - 2, 1)` — the camera sits at z = 1 for a
+  ped on the street (a street ped stands at z = 2).
+* `zoom = kDefaultZoom_6766D4` = `Fix16(0x38CC, 0)` = **0.887451** for a
+  living ped.
+
+With that, the street (z = 2) projects at
+
+```
+px per tile = screen_px_width * 0.887451 / (1 + 8 - 2) = width / 7.887
+```
+
+* 640 px wide  → 81.14 px per tile → **7.89 tiles across**
+* 1920 px wide → 243.4 px per tile → 7.89 tiles across (same view, bigger)
+
+The player's speed of 1.875 tiles/s therefore means **0.238 screens per
+second** at *any* resolution - that is the "feel" of the original.
+
+### 15.4 What the rebuild did wrong
+
+* The tile size was a fixed `64.0 * zoom` pixels, independent of the
+  window width.  At 640 px that showed 10 tiles across (0.20 screens/s),
+  but at 1920 px it showed 30 tiles across (0.067 screens/s) - the ped
+  crawled across a huge map.  That was the "slow walking" the player
+  noticed, not the speed itself.
+* The camera height was 5.0 instead of the engine's 1.0 for a street ped,
+  which flattened the projection (11.0 instead of 7.0 in the divisor).
+* The walking speed was a constant 2.0 tiles/s with no ramp, and the turn
+  rate a constant 180 degrees/s.
+
+### 15.5 Rebuild implementation
+
+* `src/renderer.rs`:
+  * `MapCamera::new()` now uses the engine's `kDefaultZoom_6766D4`
+    (0.887451) and the engine's street camera height (z = 1);
+    `MapCamera` got a manual `Default` so it can never end up with a
+    zero zoom.
+  * `MapRenderer::screen_scale(width)` returns `width * zoom`, i.e. the
+    engine's `field_60_screen_scale.x`; the map mesh and the player
+    sprite both project through it, so the view is resolution
+    independent.
+  * `PLAYER_WALK_SPEED` = `(4/64) / GAME_TICK` (1.875 tiles/s) with the
+    engine's ramp `PLAYER_SPEED_ACCEL` = 1/256 tile per tick per tick
+    (16 ticks to full speed) and an instant stop when the move direction
+    is zero.
+  * `PLAYER_TURN_SPEED` = 48 `Ang16` per tick (363.6 degrees/s) with
+    `PLAYER_TURN_ACCEL` = 20 `Ang16` per tick per tick; the turn speed is
+    cleared when no turn key is held.
+* Tests: the walking/turning tests now assert the engine's ramp values,
+  the partial-block test derives the tile size from the camera, and the
+  smoke test derives the expected player quad size from the projection.
+
+### 15.6 Numbers after the change
+
+|                     | engine    | before     | now       |
+|---------------------|-----------|------------|-----------|
+| zoom                | 0.887451  | 1.0        | 0.887451  |
+| camera z (street)   | 1         | 5          | 1         |
+| walking speed       | 1.894 t/s | 2.0 t/s    | 1.875 t/s |
+| turn rate (max)     | 363.6 d/s | 180 d/s    | 363.6 d/s |
+| px per tile @640    | 81.1      | 64         | 81.1      |
+| tiles across @640   | 7.89      | 10.0       | 7.89      |
+| tiles across @1920  | 7.89      | 30.0       | 7.89      |
+| screens crossed / s | 0.240     | 0.20/0.067 | 0.238     |
+
+(The rebuild's logic tick is 1/30 s, the engine's is 33 ms; that 1 %
+difference is the only remaining gap in the walking speed.)
