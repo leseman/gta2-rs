@@ -117,7 +117,23 @@ pub fn launch_or_signal(
     cmd.arg(settings_path);
     cmd.arg("--game-root");
     cmd.arg(game_root);
-    let child = cmd.spawn()?;
+    let mut child = cmd.spawn()?;
+
+    // A game that dies right after it was spawned is almost always a macOS
+    // code-signing kill ("SIGKILL (Code Signature Invalid)"), which happens
+    // when the binary was overwritten in place instead of being renamed
+    // into place.  Report that instead of a pid that is already gone.
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    if let Some(status) = child.try_wait()? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            format!(
+                "the game exited immediately ({status}); on macOS check \
+                 ~/Library/Logs/DiagnosticReports for a code-signing kill - \
+                 reinstall the binary with ./install.sh"
+            ),
+        ));
+    }
     Ok(Some(child.id()))
 }
 
