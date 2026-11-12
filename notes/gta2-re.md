@@ -2095,8 +2095,9 @@ let wx = (pointer.x - center.x) / scale + self.camera.center_x;
 let wy = (pointer.y - center.y) / scale + self.camera.center_y;
 ```
 
-The engine's `Ang16` counts four units per degree and grows from north
-towards west, so the facing is `-(atan2(dy, dx) in degrees) - 90`.
+The engine's `Ang16` counts four units per degree and its direction is
+`(sin, cos)` of the angle, so the facing is `atan2(dx, dy)` in degrees
+(see §24 for the full convention).
 
 ### 20.3 The turn
 
@@ -2363,10 +2364,90 @@ speed), the frame timing of the walk and the idle animations, and an end
 to end test against the real `wil` map that the drawn sprite changes
 while the ped walks.
 
+## 24. The angle convention and the ped's facing **[implemented in gta2-manager-rs]**
 
+The rebuild used the wrong angle convention, so the ped walked on the spot
+but faced the wrong way - its sprite showed it moonwalking.
 
+### 24.1 The engine's `Ang16`
 
+`Ang16` counts four units per degree.  `Ang16::PolarToCartesian_451730`
+turns an angle into the direction `(sin, cos)` and the engine uses exactly
+that for the movement:
 
+* `char.cpp`: `nx = x + sine(rotation) * velocity` (and the same for `ny`)
+* `CarPhysics.cpp`: `field_40_linvel_1.SetFromPolar_41E210(len, sprite_rotation)`
 
+`ReturnAngleFromRoadDirection_4F7940` maps the road arrow directions onto
+angles:
 
+| road direction | angle |
+|---|---|
+| up (north) | 180 |
+| right (east) | 90 |
+| down (south) | 0 |
+| left (west) | 270 |
 
+A car spawned on an "up" arrow (angle 180) therefore drives to
+`(sin 180, cos 180) = (0, -1)`, i.e. towards -y.  With the world's x axis
+pointing east and its y axis pointing south (the map's row index grows
+downwards), **-y is north (up the screen) and +x is east**.
+
+So the engine's angle is:
+
+| angle | direction | screen |
+|---|---|---|
+| 0 | south (+y) | down |
+| 90 | east (+x) | right |
+| 180 | north (-y) | up |
+| 270 | west (-x) | left |
+
+The angle grows counter-clockwise on the screen.  (`Ang16::GetAngleFace_4F78F0`
+labels the faces "North" for angle 0 and "South" for 180 - the labels in the
+decompilation are the wrong way round; the road direction mapping above is
+the authority.)
+
+The turn keys confirm the handedness: `Player::DoPedControlInputs_566C80`
+adds to `field_8_turn_speed` for the *left* key and subtracts for the right
+one, and `char.cpp` does `field_40_rotation += GetTurnSpeed()`, so left
+turns the angle up - counter-clockwise.
+
+### 24.2 The sprite art points "down"
+
+`SpriteShape::UpdateRotatedBoundingBox_5A3550` rotates the sprite's
+corners with `Fix16_Point::RotateByAngle_40F6B0` (`x' = x cos + y sin`,
+`y' = -x sin + y cos`).  The first corner is the sprite's *top* left one and
+carries the texture's `(0, 0)`, so the image's row 0 ends up on the side
+`(-sin, -cos)` and the image's **last** row on the side `(sin, cos)` - the
+side the entity moves towards.
+
+The GTA2 ped art is drawn with the ped's front at the **bottom** of the
+image: the trailing foot at the top, then the hair (a wide dark blob), then
+the face and the hands (skin tones) at the bottom.  The same is true for
+the cars: the style file's `CARI` chunk gives the front and rear wheel
+offsets relative to the sprite's centre, and for the first car they are
+`front_wheel_offset = 20`, `rear_wheel_offset = -14` - the front axle is in
+the sprite's **positive** y, which is the image's bottom and the direction
+the car drives.
+
+### 24.3 The bug and the fix
+
+The rebuild used "0 = north, growing towards west" for the player's angle
+and moved the ped along `(-sin, -cos)`.  That is the *mirror* of the
+engine's convention, and it put the sprite's bottom edge (the ped's front)
+behind the movement: the ped walked backwards.
+
+The fix is to use the engine's convention everywhere:
+
+* `src/renderer.rs`: the movement is `v * (sin, cos)` of the angle, the
+  look ahead (`falls_ahead`) and the fall drift use the same direction, and
+  `aim_angle` returns `atan2(dx, dy)` (`engine_angle`).
+* The spawn rotation from the `PLAYER_PED` script is an `Ang16` (4 units
+  per degree) and is now used as it is - it was previously mirrored too, so
+  the ped also spawned facing the wrong way.
+* The map objects' `Ang8` rotation is the same convention.
+
+Tests: `the_ped_sprite_faces_the_way_it_walks` walks the ped in eight
+directions and compares the direction of the drawn sprite's bottom edge
+with the direction it actually moved; the mouse aim tests use the new
+convention.

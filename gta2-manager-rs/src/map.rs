@@ -46,7 +46,8 @@ pub struct MapObject {
     pub x: f32,
     /// World position in tiles.
     pub y: f32,
-    /// The rotation in degrees (0 = north, growing clockwise).
+    /// The rotation in degrees: the engine's `Ang8` scaled to degrees
+    /// (0 = south, growing counter-clockwise, like `Ang16`).
     pub rotation: f32,
     /// The object type - the index into the style file's object info.
     pub object_type: u8,
@@ -153,7 +154,8 @@ pub struct PlayerStart {
     /// Feet height in tiles, or `None` when the script uses the 255.0
     /// "snap to ground" sentinel.
     pub z: Option<f32>,
-    /// Facing direction in degrees (`Ang16` is 4 units per degree).
+    /// Facing direction in degrees: the engine's `Ang16` (4 units per
+    /// degree, 0 = south, growing counter-clockwise).
     pub rotation: f32,
     /// Ped remap / skin number (25 for the player ped).
     pub remap: u8,

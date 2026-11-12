@@ -220,8 +220,8 @@ fn player_stops_at_the_wall_south_of_the_wil_spawn() {
     let (renderer, gmp_map) = load_area("wil");
     let [x, y, z] = renderer.borrow().player_position().expect("player");
 
-    // `Ang16` 180 faces south (+y).
-    renderer.borrow_mut().set_player(x, y, z, 180.0, PlayerSprites::default());
+    // `Ang16` 0 faces south (+y).
+    renderer.borrow_mut().set_player(x, y, z, 0.0, PlayerSprites::default());
     for _ in 0..30 {
         renderer.borrow_mut().update_player(
             PlayerInput {
@@ -251,8 +251,8 @@ fn player_walks_north_from_the_wil_spawn() {
     let (renderer, gmp_map) = load_area("wil");
     let [x, y, z] = renderer.borrow().player_position().expect("player");
 
-    // `Ang16` 0 faces north (-y).
-    renderer.borrow_mut().set_player(x, y, z, 0.0, PlayerSprites::default());
+    // `Ang16` 180 faces north (-y).
+    renderer.borrow_mut().set_player(x, y, z, 180.0, PlayerSprites::default());
     for _ in 0..10 {
         renderer.borrow_mut().update_player(
             PlayerInput {
@@ -288,9 +288,9 @@ fn player_walks_up_the_slopes_onto_the_wil_platform() {
     // On the pavement north of the slopes, at their lower edge (z = 4).
     renderer
         .borrow_mut()
-        .set_player(160.5, 129.5, 4.0, 180.0, PlayerSprites::default());
+        .set_player(160.5, 129.5, 4.0, 0.0, PlayerSprites::default());
 
-    // `Ang16` 180 faces south (+y): walk down the slopes onto the platform.
+    // `Ang16` 0 faces south (+y): walk down the slopes onto the platform.
     for _ in 0..60 {
         renderer.borrow_mut().update_player(
             PlayerInput {
@@ -480,9 +480,9 @@ fn player_walks_up_the_slopes_onto_the_wil_field_at_166_119() {
 
     renderer
         .borrow_mut()
-        .set_player(166.5, 122.5, 5.0, 0.0, PlayerSprites::default());
+        .set_player(166.5, 122.5, 5.0, 180.0, PlayerSprites::default());
 
-    // `Ang16` 0 faces north (-y): walk up the slopes onto the field.
+    // `Ang16` 180 faces north (-y): walk up the slopes onto the field.
     for _ in 0..50 {
         renderer.borrow_mut().update_player(
             PlayerInput {

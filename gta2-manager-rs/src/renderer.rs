@@ -142,12 +142,48 @@ impl LightGrid {
     }
 }
 
+/// The engine's angle convention (`Ang16`).
+///
+/// `Ang16` counts four units per degree.  `Ang16::PolarToCartesian_451730`
+/// turns an angle into the direction `(sin, cos)`, and the engine uses that
+/// direction for the movement:
+///
+/// * `CarPhysics.cpp`: `field_40_linvel_1.SetFromPolar_41E210(len, sprite_rotation)`
+/// * `char.cpp`: `nx = x + sine(rotation) * velocity`
+///
+/// `ReturnAngleFromRoadDirection_4F7940` maps the road arrow directions onto
+/// angles - "up" (north) is 180 degrees, "right" (east) is 90, "down"
+/// (south) is 0 and "left" (west) is 270 - and the car spawned on such an
+/// arrow drives along it.  So with the world's x axis pointing east and its
+/// y axis pointing south:
+///
+/// | angle | direction | screen |
+/// |---|---|---|
+/// | 0 | south (+y) | down |
+/// | 90 | east (+x) | right |
+/// | 180 | north (-y) | up |
+/// | 270 | west (-x) | left |
+///
+/// The angle grows counter-clockwise on the screen.
+///
+/// The sprite art follows the same rotation: `RotateByAngle_40F6B0` turns
+/// the sprite's top edge towards `(-sin, -cos)`, so the sprite's *bottom*
+/// edge points along the movement.  The GTA2 ped art is drawn with the ped's
+/// head at the bottom of the image (the hair in the middle, the face below
+/// it and the trailing foot above it), which is why the head ends up in
+/// front of the moving ped.
+fn angle_convention() {}
+
 /// Rotate a sprite's four corners into world XY.
 ///
 /// Corner order and rotation match `SpriteShape::UpdateRotatedBoundingBox_5A3550`:
 /// ring order starting at the north-west corner, rotated with the engine's
 /// `Fix16_Point::RotateByAngle_40F6B0` (`x' = x cos + y sin`,
-/// `y' = -x sin + y cos`). `angle` is in degrees, 0 = north.
+/// `y' = -x sin + y cos`).  `angle` is the engine's `Ang16` in degrees
+/// (0 = south, growing counter-clockwise, see [`angle_convention`]).
+///
+/// The first corner is the sprite's top-left corner, so the sprite's image
+/// row 0 ends up on the side the angle points away from.
 fn sprite_world_corners(
     x: f32,
     y: f32,
@@ -450,8 +486,7 @@ fn atlas_uv(tile_id: u16, u: f32, v: f32) -> egui::Pos2 {
 
 /// The signed difference between two angles in degrees, in (-180, 180].
 ///
-/// The angles follow the engine's `Ang16`: 0 = north, growing towards
-/// west.
+/// The angles follow the engine's `Ang16` (see [`angle_convention`]).
 fn angle_difference(target: f32, current: f32) -> f32 {
     let mut diff = (target - current).rem_euclid(360.0);
     if diff > 180.0 {
@@ -567,8 +602,8 @@ pub struct PlayerInput {
     /// (`Player::field_8A_hand_brake_or_jump_changed`), so this must only be
     /// set on the frame the key goes down.
     pub jump: bool,
-    /// The direction the player sprite should face, in degrees
-    /// (`Ang16` / 4, 0 = north).
+    /// The direction the player sprite should face, in degrees (the
+    /// engine's `Ang16` / 4, 0 = south).
     ///
     /// This is the direction of the mouse pointer on the ground plane, so
     /// the ped can be steered with the mouse like in a third person game.
@@ -861,7 +896,8 @@ pub struct Player {
     pub y: f32,
     /// Feet height in tiles.
     pub z: f32,
-    /// Facing direction in degrees (`Ang16` / 4), 0 = north.
+    /// Facing direction in degrees: the engine's `Ang16` / 4 (0 = south,
+    /// growing counter-clockwise, see [`angle_convention`]).
     pub angle: f32,
     /// The standing frames, in animation order.
     standing: Vec<PlayerFrame>,
@@ -1207,10 +1243,11 @@ fn falls_ahead(map: &GmpMap, x: f32, y: f32, z: f32, angle: f32) -> bool {
     if map.has_ground_at(x.floor() as i32, y.floor() as i32, level) {
         return false;
     }
-    // And 3/16 of a tile ahead of it.
+    // And 3/16 of a tile ahead of it, in the direction the ped faces
+    // (`(sin, cos)` of the `Ang16`, see [`angle_convention`]).
     let (sin, cos) = angle.to_radians().sin_cos();
-    let ahead_x = (x - sin * 3.0 / 16.0).floor() as i32;
-    let ahead_y = (y - cos * 3.0 / 16.0).floor() as i32;
+    let ahead_x = (x + sin * 3.0 / 16.0).floor() as i32;
+    let ahead_y = (y + cos * 3.0 / 16.0).floor() as i32;
     !map.has_ground_at(ahead_x, ahead_y, level)
 }
 
@@ -1225,8 +1262,8 @@ fn fall_step(map: &GmpMap, player: &mut Player) {
     };
     // The ped keeps drifting forward with the speed it was walking with.
     let (sin, cos) = player.angle.to_radians().sin_cos();
-    let nx = player.x - sin * fall.speed;
-    let ny = player.y - cos * fall.speed;
+    let nx = player.x + sin * fall.speed;
+    let ny = player.y + cos * fall.speed;
     if !map.wall_blocks_move(player.x, player.y, nx, ny, player.z) {
         player.x = nx;
         player.y = ny;
@@ -1397,7 +1434,7 @@ impl MapRenderer {
     }
 
     /// The angle the player sprite should face to look at a point on the
-    /// screen, in degrees (`Ang16` / 4, 0 = north).
+    /// screen, in degrees (the engine's `Ang16` / 4, 0 = south).
     ///
     /// `pointer` is a position in the same coordinate space as `screen`
     /// (egui reports the pointer in window coordinates, and the render area
@@ -1423,11 +1460,9 @@ impl MapRenderer {
             // The pointer is on the ped: keep the current facing.
             return None;
         }
-        // The engine's `Ang16` counts 4 units per degree and grows from
-        // north towards west, so the facing is
-        // `-(atan2(dy, dx) in degrees) - 90`.
-        let phi = dy.atan2(dx).to_degrees();
-        Some((-phi - 90.0).rem_euclid(360.0))
+        // The engine's `Ang16`: the direction is `(sin, cos)` of the angle,
+        // so the angle is `atan2(dx, dy)` (see [`angle_convention`]).
+        Some(engine_angle(dx, dy))
     }
 
     /// Spawn the player at the scripted `PLAYER_PED` position and make the
@@ -1456,7 +1491,8 @@ impl MapRenderer {
         self.player.as_ref().map(Player::position)
     }
 
-    /// The player's facing direction in degrees (`Ang16` / 4, 0 = north).
+    /// The player's facing direction in degrees (the engine's `Ang16` / 4,
+    /// 0 = south, see [`angle_convention`]).
     pub fn player_angle(&self) -> Option<f32> {
         self.player.as_ref().map(|p| p.angle)
     }
@@ -1599,8 +1635,8 @@ impl MapRenderer {
                 player.x,
                 player.y,
                 player.z,
-                -sin * step,
-                -cos * step,
+                sin * step,
+                cos * step,
                 false,
             );
             player.x = x;
@@ -1628,12 +1664,12 @@ impl MapRenderer {
                     // tick.
                     player.speed = (player.speed + PLAYER_SPEED_ACCEL * dt)
                         .min(PLAYER_WALK_SPEED);
-                    // `Ang16` 0 = north (-y); increasing angle turns
-                    // towards west.
+                    // The engine moves the ped along `(sin, cos)` of its
+                    // `Ang16` (see [`angle_convention`]).
                     let (sin, cos) = player.angle.to_radians().sin_cos();
                     let step = player.speed * direction * dt;
-                    let dx = -sin * step;
-                    let dy = -cos * step;
+                    let dx = sin * step;
+                    let dy = cos * step;
                     let (x, y) = try_move(gmp_map, player.x, player.y, player.z, dx, dy);
                     player.x = x;
                     player.y = y;
@@ -3610,6 +3646,48 @@ mod tests {
         check(270.0, [(2.0, -1.0), (2.0, 1.0), (-2.0, 1.0), (-2.0, -1.0)]);
     }
 
+    /// The ped's sprite faces the way it walks.
+    ///
+    /// The GTA2 ped art is drawn with the head at the *bottom* of the
+    /// sprite (the hair in the middle, the face below it and the trailing
+    /// foot above it), and the engine rotates the sprite with the `Ang16`,
+    /// which puts the image's bottom edge - and with it the head - along
+    /// the movement (`char.cpp`: `nx = x + sine(rotation) * velocity`).
+    ///
+    /// Getting this wrong makes the ped moonwalk, so it is worth a test.
+    #[test]
+    fn the_ped_sprite_faces_the_way_it_walks() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        for angle in [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+            renderer.set_player(10.0, 20.0, 1.0, angle, PlayerSprites::default());
+            let start = renderer.player_position().expect("player");
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+            let end = renderer.player_position().expect("player");
+
+            // The direction the ped walks.
+            let (mx, my) = (end[0] - start[0], end[1] - start[1]);
+            // The direction the sprite's bottom edge points: the ped's front.
+            let corners = sprite_world_corners(end[0], end[1], angle, 0.25, 0.5);
+            let (fx, fy) = (corners[3].0 - corners[0].0, corners[3].1 - corners[0].1);
+
+            let cross = mx * fy - my * fx;
+            let dot = mx * fx + my * fy;
+            assert!(
+                cross.abs() < 1e-6 && dot > 0.0,
+                "angle {angle}: the sprite's front ({fx}, {fy}) does not face \
+                 the movement ({mx}, {my})"
+            );
+        }
+    }
+
     #[test]
     fn player_spawns_at_scripted_position_and_camera_follows() {
         let mut renderer = test_renderer();
@@ -3842,7 +3920,7 @@ mod tests {
     fn jump_carries_the_player_forward() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
+        renderer.set_player(10.0, 20.0, 1.0, 180.0, jumping_player_sprites());
 
         let start = renderer.player_position().expect("player");
         renderer.update_player(
@@ -3855,7 +3933,7 @@ mod tests {
         );
         let end = renderer.player_position().expect("player");
 
-        // Angle 0 faces north (-y).
+        // Angle 180 faces north (-y).
         assert!(
             end[1] < start[1],
             "a jumping ped moves along its facing: {start:?} -> {end:?}"
@@ -3980,8 +4058,8 @@ mod tests {
     fn player_moves_forward_along_facing() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        // Angle 0 = north (-y), like `Ang16` 0.
-        renderer.set_player(10.0, 20.0, 1.0, 0.0, PlayerSprites::default());
+        // Angle 180 = north (-y).
+        renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default());
 
         renderer.update_player(
             PlayerInput {
@@ -3998,7 +4076,7 @@ mod tests {
         assert!((p[0] - 10.0).abs() < 1e-5, "x should not change: {p:?}");
         assert!(
             (p[1] - (20.0 - first_step)).abs() < 1e-5,
-            "forward at angle 0 should decrease y: {p:?}"
+            "forward at angle 180 (north) should decrease y: {p:?}"
         );
         assert_eq!(
             (renderer.camera.center_x, renderer.camera.center_y),
@@ -4039,7 +4117,7 @@ mod tests {
     fn player_turns_and_backs_up() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        renderer.set_player(10.0, 20.0, 1.0, 0.0, PlayerSprites::default());
+        renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default());
 
         // Turning left increases the `Ang16` angle (north -> west).
         renderer.update_player(
@@ -4056,7 +4134,11 @@ mod tests {
             "turn speed after one tick: {}",
             player.turn_speed
         );
-        assert!((player.angle - 5.0).abs() < 1e-3, "turn rate: {}", player.angle);
+        assert!(
+            (player.angle - 185.0).abs() < 1e-3,
+            "turn rate: {}",
+            player.angle
+        );
 
         // The second tick doubles the rate, the third reaches the maximum.
         renderer.update_player(
@@ -4073,7 +4155,11 @@ mod tests {
             "turn speed after two ticks: {}",
             player.turn_speed
         );
-        assert!((player.angle - 15.0).abs() < 1e-3, "turn rate: {}", player.angle);
+        assert!(
+            (player.angle - 195.0).abs() < 1e-3,
+            "turn rate: {}",
+            player.angle
+        );
 
         renderer.update_player(
             PlayerInput {
@@ -4089,7 +4175,11 @@ mod tests {
             "top turn speed: {}",
             player.turn_speed
         );
-        assert!((player.angle - 27.0).abs() < 1e-3, "turn rate: {}", player.angle);
+        assert!(
+            (player.angle - 207.0).abs() < 1e-3,
+            "turn rate: {}",
+            player.angle
+        );
 
         // Releasing the turn key stops the rotation at once.
         renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
@@ -4102,7 +4192,7 @@ mod tests {
     fn player_walks_backwards_along_facing() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        renderer.set_player(10.0, 20.0, 1.0, 0.0, PlayerSprites::default());
+        renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default());
 
         // Run the walking speed up to the engine's top speed.
         for _ in 0..16 {
@@ -4117,7 +4207,7 @@ mod tests {
         }
         let y = renderer.player_position().expect("player")[1];
 
-        // Backwards at angle 0 moves south (+y).
+        // Backwards at angle 180 (north) moves south (+y).
         renderer.update_player(
             PlayerInput {
                 backward: true,
@@ -4416,24 +4506,24 @@ mod tests {
         let centre = screen.center();
 
         // North of the ped (the screen y axis points down, the world y axis
-        // points south).
+        // points south).  The engine's `Ang16` counts from the south.
         let north = egui::pos2(centre.x, centre.y - 100.0);
-        assert_eq!(renderer.aim_angle(screen, north), Some(0.0));
+        assert_eq!(renderer.aim_angle(screen, north), Some(180.0));
 
         // West of the ped.
         let west = egui::pos2(centre.x - 100.0, centre.y);
         let angle = renderer.aim_angle(screen, west).expect("aim");
-        assert!((angle - 90.0).abs() < 0.01, "west: {angle}");
+        assert!((angle - 270.0).abs() < 0.01, "west: {angle}");
 
         // South of the ped.
         let south = egui::pos2(centre.x, centre.y + 100.0);
         let angle = renderer.aim_angle(screen, south).expect("aim");
-        assert!((angle - 180.0).abs() < 0.01, "south: {angle}");
+        assert!(angle.abs() < 0.01, "south: {angle}");
 
         // East of the ped.
         let east = egui::pos2(centre.x + 100.0, centre.y);
         let angle = renderer.aim_angle(screen, east).expect("aim");
-        assert!((angle - 270.0).abs() < 0.01, "east: {angle}");
+        assert!((angle - 90.0).abs() < 0.01, "east: {angle}");
 
         // The pointer on the ped itself: no aim, the facing is kept.
         assert_eq!(renderer.aim_angle(screen, centre), None);
@@ -4447,9 +4537,9 @@ mod tests {
     fn the_ped_falls_when_it_walks_off_a_ledge() {
         let map = ledge_map(&[(11, 10)]);
         let mut renderer = test_renderer();
-        renderer.set_player(10.5, 10.5, 2.0, 270.0, PlayerSprites::default());
+        renderer.set_player(10.5, 10.5, 2.0, 90.0, PlayerSprites::default());
 
-        // `Ang16` 270 faces east (+x), towards the hole.
+        // `Ang16` 90 faces east (+x), towards the hole.
         for _ in 0..20 {
             renderer.update_player(
                 PlayerInput {
@@ -4487,7 +4577,7 @@ mod tests {
         // One tile wide: the jump carries the ped 1.6 tiles, so it lands.
         let map = ledge_map(&[(11, 10)]);
         let mut renderer = test_renderer();
-        renderer.set_player(10.5, 10.5, 2.0, 270.0, PlayerSprites::default());
+        renderer.set_player(10.5, 10.5, 2.0, 90.0, PlayerSprites::default());
         renderer.update_player(
             PlayerInput {
                 forward: true,
@@ -4511,7 +4601,7 @@ mod tests {
         // Three tiles wide: the jump does not reach the other side.
         let map = ledge_map(&[(11, 10), (12, 10), (13, 10)]);
         let mut renderer = test_renderer();
-        renderer.set_player(10.5, 10.5, 2.0, 270.0, PlayerSprites::default());
+        renderer.set_player(10.5, 10.5, 2.0, 90.0, PlayerSprites::default());
         renderer.update_player(
             PlayerInput {
                 forward: true,
@@ -4535,7 +4625,7 @@ mod tests {
     fn the_fall_animation_runs_through_its_frames() {
         let map = ledge_map(&[(11, 10)]);
         let mut renderer = test_renderer();
-        renderer.set_player(10.5, 10.5, 2.0, 270.0, jumping_player_sprites());
+        renderer.set_player(10.5, 10.5, 2.0, 90.0, jumping_player_sprites());
         for _ in 0..20 {
             renderer.update_player(
                 PlayerInput {

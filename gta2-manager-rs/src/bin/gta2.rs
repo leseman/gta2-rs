@@ -3141,8 +3141,9 @@ mod tests {
         });
 
         let aim = aim.expect("the pointer should give an aim");
-        // West of the ped is `Ang16` 90 degrees.
-        assert!((aim - 90.0).abs() < 2.0, "aim: {aim}");
+        // West of the ped is `Ang16` 270 degrees (the engine counts from
+        // the south, counter-clockwise).
+        assert!((aim - 270.0).abs() < 2.0, "aim: {aim}");
 
         // The ped turns towards it.
         for _ in 0..60 {
@@ -3157,7 +3158,7 @@ mod tests {
         }
         let angle = renderer.player_angle().expect("player angle");
         assert!(
-            (angle - 90.0).abs() < 1.0,
+            (angle - 270.0).abs() < 1.0,
             "the ped should face the pointer: {angle}"
         );
     }
