@@ -10,13 +10,13 @@ use gta2_manager_rs::sty::{SpritePalette, StyFile};
 /// Local ped sprite for the player's standing frame (`character_1` + 53).
 const PLAYER_STANDING_PED: usize = 211;
 /// Local ped sprite for the player's first walking frame
-/// (`Char_Anim_state::Walking_0`: `baseId + 143 + frame`).
-const PLAYER_WALK_PED: usize = 301;
+/// (`Char_Anim_state::Walking_0`: `baseId + frame` without a weapon).
+const PLAYER_WALK_PED: usize = 158;
 /// Number of frames in the walking animation.
 const PLAYER_WALK_FRAMES: usize = 6;
 /// Local ped sprite for the player's first running frame
-/// (`Char_Anim_state::Running_1`: `baseId + 135 + frame`).
-const PLAYER_RUN_PED: usize = 293;
+/// (`Char_Anim_state::Running_1`: `baseId + 8 + frame` without a weapon).
+const PLAYER_RUN_PED: usize = 166;
 /// Number of frames in the running animation.
 const PLAYER_RUN_FRAMES: usize = 6;
 /// Local ped sprite for the player's first jump frame (`character_1` + 16).

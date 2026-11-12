@@ -2335,11 +2335,20 @@ function, so a frame is shown for `delay + 1` ticks):
 | state | sprite | frames shown | ticks per frame |
 |---|---|---|---|
 | `Standing_2` | `baseId + 53 + frame` | 4 (211..=214) | 9 |
-| `Walking_0`  | `baseId + 143 + frame` | 6 (301..=306) | 3 |
-| `Running_1`  | `baseId + 135 + frame` | 6 (293..=298) | 2 |
+| `Walking_0`  | `baseId + weapon_ofs + frame` | 6 (158..=163) | 3 |
+| `Running_1`  | `baseId + weapon_ofs + frame + 8` | 6 (166..=171) | 2 |
 
-(The engine's counters run to 8 frames, but the no-weapon path clamps them
-to six - the weapon-carrying variants use all eight.)
+`weapon_ofs` is 37 when the ped has a weapon selected and 0 otherwise, so
+the sets without a weapon are the local ped sprites 158..=165 (walking)
+and 166..=173 (running).  The engine's counters run to 8 frames, but the
+no-weapon path clamps them to six - the weapon-carrying variants use all
+eight.
+
+**Careful**: the walking and running cases have a second sprite set for
+`field_10_char_state == 0` (`baseId + 143 + frame` and
+`baseId + 135 + frame`, the local ped sprites 301..=306 and 293..=298).
+That is the state of a ped aiming a weapon - those sprites are *not* the
+walk cycle, and using them makes the ped look like it is fighting.
 
 ### 23.2 The rebuild
 

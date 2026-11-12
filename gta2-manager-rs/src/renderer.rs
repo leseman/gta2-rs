@@ -719,12 +719,13 @@ pub struct PlayerSprites {
     /// The six walking frames, in animation order.
     ///
     /// The engine's `Char_Anim_state::Walking_0` shows the sprite
-    /// `baseId + 143 + frame` - the local ped sprites 301..=306.
+    /// `baseId + weapon_ofs + frame`, with `weapon_ofs` = 0 without a weapon:
+    /// the local ped sprites 158..=163.
     pub walk: Vec<StySprite>,
     /// The six running frames, in animation order.
     ///
     /// The engine's `Char_Anim_state::Running_1` shows the sprite
-    /// `baseId + 135 + frame` - the local ped sprites 293..=298.
+    /// `baseId + weapon_ofs + frame + 8`: the local ped sprites 166..=171.
     pub run: Vec<StySprite>,
     /// The eight jump frames, in animation order.
     pub jump: Vec<StySprite>,

@@ -52,16 +52,24 @@ const PLAYER_STANDING_PED: usize = 211;
 const PLAYER_STANDING_FRAMES: usize = 4;
 /// Local ped sprite for the player's first walking frame.
 ///
-/// `Char_Anim_state::Walking_0` shows `baseId + 143 + frame`, so the
-/// walking animation is 158 + 143 + 0 ..= 158 + 143 + 5 = 301..=306.
-const PLAYER_WALK_PED: usize = 301;
+/// `Char_Anim_state::Walking_0` shows `baseId + weapon_ofs + frame`, and
+/// `weapon_ofs` is 0 without a weapon: the walking animation is
+/// 158 + 0 + 0 ..= 158 + 0 + 5 = 158..=163.
+///
+/// (The engine's other walking set, `baseId + 143 + frame`, belongs to the
+/// `field_10_char_state == 0` case - the ped aiming a weapon.)
+const PLAYER_WALK_PED: usize = 158;
 /// Number of frames in the walking animation.
 const PLAYER_WALK_FRAMES: usize = 6;
 /// Local ped sprite for the player's first running frame.
 ///
-/// `Char_Anim_state::Running_1` shows `baseId + 135 + frame`, so the
-/// running animation is 158 + 135 + 0 ..= 158 + 135 + 5 = 293..=298.
-const PLAYER_RUN_PED: usize = 293;
+/// `Char_Anim_state::Running_1` shows `baseId + weapon_ofs + frame + 8`,
+/// and `weapon_ofs` is 0 without a weapon: the running animation is
+/// 158 + 0 + 8 + 0 ..= 158 + 0 + 8 + 5 = 166..=171.
+///
+/// (The engine's other running set, `baseId + 135 + frame`, belongs to the
+/// `field_10_char_state == 0` case.)
+const PLAYER_RUN_PED: usize = 166;
 /// Number of frames in the running animation.
 const PLAYER_RUN_FRAMES: usize = 6;
 /// Local ped sprite for the player's first jump frame.
