@@ -646,6 +646,27 @@ const JUMP_SCALE_END: u32 = 24;
 /// The engine's `case 8` of the `Jumping_5` switch is the landing: it puts
 /// the ped back into `Char_B4_state` 1 and shows the landing sprite.
 const JUMP_LANDING_FRAME: u8 = 8;
+/// The number of fall animation frames (`Char_Anim_state::Normal_Fall_11`).
+///
+/// The engine's fall runs from frame 0 to 16; frames 14 to 16 are the
+/// "lethal fall" art, which the engine switches to when the ped is still
+/// falling after 14 ticks.
+const FALL_LAST_FRAME: u8 = 16;
+/// Ticks a fall animation frame is shown (`field_71_frame_delay` = 1).
+const FALL_FRAME_DELAY: u32 = 1;
+/// How much the vertical speed grows per logic tick while falling.
+///
+/// `kFpPoint01_6FD9A0` (1/100 of a tile) - the engine's fall acceleration.
+const FALL_Z_ACCEL: f32 = 0.01;
+/// The maximum vertical speed while falling, in tiles per logic tick.
+///
+/// `kFpPoint1_6FD824` (a tenth of a tile).
+const FALL_Z_SPEED_MAX: f32 = 0.1;
+/// How close to the ground the ped has to be to land, in tiles.
+///
+/// The engine lands the ped when its height is within
+/// `kFP16Eighth_6FDB04` (an eighth) above the ground.
+const FALL_LANDING_HEIGHT: f32 = 0.125;
 /// The sprite scale for a jump animation counter.
 ///
 /// The counter climbs while the ped rises and falls back on the way down.
@@ -674,6 +695,12 @@ pub struct PlayerSprites {
     pub standing: Option<StySprite>,
     /// The eight jump frames, in animation order.
     pub jump: Vec<StySprite>,
+    /// The seventeen fall frames, in animation order.
+    ///
+    /// The engine's `Char_Anim_state::Normal_Fall_11` shows the sprite
+    /// `baseId + 81 + frame`, so the fall frames are the local ped sprites
+    /// 239..=255.
+    pub fall: Vec<StySprite>,
 }
 
 /// One sprite frame of the player together with its uploaded texture.
@@ -698,6 +725,8 @@ enum PlayerAnim {
     Standing,
     /// `Char_Anim_state::Jumping_5`.
     Jumping(JumpAnim),
+    /// `Char_Anim_state::Normal_Fall_11`.
+    Falling(FallAnim),
 }
 
 /// The jump animation's per-tick bookkeeping.
@@ -713,6 +742,18 @@ struct JumpAnim {
     scale: f32,
 }
 
+/// The fall animation's per-tick bookkeeping.
+///
+/// The engine's `Char_Anim_state::Normal_Fall_11` has a frame delay of 1
+/// (so every frame is shown for two ticks) and runs from frame 0 to 16.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FallAnim {
+    /// The animation frame (`field_68_animation_frame`).
+    frame: u8,
+    /// Ticks spent in the current frame (`field_70_frame_timer`).
+    timer: u32,
+}
+
 /// What the renderer draws for the player right now.
 #[derive(Debug, Clone, Copy)]
 enum PlayerDraw {
@@ -724,6 +765,11 @@ enum PlayerDraw {
         frame: usize,
         /// Scale factor for the drawn quad.
         scale: f32,
+    },
+    /// A fall frame.
+    Fall {
+        /// Index into the fall frame list.
+        frame: usize,
     },
 }
 
@@ -742,6 +788,8 @@ pub struct Player {
     standing: Option<PlayerFrame>,
     /// The jump frames, in animation order.
     jump: Vec<PlayerFrame>,
+    /// The fall frames, in animation order.
+    fall_frames: Vec<PlayerFrame>,
     /// The current animation state.
     anim: PlayerAnim,
     /// What to draw right now.
@@ -750,6 +798,18 @@ pub struct Player {
     speed: f32,
     /// Current turn rate in degrees per second (`Ped::field_8_turn_speed`).
     turn_speed: f32,
+    /// The fall state (`None` when the ped is not falling).
+    fall: Option<FallState>,
+}
+
+/// The physics of a fall (`Char::field_90_fall_speed` and
+/// `Char::field_94_fall_z_speed`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FallState {
+    /// The vertical speed in tiles per logic tick.
+    pub z_speed: f32,
+    /// The horizontal speed in tiles per logic tick.
+    pub speed: f32,
 }
 
 impl Player {
@@ -761,10 +821,12 @@ impl Player {
             angle,
             standing: sprites.standing.map(PlayerFrame::new),
             jump: sprites.jump.into_iter().map(PlayerFrame::new).collect(),
+            fall_frames: sprites.fall.into_iter().map(PlayerFrame::new).collect(),
             anim: PlayerAnim::Standing,
             draw: PlayerDraw::Standing,
             speed: 0.0,
             turn_speed: 0.0,
+            fall: None,
         }
     }
 
@@ -865,7 +927,47 @@ impl Player {
                 }
                 self.anim = PlayerAnim::Jumping(jump);
             }
+            PlayerAnim::Falling(mut fall) => {
+                // `Char_Anim_state::Normal_Fall_11`: the frame delay is 1
+                // (every frame is shown for two ticks) and the sprite is
+                // `baseId + 81 + frame`.
+                fall.timer += 1;
+                let frame = fall.frame as usize;
+                self.draw = match self.fall_frames.get(frame) {
+                    Some(_) => PlayerDraw::Fall { frame },
+                    None => PlayerDraw::Standing,
+                };
+                if fall.timer > FALL_FRAME_DELAY {
+                    fall.timer = 0;
+                    if fall.frame < FALL_LAST_FRAME {
+                        fall.frame += 1;
+                    }
+                }
+                self.anim = PlayerAnim::Falling(fall);
+            }
         }
+    }
+
+    /// True while the ped is falling.
+    pub fn is_falling(&self) -> bool {
+        self.fall.is_some()
+    }
+
+    /// Start falling (`Char::state_0_54DDF0`).
+    ///
+    /// The engine switches to `Char_Anim_state::Normal_Fall_11` and keeps
+    /// the horizontal speed the ped was walking with.
+    fn start_fall(&mut self) {
+        if self.is_falling() {
+            return;
+        }
+        self.anim = PlayerAnim::Falling(FallAnim { frame: 0, timer: 0 });
+        self.fall = Some(FallState {
+            z_speed: 0.0,
+            // The engine's velocities are distances per logic tick, so the
+            // walking speed (tiles per second) is scaled down.
+            speed: self.speed * GAME_TICK,
+        });
     }
 
     /// The frame to draw and the scale the engine applies to it.
@@ -873,6 +975,7 @@ impl Player {
         match self.draw {
             PlayerDraw::Standing => self.standing.as_mut().map(|f| (f, 1.0)),
             PlayerDraw::Jump { frame, scale } => self.jump.get_mut(frame).map(|f| (f, scale)),
+            PlayerDraw::Fall { frame } => self.fall_frames.get_mut(frame).map(|f| (f, 1.0)),
         }
     }
 }
@@ -881,35 +984,116 @@ impl Player {
 ///
 /// Wall and diagonal checks come first, then the ground query: the
 /// destination must have a walkable surface within the step-up limit.
-fn can_move(map: &GmpMap, from_x: f32, from_y: f32, to_x: f32, to_y: f32, z: f32) -> bool {
+///
+/// `need_ground` is false for a jump: the engine's jump is a leap over
+/// gaps, so the ped moves on even when there is nothing below it (and
+/// falls afterwards if it does not reach the other side).
+fn can_move(
+    map: &GmpMap,
+    from_x: f32,
+    from_y: f32,
+    to_x: f32,
+    to_y: f32,
+    z: f32,
+    need_ground: bool,
+) -> bool {
     if map.wall_blocks_move(from_x, from_y, to_x, to_y, z) {
         return false;
     }
-    map.ground_z_near(to_x, to_y, z).is_some()
+    !need_ground || map.ground_z_near(to_x, to_y, z).is_some()
 }
 
 /// Try a full move, then each axis on its own, so the player slides along a
 /// wall instead of stopping dead when walking diagonally into it.
 fn try_move(map: &GmpMap, x: f32, y: f32, z: f32, dx: f32, dy: f32) -> (f32, f32) {
+    try_move_with_ground(map, x, y, z, dx, dy, true)
+}
+
+/// [`try_move`] without the ground check (the jump).
+fn try_move_with_ground(
+    map: &GmpMap,
+    x: f32,
+    y: f32,
+    z: f32,
+    dx: f32,
+    dy: f32,
+    need_ground: bool,
+) -> (f32, f32) {
     let clamp = |v: f32| v.clamp(0.0, 255.999);
     let nx = clamp(x + dx);
     let ny = clamp(y + dy);
-    if can_move(map, x, y, nx, ny, z) {
+    if can_move(map, x, y, nx, ny, z, need_ground) {
         return (nx, ny);
     }
     if dx != 0.0 {
         let sx = clamp(x + dx);
-        if can_move(map, x, y, sx, y, z) {
+        if can_move(map, x, y, sx, y, z, need_ground) {
             return (sx, y);
         }
     }
     if dy != 0.0 {
         let sy = clamp(y + dy);
-        if can_move(map, x, y, x, sy, z) {
+        if can_move(map, x, y, x, sy, z, need_ground) {
             return (x, sy);
         }
     }
     (x, y)
+}
+
+/// Whether the ped has nothing to stand on and starts to fall.
+///
+/// `Char::state_0_54DDF0` looks at the block under the ped and 3/16 of a
+/// tile ahead of it (in the direction it faces): when both are air the ped
+/// is over a hole and falls.  The level checked is the one below the ped
+/// when its height is integral, otherwise the one it is in (a ped on a
+/// slope).
+fn falls_ahead(map: &GmpMap, x: f32, y: f32, z: f32, angle: f32) -> bool {
+    let level = if (z - z.floor()).abs() < 1e-4 {
+        z.floor() as i32 - 1
+    } else {
+        z.floor() as i32
+    };
+    // The ground under the ped: without it the ped is over a hole.
+    if map.has_ground_at(x.floor() as i32, y.floor() as i32, level) {
+        return false;
+    }
+    // And 3/16 of a tile ahead of it.
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let ahead_x = (x - sin * 3.0 / 16.0).floor() as i32;
+    let ahead_y = (y - cos * 3.0 / 16.0).floor() as i32;
+    !map.has_ground_at(ahead_x, ahead_y, level)
+}
+
+/// One logic tick of the fall (`Char::state_8_5520A0`).
+///
+/// The ped keeps drifting forward with the speed it was walking with, its
+/// vertical speed grows by 1/100 of a tile per tick (up to a tenth) and the
+/// ped lands when it is within an eighth of a tile above the ground.
+fn fall_step(map: &GmpMap, player: &mut Player) {
+    let Some(fall) = player.fall else {
+        return;
+    };
+    // The ped keeps drifting forward with the speed it was walking with.
+    let (sin, cos) = player.angle.to_radians().sin_cos();
+    let nx = player.x - sin * fall.speed;
+    let ny = player.y - cos * fall.speed;
+    if !map.wall_blocks_move(player.x, player.y, nx, ny, player.z) {
+        player.x = nx;
+        player.y = ny;
+    }
+    let ground_z = map.ground_z_below(player.x, player.y, player.z);
+    if player.z < ground_z || player.z >= ground_z + FALL_LANDING_HEIGHT {
+        // Still falling: speed up.
+        let z_speed = (fall.z_speed + FALL_Z_ACCEL).min(FALL_Z_SPEED_MAX);
+        player.z -= z_speed;
+        player.fall = Some(FallState { z_speed, ..fall });
+    } else {
+        // Landed.
+        player.z = ground_z;
+        player.fall = None;
+        player.anim = PlayerAnim::Standing;
+        player.draw = PlayerDraw::Standing;
+    }
 }
 
 /// Renderer for GTA2 maps with authentic semi-3D depth.
@@ -1132,6 +1316,11 @@ impl MapRenderer {
         self.player.as_ref().is_some_and(Player::is_jumping)
     }
 
+    /// True while the player ped is falling.
+    pub fn player_is_falling(&self) -> bool {
+        self.player.as_ref().is_some_and(Player::is_falling)
+    }
+
     /// Apply the tank-style controls and keep the camera on the player.
     ///
     /// Forward/backward move along the facing direction, left/right rotate.
@@ -1167,6 +1356,11 @@ impl MapRenderer {
             self.tile_animations.update();
             if let Some(player) = self.player.as_mut() {
                 player.tick_anim();
+                // The fall runs on the logic tick, like the engine's falling
+                // state (`Char::state_8_5520A0`).
+                if player.is_falling() {
+                    fall_step(gmp_map, player);
+                }
             }
         }
 
@@ -1218,15 +1412,47 @@ impl MapRenderer {
         }
         player.angle = player.angle.rem_euclid(360.0);
 
-        if player.is_jumping() {
+        // `Char::ManageZCoordAndSlopes_548590` follows the ground with the
+        // feet; the engine does that during the movement, so the height is
+        // up to date when the fall check looks at it.
+        //
+        // A drop of more than a step is not followed: walking off a ledge
+        // is the fall's job, and a jump flies over the gap below it.
+        if !player.is_falling() {
+            if let Some(z) = gmp_map.ground_z_near(player.x, player.y, player.z) {
+                if z >= player.z - crate::map::MAX_STEP_UP {
+                    player.z = z;
+                }
+            }
+        }
+
+        if player.is_falling() {
+            // The fall state owns the ped: it drifts forward and drops (on
+            // the logic tick, see `fall_step`).
+        } else if player.is_jumping() {
             // A jumping ped keeps moving along its facing at the jump
             // speed: `Char::DoJump_5454D0` sets `field_38_velocity` to
             // `gRunOrJumpSpeed_6FD7D0` (4/64 of a tile per logic tick)
             // and `Char::state_0_54DDF0` holds it there for the whole
             // jump, no matter which way the player is steering.
+            //
+            // The jump ignores a missing ground - it is a leap over gaps -
+            // but walls still stop the ped.  Whether the other side is
+            // reached is decided when the jump ends: only then does the
+            // engine look for ground and start a fall
+            // (`Char::state_0_54DDF0`: "A jumping ped only starts falling
+            // once the jump is over").
             let (sin, cos) = player.angle.to_radians().sin_cos();
             let step = PLAYER_WALK_SPEED * dt;
-            let (x, y) = try_move(gmp_map, player.x, player.y, player.z, -sin * step, -cos * step);
+            let (x, y) = try_move_with_ground(
+                gmp_map,
+                player.x,
+                player.y,
+                player.z,
+                -sin * step,
+                -cos * step,
+                false,
+            );
             player.x = x;
             player.y = y;
         } else {
@@ -1238,19 +1464,30 @@ impl MapRenderer {
                 direction -= 1.0;
             }
 
+            // The engine looks 3/16 of a tile ahead of the ped: when
+            // there is no ground there the ped falls - even when it stands
+            // still at the edge.
+            if falls_ahead(gmp_map, player.x, player.y, player.z, player.angle) {
+                player.start_fall();
+            }
+
             if direction != 0.0 {
-                // `Char::state_0_54DDF0` ramps the velocity up to
-                // `field_3C_run_or_jump_speed` by 1/256 of a tile per tick.
-                player.speed = (player.speed + PLAYER_SPEED_ACCEL * dt)
-                    .min(PLAYER_WALK_SPEED);
-                // `Ang16` 0 = north (-y); increasing angle turns towards west.
-                let (sin, cos) = player.angle.to_radians().sin_cos();
-                let step = player.speed * direction * dt;
-                let dx = -sin * step;
-                let dy = -cos * step;
-                let (x, y) = try_move(gmp_map, player.x, player.y, player.z, dx, dy);
-                player.x = x;
-                player.y = y;
+                if !player.is_falling() {
+                    // `Char::state_0_54DDF0` ramps the velocity up to
+                    // `field_3C_run_or_jump_speed` by 1/256 of a tile per
+                    // tick.
+                    player.speed = (player.speed + PLAYER_SPEED_ACCEL * dt)
+                        .min(PLAYER_WALK_SPEED);
+                    // `Ang16` 0 = north (-y); increasing angle turns
+                    // towards west.
+                    let (sin, cos) = player.angle.to_radians().sin_cos();
+                    let step = player.speed * direction * dt;
+                    let dx = -sin * step;
+                    let dy = -cos * step;
+                    let (x, y) = try_move(gmp_map, player.x, player.y, player.z, dx, dy);
+                    player.x = x;
+                    player.y = y;
+                }
             } else {
                 // The engine clears the velocity as soon as the move
                 // direction is zero.
@@ -1258,10 +1495,14 @@ impl MapRenderer {
             }
         }
 
-        // `Char::ManageZCoordAndSlopes_548590` runs for a jumping ped too,
-        // so the feet height keeps following the ground.
-        if let Some(z) = gmp_map.ground_z_near(player.x, player.y, player.z) {
-            player.z = z;
+        // The same after the move: the feet follow the ground, but a
+        // falling ped owns its own height.
+        if !player.is_falling() {
+            if let Some(z) = gmp_map.ground_z_near(player.x, player.y, player.z) {
+                if z >= player.z - crate::map::MAX_STEP_UP {
+                    player.z = z;
+                }
+            }
         }
 
         // The jump animation runs on the game's 30 Hz logic tick
@@ -3242,6 +3483,7 @@ mod tests {
         PlayerSprites {
             standing: Some(frame(18, 16)),
             jump: (0..8).map(|_| frame(20, 20)).collect(),
+            fall: (0..17).map(|_| frame(14, 10)).collect(),
         }
     }
 
@@ -3252,7 +3494,7 @@ mod tests {
     fn jump_starts_on_the_press_edge_and_is_ignored_in_mid_air() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites());
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
 
         assert!(!renderer.player_is_jumping());
 
@@ -3286,7 +3528,7 @@ mod tests {
     fn jump_animation_advances_on_the_30hz_logic_tick() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites());
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
 
         renderer.update_player(
             PlayerInput {
@@ -3336,7 +3578,7 @@ mod tests {
     fn jump_runs_through_its_frames_and_lands() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites());
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
 
         renderer.update_player(
             PlayerInput {
@@ -3356,6 +3598,7 @@ mod tests {
             frames.push(match player.draw {
                 PlayerDraw::Standing => None,
                 PlayerDraw::Jump { frame, .. } => Some(frame),
+                PlayerDraw::Fall { frame } => Some(frame),
             });
         }
 
@@ -3397,7 +3640,7 @@ mod tests {
     fn jump_scales_the_ped_up_and_back_down() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites());
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
 
         renderer.update_player(
             PlayerInput {
@@ -3416,6 +3659,7 @@ mod tests {
             scales.push(match player.draw {
                 PlayerDraw::Standing => 1.0,
                 PlayerDraw::Jump { scale, .. } => scale,
+                PlayerDraw::Fall { .. } => 1.0,
             });
         }
 
@@ -3442,7 +3686,7 @@ mod tests {
     fn jump_carries_the_player_forward() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites());
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
 
         let start = renderer.player_position().expect("player");
         renderer.update_player(
@@ -3509,6 +3753,7 @@ mod tests {
                     pixels: vec![255; 18 * 16 * 4],
                 }),
                 jump: Vec::new(),
+                fall: Vec::new(),
             },
         );
 
@@ -3578,7 +3823,7 @@ mod tests {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
         // Angle 0 = north (-y), like `Ang16` 0.
-        renderer.set_player(10.0, 20.0, 2.0, 0.0, PlayerSprites::default());
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, PlayerSprites::default());
 
         renderer.update_player(
             PlayerInput {
@@ -3636,7 +3881,7 @@ mod tests {
     fn player_turns_and_backs_up() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        renderer.set_player(10.0, 20.0, 2.0, 0.0, PlayerSprites::default());
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, PlayerSprites::default());
 
         // Turning left increases the `Ang16` angle (north -> west).
         renderer.update_player(
@@ -3699,7 +3944,7 @@ mod tests {
     fn player_walks_backwards_along_facing() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        renderer.set_player(10.0, 20.0, 2.0, 0.0, PlayerSprites::default());
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, PlayerSprites::default());
 
         // Run the walking speed up to the engine's top speed.
         for _ in 0..16 {
@@ -3839,6 +4084,31 @@ mod tests {
         }
     }
 
+    /// A map with a pavement at level 1 (its top at z = 2) and holes in the
+    /// given cells, for the fall tests.
+    fn ledge_map(holes: &[(i32, i32)]) -> GmpMap {
+        let mut map = walkable_flat_map();
+        for y in 0..256 {
+            for x in 0..256 {
+                map.columns[y * 256 + x] = Some(crate::map::Column {
+                    height: 2,
+                    offset: 1,
+                    block_ids: vec![1],
+                });
+            }
+        }
+        // The holes have no pavement at level 1, but the ground below them
+        // (level 0) is still there, so the ped lands on it.
+        for &(x, y) in holes {
+            map.columns[y as usize * 256 + x as usize] = Some(crate::map::Column {
+                height: 1,
+                offset: 0,
+                block_ids: vec![1],
+            });
+        }
+        map
+    }
+
     /// A map with a flat, walkable pavement block (level 0, top at z = 1)
     /// everywhere, for movement/collision tests.
     fn walkable_flat_map() -> GmpMap {
@@ -3938,7 +4208,7 @@ mod tests {
     fn the_player_turns_towards_the_mouse() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        renderer.set_player(10.0, 20.0, 2.0, 0.0, PlayerSprites::default());
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, PlayerSprites::default());
 
         // `Ang16` 90 degrees is west (the angle grows from north towards
         // west).
@@ -3981,7 +4251,7 @@ mod tests {
     fn the_mouse_aim_follows_the_pointer() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        renderer.set_player(10.0, 20.0, 2.0, 0.0, PlayerSprites::default());
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, PlayerSprites::default());
         renderer.camera.center_x = 10.0;
         renderer.camera.center_y = 20.0;
         let screen = screen_rect();
@@ -4009,6 +4279,133 @@ mod tests {
 
         // The pointer on the ped itself: no aim, the facing is kept.
         assert_eq!(renderer.aim_angle(screen, centre), None);
+    }
+
+    /// Walking off a ledge makes the ped fall (`Char::state_0_54DDF0`).
+    ///
+    /// The engine looks 3/16 of a tile ahead of the ped: when there is no
+    /// ground there the ped starts to fall.
+    #[test]
+    fn the_ped_falls_when_it_walks_off_a_ledge() {
+        let map = ledge_map(&[(11, 10)]);
+        let mut renderer = test_renderer();
+        renderer.set_player(10.5, 10.5, 2.0, 270.0, PlayerSprites::default());
+
+        // `Ang16` 270 faces east (+x), towards the hole.
+        for _ in 0..20 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+            if renderer.player_is_falling() {
+                break;
+            }
+        }
+        assert!(
+            renderer.player_is_falling(),
+            "the ped should fall into the hole"
+        );
+        let z_before = renderer.player_position().unwrap()[2];
+
+        // The fall: the ped drops and lands on the ground below.
+        for _ in 0..60 {
+            renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        }
+        let p = renderer.player_position().expect("player");
+        assert!(!renderer.player_is_falling(), "the ped should have landed");
+        assert!(p[2] < z_before, "the ped should have dropped: {p:?}");
+        assert!(p[0] > 10.5, "the ped keeps drifting forward: {p:?}");
+    }
+
+    /// A jump only ends in a fall when the other side is not reached
+    /// (`Char::state_0_54DDF0`: "A jumping ped only starts falling once the
+    /// jump is over").
+    #[test]
+    fn a_jump_only_falls_when_the_other_side_is_not_reached() {
+        // One tile wide: the jump carries the ped 1.6 tiles, so it lands.
+        let map = ledge_map(&[(11, 10)]);
+        let mut renderer = test_renderer();
+        renderer.set_player(10.5, 10.5, 2.0, 270.0, PlayerSprites::default());
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                jump: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        assert!(renderer.player_is_jumping(), "the ped should jump");
+        for _ in 0..40 {
+            renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        }
+        let p = renderer.player_position().expect("player");
+        assert!(
+            !renderer.player_is_falling(),
+            "the jump reached the other side: {p:?}"
+        );
+        assert!(p[0] > 11.0, "the ped should have crossed the hole: {p:?}");
+
+        // Three tiles wide: the jump does not reach the other side.
+        let map = ledge_map(&[(11, 10), (12, 10), (13, 10)]);
+        let mut renderer = test_renderer();
+        renderer.set_player(10.5, 10.5, 2.0, 270.0, PlayerSprites::default());
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                jump: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        for _ in 0..40 {
+            renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        }
+        assert!(
+            renderer.player_is_falling(),
+            "the jump did not reach the other side"
+        );
+    }
+
+    /// The fall animation runs through the engine's seventeen frames.
+    #[test]
+    fn the_fall_animation_runs_through_its_frames() {
+        let map = ledge_map(&[(11, 10)]);
+        let mut renderer = test_renderer();
+        renderer.set_player(10.5, 10.5, 2.0, 270.0, jumping_player_sprites());
+        for _ in 0..20 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+            if renderer.player_is_falling() {
+                break;
+            }
+        }
+        assert!(renderer.player_is_falling());
+
+        let mut frames = Vec::new();
+        for _ in 0..40 {
+            renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+            let player = renderer.player.as_ref().expect("player");
+            frames.push(match player.draw {
+                PlayerDraw::Fall { frame } => Some(frame),
+                _ => None,
+            });
+        }
+        // The first frames of the fall animation, one every two ticks.
+        assert_eq!(&frames[..6], &[Some(0), Some(0), Some(1), Some(1), Some(2), Some(2)]);
+        // The animation never runs past the last frame.
+        assert!(frames.iter().flatten().all(|f| *f <= 16), "{frames:?}");
     }
 
     /// A partial-top block (slope index 55) must inset its south wall to 3/8

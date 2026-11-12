@@ -2202,6 +2202,114 @@ are now in the world.  Tests: the `OBJI` sprite ranges in `src/sty.rs`,
 and the records, the ground height and the drawn size of the cones
 against the real `ste` map in `tests/renderer_smoke.rs`.
 
+## 22. Falling **[implemented in gta2-manager-rs]**
+
+### 22.1 When the ped falls
+
+`Char::state_0_54DDF0` (the walking state) looks at the block under the
+ped and 3/16 of a tile ahead of it:
+
+```cpp
+    if (block_type == 0 && (field_58_flags & 1) == 0)   // no ground under the ped
+    {
+        ... the position 3/16 of a tile ahead ...
+        if (gCharB4_Saved_Zpos_6FD7FC.GetFracValue() == kFP16Zero_6FD9E4)
+            block_type = GetBlockTypeAtCoord_420420(ahead, Saved_Zpos.ToInt() - 1);
+        else
+            block_type = GetBlockTypeAtCoord_420420(ahead, Saved_Zpos.ToInt());
+        if (block_type == AIR)
+        {
+            if (field_10_char_state != Char_B4_state::Jumping_15)
+            {
+            start_falling:
+                field_6C_animation_state = Char_Anim_state::Normal_Fall_11;
+                field_68_animation_frame = 0;
+                ...
+                field_90_fall_speed = field_38_velocity;
+                field_94_fall_z_speed = kFP16Zero_6FD9E4;
+                Char::state_8_5520A0();
+                return;
+            }
+            // A jumping ped only starts falling once the jump is over
+            if (this->field_68_animation_frame == 7 || this->field_7C_pPed->field_21C_bf.bAttacking)
+            {
+                this->field_10_char_state = 1;
+                field_7C_pPed->ClearAttacking_403A40();
+                goto start_falling;
+            }
+        }
+    }
+```
+
+So:
+
+* the ped falls when it is **over a hole** (no ground under it) and there
+  is none just ahead;
+* a **jumping** ped only starts falling once the jump is over - the jump
+  itself is a leap over gaps, so the ped flies over them and only falls
+  if the other side is not reached;
+* the level that is looked at is the one below the ped when its height is
+  integral, otherwise the one it is in (a ped on a slope).
+
+The rebuild implements the same rule with `GmpMap::has_ground_at`.  One
+difference: a block whose slope lives in the block above (the slope byte
+0xFC) counts as ground, because it carries the floor the slope starts
+from and that floor is drawn.
+
+### 22.2 The fall
+
+`Char::state_8_5520A0`, the `ped_state_2::falling_19` case, runs on
+every logic tick:
+
+```cpp
+    ground_z = gMap->FindGroundZBelowCoord_4E4D40(Saved_Xpos, Saved_Ypos, Saved_Zpos);
+    if (Saved_Zpos < ground_z || Saved_Zpos >= ground_z + kFP16Eighth_6FDB04)
+    {
+        // drift forward with the walking speed, then:
+        if (field_94_fall_z_speed < kFpPoint1_6FD824) field_94_fall_z_speed += kFpPoint01_6FD9A0;
+        field_80_sprite_ptr->field_1C_zpos -= field_94_fall_z_speed;
+        if (field_90_fall_speed > kFP16One_6FD9E8) field_90_fall_speed -= kFpPoint2_6FD82C;
+    }
+    else
+    {
+        field_80_sprite_ptr->field_1C_zpos = ground_z;   // landed
+        ...
+    }
+```
+
+* the vertical speed starts at zero and grows by `kFpPoint01_6FD9A0`
+  (1/100 of a tile) per tick, up to `kFpPoint1_6FD824` (a tenth);
+* the ped keeps drifting forward with the speed it was walking with
+  (`field_90_fall_speed` = the walking velocity, 4/64 of a tile per tick);
+* the ped lands when it is within `kFP16Eighth_6FDB04` (an eighth) above
+  the ground below it (`FindGroundZBelowCoord_4E4D40`: the top of the
+  highest non-air block at or below the ped).
+
+### 22.3 The animation
+
+`Char_Anim_state::Normal_Fall_11` has a frame delay of 1 (every frame is
+shown for two ticks) and runs from frame 0 to 16, showing the sprite
+`baseId + 81 + frame` - the local ped sprites **239..255**.  Frames 10 to
+13 make the ped take damage and frames 14 to 16 are the "lethal fall"
+art; the rebuild leaves the damage out for now.
+
+### 22.4 The rebuild
+
+* `src/map.rs`: `has_ground_at` (the ground test) and `ground_z_below`
+  (the engine's `FindGroundZBelowCoord_4E4D40`).
+* `src/renderer.rs`: `PlayerAnim::Falling` with its own frames, the
+  `FallState` (the two speeds), `fall_step` (the physics, on the 30 Hz
+  logic tick) and `falls_ahead` (the trigger).  The feet height now
+  follows the ground only when the drop is within a step - a bigger drop
+  is the fall's job, and a jump flies over the gap below it.
+* `src/bin/gta2.rs`: the fall frames (the local ped sprites 239..255) are
+  decoded with the player's remap.
+
+Tests: the fall trigger, the physics, the landing and the animation
+frames in `src/renderer.rs`, and the jump that reaches the other side
+(and the one that does not).
+
+
 
 
 

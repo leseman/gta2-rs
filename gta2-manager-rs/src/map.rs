@@ -641,6 +641,55 @@ impl GmpMap {
             .map_or(false, |block| face_wall(block.face(side)))
     }
 
+    /// Whether the cell (x, y) has ground at `level`.
+    ///
+    /// The engine's `GetBlockTypeAtCoord_420420` returns the block's surface
+    /// type, and `AIR` means "no ground".  A block whose slope lives in the
+    /// block above (the slope byte 0xFC) has no surface of its own, but it
+    /// carries the floor that the slope starts from - and that floor is
+    /// drawn, so the ped walks on it.
+    pub fn has_ground_at(&self, x: i32, y: i32, level: i32) -> bool {
+        match self.block_at(x, y, level) {
+            Some(block) => {
+                block.block_type() != BlockType::Air || (block.slope_type & 0xFC) == 0xFC
+            }
+            None => false,
+        }
+    }
+
+    /// The height of the ground below (x, y, z).
+    ///
+    /// `Map_0x370::FindGroundZBelowCoord_4E4D40`: the top of the highest
+    /// non-air block at or below `z - 1`, with the slope adjustment.  When
+    /// there is no block at all the engine returns 1.0 - a height above the
+    /// ped, so that the fall goes on.
+    pub fn ground_z_below(&self, x: f32, y: f32, z: f32) -> f32 {
+        let xi = x.floor() as i32;
+        let yi = y.floor() as i32;
+        let mut level = z.floor() as i32 - 1;
+        let mut found = None;
+        while level >= 0 {
+            if let Some(block) = self.block_at(xi, yi, level) {
+                if block.block_type() != BlockType::Air {
+                    found = Some((level, block));
+                    break;
+                }
+            }
+            level -= 1;
+        }
+        let Some((level, block)) = found else {
+            return 1.0;
+        };
+        if let Some(slope) = slope_gradient(block.slope_type) {
+            let mut relative = slope.height(x - xi as f32, y - yi as f32);
+            if relative == 0.0 {
+                relative = 1.0 / 64.0;
+            }
+            return level as f32 + relative;
+        }
+        (level + 1) as f32
+    }
+
     /// Whether (x, y) is inside the solid half of a diagonal-wall block at
     /// `level`.
     #[inline]

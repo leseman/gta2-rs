@@ -53,6 +53,14 @@ const PLAYER_STANDING_PED: usize = 211;
 const PLAYER_JUMP_PED: usize = 174;
 /// Number of frames in the jump animation.
 const PLAYER_JUMP_FRAMES: usize = 8;
+/// Local ped sprite for the player's first fall frame.
+///
+/// `Char_Anim_state::Normal_Fall_11` uses `baseId + 81 + frame`
+/// (`Char::UpdateAnimState_546360`), so the fall animation is
+/// 158 + 81 + 0 ..= 158 + 81 + 16 = 239..=255.
+const PLAYER_FALL_PED: usize = 239;
+/// Number of frames in the fall animation.
+const PLAYER_FALL_FRAMES: usize = 17;
 /// Default ped remap used by the player (`player_2`), per `SCRCMD_PLAYER_PED`.
 const PLAYER_REMAP: u8 = 25;
 
@@ -802,7 +810,22 @@ fn load_map(
                 })
                 .collect::<Option<Vec<_>>>()
                 .unwrap_or_default();
-            PlayerSprites { standing, jump }
+            // The fall animation (`Char_Anim_state::Normal_Fall_11`).
+            let fall = (0..PLAYER_FALL_FRAMES)
+                .map(|frame| {
+                    sty.parse_sprite(
+                        &pal_data,
+                        ped_base + PLAYER_FALL_PED + frame,
+                        SpritePalette::PedRemap(remap),
+                    )
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default();
+            PlayerSprites {
+                standing,
+                jump,
+                fall,
+            }
         })
         .unwrap_or_default()
     };
