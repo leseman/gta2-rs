@@ -2309,6 +2309,52 @@ Tests: the fall trigger, the physics, the landing and the animation
 frames in `src/renderer.rs`, and the jump that reaches the other side
 (and the one that does not).
 
+## 23. The walk animation **[implemented in gta2-manager-rs]**
+
+### 23.1 The engine's animations
+
+`Char::CheckCollisionsAndUpdateAnim_54DD70` picks the animation from the
+velocity, every tick:
+
+```cpp
+    if (field_38_velocity != kZeroVelocity_6FD7C0)
+        this->field_6C_animation_state = field_38_velocity > k_CollisionRepulsionSpeed_6FD7BC;
+    else
+        this->field_6C_animation_state = Char_Anim_state::Standing_2;
+```
+
+`k_CollisionRepulsionSpeed_6FD7BC` is 1/32 of a tile per tick, so the ped
+**runs** above that speed and **walks** below it, and **stands** when it is
+still.  (The player reaches 4/64 of a tile per tick, so it runs at full
+speed and only walks while the speed ramps up.)
+
+The animation cases in `Char::UpdateAnimState_546360` give the sprites
+and the frame timing (`field_70_frame_timer` is bumped at the top of the
+function, so a frame is shown for `delay + 1` ticks):
+
+| state | sprite | frames shown | ticks per frame |
+|---|---|---|---|
+| `Standing_2` | `baseId + 53 + frame` | 4 (211..=214) | 9 |
+| `Walking_0`  | `baseId + 143 + frame` | 6 (301..=306) | 3 |
+| `Running_1`  | `baseId + 135 + frame` | 6 (293..=298) | 2 |
+
+(The engine's counters run to 8 frames, but the no-weapon path clamps them
+to six - the weapon-carrying variants use all eight.)
+
+### 23.2 The rebuild
+
+* `src/renderer.rs`: `PlayerAnim::Standing`/`Walking`/`Running` with the
+  frame counter and timer, the state selection from the velocity and the
+  three frame delays.
+* `src/bin/gta2.rs`: the four standing, six walking and six running frames
+  are decoded with the player's remap.
+
+Tests: the state selection (walk while the speed ramps up, run at full
+speed), the frame timing of the walk and the idle animations, and an end
+to end test against the real `wil` map that the drawn sprite changes
+while the ped walks.
+
+
 
 
 

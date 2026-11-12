@@ -44,6 +44,26 @@ const BONUS_LETTERS: &[char] = &['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
 /// 158) and `Char_Anim_state::Standing_2`, whose first frame is offset 53:
 /// 158 + 53 + 0 = 211. Ped graphics start at index 1 of the `SPRB` bases.
 const PLAYER_STANDING_PED: usize = 211;
+/// Number of frames in the standing animation.
+///
+/// `Char_Anim_state::Standing_2` shows `baseId + 53 + frame`
+/// (`Char::UpdateAnimState_546360`), so the idle animation is
+/// 158 + 53 + 0 ..= 158 + 53 + 3 = 211..=214.
+const PLAYER_STANDING_FRAMES: usize = 4;
+/// Local ped sprite for the player's first walking frame.
+///
+/// `Char_Anim_state::Walking_0` shows `baseId + 143 + frame`, so the
+/// walking animation is 158 + 143 + 0 ..= 158 + 143 + 5 = 301..=306.
+const PLAYER_WALK_PED: usize = 301;
+/// Number of frames in the walking animation.
+const PLAYER_WALK_FRAMES: usize = 6;
+/// Local ped sprite for the player's first running frame.
+///
+/// `Char_Anim_state::Running_1` shows `baseId + 135 + frame`, so the
+/// running animation is 158 + 135 + 0 ..= 158 + 135 + 5 = 293..=298.
+const PLAYER_RUN_PED: usize = 293;
+/// Number of frames in the running animation.
+const PLAYER_RUN_FRAMES: usize = 6;
 /// Local ped sprite for the player's first jump frame.
 ///
 /// `Char_Anim_state::Jumping_5` uses `baseId + 16 + frame`
@@ -795,34 +815,34 @@ fn load_map(
         let remap = player_start.map(|s| s.remap).unwrap_or(PLAYER_REMAP);
         sty.sprite_graphic_bases().map(|bases| {
             let ped_base = bases[1] as usize;
-            let standing = sty.parse_sprite(
-                &pal_data,
-                ped_base + PLAYER_STANDING_PED,
-                SpritePalette::PedRemap(remap),
-            );
-            let jump = (0..PLAYER_JUMP_FRAMES)
-                .map(|frame| {
-                    sty.parse_sprite(
-                        &pal_data,
-                        ped_base + PLAYER_JUMP_PED + frame,
-                        SpritePalette::PedRemap(remap),
-                    )
-                })
-                .collect::<Option<Vec<_>>>()
-                .unwrap_or_default();
-            // The fall animation (`Char_Anim_state::Normal_Fall_11`).
-            let fall = (0..PLAYER_FALL_FRAMES)
-                .map(|frame| {
-                    sty.parse_sprite(
-                        &pal_data,
-                        ped_base + PLAYER_FALL_PED + frame,
-                        SpritePalette::PedRemap(remap),
-                    )
-                })
-                .collect::<Option<Vec<_>>>()
-                .unwrap_or_default();
+            let frames = |first: usize, count: usize| {
+                (0..count)
+                    .map(|frame| {
+                        sty.parse_sprite(
+                            &pal_data,
+                            ped_base + first + frame,
+                            SpritePalette::PedRemap(remap),
+                        )
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .unwrap_or_default()
+            };
+            // The engine's animations:
+            //   Standing_2   baseId + 53  + frame   (4 frames)
+            //   Walking_0    baseId + 143 + frame   (6 frames)
+            //   Running_1    baseId + 135 + frame   (6 frames)
+            //   Jumping_5    baseId + 16  + frame   (8 frames)
+            //   Normal_Fall_11 baseId + 81 + frame  (17 frames)
+            // with baseId = 158 for `character_1`.
+            let standing = frames(PLAYER_STANDING_PED, PLAYER_STANDING_FRAMES);
+            let walk = frames(PLAYER_WALK_PED, PLAYER_WALK_FRAMES);
+            let run = frames(PLAYER_RUN_PED, PLAYER_RUN_FRAMES);
+            let jump = frames(PLAYER_JUMP_PED, PLAYER_JUMP_FRAMES);
+            let fall = frames(PLAYER_FALL_PED, PLAYER_FALL_FRAMES);
             PlayerSprites {
                 standing,
+                walk,
+                run,
                 jump,
                 fall,
             }

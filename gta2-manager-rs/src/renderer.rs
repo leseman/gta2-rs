@@ -641,6 +641,26 @@ const JUMP_SCALE_STEP: f32 = 0.03;
 const JUMP_SCALE_PEAK: u32 = 12;
 /// The counter at which the engine stops scaling the sprite down again.
 const JUMP_SCALE_END: u32 = 24;
+/// The speed above which the ped runs instead of walking, in tiles per
+/// second.
+///
+/// `k_CollisionRepulsionSpeed_6FD7BC` = 1/32 of a tile per logic tick;
+/// `Char::CheckCollisionsAndUpdateAnim_54DD70` picks
+/// `Char_Anim_state::Running_1` above it and `Char_Anim_state::Walking_0`
+/// below it.
+const PLAYER_RUN_SPEED: f32 = (1.0 / 32.0) / GAME_TICK;
+/// Ticks a standing animation frame is shown (the engine's timer > 8).
+const STANDING_FRAME_DELAY: u32 = 8;
+/// Ticks a walking animation frame is shown (the engine's timer > 2).
+const WALK_FRAME_DELAY: u32 = 2;
+/// Ticks a running animation frame is shown (the engine's timer > 1).
+const RUN_FRAME_DELAY: u32 = 1;
+/// The number of frames in the standing animation.
+const STANDING_FRAMES: u8 = 4;
+/// The number of frames in the walking animation.
+const WALK_FRAMES: u8 = 6;
+/// The number of frames in the running animation.
+const RUN_FRAMES: u8 = 6;
 /// The frame the jump animation ends on (`field_68_animation_frame` = 8).
 ///
 /// The engine's `case 8` of the `Jumping_5` switch is the landing: it puts
@@ -691,8 +711,21 @@ fn jump_scale(counter: u32) -> f32 {
 /// the landing pose at `base + 23`.
 #[derive(Debug, Clone, Default)]
 pub struct PlayerSprites {
-    /// The standing frame.
-    pub standing: Option<StySprite>,
+    /// The four standing frames, in animation order.
+    ///
+    /// The engine's `Char_Anim_state::Standing_2` shows the sprite
+    /// `baseId + 53 + frame` - the local ped sprites 211..=214.
+    pub standing: Vec<StySprite>,
+    /// The six walking frames, in animation order.
+    ///
+    /// The engine's `Char_Anim_state::Walking_0` shows the sprite
+    /// `baseId + 143 + frame` - the local ped sprites 301..=306.
+    pub walk: Vec<StySprite>,
+    /// The six running frames, in animation order.
+    ///
+    /// The engine's `Char_Anim_state::Running_1` shows the sprite
+    /// `baseId + 135 + frame` - the local ped sprites 293..=298.
+    pub run: Vec<StySprite>,
     /// The eight jump frames, in animation order.
     pub jump: Vec<StySprite>,
     /// The seventeen fall frames, in animation order.
@@ -721,12 +754,44 @@ impl PlayerFrame {
 /// The player's animation state (`Char::field_6C_animation_state`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum PlayerAnim {
-    /// `Char_Anim_state::Standing_2`.
-    Standing,
+    /// `Char_Anim_state::Standing_2` - the idle animation.
+    Standing(FrameAnim),
+    /// `Char_Anim_state::Walking_0`.
+    Walking(FrameAnim),
+    /// `Char_Anim_state::Running_1`.
+    Running(FrameAnim),
     /// `Char_Anim_state::Jumping_5`.
     Jumping(JumpAnim),
     /// `Char_Anim_state::Normal_Fall_11`.
     Falling(FallAnim),
+}
+
+/// The frame counter of the simple animations (standing, walking, running).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FrameAnim {
+    /// The animation frame (`field_68_animation_frame`).
+    frame: u8,
+    /// Ticks spent in the current frame (`field_70_frame_timer`).
+    timer: u32,
+}
+
+impl FrameAnim {
+    fn new() -> Self {
+        Self { frame: 0, timer: 0 }
+    }
+
+    /// Advance the frame counter by one logic tick.
+    ///
+    /// The engine's animation cases advance the frame when the frame timer
+    /// is past the state's delay, and wrap the frame at the state's frame
+    /// count.
+    fn tick(&mut self, delay: u32, frames: u8) {
+        self.timer += 1;
+        if self.timer > delay {
+            self.timer = 0;
+            self.frame = (self.frame + 1) % frames;
+        }
+    }
 }
 
 /// The jump animation's per-tick bookkeeping.
@@ -757,8 +822,21 @@ struct FallAnim {
 /// What the renderer draws for the player right now.
 #[derive(Debug, Clone, Copy)]
 enum PlayerDraw {
-    /// The standing frame.
-    Standing,
+    /// A standing frame.
+    Standing {
+        /// Index into the standing frame list.
+        frame: usize,
+    },
+    /// A walking frame.
+    Walk {
+        /// Index into the walking frame list.
+        frame: usize,
+    },
+    /// A running frame.
+    Run {
+        /// Index into the running frame list.
+        frame: usize,
+    },
     /// A jump frame and the scale the engine applies to it.
     Jump {
         /// Index into the jump frame list.
@@ -784,8 +862,12 @@ pub struct Player {
     pub z: f32,
     /// Facing direction in degrees (`Ang16` / 4), 0 = north.
     pub angle: f32,
-    /// The standing frame.
-    standing: Option<PlayerFrame>,
+    /// The standing frames, in animation order.
+    standing: Vec<PlayerFrame>,
+    /// The walking frames, in animation order.
+    walk: Vec<PlayerFrame>,
+    /// The running frames, in animation order.
+    run: Vec<PlayerFrame>,
     /// The jump frames, in animation order.
     jump: Vec<PlayerFrame>,
     /// The fall frames, in animation order.
@@ -819,11 +901,13 @@ impl Player {
             y,
             z,
             angle,
-            standing: sprites.standing.map(PlayerFrame::new),
+            standing: sprites.standing.into_iter().map(PlayerFrame::new).collect(),
+            walk: sprites.walk.into_iter().map(PlayerFrame::new).collect(),
+            run: sprites.run.into_iter().map(PlayerFrame::new).collect(),
             jump: sprites.jump.into_iter().map(PlayerFrame::new).collect(),
             fall_frames: sprites.fall.into_iter().map(PlayerFrame::new).collect(),
-            anim: PlayerAnim::Standing,
-            draw: PlayerDraw::Standing,
+            anim: PlayerAnim::Standing(FrameAnim::new()),
+            draw: PlayerDraw::Standing { frame: 0 },
             speed: 0.0,
             turn_speed: 0.0,
             fall: None,
@@ -836,7 +920,7 @@ impl Player {
 
     /// True while the ped is airborne.
     pub fn is_jumping(&self) -> bool {
-        !matches!(self.anim, PlayerAnim::Standing)
+        matches!(self.anim, PlayerAnim::Jumping(_))
     }
 
     /// Start the jump animation (`Char::DoJump_5454D0`).
@@ -844,7 +928,7 @@ impl Player {
     /// The engine only starts a jump from the ground; a second press while
     /// airborne is ignored (`Player::DoPedControlInputs_566C80`).
     fn start_jump(&mut self) {
-        if self.anim != PlayerAnim::Standing {
+        if self.is_jumping() || self.is_falling() {
             return;
         }
         self.anim = PlayerAnim::Jumping(JumpAnim {
@@ -876,9 +960,72 @@ impl Player {
     /// * the frame counter advances once the frame timer passes the
     ///   frame delay, i.e. a frame is shown for `delay + 1` ticks.
     fn tick_anim(&mut self) {
+        // `Char::CheckCollisionsAndUpdateAnim_54DD70`: the animation follows
+        // the velocity - running when it is above
+        // `k_CollisionRepulsionSpeed_6FD7BC` (1/32 of a tile per tick),
+        // walking when it is slower and standing when the ped is still.
+        // The jump and the fall own their animation.
         match self.anim {
-            PlayerAnim::Standing => {
-                self.draw = PlayerDraw::Standing;
+            PlayerAnim::Jumping(_) | PlayerAnim::Falling(_) => {}
+            // Running, walking or standing - the state follows the
+            // velocity.  The engine shares its frame counter between the
+            // states, so the animation continues where it left off.
+            PlayerAnim::Standing(anim) => {
+                self.anim = if self.speed > PLAYER_RUN_SPEED {
+                    PlayerAnim::Running(FrameAnim::new())
+                } else if self.speed > 0.0 {
+                    PlayerAnim::Walking(FrameAnim::new())
+                } else {
+                    PlayerAnim::Standing(anim)
+                };
+            }
+            PlayerAnim::Walking(anim) => {
+                self.anim = if self.speed > PLAYER_RUN_SPEED {
+                    PlayerAnim::Running(FrameAnim::new())
+                } else if self.speed > 0.0 {
+                    PlayerAnim::Walking(anim)
+                } else {
+                    PlayerAnim::Standing(FrameAnim::new())
+                };
+            }
+            PlayerAnim::Running(anim) => {
+                self.anim = if self.speed > PLAYER_RUN_SPEED {
+                    PlayerAnim::Running(anim)
+                } else if self.speed > 0.0 {
+                    PlayerAnim::Walking(FrameAnim::new())
+                } else {
+                    PlayerAnim::Standing(FrameAnim::new())
+                };
+            }
+        }
+
+        match self.anim {
+            PlayerAnim::Standing(mut anim) => {
+                anim.tick(STANDING_FRAME_DELAY, STANDING_FRAMES);
+                self.anim = PlayerAnim::Standing(anim);
+                let frame = anim.frame as usize;
+                self.draw = match self.standing.get(frame) {
+                    Some(_) => PlayerDraw::Standing { frame },
+                    None => PlayerDraw::Standing { frame: 0 },
+                };
+            }
+            PlayerAnim::Walking(mut anim) => {
+                anim.tick(WALK_FRAME_DELAY, WALK_FRAMES);
+                self.anim = PlayerAnim::Walking(anim);
+                let frame = anim.frame as usize;
+                self.draw = match self.walk.get(frame) {
+                    Some(_) => PlayerDraw::Walk { frame },
+                    None => PlayerDraw::Walk { frame: 0 },
+                };
+            }
+            PlayerAnim::Running(mut anim) => {
+                anim.tick(RUN_FRAME_DELAY, RUN_FRAMES);
+                self.anim = PlayerAnim::Running(anim);
+                let frame = anim.frame as usize;
+                self.draw = match self.run.get(frame) {
+                    Some(_) => PlayerDraw::Run { frame },
+                    None => PlayerDraw::Run { frame: 0 },
+                };
             }
             PlayerAnim::Jumping(mut jump) => {
                 jump.timer += 1;
@@ -891,9 +1038,9 @@ impl Player {
                             frame,
                             scale: jump.scale,
                         },
-                        None => PlayerDraw::Standing,
+                        None => PlayerDraw::Standing { frame: 0 },
                     };
-                    self.anim = PlayerAnim::Standing;
+                    self.anim = PlayerAnim::Standing(FrameAnim::new());
                     return;
                 }
                 // The frame delay of the *current* frame
@@ -919,7 +1066,7 @@ impl Player {
                 let frame = jump.frame as usize;
                 self.draw = match self.jump.get(frame) {
                     Some(_) => PlayerDraw::Jump { frame, scale },
-                    None => PlayerDraw::Standing,
+                    None => PlayerDraw::Standing { frame: 0 },
                 };
                 if jump.timer > delay {
                     jump.timer = 0;
@@ -935,7 +1082,7 @@ impl Player {
                 let frame = fall.frame as usize;
                 self.draw = match self.fall_frames.get(frame) {
                     Some(_) => PlayerDraw::Fall { frame },
-                    None => PlayerDraw::Standing,
+                    None => PlayerDraw::Standing { frame: 0 },
                 };
                 if fall.timer > FALL_FRAME_DELAY {
                     fall.timer = 0;
@@ -973,7 +1120,9 @@ impl Player {
     /// The frame to draw and the scale the engine applies to it.
     fn current_frame(&mut self) -> Option<(&mut PlayerFrame, f32)> {
         match self.draw {
-            PlayerDraw::Standing => self.standing.as_mut().map(|f| (f, 1.0)),
+            PlayerDraw::Standing { frame } => self.standing.get_mut(frame).map(|f| (f, 1.0)),
+            PlayerDraw::Walk { frame } => self.walk.get_mut(frame).map(|f| (f, 1.0)),
+            PlayerDraw::Run { frame } => self.run.get_mut(frame).map(|f| (f, 1.0)),
             PlayerDraw::Jump { frame, scale } => self.jump.get_mut(frame).map(|f| (f, scale)),
             PlayerDraw::Fall { frame } => self.fall_frames.get_mut(frame).map(|f| (f, 1.0)),
         }
@@ -1091,8 +1240,8 @@ fn fall_step(map: &GmpMap, player: &mut Player) {
         // Landed.
         player.z = ground_z;
         player.fall = None;
-        player.anim = PlayerAnim::Standing;
-        player.draw = PlayerDraw::Standing;
+        player.anim = PlayerAnim::Standing(FrameAnim::new());
+        player.draw = PlayerDraw::Standing { frame: 0 };
     }
 }
 
@@ -3481,7 +3630,9 @@ mod tests {
             pixels: vec![255; w as usize * h as usize * 4],
         };
         PlayerSprites {
-            standing: Some(frame(18, 16)),
+            standing: (0..4).map(|_| frame(18, 16)).collect(),
+            walk: (0..6).map(|_| frame(22, 16)).collect(),
+            run: (0..6).map(|_| frame(20, 18)).collect(),
             jump: (0..8).map(|_| frame(20, 20)).collect(),
             fall: (0..17).map(|_| frame(14, 10)).collect(),
         }
@@ -3596,7 +3747,9 @@ mod tests {
             renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
             let player = renderer.player.as_ref().expect("player");
             frames.push(match player.draw {
-                PlayerDraw::Standing => None,
+                PlayerDraw::Standing { .. } => None,
+                PlayerDraw::Walk { frame } => Some(frame),
+                PlayerDraw::Run { frame } => Some(frame),
                 PlayerDraw::Jump { frame, .. } => Some(frame),
                 PlayerDraw::Fall { frame } => Some(frame),
             });
@@ -3657,7 +3810,9 @@ mod tests {
             renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
             let player = renderer.player.as_ref().expect("player");
             scales.push(match player.draw {
-                PlayerDraw::Standing => 1.0,
+                PlayerDraw::Standing { .. } => 1.0,
+                PlayerDraw::Walk { .. } => 1.0,
+                PlayerDraw::Run { .. } => 1.0,
                 PlayerDraw::Jump { scale, .. } => scale,
                 PlayerDraw::Fall { .. } => 1.0,
             });
@@ -3747,11 +3902,13 @@ mod tests {
             2.0,
             0.0,
             PlayerSprites {
-                standing: Some(StySprite {
+                standing: vec![StySprite {
                     width: 18,
                     height: 16,
                     pixels: vec![255; 18 * 16 * 4],
-                }),
+                }],
+                walk: Vec::new(),
+                run: Vec::new(),
                 jump: Vec::new(),
                 fall: Vec::new(),
             },
@@ -4406,6 +4563,103 @@ mod tests {
         assert_eq!(&frames[..6], &[Some(0), Some(0), Some(1), Some(1), Some(2), Some(2)]);
         // The animation never runs past the last frame.
         assert!(frames.iter().flatten().all(|f| *f <= 16), "{frames:?}");
+    }
+
+    /// The ped walks and runs with the engine's animations.
+    ///
+    /// `Char::CheckCollisionsAndUpdateAnim_54DD70` picks the animation from
+    /// the velocity: `Char_Anim_state::Walking_0` below
+    /// `k_CollisionRepulsionSpeed_6FD7BC` (1/32 of a tile per tick) and
+    /// `Char_Anim_state::Running_1` above it.  The walking frames are shown
+    /// for three ticks each, the running frames for two.
+    #[test]
+    fn the_ped_walks_and_runs_with_the_engine_animations() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
+
+        let mut states = Vec::new();
+        for _ in 0..30 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+            let player = renderer.player.as_ref().expect("player");
+            states.push(match player.draw {
+                PlayerDraw::Walk { .. } => 'w',
+                PlayerDraw::Run { .. } => 'r',
+                PlayerDraw::Standing { .. } => 's',
+                _ => '?',
+            });
+        }
+
+        // The speed ramps up, so the ped walks first and runs later.
+        assert_eq!(states[1], 'w', "the slow start walks: {states:?}");
+        assert!(
+            states.contains(&'r'),
+            "the ped should run at full speed: {states:?}"
+        );
+        assert!(!states.contains(&'?'), "{states:?}");
+    }
+
+    /// The walking frames are shown for three ticks each, the running ones
+    /// for two (`Char::UpdateAnimState_546360`).
+    #[test]
+    fn the_walk_and_run_animations_have_the_engine_frame_timing() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
+
+        // Walk slowly: the walking animation is used, three ticks per frame.
+        let mut frames = Vec::new();
+        for _ in 0..9 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+            let player = renderer.player.as_ref().expect("player");
+            if let PlayerDraw::Walk { frame } = player.draw {
+                frames.push(frame);
+            }
+        }
+        assert!(
+            frames.len() >= 3,
+            "the ped should still be walking: {frames:?}"
+        );
+        // The same frame for three ticks, then the next one.
+        assert_eq!(frames[0], frames[1]);
+        assert_ne!(frames[0], frames[2]);
+    }
+
+    /// The standing ped plays the engine's idle animation
+    /// (`Char_Anim_state::Standing_2`: `baseId + 53 + frame`, nine ticks per
+    /// frame).
+    #[test]
+    fn the_standing_ped_plays_the_idle_animation() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
+
+        let mut frames = Vec::new();
+        for _ in 0..20 {
+            renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+            let player = renderer.player.as_ref().expect("player");
+            if let PlayerDraw::Standing { frame } = player.draw {
+                frames.push(frame);
+            }
+        }
+        assert!(frames.len() >= 18, "the ped should stand: {frames:?}");
+        // Nine ticks per frame: the same frame nine times, then the next one.
+        assert_eq!(frames[0], frames[7]);
+        assert_ne!(frames[0], frames[8]);
     }
 
     /// A partial-top block (slope index 55) must inset its south wall to 3/8

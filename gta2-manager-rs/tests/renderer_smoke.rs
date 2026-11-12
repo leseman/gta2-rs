@@ -9,10 +9,25 @@ use gta2_manager_rs::sty::{SpritePalette, StyFile};
 
 /// Local ped sprite for the player's standing frame (`character_1` + 53).
 const PLAYER_STANDING_PED: usize = 211;
+/// Local ped sprite for the player's first walking frame
+/// (`Char_Anim_state::Walking_0`: `baseId + 143 + frame`).
+const PLAYER_WALK_PED: usize = 301;
+/// Number of frames in the walking animation.
+const PLAYER_WALK_FRAMES: usize = 6;
+/// Local ped sprite for the player's first running frame
+/// (`Char_Anim_state::Running_1`: `baseId + 135 + frame`).
+const PLAYER_RUN_PED: usize = 293;
+/// Number of frames in the running animation.
+const PLAYER_RUN_FRAMES: usize = 6;
 /// Local ped sprite for the player's first jump frame (`character_1` + 16).
 const PLAYER_JUMP_PED: usize = 174;
 /// Number of frames in the jump animation.
 const PLAYER_JUMP_FRAMES: usize = 8;
+/// Local ped sprite for the player's first fall frame
+/// (`Char_Anim_state::Normal_Fall_11`: `baseId + 81 + frame`).
+const PLAYER_FALL_PED: usize = 239;
+/// Number of frames in the fall animation.
+const PLAYER_FALL_FRAMES: usize = 17;
 
 /// Load a playable area, spawn its `PLAYER_PED` and decode the player sprite.
 fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
@@ -46,6 +61,26 @@ fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
             SpritePalette::PedRemap(start.remap),
         )
         .expect("player sprite should decode");
+    let walk_sprites = (0..PLAYER_WALK_FRAMES)
+        .map(|frame| {
+            sty.parse_sprite(
+                &pal_data,
+                ped_base + PLAYER_WALK_PED + frame,
+                SpritePalette::PedRemap(start.remap),
+            )
+            .expect("player walk sprite should decode")
+        })
+        .collect();
+    let run_sprites = (0..PLAYER_RUN_FRAMES)
+        .map(|frame| {
+            sty.parse_sprite(
+                &pal_data,
+                ped_base + PLAYER_RUN_PED + frame,
+                SpritePalette::PedRemap(start.remap),
+            )
+            .expect("player run sprite should decode")
+        })
+        .collect();
     let jump_sprites = (0..PLAYER_JUMP_FRAMES)
         .map(|frame| {
             sty.parse_sprite(
@@ -54,6 +89,16 @@ fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
                 SpritePalette::PedRemap(start.remap),
             )
             .expect("player jump sprite should decode")
+        })
+        .collect();
+    let fall_sprites = (0..PLAYER_FALL_FRAMES)
+        .map(|frame| {
+            sty.parse_sprite(
+                &pal_data,
+                ped_base + PLAYER_FALL_PED + frame,
+                SpritePalette::PedRemap(start.remap),
+            )
+            .expect("player fall sprite should decode")
         })
         .collect();
 
@@ -86,8 +131,11 @@ fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
         z,
         start.rotation,
         PlayerSprites {
-            standing: Some(player_sprite),
+            standing: vec![player_sprite],
+            walk: walk_sprites,
+            run: run_sprites,
             jump: jump_sprites,
+            fall: fall_sprites,
         },
     );
 
@@ -309,6 +357,53 @@ fn wil_tile_animations_are_played() {
 
     // Tiles that do not animate are not remapped.
     assert_eq!(renderer.borrow().animated_tile(42), 42);
+}
+
+/// The ped walks with the engine's walk animation: the sprite it is drawn
+/// with changes while it moves.
+#[test]
+fn the_player_animates_while_walking() {
+    let (renderer, gmp_map) = load_area("wil");
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(egui::FontDefinitions::empty());
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let input = egui::RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
+    };
+
+    // Walk north for a few logic ticks and collect the player's sprite.
+    let mut textures = Vec::new();
+    for _ in 0..12 {
+        renderer.borrow_mut().update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &gmp_map,
+            1.0 / 30.0,
+        );
+        let output = ctx.run(input.clone(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                renderer.borrow_mut().render(ui, &gmp_map);
+            });
+        });
+        for clipped in &output.shapes {
+            if let egui::Shape::Mesh(mesh) = &clipped.shape {
+                if mesh.vertices.len() == 4 {
+                    // Every sprite is drawn with the same 0..1 UVs, so the
+                    // texture identifies the frame.
+                    textures.push(mesh.texture_id);
+                }
+            }
+        }
+    }
+    assert!(textures.len() >= 12, "the player should be drawn");
+    assert!(
+        textures.windows(2).any(|w| w[0] != w[1]),
+        "the walk animation should change the sprite"
+    );
 }
 
 /// The `ste` map stores ten traffic cones in its `MOBJ` chunk.  The engine
