@@ -17,6 +17,14 @@ const PLAYER_WALK_FRAMES: usize = 6;
 /// Local ped sprite for the player's first running frame
 /// (`Char_Anim_state::Running_1`: `baseId + 8 + frame` without a weapon).
 const PLAYER_RUN_PED: usize = 166;
+/// Local ped sprite for the player's first standing punch frame
+/// (`Char_Anim_state::Punching_4`: `baseId + 115 + frame`).
+const PLAYER_PUNCH_PED: usize = 273;
+/// Number of frames in the punch animation.
+const PLAYER_PUNCH_FRAMES: usize = 8;
+/// Local ped sprite for the player's first moving punch frame
+/// (`Char_Anim_state::Punching_4`: `baseId + 123 + frame`).
+const PLAYER_PUNCH_MOVE_PED: usize = 281;
 /// Number of frames in the running animation.
 const PLAYER_RUN_FRAMES: usize = 6;
 /// Local ped sprite for the player's first jump frame (`character_1` + 16).
@@ -102,6 +110,27 @@ fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
         })
         .collect();
 
+    let punch_sprites = (0..PLAYER_PUNCH_FRAMES)
+        .map(|frame| {
+            sty.parse_sprite(
+                &pal_data,
+                ped_base + PLAYER_PUNCH_PED + frame,
+                SpritePalette::PedRemap(start.remap),
+            )
+            .expect("player punch sprite should decode")
+        })
+        .collect();
+    let punch_move_sprites = (0..PLAYER_PUNCH_FRAMES)
+        .map(|frame| {
+            sty.parse_sprite(
+                &pal_data,
+                ped_base + PLAYER_PUNCH_MOVE_PED + frame,
+                SpritePalette::PedRemap(start.remap),
+            )
+            .expect("player punch sprite should decode")
+        })
+        .collect();
+
     let renderer = std::cell::RefCell::new(
         MapRenderer::new(sty, pal_data).unwrap_or_else(|e| panic!("{area} renderer: {e}")),
     );
@@ -134,6 +163,8 @@ fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
             standing: vec![player_sprite],
             walk: walk_sprites,
             run: run_sprites,
+            punch: punch_sprites,
+            punch_move: punch_move_sprites,
             jump: jump_sprites,
             fall: fall_sprites,
         },

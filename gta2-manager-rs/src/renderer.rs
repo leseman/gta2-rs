@@ -603,6 +603,12 @@ pub struct PlayerInput {
     pub strafe_left: bool,
     /// Step to the ped's right: 90° right of its facing.
     pub strafe_right: bool,
+    /// The attack button is held down (`input_bit::Attack`).
+    ///
+    /// The engine keeps the ped attacking while the button is held
+    /// (`Player::HandleControls_5668D0` calls `Ped::SetAttacking_4A5010`
+    /// every tick).  Without a weapon the attack is a punch.
+    pub attack: bool,
     /// The jump button was pressed during this frame.
     ///
     /// The engine reacts to the *rising edge* of the jump bit
@@ -708,6 +714,15 @@ const STANDING_FRAMES: u8 = 4;
 const WALK_FRAMES: u8 = 6;
 /// The number of frames in the running animation.
 const RUN_FRAMES: u8 = 6;
+/// Ticks a punch frame is shown (the engine's timer > 2).
+const PUNCH_FRAME_DELAY: u32 = 2;
+/// The number of frames in the punch animation.
+const PUNCH_FRAMES: u8 = 8;
+/// The frame the punch animation ends on when the attack stops.
+///
+/// `Char::CheckCollisionsAndUpdateAnim_54DD70` only leaves
+/// `Char_Anim_state::Punching_4` when `field_68_animation_frame` is 6.
+const PUNCH_END_FRAME: u8 = 6;
 /// The frame the jump animation ends on (`field_68_animation_frame` = 8).
 ///
 /// The engine's `case 8` of the `Jumping_5` switch is the landing: it puts
@@ -774,6 +789,18 @@ pub struct PlayerSprites {
     /// The engine's `Char_Anim_state::Running_1` shows the sprite
     /// `baseId + weapon_ofs + frame + 8`: the local ped sprites 166..=171.
     pub run: Vec<StySprite>,
+    /// The eight punch frames for a standing ped, in animation order.
+    ///
+    /// `Char_Anim_state::Punching_4` shows the sprite
+    /// `baseId + 115 + frame` while the ped stands still - the local ped
+    /// sprites 273..=280.
+    pub punch: Vec<StySprite>,
+    /// The eight punch frames for a moving ped, in animation order.
+    ///
+    /// `Char_Anim_state::Punching_4` shows the sprite
+    /// `baseId + 123 + frame` while the ped moves - the local ped
+    /// sprites 281..=288.
+    pub punch_move: Vec<StySprite>,
     /// The eight jump frames, in animation order.
     pub jump: Vec<StySprite>,
     /// The seventeen fall frames, in animation order.
@@ -808,6 +835,8 @@ enum PlayerAnim {
     Walking(FrameAnim),
     /// `Char_Anim_state::Running_1`.
     Running(FrameAnim),
+    /// `Char_Anim_state::Punching_4`.
+    Punching(FrameAnim),
     /// `Char_Anim_state::Jumping_5`.
     Jumping(JumpAnim),
     /// `Char_Anim_state::Normal_Fall_11`.
@@ -897,6 +926,16 @@ enum PlayerDraw {
         /// Index into the fall frame list.
         frame: usize,
     },
+    /// A punch frame of a standing ped.
+    Punch {
+        /// Index into the punch frame list.
+        frame: usize,
+    },
+    /// A punch frame of a moving ped.
+    PunchMove {
+        /// Index into the moving punch frame list.
+        frame: usize,
+    },
 }
 
 /// The player character: a single top-down ped sprite drawn flat on the
@@ -917,6 +956,10 @@ pub struct Player {
     walk: Vec<PlayerFrame>,
     /// The running frames, in animation order.
     run: Vec<PlayerFrame>,
+    /// The punch frames of a standing ped, in animation order.
+    punch: Vec<PlayerFrame>,
+    /// The punch frames of a moving ped, in animation order.
+    punch_move: Vec<PlayerFrame>,
     /// The jump frames, in animation order.
     jump: Vec<PlayerFrame>,
     /// The fall frames, in animation order.
@@ -933,6 +976,11 @@ pub struct Player {
     fall: Option<FallState>,
     /// The sideways step in progress (`None` when the ped is not stepping).
     step: Option<StepState>,
+    /// The ped is attacking (`Ped::field_21C_bf.bAttacking`).
+    ///
+    /// Without a weapon the attack is a punch
+    /// (`Char_Anim_state::Punching_4`).
+    attacking: bool,
     /// The state of the left and right buttons in the last frame, so the
     /// rising edge - the start of a step - can be found.
     strafe_held: (bool, bool),
@@ -977,12 +1025,15 @@ impl Player {
             standing: sprites.standing.into_iter().map(PlayerFrame::new).collect(),
             walk: sprites.walk.into_iter().map(PlayerFrame::new).collect(),
             run: sprites.run.into_iter().map(PlayerFrame::new).collect(),
+            punch: sprites.punch.into_iter().map(PlayerFrame::new).collect(),
+            punch_move: sprites.punch_move.into_iter().map(PlayerFrame::new).collect(),
             jump: sprites.jump.into_iter().map(PlayerFrame::new).collect(),
             fall_frames: sprites.fall.into_iter().map(PlayerFrame::new).collect(),
             anim: PlayerAnim::Standing(FrameAnim::new()),
             draw: PlayerDraw::Standing { frame: 0 },
             step: None,
             strafe_held: (false, false),
+            attacking: false,
             speed: 0.0,
             turn_speed: 0.0,
             fall: None,
@@ -1045,8 +1096,24 @@ impl Player {
             // Running, walking or standing - the state follows the
             // velocity.  The engine shares its frame counter between the
             // states, so the animation continues where it left off.
+            // `Char::CheckCollisionsAndUpdateAnim_54DD70`: an attack
+            // without a weapon makes the ped punch
+            // (`Char_Anim_state::Punching_4`).  The punch animation plays
+            // out even when the button is released - the engine only
+            // leaves the state when the frame reaches 6.
+            PlayerAnim::Punching(anim) => {
+                if !self.attacking && anim.frame >= PUNCH_END_FRAME {
+                    self.anim = if self.speed > 0.0 {
+                        PlayerAnim::Walking(FrameAnim::new())
+                    } else {
+                        PlayerAnim::Standing(FrameAnim::new())
+                    };
+                }
+            }
             PlayerAnim::Standing(anim) => {
-                self.anim = if self.speed > PLAYER_RUN_SPEED {
+                self.anim = if self.attacking {
+                    PlayerAnim::Punching(FrameAnim::new())
+                } else if self.speed > PLAYER_RUN_SPEED {
                     PlayerAnim::Running(FrameAnim::new())
                 } else if self.speed > 0.0 {
                     PlayerAnim::Walking(FrameAnim::new())
@@ -1055,7 +1122,9 @@ impl Player {
                 };
             }
             PlayerAnim::Walking(anim) => {
-                self.anim = if self.speed > PLAYER_RUN_SPEED {
+                self.anim = if self.attacking {
+                    PlayerAnim::Punching(FrameAnim::new())
+                } else if self.speed > PLAYER_RUN_SPEED {
                     PlayerAnim::Running(FrameAnim::new())
                 } else if self.speed > 0.0 {
                     PlayerAnim::Walking(anim)
@@ -1064,7 +1133,9 @@ impl Player {
                 };
             }
             PlayerAnim::Running(anim) => {
-                self.anim = if self.speed > PLAYER_RUN_SPEED {
+                self.anim = if self.attacking {
+                    PlayerAnim::Punching(FrameAnim::new())
+                } else if self.speed > PLAYER_RUN_SPEED {
                     PlayerAnim::Running(anim)
                 } else if self.speed > 0.0 {
                     PlayerAnim::Walking(FrameAnim::new())
@@ -1101,6 +1172,24 @@ impl Player {
                     Some(_) => PlayerDraw::Run { frame },
                     None => PlayerDraw::Run { frame: 0 },
                 };
+            }
+            PlayerAnim::Punching(mut anim) => {
+                anim.tick(PUNCH_FRAME_DELAY, PUNCH_FRAMES);
+                self.anim = PlayerAnim::Punching(anim);
+                let frame = anim.frame as usize;
+                // The engine shows one sprite set while the ped stands
+                // still and another one while it moves.
+                if self.speed > 0.0 {
+                    self.draw = match self.punch_move.get(frame) {
+                        Some(_) => PlayerDraw::PunchMove { frame },
+                        None => PlayerDraw::PunchMove { frame: 0 },
+                    };
+                } else {
+                    self.draw = match self.punch.get(frame) {
+                        Some(_) => PlayerDraw::Punch { frame },
+                        None => PlayerDraw::Punch { frame: 0 },
+                    };
+                }
             }
             PlayerAnim::Jumping(mut jump) => {
                 jump.timer += 1;
@@ -1201,6 +1290,8 @@ impl Player {
             PlayerDraw::Run { frame } => self.run.get_mut(frame).map(|f| (f, 1.0)),
             PlayerDraw::Jump { frame, scale } => self.jump.get_mut(frame).map(|f| (f, scale)),
             PlayerDraw::Fall { frame } => self.fall_frames.get_mut(frame).map(|f| (f, 1.0)),
+            PlayerDraw::Punch { frame } => self.punch.get_mut(frame).map(|f| (f, 1.0)),
+            PlayerDraw::PunchMove { frame } => self.punch_move.get_mut(frame).map(|f| (f, 1.0)),
         }
     }
 }
@@ -1569,6 +1660,18 @@ impl MapRenderer {
     pub fn update_player(&mut self, input: PlayerInput, gmp_map: &GmpMap, dt: f32) {
         let dt = dt.clamp(0.0, 0.1);
 
+        // `Player::HandleControls_5668D0`: the attack button makes the ped
+        // attack.  Without a weapon that is a punch
+        // (`Char_Anim_state::Punching_4`); the engine only punches on the
+        // ground - `Char::CheckCollisionsAndUpdateAnim_54DD70` is skipped
+        // while the ped is jumping.
+        //
+        // The engine sets the flag before the ped is updated, so the punch
+        // starts in the same tick.
+        if let Some(player) = self.player.as_mut() {
+            player.attacking = input.attack && !player.is_jumping() && !player.is_falling();
+        }
+
         // The game logic runs at 30 Hz (`Game::GetFrameDurationMs_4B8BB0`).
         // The tile animations advance on that tick, like the engine's
         // `Game::UpdateGame_4B9410` does, and so does the jump animation.
@@ -1593,6 +1696,7 @@ impl MapRenderer {
         if input.jump {
             player.start_jump();
         }
+
 
         // The mouse steers the ped: the wanted turn speed is proportional
         // to the angle that is still missing and limited by the engine's
@@ -3809,6 +3913,8 @@ mod tests {
             standing: (0..4).map(|_| frame(18, 16)).collect(),
             walk: (0..6).map(|_| frame(22, 16)).collect(),
             run: (0..6).map(|_| frame(20, 18)).collect(),
+            punch: (0..8).map(|_| frame(20, 18)).collect(),
+            punch_move: (0..8).map(|_| frame(20, 24)).collect(),
             jump: (0..8).map(|_| frame(20, 20)).collect(),
             fall: (0..17).map(|_| frame(14, 10)).collect(),
         }
@@ -3928,6 +4034,8 @@ mod tests {
                 PlayerDraw::Run { frame } => Some(frame),
                 PlayerDraw::Jump { frame, .. } => Some(frame),
                 PlayerDraw::Fall { frame } => Some(frame),
+                PlayerDraw::Punch { frame } => Some(frame),
+                PlayerDraw::PunchMove { frame } => Some(frame),
             });
         }
 
@@ -3991,6 +4099,8 @@ mod tests {
                 PlayerDraw::Run { .. } => 1.0,
                 PlayerDraw::Jump { scale, .. } => scale,
                 PlayerDraw::Fall { .. } => 1.0,
+                PlayerDraw::Punch { .. } => 1.0,
+                PlayerDraw::PunchMove { .. } => 1.0,
             });
         }
 
@@ -4085,6 +4195,8 @@ mod tests {
                 }],
                 walk: Vec::new(),
                 run: Vec::new(),
+                punch: Vec::new(),
+                punch_move: Vec::new(),
                 jump: Vec::new(),
                 fall: Vec::new(),
             },
@@ -4404,6 +4516,125 @@ mod tests {
                 "step {press}: expected x {expected}, got {end:?}"
             );
         }
+    }
+
+    /// The attack button makes the ped punch.
+    ///
+    /// `Char::CheckCollisionsAndUpdateAnim_54DD70`: an attack without a
+    /// weapon switches the animation to `Char_Anim_state::Punching_4` and
+    /// the frame counter back to zero.
+    #[test]
+    fn the_attack_button_makes_the_ped_punch() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
+
+        // Without the attack button the ped stands still.
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        let player = renderer.player.as_ref().unwrap();
+        assert!(
+            matches!(player.draw, PlayerDraw::Standing { .. }),
+            "the ped must stand: {:?}",
+            player.draw
+        );
+
+        // The attack button starts the punch.
+        renderer.update_player(
+            PlayerInput {
+                attack: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        let player = renderer.player.as_ref().unwrap();
+        assert!(
+            matches!(player.draw, PlayerDraw::Punch { frame: 0 } | PlayerDraw::PunchMove { frame: 0 }),
+            "the ped must punch: {:?}",
+            player.draw
+        );
+        assert!(player.attacking, "the ped is attacking");
+    }
+
+    /// The punch has eight frames, three ticks each, and it plays out even
+    /// when the attack button is released (the engine only leaves the
+    /// punch when the frame reaches 6).
+    #[test]
+    fn the_punch_plays_out_after_the_button_is_released() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
+
+        // One tick of attack: the punch starts at frame 0.
+        renderer.tick_accum = 0.0;
+        renderer.update_player(
+            PlayerInput {
+                attack: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        // Release the button, but the punch plays out.
+        let mut frames = Vec::new();
+        for _ in 0..40 {
+            // One logic tick per call.
+            renderer.tick_accum = 0.0;
+            renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+            let player = renderer.player.as_ref().unwrap();
+            frames.push(match player.draw {
+                PlayerDraw::Punch { frame } | PlayerDraw::PunchMove { frame } => Some(frame),
+                _ => None,
+            });
+        }
+
+        // The punch shows the frames 0..6: the frame timer is bumped at the
+        // top of `Char::UpdateAnimState_546360` and the frame advances when
+        // it passes the delay, so the first frame is shown for two ticks and
+        // the others for three.
+        let punch: Vec<usize> = frames.iter().filter_map(|f| *f).collect();
+        assert!(!punch.is_empty(), "the ped must punch");
+        assert_eq!(punch[0], 0, "the punch starts at frame 0");
+        assert_eq!(punch[1], 1, "a frame is shown for three ticks: {punch:?}");
+        assert_eq!(punch[2], 1);
+        assert_eq!(punch[3], 1);
+        assert_eq!(punch[4], 2);
+        // The punch ends when the frame reaches 6 and the ped stands again.
+        assert!(
+            punch.contains(&6),
+            "the punch must reach the frame 6: {punch:?}"
+        );
+        assert!(
+            frames.last().unwrap().is_none(),
+            "the punch must end: {frames:?}"
+        );
+    }
+
+    /// A moving ped punches with the other sprite set.
+    #[test]
+    fn a_moving_ped_uses_the_moving_punch_sprites() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
+
+        // Walk and attack at the same time.
+        for _ in 0..20 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    attack: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+        }
+        let player = renderer.player.as_ref().unwrap();
+        assert!(
+            matches!(player.draw, PlayerDraw::PunchMove { .. }),
+            "a moving ped uses the moving punch: {:?}",
+            player.draw
+        );
     }
 
     /// The mouse steers the ped: the turn rate is limited by the engine's

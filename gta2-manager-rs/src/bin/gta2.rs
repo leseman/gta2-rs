@@ -72,6 +72,19 @@ const PLAYER_WALK_FRAMES: usize = 6;
 const PLAYER_RUN_PED: usize = 166;
 /// Number of frames in the running animation.
 const PLAYER_RUN_FRAMES: usize = 6;
+/// Local ped sprite for the player's first standing punch frame.
+///
+/// `Char_Anim_state::Punching_4` shows `baseId + 115 + frame` while the
+/// ped stands still, so the punch is 158 + 115 + 0 ..= 158 + 115 + 7 =
+/// 273..=280.
+const PLAYER_PUNCH_PED: usize = 273;
+/// Number of frames in the punch animation.
+const PLAYER_PUNCH_FRAMES: usize = 8;
+/// Local ped sprite for the player's first moving punch frame.
+///
+/// `Char_Anim_state::Punching_4` shows `baseId + 123 + frame` while the
+/// ped moves: 158 + 123 + 0 ..= 158 + 123 + 7 = 281..=288.
+const PLAYER_PUNCH_MOVE_PED: usize = 281;
 /// Local ped sprite for the player's first jump frame.
 ///
 /// `Char_Anim_state::Jumping_5` uses `baseId + 16 + frame`
@@ -293,6 +306,9 @@ struct Settings {
     move_backward_dik: u16,
     turn_left_dik: u16,
     turn_right_dik: u16,
+    /// `[control] "4"` — DirectInput scancode for the attack button
+    /// (configured in the Manager Control tab). Defaults: left control.
+    attack_dik: u16,
     /// `[control] "6"` — DirectInput scancode for the jump button
     /// (configured in the Manager Control tab). Defaults: space.
     jump_dik: u16,
@@ -402,6 +418,7 @@ impl Settings {
             turn_left_dik: get_dik("2", 0x00CB),     // DIK_LEFT
             turn_right_dik: get_dik("3", 0x00CD),    // DIK_RIGHT
             // GNU binding slot 6 (the jump button), space by default.
+            attack_dik: get_dik("4", 0x001D), // DIK_LCONTROL
             jump_dik: get_dik("6", 0x0039), // DIK_SPACE
         }
     }
@@ -720,17 +737,26 @@ fn dik_pressed(ui: &egui::Ui, dik: u16) -> bool {
 /// therefore checked as well.
 fn dik_down(ui: &egui::Ui, dik: u16) -> bool {
     ui.input(|i| {
-        i.keys_down
-            .iter()
-            .any(|&key| egui_key_to_dik(key) == Some(dik))
-            || i.events.iter().any(|e| match e {
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    ..
-                } => egui_key_to_dik(*key) == Some(dik),
-                _ => false,
-            })
+        // The modifier keys are not reported as key presses by egui, but
+        // their state is part of the modifiers.
+        match dik {
+            0x001D => i.modifiers.ctrl,  // DIK_LCONTROL
+            0x002A => i.modifiers.shift, // DIK_LSHIFT
+            0x0038 => i.modifiers.alt,   // DIK_LALT
+            _ => {
+                i.keys_down
+                    .iter()
+                    .any(|&key| egui_key_to_dik(key) == Some(dik))
+                    || i.events.iter().any(|e| match e {
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            ..
+                        } => egui_key_to_dik(*key) == Some(dik),
+                        _ => false,
+                    })
+            }
+        }
     })
 }
 
@@ -863,12 +889,16 @@ fn load_map(
             let standing = frames(PLAYER_STANDING_PED, PLAYER_STANDING_FRAMES);
             let walk = frames(PLAYER_WALK_PED, PLAYER_WALK_FRAMES);
             let run = frames(PLAYER_RUN_PED, PLAYER_RUN_FRAMES);
+            let punch = frames(PLAYER_PUNCH_PED, PLAYER_PUNCH_FRAMES);
+            let punch_move = frames(PLAYER_PUNCH_MOVE_PED, PLAYER_PUNCH_FRAMES);
             let jump = frames(PLAYER_JUMP_PED, PLAYER_JUMP_FRAMES);
             let fall = frames(PLAYER_FALL_PED, PLAYER_FALL_FRAMES);
             PlayerSprites {
                 standing,
                 walk,
                 run,
+                punch,
+                punch_move,
                 jump,
                 fall,
             }
@@ -2025,6 +2055,7 @@ impl GameApp {
             // The engine reacts to the rising edge of the jump bit
             // (`Player::field_8A_hand_brake_or_jump_changed`), so only the
             // key-down frame counts.
+            attack: dik_down(ui, self.settings.attack_dik),
             jump: dik_pressed(ui, self.settings.jump_dik),
             aim,
         };

@@ -2523,3 +2523,100 @@ three different facings) and do not turn the ped, holding the button
 keeps the ped side-stepping, forward plus a strafe moves diagonally at
 the same speed as walking straight, every press makes another step, and
 the mouse still turns the ped.
+
+## 26. Punching (no weapon) **[implemented in gta2-manager-rs]**
+
+Without a weapon the attack button makes the ped punch.
+
+### 26.1 The engine
+
+`Player::UpdatePlayerInput` reads the attack bit (`input_bit::Attack`,
+left control by default) into `field_7C_now_attack_pressed` and
+`field_8D_attack_changed` (the changed flag).  `Player::HandleControls_5668D0`
+then sets the ped's attacking flag:
+
+```cpp
+if (field_7C_now_attack_pressed != 1 || field_28_wasted_or_busted)
+    pPed->ClearAttacking_403A40();
+else
+{
+    if (!field_8D_attack_changed)
+    {
+        if (field_788_curr_weapon_idx == -1)
+            pPed->SetAttacking_4A5010();     // no weapon: punch
+        ...
+    }
+    else
+    {
+        pPed->SetAttacking_4A5010();
+    }
+}
+```
+
+So the ped attacks for as long as the button is held, and without a
+weapon selected (`field_788_curr_weapon_idx == -1`) the attack is a
+punch.
+
+`Char::CheckCollisionsAndUpdateAnim_54DD70` turns that into the
+animation:
+
+```cpp
+if (field_7C_pPed->GetAttacking_433CA0() && field_7C_pPed->field_21C_bf.bNoWeapon)
+{
+    if (this->field_6C_animation_state != Char_Anim_state::Punching_4)
+    {
+        this->field_6C_animation_state = Char_Anim_state::Punching_4;
+        this->field_68_animation_frame = 0;
+    }
+    else
+    {
+        field_7C_pPed->HandleClosePedInteraction_45CAA0();
+    }
+}
+else if (this->field_6C_animation_state != Char_Anim_state::Punching_4 || this->field_68_animation_frame == 6)
+{
+    ... back to walking / running / standing ...
+}
+```
+
+The punch therefore **plays out even when the button is released**: the
+engine only leaves `Punching_4` when the frame reaches 6.
+
+The animation itself (`Char::UpdateAnimState_546360`,
+`case Char_Anim_state::Punching_4`) has two sprite sets:
+
+| the ped | sprite | local ped sprites |
+|---|---|---|
+| stands still | `baseId + 115 + frame` | 273..=280 |
+| is moving | `baseId + 123 + frame` | 281..=288 |
+
+Eight frames, and the frame counter advances when the frame timer passes
+the delay of 2 ticks, so a frame is shown for three ticks.
+
+### 26.2 The rebuild
+
+* `src/renderer.rs`: `PlayerAnim::Punching_4` with the frame counter and
+  the two sprite sets, the state machine of
+  `Char::CheckCollisionsAndUpdateAnim_54DD70` (the punch starts on the
+  attack, plays out to the frame 6 and then the ped stands or walks
+  again) and `PlayerInput::attack`.
+* `src/bin/gta2.rs`: the 16 punch frames are decoded with the player's
+  remap, and the attack button (`[control] "4"`, left control by
+  default) is read.
+
+The punch only happens on the ground: the engine skips the whole
+animation block while the ped jumps (`Char_B4_state::Jumping_15`).
+
+**Not implemented yet**: the hit itself.
+`Ped::HandleClosePedInteraction_45CAA0` looks for the nearest ped in
+front of the pusher and hits it from the animation frame 3 onwards (10
+damage to the player, 20 to a pedestrian, and the victim reacts).  The
+rebuild has no pedestrians yet, so there is nothing to hit.
+
+### 26.3 A quirk of egui: the modifier keys
+
+The attack button is left control by default, and egui does not report
+the modifier keys as key presses - their state is part of the event's
+modifiers instead (`src/controls.rs` says the same about capturing
+them).  The game therefore reads left control, left shift and left alt
+from the modifiers (`dik_down` in `src/bin/gta2.rs`).
