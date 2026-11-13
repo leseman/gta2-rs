@@ -172,6 +172,7 @@ impl LightGrid {
 /// head at the bottom of the image (the hair in the middle, the face below
 /// it and the trailing foot above it), which is why the head ends up in
 /// front of the moving ped.
+#[allow(dead_code)]
 fn angle_convention() {}
 
 /// Rotate a sprite's four corners into world XY.
@@ -588,14 +589,20 @@ impl MapCamera {
 }
 
 /// Movement intent for the player, filled from the Manager-configured
-/// controls (`[control] "0".."3"`: forward, backward, turn left, turn right,
-/// and `"6"`: jump).
+/// controls (`[control] "0".."3"`: forward, backward, strafe left, strafe
+/// right, and `"6"`: jump).
+///
+/// The left and right buttons no longer turn the ped - the mouse does that
+/// (see [`PlayerInput::aim`]) - they step it sideways, a rebuild extension
+/// the original game does not have (see the notes, §25).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PlayerInput {
     pub forward: bool,
     pub backward: bool,
-    pub turn_left: bool,
-    pub turn_right: bool,
+    /// Step to the ped's left: 90° left of its facing.
+    pub strafe_left: bool,
+    /// Step to the ped's right: 90° right of its facing.
+    pub strafe_right: bool,
     /// The jump button was pressed during this frame.
     ///
     /// The engine reacts to the *rising edge* of the jump bit
@@ -638,13 +645,6 @@ const PLAYER_SPEED_ACCEL: f32 = (1.0 / 256.0) / (GAME_TICK * GAME_TICK);
 /// `kMaxTurnSpeed_6FE700` = 48 `Ang16` per logic tick.  `Ang16` counts 1440
 /// units per full circle, so 48 `Ang16` are 12 degrees per tick.
 const PLAYER_TURN_SPEED: f32 = 48.0 * 0.25 / GAME_TICK;
-/// Turn acceleration in degrees per second squared.
-///
-/// `Player::InitPlayerPed_565490` sets `field_A_turn_accel` to
-/// `kJumpTurnAccel_6FE74C + (kAng3_6FE750 + kJumpTurnAccel_6FE74C)` = 20
-/// `Ang16` per logic tick, i.e. 5 degrees per tick: the full turn rate is
-/// reached after 2.4 ticks.
-const PLAYER_TURN_ACCEL: f32 = 20.0 * 0.25 / (GAME_TICK * GAME_TICK);
 /// How fast the mouse steering turns towards the pointer, in degrees per
 /// second and degree of angle.
 ///
@@ -684,6 +684,18 @@ const JUMP_SCALE_END: u32 = 24;
 /// `Char_Anim_state::Running_1` above it and `Char_Anim_state::Walking_0`
 /// below it.
 const PLAYER_RUN_SPEED: f32 = (1.0 / 32.0) / GAME_TICK;
+/// How far one sideways step goes, in tiles.
+///
+/// The step is a rebuild extension (the notes §25): the original game has
+/// no such move.  A quarter of a tile is about the width of the ped.
+const PLAYER_STRAFE_STEP: f32 = 0.25;
+/// How fast the ped side-steps, in tiles per second.
+///
+/// The engine's walking speed is the threshold between
+/// `Char_Anim_state::Walking_0` and `Char_Anim_state::Running_1`
+/// (`k_CollisionRepulsionSpeed_6FD7BC` = 1/32 of a tile per tick), so the
+/// ped plays its *walk* animation while it steps.
+const PLAYER_STRAFE_SPEED: f32 = PLAYER_RUN_SPEED;
 /// Ticks a standing animation frame is shown (the engine's timer > 8).
 const STANDING_FRAME_DELAY: u32 = 8;
 /// Ticks a walking animation frame is shown (the engine's timer > 2).
@@ -919,6 +931,24 @@ pub struct Player {
     turn_speed: f32,
     /// The fall state (`None` when the ped is not falling).
     fall: Option<FallState>,
+    /// The sideways step in progress (`None` when the ped is not stepping).
+    step: Option<StepState>,
+    /// The state of the left and right buttons in the last frame, so the
+    /// rising edge - the start of a step - can be found.
+    strafe_held: (bool, bool),
+}
+
+/// A sideways step (rebuild extension, the notes §25).
+///
+/// The left and right buttons make the ped step to the side of its
+/// facing.  A press always covers a full step, even when the button is
+/// released right away; holding it keeps the ped side-stepping.
+#[derive(Debug, Clone, Copy)]
+struct StepState {
+    /// The direction of the step.
+    direction: (f32, f32),
+    /// The distance the step still has to cover, in tiles.
+    remaining: f32,
 }
 
 /// The physics of a fall (`Char::field_90_fall_speed` and
@@ -929,6 +959,12 @@ pub struct FallState {
     pub z_speed: f32,
     /// The horizontal speed in tiles per logic tick.
     pub speed: f32,
+    /// The direction the ped drifts in while it falls.
+    ///
+    /// The engine drifts along the ped's facing (`Char::state_8_5520A0`),
+    /// which is the direction it was walking in - the rebuild can strafe,
+    /// so the drift follows the movement.
+    pub direction: (f32, f32),
 }
 
 impl Player {
@@ -945,6 +981,8 @@ impl Player {
             fall_frames: sprites.fall.into_iter().map(PlayerFrame::new).collect(),
             anim: PlayerAnim::Standing(FrameAnim::new()),
             draw: PlayerDraw::Standing { frame: 0 },
+            step: None,
+            strafe_held: (false, false),
             speed: 0.0,
             turn_speed: 0.0,
             fall: None,
@@ -1141,7 +1179,7 @@ impl Player {
     ///
     /// The engine switches to `Char_Anim_state::Normal_Fall_11` and keeps
     /// the horizontal speed the ped was walking with.
-    fn start_fall(&mut self) {
+    fn start_fall(&mut self, direction: (f32, f32)) {
         if self.is_falling() {
             return;
         }
@@ -1151,6 +1189,7 @@ impl Player {
             // The engine's velocities are distances per logic tick, so the
             // walking speed (tiles per second) is scaled down.
             speed: self.speed * GAME_TICK,
+            direction,
         });
     }
 
@@ -1233,7 +1272,7 @@ fn try_move_with_ground(
 /// is over a hole and falls.  The level checked is the one below the ped
 /// when its height is integral, otherwise the one it is in (a ped on a
 /// slope).
-fn falls_ahead(map: &GmpMap, x: f32, y: f32, z: f32, angle: f32) -> bool {
+fn falls_ahead(map: &GmpMap, x: f32, y: f32, z: f32, direction: (f32, f32)) -> bool {
     let level = if (z - z.floor()).abs() < 1e-4 {
         z.floor() as i32 - 1
     } else {
@@ -1243,11 +1282,9 @@ fn falls_ahead(map: &GmpMap, x: f32, y: f32, z: f32, angle: f32) -> bool {
     if map.has_ground_at(x.floor() as i32, y.floor() as i32, level) {
         return false;
     }
-    // And 3/16 of a tile ahead of it, in the direction the ped faces
-    // (`(sin, cos)` of the `Ang16`, see [`angle_convention`]).
-    let (sin, cos) = angle.to_radians().sin_cos();
-    let ahead_x = (x + sin * 3.0 / 16.0).floor() as i32;
-    let ahead_y = (y + cos * 3.0 / 16.0).floor() as i32;
+    // And 3/16 of a tile ahead of it, in the direction the ped walks.
+    let ahead_x = (x + direction.0 * 3.0 / 16.0).floor() as i32;
+    let ahead_y = (y + direction.1 * 3.0 / 16.0).floor() as i32;
     !map.has_ground_at(ahead_x, ahead_y, level)
 }
 
@@ -1261,9 +1298,8 @@ fn fall_step(map: &GmpMap, player: &mut Player) {
         return;
     };
     // The ped keeps drifting forward with the speed it was walking with.
-    let (sin, cos) = player.angle.to_radians().sin_cos();
-    let nx = player.x + sin * fall.speed;
-    let ny = player.y + cos * fall.speed;
+    let nx = player.x + fall.direction.0 * fall.speed;
+    let ny = player.y + fall.direction.1 * fall.speed;
     if !map.wall_blocks_move(player.x, player.y, nx, ny, player.z) {
         player.x = nx;
         player.y = ny;
@@ -1558,45 +1594,88 @@ impl MapRenderer {
             player.start_jump();
         }
 
-        // `Player::HandleControls_5668D0`: the turn speed ramps towards the
-        // maximum and is zeroed when no turn key is held.
+        // The mouse steers the ped: the wanted turn speed is proportional
+        // to the angle that is still missing and limited by the engine's
+        // maximum turn rate (`kMaxTurnSpeed_6FE700`), so the sprite eases
+        // into the direction of the pointer.
         //
-        // With the mouse the ped turns towards the pointer instead.  The
-        // wanted turn speed is proportional to the angle that is still
-        // missing and limited by the engine's maximum turn rate
-        // (`kMaxTurnSpeed_6FE700`), so the sprite eases into the direction
-        // of the pointer.  The engine's acceleration ramp is only used for
-        // the turn keys: a ramped speed would fight the proportional one
-        // around the target and make the sprite jitter.
-        if let Some(aim) = input.aim {
-            let error = angle_difference(aim, player.angle);
-            player.turn_speed = if error.abs() < PLAYER_AIM_DEAD_ZONE {
-                0.0
-            } else {
-                (error * PLAYER_AIM_GAIN).clamp(-PLAYER_TURN_SPEED, PLAYER_TURN_SPEED)
-            };
-            player.angle += player.turn_speed * dt;
-        } else {
-            let turn_target = if input.turn_left {
-                PLAYER_TURN_SPEED
-            } else if input.turn_right {
-                -PLAYER_TURN_SPEED
-            } else {
-                0.0
-            };
-            if turn_target == 0.0 {
-                player.turn_speed = 0.0;
-            } else {
-                let dir = (turn_target - player.turn_speed).signum();
-                player.turn_speed =
-                    (player.turn_speed + dir * PLAYER_TURN_ACCEL * dt).clamp(
-                        -PLAYER_TURN_SPEED,
-                        PLAYER_TURN_SPEED,
-                    );
+        // The left and right buttons do not turn the ped any more - they
+        // step it sideways (a rebuild extension, see the notes §25).
+        match input.aim {
+            Some(aim) => {
+                let error = angle_difference(aim, player.angle);
+                player.turn_speed = if error.abs() < PLAYER_AIM_DEAD_ZONE {
+                    0.0
+                } else {
+                    (error * PLAYER_AIM_GAIN).clamp(-PLAYER_TURN_SPEED, PLAYER_TURN_SPEED)
+                };
+                player.angle += player.turn_speed * dt;
             }
-            player.angle += player.turn_speed * dt;
+            None => player.turn_speed = 0.0,
         }
         player.angle = player.angle.rem_euclid(360.0);
+
+        // The left and right buttons make the ped step to the side of its
+        // facing - a rebuild extension (the notes §25).
+        //
+        // A press always covers a full step, even when the button is
+        // released right away; holding it keeps the ped side-stepping.
+        let step_left = input.strafe_left && !player.strafe_held.0;
+        let step_right = input.strafe_right && !player.strafe_held.1;
+        player.strafe_held = (input.strafe_left, input.strafe_right);
+
+        // The direction the ped walks in.
+        //
+        // Forward and backward are along the facing, the left and right
+        // buttons 90° to the side of it.  Holding several buttons adds the
+        // directions and normalises the result, so the eight directions
+        // all move at the same speed - like the original game's eight-way
+        // movement (`(sin, cos)` of the `Ang16`).
+        let (sin, cos) = player.angle.to_radians().sin_cos();
+        let (mut mx, mut my) = (0.0f32, 0.0f32);
+        if input.forward {
+            mx += sin;
+            my += cos;
+        }
+        if input.backward {
+            mx -= sin;
+            my -= cos;
+        }
+        if input.strafe_left {
+            // The left step is the facing plus 90°, the right step the
+            // facing minus 90° (the `Ang16` grows counter-clockwise).
+            mx += cos;
+            my -= sin;
+        }
+        if input.strafe_right {
+            mx -= cos;
+            my += sin;
+        }
+        let mut moving = mx != 0.0 || my != 0.0;
+        if moving {
+            let length = (mx * mx + my * my).sqrt();
+            mx /= length;
+            my /= length;
+        }
+
+        // A press of the left or right button starts a step.
+        if (step_left || step_right) && player.step.is_none() && !player.is_falling() && !player.is_jumping()
+        {
+            let direction = if step_left { (cos, -sin) } else { (-cos, sin) };
+            player.step = Some(StepState {
+                direction,
+                remaining: PLAYER_STRAFE_STEP,
+            });
+        }
+        // A step that is still running keeps the ped moving, even when the
+        // button was released already.
+        if !moving {
+            if let Some(step) = player.step {
+                mx = step.direction.0;
+                my = step.direction.1;
+                moving = true;
+            }
+        }
 
         // `Char::ManageZCoordAndSlopes_548590` follows the ground with the
         // feet; the engine does that during the movement, so the height is
@@ -1629,50 +1708,68 @@ impl MapRenderer {
             // (`Char::state_0_54DDF0`: "A jumping ped only starts falling
             // once the jump is over").
             let (sin, cos) = player.angle.to_radians().sin_cos();
+            // The jump follows the direction the ped is walking in; when it
+            // is standing still that is its facing.
+            let (dx, dy) = if moving { (mx, my) } else { (sin, cos) };
             let step = PLAYER_WALK_SPEED * dt;
             let (x, y) = try_move_with_ground(
                 gmp_map,
                 player.x,
                 player.y,
                 player.z,
-                sin * step,
-                cos * step,
+                dx * step,
+                dy * step,
                 false,
             );
             player.x = x;
             player.y = y;
         } else {
-            let mut direction = 0.0;
-            if input.forward {
-                direction += 1.0;
-            }
-            if input.backward {
-                direction -= 1.0;
-            }
-
             // The engine looks 3/16 of a tile ahead of the ped: when
             // there is no ground there the ped falls - even when it stands
-            // still at the edge.
-            if falls_ahead(gmp_map, player.x, player.y, player.z, player.angle) {
-                player.start_fall();
+            // still at the edge.  It looks along the direction the ped
+            // walks, which is the facing when it stands still.
+            let ahead = if moving { (mx, my) } else { (sin, cos) };
+            if falls_ahead(gmp_map, player.x, player.y, player.z, ahead) {
+                player.start_fall(ahead);
             }
 
-            if direction != 0.0 {
+            if moving {
                 if !player.is_falling() {
                     // `Char::state_0_54DDF0` ramps the velocity up to
                     // `field_3C_run_or_jump_speed` by 1/256 of a tile per
                     // tick.
-                    player.speed = (player.speed + PLAYER_SPEED_ACCEL * dt)
-                        .min(PLAYER_WALK_SPEED);
-                    // The engine moves the ped along `(sin, cos)` of its
-                    // `Ang16` (see [`angle_convention`]).
-                    let (sin, cos) = player.angle.to_radians().sin_cos();
-                    let step = player.speed * direction * dt;
-                    let dx = sin * step;
-                    let dy = cos * step;
-                    let (x, y) = try_move(gmp_map, player.x, player.y, player.z, dx, dy);
+                    //
+                    // The ped runs when it walks forward or back and
+                    // side-steps when only the left or right button is
+                    // held - the walk speed is also the threshold between
+                    // the walk and the run animation.
+                    let only_strafe =
+                        (input.strafe_left || input.strafe_right) && !input.forward && !input.backward;
+                    let max_speed = if only_strafe {
+                        PLAYER_STRAFE_SPEED
+                    } else {
+                        PLAYER_WALK_SPEED
+                    };
+                    player.speed = (player.speed + PLAYER_SPEED_ACCEL * dt).min(max_speed);
+                    // A step always covers its full distance.
+                    if player.step.is_some() {
+                        player.speed = player.speed.max(PLAYER_STRAFE_SPEED);
+                    }
+                    let mut step = player.speed * dt;
+                    // The step is exactly as long as it is.
+                    if let Some(state) = player.step.as_mut() {
+                        step = step.min(state.remaining);
+                    }
+                    let (x, y) =
+                        try_move(gmp_map, player.x, player.y, player.z, mx * step, my * step);
                     player.x = x;
                     player.y = y;
+                    if let Some(state) = player.step.as_mut() {
+                        state.remaining -= step;
+                        if state.remaining <= 0.0 {
+                            player.step = None;
+                        }
+                    }
                 }
             } else {
                 // The engine clears the velocity as soon as the move
@@ -4107,84 +4204,233 @@ mod tests {
         );
     }
 
-    /// The ped turns at the engine's ramped turn rate.
+    /// The left and right buttons step the ped sideways without turning it.
     ///
-    /// `Player::HandleControls_5668D0` raises `field_8_turn_speed` by
-    /// `field_A_turn_accel` = 20 `Ang16` per logic tick and clamps it to
-    /// `kMaxTurnSpeed_6FE700` = 48 `Ang16` (12 degrees) per tick.  The
-    /// rotation itself follows the turn speed once per tick.
+    /// This is a rebuild extension (the notes §25): the original game turns
+    /// the ped with them, the rebuild steers with the mouse instead.  The
+    /// step is 90° to the side of the facing: the engine's `Ang16` grows
+    /// counter-clockwise, so the left step is the facing plus 90°.
     #[test]
-    fn player_turns_and_backs_up() {
+    fn the_left_and_right_buttons_strafe() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+
+        // Facing north (angle 180): a tap of the left button makes exactly
+        // one step to the west (-x).
+        renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default());
+        let start = renderer.player_position().expect("player");
+        renderer.update_player(
+            PlayerInput {
+                strafe_left: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        // The button is released right away, but the step is finished.
+        for _ in 0..20 {
+            renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        }
+        let end = renderer.player_position().expect("player");
+        assert!(
+            (end[0] - (start[0] - PLAYER_STRAFE_STEP)).abs() < 1e-3,
+            "one step to the west: {start:?} -> {end:?}"
+        );
+        assert!(
+            (end[1] - start[1]).abs() < 1e-3,
+            "the ped must not move north: {start:?} -> {end:?}"
+        );
+        // The facing is untouched.
+        let player = renderer.player.as_ref().unwrap();
+        assert!(
+            (player.angle - 180.0).abs() < 1e-3,
+            "the ped must keep facing north: {}",
+            player.angle
+        );
+
+        // Facing north: the right step goes east (+x).
+        renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default());
+        let start = renderer.player_position().expect("player");
+        renderer.update_player(
+            PlayerInput {
+                strafe_right: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        for _ in 0..20 {
+            renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        }
+        let end = renderer.player_position().expect("player");
+        assert!(
+            (end[0] - (start[0] + PLAYER_STRAFE_STEP)).abs() < 1e-3,
+            "one step to the east: {start:?} -> {end:?}"
+        );
+        assert!(
+            (end[1] - start[1]).abs() < 1e-3,
+            "the ped must not move north: {start:?} -> {end:?}"
+        );
+
+        // Facing east (angle 90): the left step goes north (-y).
+        renderer.set_player(10.0, 20.0, 1.0, 90.0, PlayerSprites::default());
+        let start = renderer.player_position().expect("player");
+        renderer.update_player(
+            PlayerInput {
+                strafe_left: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        for _ in 0..20 {
+            renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        }
+        let end = renderer.player_position().expect("player");
+        assert!(
+            (end[1] - (start[1] - PLAYER_STRAFE_STEP)).abs() < 1e-3,
+            "one step to the north: {start:?} -> {end:?}"
+        );
+        assert!(
+            (end[0] - start[0]).abs() < 1e-3,
+            "the ped must not move east: {start:?} -> {end:?}"
+        );
+    }
+
+    /// Holding the left or right button keeps the ped side-stepping.
+    #[test]
+    fn holding_the_strafe_button_keeps_stepping() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
         renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default());
 
-        // Turning left increases the `Ang16` angle (north -> west).
+        let start = renderer.player_position().expect("player");
+        for _ in 0..30 {
+            renderer.update_player(
+                PlayerInput {
+                    strafe_left: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+        }
+        let end = renderer.player_position().expect("player");
+        // One second of side-stepping at the walk speed.
+        let expected = PLAYER_STRAFE_SPEED;
+        assert!(
+            (start[0] - end[0] - expected).abs() < 1e-2,
+            "one second of stepping: {} instead of {expected}",
+            start[0] - end[0]
+        );
+        assert!(
+            (end[1] - start[1]).abs() < 1e-3,
+            "the ped must not move north: {start:?} -> {end:?}"
+        );
+    }
+
+    /// Forward and a strafe together move the ped diagonally, at the same
+    /// speed as walking straight (the eight-way movement of the original).
+    #[test]
+    fn forward_and_a_strafe_move_diagonally() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default());
+
+        // Run the speed up to the engine's top speed.
+        for _ in 0..16 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+        }
+        let speed = renderer.player.as_ref().unwrap().speed;
+        let start = renderer.player_position().expect("player");
         renderer.update_player(
             PlayerInput {
-                turn_left: true,
+                forward: true,
+                strafe_left: true,
                 ..Default::default()
             },
             &map,
             GAME_TICK,
         );
+        let end = renderer.player_position().expect("player");
+
+        let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
+        let length = (dx * dx + dy * dy).sqrt();
+        // The step is as long as a straight one, not longer.
+        assert!(
+            (length - speed * GAME_TICK).abs() < 1e-4,
+            "the diagonal step must not be faster: {length} vs {}",
+            speed * GAME_TICK
+        );
+        // And it is at 45° between north and west.
+        assert!((dx - dy).abs() < 1e-5, "north-west: {dx}, {dy}");
+        assert!(dx < 0.0 && dy < 0.0, "north-west: {dx}, {dy}");
+    }
+
+    /// Every press of the button makes another step.
+    #[test]
+    fn every_press_makes_another_step() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default());
+
+        let start = renderer.player_position().expect("player");
+        for press in 0..2 {
+            // Press the button.
+            renderer.update_player(
+                PlayerInput {
+                    strafe_left: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+            // Release it again, otherwise the step would not start, and
+            // let the step finish.
+            for _ in 0..20 {
+                renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+            }
+            let end = renderer.player_position().expect("player");
+            let expected = start[0] - PLAYER_STRAFE_STEP * (press as f32 + 1.0);
+            assert!(
+                (end[0] - expected).abs() < 1e-3,
+                "step {press}: expected x {expected}, got {end:?}"
+            );
+        }
+    }
+
+    /// The mouse steers the ped: the turn rate is limited by the engine's
+    /// maximum turn rate (`kMaxTurnSpeed_6FE700`).
+    #[test]
+    fn the_mouse_turns_the_ped() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default());
+
+        // The pointer is to the west (angle 270).
+        for _ in 0..120 {
+            renderer.update_player(
+                PlayerInput {
+                    aim: Some(270.0),
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+        }
         let player = renderer.player.as_ref().unwrap();
         assert!(
-            (player.turn_speed - 150.0).abs() < 1e-3,
-            "turn speed after one tick: {}",
-            player.turn_speed
-        );
-        assert!(
-            (player.angle - 185.0).abs() < 1e-3,
-            "turn rate: {}",
+            (player.angle - 270.0).abs() < 1.0,
+            "the ped should face the pointer: {}",
             player.angle
         );
-
-        // The second tick doubles the rate, the third reaches the maximum.
-        renderer.update_player(
-            PlayerInput {
-                turn_left: true,
-                ..Default::default()
-            },
-            &map,
-            GAME_TICK,
-        );
-        let player = renderer.player.as_ref().unwrap();
-        assert!(
-            (player.turn_speed - 300.0).abs() < 1e-3,
-            "turn speed after two ticks: {}",
-            player.turn_speed
-        );
-        assert!(
-            (player.angle - 195.0).abs() < 1e-3,
-            "turn rate: {}",
-            player.angle
-        );
-
-        renderer.update_player(
-            PlayerInput {
-                turn_left: true,
-                ..Default::default()
-            },
-            &map,
-            GAME_TICK,
-        );
-        let player = renderer.player.as_ref().unwrap();
-        assert!(
-            (player.turn_speed - PLAYER_TURN_SPEED).abs() < 1e-3,
-            "top turn speed: {}",
-            player.turn_speed
-        );
-        assert!(
-            (player.angle - 207.0).abs() < 1e-3,
-            "turn rate: {}",
-            player.angle
-        );
-
-        // Releasing the turn key stops the rotation at once.
-        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
-        let player = renderer.player.as_ref().unwrap();
-        assert_eq!(player.turn_speed, 0.0, "turn speed must be cleared");
     }
 
     /// Walking backwards moves along the facing in the opposite direction.
@@ -4476,11 +4722,11 @@ mod tests {
             "the ped should face the pointer: {angle}"
         );
 
-        // The turn keys are ignored while the mouse steers.
+        // The left button steps the ped sideways, it does not turn it.
         renderer.update_player(
             PlayerInput {
                 aim: Some(90.0),
-                turn_left: true,
+                strafe_left: true,
                 ..Default::default()
             },
             &map,
@@ -4489,7 +4735,7 @@ mod tests {
         let angle = renderer.player.as_ref().unwrap().angle;
         assert!(
             (angle - 90.0).abs() < 1.0,
-            "the mouse steering wins over the turn keys: {angle}"
+            "the mouse steering wins over the strafe: {angle}"
         );
     }
 

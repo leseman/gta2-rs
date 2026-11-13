@@ -21,11 +21,15 @@ use eframe::egui;
 use std::path::Path;
 
 /// Binding-table row order (original 11 + rebuild radio controls).
+///
+/// The original's "Turn Left"/"Turn Right" are renamed: in the rebuild
+/// the mouse steers the ped and the two buttons step it sideways
+/// (rebuild extension, see the notes §25).
 pub const ACTIONS: [&str; 13] = [
     "Forward",            // forward
     "Backward",           // back
-    "Turn Left",          // left
-    "Turn Right",         // right
+    "Strafe Left",        // left (the original: "Turn Left")
+    "Strafe Right",       // right (the original: "Turn Right")
     "Attack (Fire)",      // attack
     "Enter Car",          // enter
     "Jump",               // jump

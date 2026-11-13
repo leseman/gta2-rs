@@ -2451,3 +2451,75 @@ Tests: `the_ped_sprite_faces_the_way_it_walks` walks the ped in eight
 directions and compares the direction of the drawn sprite's bottom edge
 with the direction it actually moved; the mouse aim tests use the new
 convention.
+
+## 25. Strafing with the left and right buttons **[rebuild extension]**
+
+The original game turns the ped with the left and right buttons
+(`Player::DoPedControlInputs_566C80` adds to `field_8_turn_speed` for the
+left key and subtracts for the right one, and `char.cpp` does
+`field_40_rotation += GetTurnSpeed()`).
+
+In the rebuild the mouse steers the ped (§20), so the two buttons are
+free: they now step the ped sideways, 90° to the side of its facing -
+the twin-stick arrangement.  The ped keeps facing the mouse while it
+sidesteps.
+
+### 25.1 A step, and holding it keeps stepping
+
+The left and right buttons make the ped step to the side of its facing:
+
+* A **press** always covers a full step - a quarter of a tile, about the
+  width of the ped - even when the button is released right away.  The
+  rebuild reads the key state per frame and remembers the last one, so
+  the step starts on the rising edge and the key repeat cannot start a
+  second one.
+* **Holding** the button keeps the ped side-stepping.
+* **Forward or backward together with a strafe** gives the diagonal
+  movement of a third person game: the held directions are added and
+  normalised, so all eight directions move at the same speed - like the
+  original game's eight-way movement.
+
+A side-step is slower than a walk: it uses the engine's *walking* speed
+(`k_CollisionRepulsionSpeed_6FD7BC` = 1/32 of a tile per tick, the
+threshold between `Char_Anim_state::Walking_0` and
+`Char_Anim_state::Running_1`), so the ped plays its normal walk
+animation while it sidesteps.  With forward or backward held it runs at
+the engine's top speed, like the original.  The original game has no
+strafing animation.
+
+### 25.2 The implementation
+
+* `src/renderer.rs`: `PlayerInput::strafe_left` / `strafe_right` replace
+  `turn_left` / `turn_right`.  The facing is only changed by the mouse
+  aim now; the engine's turn acceleration (`field_A_turn_accel`) is no
+  longer used.
+* The walking direction is the sum of the held directions - forward and
+  backward along the facing, the strafe 90° to the side of it - and is
+  normalised.
+* `Player::step` holds the direction and the remaining distance of the
+  step; the step keeps the ped moving even when the button was released
+  before it was used up.
+* The step's direction is the facing plus 90° (left) or minus 90°
+  (right) - the `Ang16` grows counter-clockwise.
+* The jump, the fall and the look ahead for the ledge follow the
+  walking direction instead of the facing, because the ped can now move
+  sideways.
+* `src/controls.rs`: the binding table's "Turn Left"/"Turn Right" are
+  called "Strafe Left"/"Strafe Right" (the original names are kept in a
+  comment).
+
+### 25.3 A quick tap must not be lost
+
+The movement keys are read from egui's `keys_down`, the list of the keys
+that are held down at the end of the frame.  A quick tap can be pressed
+*and* released between two frames, and then the key is not in the list
+any more - the ped would not move at all.  The original game polls the
+keyboard, so such a tap still moves it.  The rebuild therefore also
+looks at the key press events of the frame (`src/bin/gta2.rs`:
+`dik_down`).
+
+Tests: the left and right buttons make exactly one step to the side (in
+three different facings) and do not turn the ped, holding the button
+keeps the ped side-stepping, forward plus a strafe moves diagonally at
+the same speed as walking straight, every press makes another step, and
+the mouse still turns the ped.

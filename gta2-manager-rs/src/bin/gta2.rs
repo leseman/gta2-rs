@@ -283,8 +283,12 @@ struct Settings {
     /// (configured in the Manager Control tab). Defaults: [ and ].
     radio_prev_dik: u16,
     radio_next_dik: u16,
-    /// `[control] "0".."3"` — movement bindings (forward, backward, turn
-    /// left, turn right), configured in the Manager Control tab.
+    /// `[control] "0".."3"` — movement bindings (forward, backward, strafe
+    /// left, strafe right), configured in the Manager Control tab.
+    ///
+    /// The original's "Turn Left"/"Turn Right" are the strafe keys in the
+    /// rebuild: the mouse steers the ped, the two buttons step it sideways
+    /// (rebuild extension, see the notes §25).
     move_forward_dik: u16,
     move_backward_dik: u16,
     turn_left_dik: u16,
@@ -707,12 +711,26 @@ fn dik_pressed(ui: &egui::Ui, dik: u16) -> bool {
     })
 }
 
-/// True while a key mapped to `dik` is held down.
+/// True while a key mapped to `dik` is held down - or was pressed in this
+/// frame.
+///
+/// A quick tap can be pressed *and* released between two frames, and then
+/// egui's `keys_down` is empty again.  The original game polls the
+/// keyboard, so such a tap still moves the ped; the press event is
+/// therefore checked as well.
 fn dik_down(ui: &egui::Ui, dik: u16) -> bool {
     ui.input(|i| {
         i.keys_down
             .iter()
             .any(|&key| egui_key_to_dik(key) == Some(dik))
+            || i.events.iter().any(|e| match e {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    ..
+                } => egui_key_to_dik(*key) == Some(dik),
+                _ => false,
+            })
     })
 }
 
@@ -2002,8 +2020,8 @@ impl GameApp {
         let player_input = PlayerInput {
             forward: dik_down(ui, self.settings.move_forward_dik),
             backward: dik_down(ui, self.settings.move_backward_dik),
-            turn_left: dik_down(ui, self.settings.turn_left_dik),
-            turn_right: dik_down(ui, self.settings.turn_right_dik),
+            strafe_left: dik_down(ui, self.settings.turn_left_dik),
+            strafe_right: dik_down(ui, self.settings.turn_right_dik),
             // The engine reacts to the rising edge of the jump bit
             // (`Player::field_8A_hand_brake_or_jump_changed`), so only the
             // key-down frame counts.
