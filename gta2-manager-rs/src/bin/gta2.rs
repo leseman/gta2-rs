@@ -2098,6 +2098,7 @@ impl GameApp {
             if let Some(gmp_map) = &self.gmp_map {
                 egui::CentralPanel::default().show(ui.ctx(), |ui| {
                     renderer.render(ui, gmp_map);
+                    Self::draw_hud(ui, &*renderer);
                 });
                 return;
             }
@@ -2116,7 +2117,105 @@ impl GameApp {
         }
     }
 
-    /// Bring the Rust Manager to the front, or spawn it if it is not running.
+    /// Draw the heads-up display on the right side of the screen.
+///
+/// The clock of the day, the armour and the health bars and the money -
+/// the arrangement of GTA San Andreas, with the original game's font.  The
+/// armour is hidden while it is empty.
+fn draw_hud(ui: &mut egui::Ui, renderer: &MapRenderer) {
+    let screen = renderer.screen_rect();
+    if screen.width() < 1.0 || screen.height() < 1.0 {
+        return;
+    }
+    let painter = ui.painter_at(screen);
+    let right = screen.right() - 18.0;
+    let mut y = screen.top() + 12.0;
+
+    // The clock of the day: one real second is one in-game minute.
+    let minutes = renderer.clock as u32 % (24 * 60);
+    let clock = format!("{:02}:{:02}", minutes / 60, minutes % 60);
+    painter.text(
+        egui::pos2(right, y),
+        egui::Align2::RIGHT_TOP,
+        clock,
+        egui::FontId::proportional(28.0),
+        egui::Color32::WHITE,
+    );
+    y += 42.0;
+
+    let Some(player) = renderer.player() else {
+        return;
+    };
+
+    // The armour and the health bars.
+    const BAR_WIDTH: f32 = 120.0;
+    const BAR_HEIGHT: f32 = 10.0;
+    if player.armour() > 0 {
+        Self::draw_bar(
+            &painter,
+            right,
+            y,
+            BAR_WIDTH,
+            BAR_HEIGHT,
+            player.armour() as f32 / 100.0,
+            egui::Color32::from_rgb(90, 150, 255),
+        );
+        y += BAR_HEIGHT + 6.0;
+    }
+    let health = player.health();
+    let health_colour = if health < 30 {
+        egui::Color32::from_rgb(220, 60, 50)
+    } else {
+        egui::Color32::from_rgb(70, 200, 80)
+    };
+    Self::draw_bar(
+        &painter,
+        right,
+        y,
+        BAR_WIDTH,
+        BAR_HEIGHT,
+        health as f32 / 100.0,
+        health_colour,
+    );
+    y += BAR_HEIGHT + 12.0;
+
+    // The money.
+    painter.text(
+        egui::pos2(right, y),
+        egui::Align2::RIGHT_TOP,
+        format!("${}", player.score()),
+        egui::FontId::proportional(26.0),
+        egui::Color32::from_rgb(120, 230, 120),
+    );
+}
+
+/// Draw a filled bar that is `fraction` full, right aligned at `right`.
+fn draw_bar(
+    painter: &egui::Painter,
+    right: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    fraction: f32,
+    colour: egui::Color32,
+) {
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(right - width, top),
+        egui::vec2(width, height),
+    );
+    painter.rect_filled(rect, 1.0, egui::Color32::from_black_alpha(140));
+    let filled = rect.shrink(1.0);
+    painter.rect_filled(
+        egui::Rect::from_min_max(
+            filled.left_top(),
+            egui::pos2(filled.left() + filled.width() * fraction.clamp(0.0, 1.0), filled.bottom()),
+        ),
+        1.0,
+        colour,
+    );
+}
+
+/// Bring the Rust Manager to the front, or spawn it if it is not running.
     fn open_manager(&self) {
         let exe = match std::env::current_exe() {
             Ok(e) => e,

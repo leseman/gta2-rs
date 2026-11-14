@@ -702,6 +702,8 @@ const PLAYER_STRAFE_STEP: f32 = 0.25;
 /// (`k_CollisionRepulsionSpeed_6FD7BC` = 1/32 of a tile per tick), so the
 /// ped plays its *walk* animation while it steps.
 const PLAYER_STRAFE_SPEED: f32 = PLAYER_RUN_SPEED;
+/// The maximum health and armour of a ped.
+const MAX_HEALTH: u32 = 100;
 /// Ticks a standing animation frame is shown (the engine's timer > 8).
 const STANDING_FRAME_DELAY: u32 = 8;
 /// Ticks a walking animation frame is shown (the engine's timer > 2).
@@ -981,9 +983,28 @@ pub struct Player {
     /// Without a weapon the attack is a punch
     /// (`Char_Anim_state::Punching_4`).
     attacking: bool,
+    /// The ped's health (0..=100, `Ped::field_216_health`).
+    pub health: u32,
+    /// The ped's armour (0..=100).
+    ///
+    /// In the original the armour is a power-up with a timer
+    /// (`Player::CollectPowerUp_564D60`); the rebuild makes it a pool that
+    /// absorbs the damage, like in GTA San Andreas.
+    pub armour: u32,
+    /// The player's money (`Player::AddScore_41DC40`).
+    pub score: u32,
     /// The state of the left and right buttons in the last frame, so the
     /// rising edge - the start of a step - can be found.
     strafe_held: (bool, bool),
+}
+
+/// The pickups the player can collect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pickup {
+    /// The health pickup (`health_powerup_230`).
+    Health,
+    /// The armour pickup (`armor_powerup_231`).
+    Armour,
 }
 
 /// A sideways step (rebuild extension, the notes §25).
@@ -1034,6 +1055,9 @@ impl Player {
             step: None,
             strafe_held: (false, false),
             attacking: false,
+            health: MAX_HEALTH,
+            armour: 0,
+            score: 0,
             speed: 0.0,
             turn_speed: 0.0,
             fall: None,
@@ -1282,6 +1306,58 @@ impl Player {
         });
     }
 
+    /// The ped's health (0..=100).
+    pub fn health(&self) -> u32 {
+        self.health
+    }
+
+    /// The ped's armour (0..=100).
+    pub fn armour(&self) -> u32 {
+        self.armour
+    }
+
+    /// The player's money.
+    pub fn score(&self) -> u32 {
+        self.score
+    }
+
+    /// Heal the ped; the health never exceeds [`MAX_HEALTH`].
+    pub fn add_health(&mut self, amount: u32) {
+        self.health = (self.health + amount).min(MAX_HEALTH);
+    }
+
+    /// Give the ped armour; it never exceeds [`MAX_HEALTH`].
+    pub fn add_armour(&mut self, amount: u32) {
+        self.armour = (self.armour + amount).min(MAX_HEALTH);
+    }
+
+    /// Damage the ped.
+    ///
+    /// The armour absorbs the damage first (like in GTA San Andreas), then
+    /// the health takes the rest.  `Ped::TakeDamage` in the original only
+    /// knows the health.
+    pub fn take_damage(&mut self, damage: u32) {
+        let absorbed = damage.min(self.armour);
+        self.armour -= absorbed;
+        self.health = self.health.saturating_sub(damage - absorbed);
+    }
+
+    /// Add money.
+    pub fn add_score(&mut self, score: u32) {
+        self.score += score;
+    }
+
+    /// Spend money; returns false when the player cannot afford it.
+    ///
+    /// The money never goes negative.
+    pub fn spend_score(&mut self, score: u32) -> bool {
+        if self.score < score {
+            return false;
+        }
+        self.score -= score;
+        true
+    }
+
     /// The frame to draw and the scale the engine applies to it.
     fn current_frame(&mut self) -> Option<(&mut PlayerFrame, f32)> {
         match self.draw {
@@ -1433,6 +1509,10 @@ pub struct MapRenderer {
     map_objects: Vec<MapObjectSprite>,
     /// The objects the level script places.
     script_objects: Vec<ScriptObjectSprite>,
+    /// The time of the day in minutes since midnight.
+    ///
+    /// One real second is one in-game minute, like in GTA San Andreas.
+    pub clock: f32,
     /// The palette data, needed to decode the map object sprites.
     pal_data: Option<crate::sty::PaletteData>,
     /// Engine logic ticks accumulated since the last tick update.
@@ -1488,6 +1568,7 @@ impl MapRenderer {
             tile_animations: TileAnimations::default(),
             map_objects: Vec::new(),
             script_objects: Vec::new(),
+            clock: 0.0,
             pal_data: pal_data.clone(),
             tick_accum: 0.0,
             screen_rect: egui::Rect::NOTHING,
@@ -1564,9 +1645,65 @@ impl MapRenderer {
         }
     }
 
+    /// The player, if the level has one.
+    pub fn player(&self) -> Option<&Player> {
+        self.player.as_ref()
+    }
+
+    /// The player, if the level has one.
+    pub fn player_mut(&mut self) -> Option<&mut Player> {
+        self.player.as_mut()
+    }
+
     /// How many objects the level script placed.
     pub fn script_object_count(&self) -> usize {
         self.script_objects.len()
+    }
+
+    /// Collect the pickups the player walks over.
+    ///
+    /// `Ped::HandlePickupCollision_45DE80` gives the player the pickup's
+    /// effect and removes the object.  The rebuild understands the health
+    /// and the armour pickup; the weapons come with the weapon manager.
+    fn collect_pickups(&mut self) {
+        /// How close the player has to be to pick something up, in tiles.
+        const TOUCH_RANGE: f32 = 0.5;
+
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        let (px, py) = (player.x, player.y);
+        let mut collected = Vec::new();
+        for (index, object) in self.script_objects.iter().enumerate() {
+            let dx = object.x - px;
+            let dy = object.y - py;
+            if dx * dx + dy * dy > TOUCH_RANGE * TOUCH_RANGE {
+                continue;
+            }
+            match object.model {
+                // `health_powerup_230`: the ped is healed.
+                230 => collected.push((index, Pickup::Health)),
+                // `armor_powerup_231`: the ped gets the armour.
+                231 => collected.push((index, Pickup::Armour)),
+                _ => {}
+            }
+        }
+        if collected.is_empty() {
+            return;
+        }
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        for (_, pickup) in &collected {
+            match pickup {
+                Pickup::Health => player.add_health(MAX_HEALTH),
+                Pickup::Armour => player.add_armour(MAX_HEALTH),
+            }
+        }
+        // The engine frees the object (`pPickUp->Dealloc_5291B0`).
+        for (index, _) in collected.iter().rev() {
+            self.script_objects.remove(*index);
+        }
     }
 
     /// Start the map's tile animations (`ANIM` chunk).
@@ -1726,6 +1863,11 @@ impl MapRenderer {
     /// advances on the engine's 30 Hz logic tick, like the game's.
     pub fn update_player(&mut self, input: PlayerInput, gmp_map: &GmpMap, dt: f32) {
         let dt = dt.clamp(0.0, 0.1);
+
+        // The clock of the day: one real second is one in-game minute, so
+        // a full day takes 24 minutes.  The clock counts the in-game
+        // minutes, so it advances by the seconds that passed.
+        self.clock = (self.clock + dt).rem_euclid(24.0 * 60.0);
 
         // `Player::HandleControls_5668D0`: the attack button makes the ped
         // attack.  Without a weapon that is a punch
@@ -1966,6 +2108,9 @@ impl MapRenderer {
 
         self.camera.center_x = player.x;
         self.camera.center_y = player.y;
+
+        // The pickups the player walks over.
+        self.collect_pickups();
     }
 
     /// Sum the static point lights at a world position.
@@ -3285,6 +3430,7 @@ mod tests {
             tile_animations: TileAnimations::default(),
             map_objects: Vec::new(),
             script_objects: Vec::new(),
+            clock: 0.0,
             pal_data: None,
             tick_accum: 0.0,
             screen_rect: egui::Rect::NOTHING,
@@ -4761,6 +4907,64 @@ mod tests {
         );
     }
 
+    /// The clock of the day runs at one in-game minute per real second.
+    #[test]
+    fn the_clock_runs_a_minute_per_second() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
+        assert_eq!(renderer.clock, 0.0, "the clock starts at midnight");
+        for _ in 0..30 {
+            renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        }
+        assert!(
+            (renderer.clock - 1.0).abs() < 0.01,
+            "one second is one in-game minute: {}",
+            renderer.clock
+        );
+    }
+
+    /// The armour absorbs the damage before the health does.
+    #[test]
+    fn the_armour_absorbs_the_damage() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
+        let player = renderer.player_mut().expect("player");
+        assert_eq!(player.health(), 100, "the ped starts healthy");
+        assert_eq!(player.armour(), 0, "the ped starts without armour");
+
+        player.take_damage(30);
+        assert_eq!(player.health(), 70, "without armour the health takes it");
+        assert_eq!(player.armour(), 0);
+
+        player.add_armour(50);
+        player.take_damage(30);
+        assert_eq!(player.armour(), 20, "the armour absorbs the damage");
+        assert_eq!(player.health(), 70, "the health is untouched");
+
+        player.add_armour(100);
+        assert_eq!(player.armour(), 100, "the armour never exceeds the maximum");
+        player.add_health(100);
+        assert_eq!(player.health(), 100, "the health never exceeds the maximum");
+    }
+
+    /// The money never goes negative.
+    #[test]
+    fn the_money_never_goes_negative() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
+        let player = renderer.player_mut().expect("player");
+        assert_eq!(player.score(), 0, "the player starts with no money");
+        player.add_score(250);
+        assert_eq!(player.score(), 250);
+        assert!(player.spend_score(100), "the player can afford it");
+        assert_eq!(player.score(), 150);
+        assert!(!player.spend_score(1000), "the player cannot afford it");
+        assert_eq!(player.score(), 150, "the money is unchanged");
+    }
+
     /// The mouse steers the ped: the turn rate is limited by the engine's
     /// maximum turn rate (`kMaxTurnSpeed_6FE700`).
     #[test]
@@ -5000,6 +5204,7 @@ mod tests {
             tile_animations: TileAnimations::default(),
             map_objects: Vec::new(),
             script_objects: Vec::new(),
+            clock: 0.0,
             pal_data: None,
             tick_accum: 0.0,
             screen_rect: egui::Rect::NOTHING,

@@ -409,6 +409,43 @@ fn wil_tile_animations_are_played() {
 
 /// The ped walks with the engine's walk animation: the sprite it is drawn
 /// with changes while it moves.
+/// Walking over a health pickup heals the ped and the pickup disappears.
+#[test]
+fn the_health_pickup_heals_the_ped() {
+    let (renderer, gmp_map) = load_area("wil");
+    let objects = ScrFile::parse(&std::fs::read("GTA2/data/wil.scr").unwrap())
+        .unwrap()
+        .objects();
+    let health = objects
+        .iter()
+        .find(|o| o.model == 230)
+        .expect("the health pickup");
+    let before = renderer.borrow().script_object_count();
+
+    // Stand on the pickup with a hurt ped.
+    {
+        let mut r = renderer.borrow_mut();
+        r.set_player(health.x, health.y, health.z, 0.0, PlayerSprites::default());
+        r.player_mut().expect("player").take_damage(60);
+        assert_eq!(r.player().expect("player").health(), 40);
+    }
+    renderer
+        .borrow_mut()
+        .update_player(PlayerInput::default(), &gmp_map, 1.0 / 30.0);
+
+    let r = renderer.borrow();
+    assert_eq!(
+        r.player().expect("player").health(),
+        100,
+        "the health pickup heals the ped"
+    );
+    assert_eq!(
+        r.script_object_count(),
+        before - 1,
+        "the collected pickup is gone"
+    );
+}
+
 /// The level script places the objects - the pickups, the phones and the
 /// secret tokens - and the renderer draws them.
 #[test]

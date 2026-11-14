@@ -2721,3 +2721,43 @@ away from the original game.
 Tests: the script of `wil` and `ste` places the objects the engine's
 script places, the objects sit on the map, the renderer places them, and
 the blue phone next to the spawn is where the script puts it.
+
+## 28. Health, armour and money with a San Andreas style HUD **[rebuild extension]**
+
+### 28.1 The state
+
+The rebuild now keeps the player's health, armour and money:
+
+* **Health** (0..=100) - the engine's `Ped::field_216_health` ✓.
+  `Ped::TakeDamage` takes it away and the ped dies at zero ✓.
+* **Armour** (0..=100) - in the original the armour is a *power-up* with a
+  timer (`Player::CollectPowerUp_564D60`: `power_up_indices::Armor_3` sets
+  a timer of 10).  The rebuild makes it a pool that absorbs the damage
+  before the health does, like in GTA San Andreas.
+* **Money** - the engine's score (`Player::AddScore_41DC40`); the rebuild
+  never lets it go below zero.
+
+The health and the armour pickups of the level now work:
+`Ped::HandlePickupCollision_45DE80` gives the player the pickup's effect
+and frees the object, and the rebuild does the same for the health
+(`health_powerup_230`) and the armour (`armor_powerup_231`) ✓.
+
+### 28.2 The clock
+
+The clock of the day counts the in-game minutes and one real second is
+one in-game minute, so a full day takes 24 minutes - like in GTA San
+Andreas.  It starts at midnight ✓.
+
+### 28.3 The HUD
+
+The heads-up display sits on the right side of the screen, in the
+arrangement of GTA San Andreas, but with the original game's font:
+
+* the clock of the day (`00:00`, 24 hours),
+* the armour as a bar - hidden while the armour is empty,
+* the health as a bar (green, red below 30),
+* the money in dollars.
+
+This is a deliberate deviation from the original game, which shows the
+armour and the health as small icons at the top left and the score as a
+number in the top right.
