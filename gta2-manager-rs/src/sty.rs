@@ -62,6 +62,12 @@ pub struct PaletteData {
     pub car_remap_base: u16,
     /// Virtual palette base for ped remaps (`palette_types_enum::ped_remaps_4`).
     pub ped_remap_base: u16,
+    /// Virtual palette base for code object remaps
+    /// (`palette_types_enum::code_obj_remaps_5`).
+    pub code_obj_remap_base: u16,
+    /// Virtual palette base for map object remaps
+    /// (`palette_types_enum::map_obj_remaps_6`).
+    pub map_obj_remap_base: u16,
     /// PALX: virtual palette → physical palette number.
     pub phys_palette: Vec<u16>,
     /// PPAL: physical palettes, 64 per 64K page, colour-major.
@@ -80,6 +86,9 @@ pub enum SpritePalette {
     Own,
     /// A shared ped-remap palette (`palette_types_enum::ped_remaps_4`).
     PedRemap(u8),
+    /// A shared code object remap palette
+    /// (`palette_types_enum::code_obj_remaps_5`).
+    CodeObjRemap(u8),
 }
 
 /// One entry of the `OBJI` section: an object type and its sprite count.
@@ -210,6 +219,8 @@ impl StyFile {
             sprite_base: pb[1],
             car_remap_base: pb[2],
             ped_remap_base: pb[3],
+            code_obj_remap_base: pb[4],
+            map_obj_remap_base: pb[5],
             phys_palette,
             ppal: ppal_data,
         })
@@ -360,6 +371,9 @@ impl StyFile {
         let virtual_palette = match palette {
             SpritePalette::Own => pd.sprite_base.wrapping_add(index as u16),
             SpritePalette::PedRemap(remap) => pd.ped_remap_base.wrapping_add(remap as u16),
+            SpritePalette::CodeObjRemap(remap) => {
+                pd.code_obj_remap_base.wrapping_add(remap as u16)
+            }
         };
         let colors = Self::palette_for_virtual(pal_data, virtual_palette);
 

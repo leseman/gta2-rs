@@ -1431,6 +1431,8 @@ pub struct MapRenderer {
     tile_animations: TileAnimations,
     /// The map's objects (`MOBJ` chunk) with their decoded sprites.
     map_objects: Vec<MapObjectSprite>,
+    /// The objects the level script places.
+    script_objects: Vec<ScriptObjectSprite>,
     /// The palette data, needed to decode the map object sprites.
     pal_data: Option<crate::sty::PaletteData>,
     /// Engine logic ticks accumulated since the last tick update.
@@ -1446,6 +1448,23 @@ pub struct MapRenderer {
 struct MapObjectSprite {
     /// The record from the `MOBJ` chunk.
     object: crate::map::MapObject,
+    /// The object's graphic.
+    sprite: StySprite,
+    /// The uploaded texture.
+    texture: Option<egui::TextureHandle>,
+}
+
+/// An object the level script places (`SCRCMD_OBJ_DECSET_3D`).
+struct ScriptObjectSprite {
+    /// The object model (`objects::`).
+    model: u16,
+    /// The position in tiles.
+    x: f32,
+    y: f32,
+    /// The height in tiles.
+    z: f32,
+    /// The rotation in degrees.
+    rotation: f32,
     /// The object's graphic.
     sprite: StySprite,
     /// The uploaded texture.
@@ -1468,6 +1487,7 @@ impl MapRenderer {
             light_grid: LightGrid::empty(),
             tile_animations: TileAnimations::default(),
             map_objects: Vec::new(),
+            script_objects: Vec::new(),
             pal_data: pal_data.clone(),
             tick_accum: 0.0,
             screen_rect: egui::Rect::NOTHING,
@@ -1500,6 +1520,53 @@ impl MapRenderer {
                 texture: None,
             });
         }
+    }
+
+    /// Place the objects of the level script.
+    ///
+    /// `ScriptThread::SCRCMD_OBJ_DECSET_5038D0` creates a physics object
+    /// for every `SCRCMD_OBJ_DECSET_3D` command; a height of 255.0 means
+    /// "snap to the ground" (`Char::kFp255_6F7570`).
+    pub fn set_script_objects(&mut self, objects: &[crate::scr::ScrObject], gmp_map: &GmpMap) {
+        self.script_objects.clear();
+        let code_object_base = match self.sty_file.sprite_graphic_bases() {
+            Some(bases) => bases[2] as usize,
+            None => return,
+        };
+        for object in objects {
+            let Some(definition) = crate::objects::code_object(object.model) else {
+                continue;
+            };
+            let index = code_object_base + definition.base_sprite as usize;
+            let Some(sprite) = self
+                .sty_file
+                .parse_sprite(&self.pal_data, index, crate::sty::SpritePalette::Own)
+            else {
+                continue;
+            };
+            let z = if object.z == 255.0 {
+                match gmp_map.ground_z(object.x, object.y) {
+                    Some(z) => z,
+                    None => continue,
+                }
+            } else {
+                object.z
+            };
+            self.script_objects.push(ScriptObjectSprite {
+                model: object.model,
+                x: object.x,
+                y: object.y,
+                z,
+                rotation: object.rotation_deg,
+                sprite,
+                texture: None,
+            });
+        }
+    }
+
+    /// How many objects the level script placed.
+    pub fn script_object_count(&self) -> usize {
+        self.script_objects.len()
     }
 
     /// Start the map's tile animations (`ANIM` chunk).
@@ -2006,6 +2073,7 @@ impl MapRenderer {
         gmp_map: &GmpMap,
         layer: i32,
     ) {
+        self.render_script_objects(ui, screen, gmp_map, layer);
         if self.map_objects.is_empty() {
             return;
         }
@@ -2051,6 +2119,61 @@ impl MapRenderer {
                 object.object.y,
                 z,
                 object.object.rotation,
+                1.0,
+            );
+        }
+    }
+
+    /// Draw the objects the level script places.
+    fn render_script_objects(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: egui::Rect,
+        gmp_map: &GmpMap,
+        layer: i32,
+    ) {
+        if self.script_objects.is_empty() {
+            return;
+        }
+        let camera = self.camera;
+        let screen_scale = self.screen_scale(screen.width());
+        for object in &mut self.script_objects {
+            if sprite_layer(gmp_map, object.x, object.y, object.z) != layer {
+                continue;
+            }
+            let width = object.sprite.width as usize;
+            let height = object.sprite.height as usize;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            if object.texture.is_none() {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [width, height],
+                    &object.sprite.pixels,
+                );
+                object.texture = Some(ui.ctx().load_texture(
+                    "script_object",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+            let Some(texture) = object.texture.as_ref().map(|t| t.id()) else {
+                continue;
+            };
+            // `RoundZToLayer_4B9C70`: (z + 1/128) truncated to 1/64-tile
+            // steps.
+            let z = (object.z * 64.0).round() / 64.0;
+            draw_flat_sprite(
+                ui,
+                screen,
+                &camera,
+                screen_scale,
+                texture,
+                &object.sprite,
+                object.x,
+                object.y,
+                z,
+                object.rotation,
                 1.0,
             );
         }
@@ -3161,6 +3284,7 @@ mod tests {
             light_grid: LightGrid::empty(),
             tile_animations: TileAnimations::default(),
             map_objects: Vec::new(),
+            script_objects: Vec::new(),
             pal_data: None,
             tick_accum: 0.0,
             screen_rect: egui::Rect::NOTHING,
@@ -4875,6 +4999,7 @@ mod tests {
             light_grid: LightGrid::empty(),
             tile_animations: TileAnimations::default(),
             map_objects: Vec::new(),
+            script_objects: Vec::new(),
             pal_data: None,
             tick_accum: 0.0,
             screen_rect: egui::Rect::NOTHING,

@@ -33,6 +33,7 @@ use std::time::Instant;
 
 use gta2_manager_rs::map::*;
 use gta2_manager_rs::renderer::{MapRenderer, PlayerInput, PlayerSprites};
+use gta2_manager_rs::scr::{ScrFile, ScrObject};
 use gta2_manager_rs::sty::{SpritePalette, StyFile};
 
 /// Bonus stage letters A..=I (shown underneath START PLAY IN AREA).
@@ -859,6 +860,13 @@ fn load_map(
     let scr_data = std::fs::read(&scr_path).ok();
     let scr_lighting = scr_data.as_deref().and_then(parse_scr_lighting);
     let player_start = scr_data.as_deref().and_then(parse_scr_player_start);
+    // The objects the level places (`SCRCMD_OBJ_DECSET_3D`): the pickups,
+    // the phones and the secret tokens.
+    let script_objects: Vec<ScrObject> = scr_data
+        .as_deref()
+        .and_then(ScrFile::parse)
+        .map(|scr| scr.objects())
+        .unwrap_or_default();
     let ambient = scr_lighting.map(|s| s.ambient).unwrap_or(0.3);
     let shading_level = scr_lighting.map(|s| s.shading_level).unwrap_or(15);
 
@@ -914,6 +922,7 @@ fn load_map(
     // The map's objects (`MOBJ` chunk): the engine spawns them as physics
     // objects that sit on the ground (`SpawnMapObjects_4DFB90`).
     renderer.set_map_objects(&gmp_map.map_objects);
+    renderer.set_script_objects(&script_objects, &gmp_map);
 
     // Spawn the player at the scripted `PLAYER_PED` position (not the map
     // centre). `PLAYER_PED` is the authority for both position and facing.

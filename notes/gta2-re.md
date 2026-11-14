@@ -2620,3 +2620,104 @@ the modifier keys as key presses - their state is part of the event's
 modifiers instead (`src/controls.rs` says the same about capturing
 them).  The game therefore reads left control, left shift and left alt
 from the modifiers (`dik_down` in `src/bin/gta2.rs`).
+
+## 27. The level script and the level's objects **[implemented in gta2-manager-rs]**
+
+### 27.1 What we had
+
+The rebuild read two commands of the level script (`.scr`) by hand: the
+ambient light (`SET_AMBIENT`, opcode 226) and the player's spawn
+(`PLAYER_PED`, opcode 5).  Everything else - the objects the level places,
+the map zones, the missions - was missing.
+
+### 27.2 The script file
+
+`ScriptManager::Load_512330` reads:
+
+```text
+u16 base_pointers[6000];   // the offsets of the commands in the script data
+u8  script_data[65536];
+u16 string_table_size;
+u8  strings[5118];
+```
+
+Every command starts with the eight byte header of `SCR_CMD_HEADER`
+(`s16 cmd_this, u16 type, s16 cmd_next, s16 return_value`); the payload
+behind it depends on the opcode.  The opcodes are the `SCRCMD` enum of
+`ScriptManager.hpp` (418 of them).
+
+The declarations of a level (the objects, the cars, the characters, the
+missions) sit at the base pointers, so walking those pointers finds them
+all - the engine does the same when it runs the level start.  The mission
+logic hangs off the declarations and is reached by following the `next`
+links.
+
+`src/scr.rs` is the reader: it walks the base pointers and decodes the
+commands the rebuild needs.
+
+### 27.3 The objects of a level
+
+The opcodes `SCRCMD_OBJ_DECSET_3D` (16) and its `INT`/`STR` variants place
+the objects of a level.  Their payload is `SCR_OBJ_DATA`:
+
+```text
++0x00 s16 cmd_this
++0x02 u16 type
++0x04 s16 cmd_next
++0x06 s16 return_value
++0x08 Object* (filled in at runtime)
++0x0C Fix16 x, +0x10 Fix16 y, +0x14 Fix16 z   (255.0 = snap to the ground)
++0x18 u16 object model
++0x1A u16 rotation in degrees
++0x1C u8  shop type
+```
+
+`ScriptThread::SCRCMD_OBJ_DECSET_5038D0` turns every one of them into a
+physics object.  The `wil` script places 273 objects: the phones, the
+bollards, the powerups (`health_powerup_230`, `armor_powerup_231`, the
+get-out-of-jail, the invulnerability and the invisibility pickups), the
+weapon pickups (`pistol_weapon_200` ... `flamethrower_weapon_208`) and
+the 49 secret tokens (`secret_token_266`).
+
+The map objects (the `MOBJ` chunk of the map file) are a different
+thing: the map editor places them in the map, and only `ste` has any.
+
+### 27.4 The code objects
+
+The map objects are listed in the style file's `OBJI` section, but the
+code objects - the pickups, the phones, the bullets - are hard coded in
+the game.  The engine keeps them in `gCodeObjectTemplates_6F9038`
+(`Source/ObjectDefinitions.cpp`) and builds the definitions from it in
+`ObjectDefinitions::CreateCodeObjectDefinitions_533B30`:
+
+```cpp
+u16 sprite_base = 0;
+for (each template) {
+    AllocDefinitionWithSprite_5332D0(model, sprite_types_enum::code_obj1_4,
+                                     sprite_base, template.num_sprites);
+    sprite_base += template.num_sprites;
+    ...
+}
+```
+
+So the sprites of the code objects follow each other in the style file's
+code object range, and the sprite index of a model is the sum of the
+sprite counts of the templates before it.
+
+`src/objects.rs` holds the table (126 templates); it is generated from
+the engine's source with `tools/gen_objects.py`, so it cannot drift
+away from the original game.
+
+### 27.5 The rebuild
+
+* `src/scr.rs`: the script reader (`ScrFile`), the command header and the
+  object placement (`SCR_OBJ_DATA`).
+* `src/objects.rs`: the code object templates and the lookup of a model's
+  sprite range.
+* `src/renderer.rs`: `set_script_objects` places the objects (a height of
+  255.0 snaps to the ground) and draws them like the map objects.
+* `src/bin/gta2.rs`: the level's script is read and its objects placed.
+
+Tests: the script of `wil` and `ste` places the objects the engine's
+script places, the objects sit on the map, the renderer places them, and
+the blue phone next to the spawn is where the script puts it.

@@ -4,6 +4,7 @@
 //! the player sprite is emitted at the camera centre.
 
 use gta2_manager_rs::map::{parse_gmp, parse_scr_lighting, parse_scr_player_start, GmpMap};
+use gta2_manager_rs::scr::ScrFile;
 use gta2_manager_rs::renderer::{MapRenderer, PlayerInput, PlayerSprites};
 use gta2_manager_rs::sty::{SpritePalette, StyFile};
 
@@ -153,6 +154,13 @@ fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
     renderer
         .borrow_mut()
         .set_map_objects(&gmp_map.map_objects);
+    // The objects the level script places (`SCRCMD_OBJ_DECSET_3D`).
+    let script_objects = ScrFile::parse(&scr_data)
+        .unwrap_or_else(|| panic!("{area}.scr parse"))
+        .objects();
+    renderer
+        .borrow_mut()
+        .set_script_objects(&script_objects, &gmp_map);
     let [x, y, z] = start.position(&gmp_map);
     renderer.borrow_mut().set_player(
         x,
@@ -208,12 +216,21 @@ fn player_quad_is_drawn_at_screen_centre() {
         });
     });
 
-    // The map mesh has many vertices; only the player quad has exactly four.
+    // The map mesh has many vertices; only the sprites (the player, the
+    // objects) have exactly four.  The player is the one in the middle of
+    // the screen.
     let mut player_quad = None;
+    let mut best = f32::MAX;
     for clipped in &output.shapes {
         if let egui::Shape::Mesh(mesh) = &clipped.shape {
             if mesh.vertices.len() == 4 {
-                player_quad = Some(mesh);
+                let cx = mesh.vertices.iter().map(|v| v.pos.x).sum::<f32>() / 4.0;
+                let cy = mesh.vertices.iter().map(|v| v.pos.y).sum::<f32>() / 4.0;
+                let distance = (cx - 400.0).powi(2) + (cy - 300.0).powi(2);
+                if distance < best {
+                    best = distance;
+                    player_quad = Some(mesh);
+                }
             }
         }
     }
@@ -392,6 +409,32 @@ fn wil_tile_animations_are_played() {
 
 /// The ped walks with the engine's walk animation: the sprite it is drawn
 /// with changes while it moves.
+/// The level script places the objects - the pickups, the phones and the
+/// secret tokens - and the renderer draws them.
+#[test]
+fn the_level_places_its_objects() {
+    let (renderer, gmp_map) = load_area("wil");
+    let objects = ScrFile::parse(&std::fs::read("GTA2/data/wil.scr").unwrap())
+        .unwrap()
+        .objects();
+    assert!(objects.len() > 100, "wil places {} objects", objects.len());
+    // The phone next to the spawn.
+    let phone = objects
+        .iter()
+        .filter(|o| o.model == 163)
+        .min_by(|a, b| {
+            let da = (a.x - 159.5).powi(2) + (a.y - 139.5).powi(2);
+            let db = (b.x - 159.5).powi(2) + (b.y - 139.5).powi(2);
+            da.partial_cmp(&db).unwrap()
+        })
+        .expect("the blue phone");
+    assert!((phone.x - 158.5).abs() < 0.01 && (phone.y - 138.5).abs() < 0.01);
+    // The renderer knows them.
+    let count = renderer.borrow().script_object_count();
+    assert!(count > 100, "the renderer placed {count} objects");
+    let _ = gmp_map;
+}
+
 #[test]
 fn the_player_animates_while_walking() {
     let (renderer, gmp_map) = load_area("wil");

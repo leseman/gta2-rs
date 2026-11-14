@@ -1,0 +1,328 @@
+//! The GTA2 level script (`.scr`).
+//!
+//! A script file holds the level's declarations (the objects, the cars, the
+//! characters, the missions) and the mission logic.  The layout is the one
+//! of `ScriptManager::Load_512330`:
+//!
+//! ```text
+//! u16 base_pointers[6000];   // the offsets of the commands in the script data
+//! u8  script_data[65536];
+//! u16 string_table_size;
+//! u8  strings[5118];
+//! ```
+//!
+//! Every command starts with the eight byte header of `SCR_CMD_HEADER`
+//! (`s16 cmd_this, u16 type, s16 cmd_next, s16 return_value`); the payload
+//! behind it depends on the opcode.  The declarations sit at the base
+//! pointers, so walking those pointers finds them - the engine does the
+//! same when it runs the level start.
+//!
+//! The opcodes are the `SCRCMD` enum of `ScriptManager.hpp`.
+
+/// The number of base pointers in a script file.
+const BASE_POINTERS: usize = 6000;
+/// The offset of the script data in the file.
+const SCRIPT_DATA_OFFSET: usize = BASE_POINTERS * 2;
+/// The length of the script data.
+const SCRIPT_DATA_LEN: usize = 65536;
+/// The length of the string table.
+const STRING_TABLE_LEN: usize = 5118;
+
+/// `SCRCMD_PLAYER_PED` - the player's spawn.
+pub const SCRCMD_PLAYER_PED: u16 = 5;
+/// `SCRCMD_OBJ_DECSET_3D` - an object placed in the level.
+pub const SCRCMD_OBJ_DECSET_3D: u16 = 16;
+/// `SCRCMD_OBJ_DECSET_3D_INT` - an object with an extra integer.
+pub const SCRCMD_OBJ_DECSET_3D_INT: u16 = 18;
+/// `SCRCMD_OBJ_DECSET_3D_STR` - an object with an extra string.
+pub const SCRCMD_OBJ_DECSET_3D_STR: u16 = 20;
+/// `SCRCMD_SET_AMBIENT` - the ambient light level.
+pub const SCRCMD_SET_AMBIENT: u16 = 226;
+/// `SCRCMD_SET_SHADING_LEV` - the face shading level.
+pub const SCRCMD_SET_SHADING_LEV: u16 = 373;
+
+/// The eight byte header every script command starts with
+/// (`SCR_CMD_HEADER`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrHeader {
+    /// The index of the command in the script.
+    pub cmd_this: i16,
+    /// The opcode.
+    pub kind: u16,
+    /// The offset of the next command, relative to this one.
+    pub cmd_next: i16,
+    /// The return value slot.
+    pub return_value: i16,
+}
+
+/// One command of a script file.
+#[derive(Debug, Clone, Copy)]
+pub struct ScrCommand<'a> {
+    /// The index of the base pointer the command was found at.
+    pub index: usize,
+    /// The offset of the command in the script data.
+    pub offset: usize,
+    /// The command's header.
+    pub header: ScrHeader,
+    /// The command's bytes, starting at the header.
+    pub bytes: &'a [u8],
+}
+
+impl<'a> ScrCommand<'a> {
+    /// The opcode of the command.
+    pub fn kind(&self) -> u16 {
+        self.header.kind
+    }
+
+    /// Read a `Fix16` (16.14 fixed point) at `offset` in the command.
+    fn fix16(&self, offset: usize) -> Option<f32> {
+        let b = self.bytes.get(offset..offset + 4)?;
+        let raw = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        Some(raw as f32 / 16384.0)
+    }
+
+    /// Read a `u16` at `offset` in the command.
+    fn u16_at(&self, offset: usize) -> Option<u16> {
+        let b = self.bytes.get(offset..offset + 2)?;
+        Some(u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    /// The object this command places (`SCR_OBJ_DATA`).
+    ///
+    /// `SCRCMD_OBJ_DECSET_3D` and its `INT`/`STR` variants all start with
+    /// the same data: the position (`Fix16`, 16.14 fixed point), the object
+    /// model, the rotation in degrees and the shop type.  `ScriptThread::
+    /// SCRCMD_OBJ_DECSET_5038D0` reads them.
+    pub fn object(&self) -> Option<ScrObject> {
+        match self.kind() {
+            SCRCMD_OBJ_DECSET_3D | SCRCMD_OBJ_DECSET_3D_INT | SCRCMD_OBJ_DECSET_3D_STR => {}
+            _ => return None,
+        }
+        Some(ScrObject {
+            model: self.u16_at(0x18)?,
+            x: self.fix16(0x0C)?,
+            y: self.fix16(0x10)?,
+            z: self.fix16(0x14)?,
+            rotation_deg: self.u16_at(0x1A)? as f32,
+            shop_type: *self.bytes.get(0x1C)?,
+        })
+    }
+}
+
+/// An object placed by a script command.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrObject {
+    /// The object model (`objects::` in `enums.hpp`).
+    pub model: u16,
+    /// The position in tiles.
+    pub x: f32,
+    pub y: f32,
+    /// The height in tiles; 255.0 means "snap to the ground".
+    pub z: f32,
+    /// The rotation in degrees.
+    pub rotation_deg: f32,
+    /// The shop type of the object.
+    pub shop_type: u8,
+}
+
+/// A parsed script file.
+pub struct ScrFile<'a> {
+    base_pointers: &'a [u8],
+    script: &'a [u8],
+    strings: &'a [u8],
+}
+
+impl<'a> ScrFile<'a> {
+    /// Parse a script file.
+    pub fn parse(data: &'a [u8]) -> Option<Self> {
+        if data.len() < SCRIPT_DATA_OFFSET + SCRIPT_DATA_LEN + 2 + STRING_TABLE_LEN {
+            return None;
+        }
+        Some(Self {
+            base_pointers: &data[..SCRIPT_DATA_OFFSET],
+            script: &data[SCRIPT_DATA_OFFSET..SCRIPT_DATA_OFFSET + SCRIPT_DATA_LEN],
+            strings: &data[SCRIPT_DATA_OFFSET + SCRIPT_DATA_LEN + 2..],
+        })
+    }
+
+    /// The commands at the base pointers.
+    ///
+    /// The declarations of a level (the objects, the cars, the characters)
+    /// sit at the base pointers, so this finds them all.  The mission logic
+    /// hangs off the declarations and is reached by following the `next`
+    /// links.
+    pub fn commands(&self) -> Vec<ScrCommand<'a>> {
+        let mut commands = Vec::new();
+        for index in 0..BASE_POINTERS {
+            let offset = u16::from_le_bytes([
+                self.base_pointers[index * 2],
+                self.base_pointers[index * 2 + 1],
+            ]) as usize;
+            if offset == 0 || offset + 8 > self.script.len() {
+                continue;
+            }
+            let bytes = &self.script[offset..];
+            let header = ScrHeader {
+                cmd_this: i16::from_le_bytes([bytes[0], bytes[1]]),
+                kind: u16::from_le_bytes([bytes[2], bytes[3]]),
+                cmd_next: i16::from_le_bytes([bytes[4], bytes[5]]),
+                return_value: i16::from_le_bytes([bytes[6], bytes[7]]),
+            };
+            commands.push(ScrCommand {
+                index,
+                offset,
+                header,
+                bytes,
+            });
+        }
+        commands
+    }
+
+    /// The objects the script places in the level.
+    pub fn objects(&self) -> Vec<ScrObject> {
+        self.commands()
+            .iter()
+            .filter_map(|command| command.object())
+            .collect()
+    }
+
+    /// The player's spawn (`SCRCMD_PLAYER_PED`), if the level has one.
+    pub fn player_start(&self) -> Option<ScrPlayerStart> {
+        self.commands()
+            .iter()
+            .find(|command| command.kind() == SCRCMD_PLAYER_PED)
+            .and_then(|command| {
+                Some(ScrPlayerStart {
+                    x: command.fix16(0x0C)?,
+                    y: command.fix16(0x10)?,
+                    z: command.fix16(0x14)?,
+                    rotation: command.u16_at(0x18)? as f32 / 4.0,
+                    remap: *command.bytes.get(0x1A)? as u8,
+                })
+            })
+    }
+
+    /// The ambient light level and the face shading level of the level.
+    ///
+    /// `SCRCMD_SET_AMBIENT` stores the ambient level as an `s32` in 16.14
+    /// fixed point at +8 and the fade time at +12;
+    /// `SCRCMD_SET_SHADING_LEV` stores the level as a `u16` at +10.
+    pub fn lighting(&self) -> Option<ScrLighting> {
+        let mut ambient = None;
+        let mut shading_level = 15u8;
+        for command in self.commands() {
+            match command.kind() {
+                SCRCMD_SET_AMBIENT => {
+                    let level = command.fix16(0x08)?;
+                    let time = command.u16_at(0x0C).unwrap_or(0);
+                    if (0.0..=1.0).contains(&level) && time < 10_000 && ambient.is_none() {
+                        ambient = Some(level);
+                    }
+                }
+                SCRCMD_SET_SHADING_LEV => {
+                    if let Some(level) = command.u16_at(0x0A) {
+                        if level <= 255 {
+                            shading_level = level as u8;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        ambient.map(|ambient| ScrLighting {
+            ambient,
+            shading_level,
+        })
+    }
+}
+
+/// The player's spawn in a script (`SCR_PLAYER_PED`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrPlayerStart {
+    /// The position in tiles.
+    pub x: f32,
+    pub y: f32,
+    /// The height in tiles; 255.0 means "snap to the ground".
+    pub z: f32,
+    /// The facing in degrees (the `Ang16` counts four units per degree).
+    pub rotation: f32,
+    /// The ped remap (skin number).
+    pub remap: u8,
+}
+
+/// The light settings of a level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrLighting {
+    /// The ambient light level, 0..1.
+    pub ambient: f32,
+    /// The face shading level.
+    pub shading_level: u8,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data";
+
+    /// The level scripts place the objects, the phones, the powerups and the
+    /// secret tokens.
+    #[test]
+    fn the_level_scripts_place_their_objects() {
+        // (script, objects, health powerups, secret tokens)
+        let cases = [("wil", 273usize, 2usize, 49usize), ("ste", 129, 1, 5)];
+        for (name, objects, health, tokens) in cases {
+            let data = std::fs::read(format!("{BASE}/{name}.scr"))
+                .unwrap_or_else(|e| panic!("{name}.scr: {e}"));
+            let scr = ScrFile::parse(&data).expect("the script must parse");
+            let placed = scr.objects();
+            assert_eq!(placed.len(), objects, "{name}: objects");
+            assert_eq!(
+                placed.iter().filter(|o| o.model == 230).count(),
+                health,
+                "{name}: health powerups"
+            );
+            assert_eq!(
+                placed.iter().filter(|o| o.model == 266).count(),
+                tokens,
+                "{name}: secret tokens"
+            );
+        }
+    }
+
+    /// The objects sit on the map and their rotation is in degrees.
+    #[test]
+    fn the_placed_objects_sit_on_the_map() {
+        let data = std::fs::read(format!("{BASE}/wil.scr")).unwrap();
+        let scr = ScrFile::parse(&data).unwrap();
+        for object in scr.objects() {
+            assert!(
+                (0.0..256.0).contains(&object.x) && (0.0..256.0).contains(&object.y),
+                "the object is off the map: {object:?}"
+            );
+            // A height of 255.0 is the engine's "snap to the ground"
+            // sentinel (`Char::kFp255_6F7570`).
+            assert!(
+                object.z < 100.0 || object.z == 255.0,
+                "the height is nonsense: {object:?}"
+            );
+            assert!(
+                object.rotation_deg <= 360.0,
+                "the rotation is in degrees: {object:?}"
+            );
+        }
+    }
+
+    /// The player's spawn and the lighting come from the script too.
+    #[test]
+    fn the_script_has_the_player_start_and_the_lighting() {
+        let data = std::fs::read(format!("{BASE}/wil.scr")).unwrap();
+        let scr = ScrFile::parse(&data).unwrap();
+        let start = scr.player_start().expect("the script must have a player");
+        assert_eq!((start.x, start.y), (159.5, 139.5));
+        assert_eq!(start.rotation, 45.0);
+        assert_eq!(start.remap, 25);
+        let lighting = scr.lighting().expect("the script must set the ambient");
+        assert!(lighting.ambient > 0.0);
+    }
+}
