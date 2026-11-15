@@ -105,9 +105,10 @@ impl eframe::App for App {
             self.renderer.draw_hud(ui);
         });
         ctx.request_repaint();
-        // Charge the throw for a second, then let it go.
+        // Charge the throw for a second, then let it go - twice, to see
+        // that the weapon can throw again after the reload.
         self.ticks += 1;
-        let attack = self.ticks < 30;
+        let attack = self.ticks < 30 || (self.ticks >= 90 && self.ticks < 120);
         self.renderer.update_player(
             PlayerInput {
                 attack,

@@ -2787,8 +2787,12 @@ impl MapRenderer {
                     }
                 } else if player.has_throwable() {
                     // The button was released: the projectile leaves the
-                    // hand (`Weapon::ChuckThrowable_5E34B0`).
-                    if player.weapons.reload_timer() == 0 {
+                    // hand (`Weapon::ChuckThrowable_5E34B0`) - the weapon puts
+                    // its reload timer back after a throw, and Chuck lets the
+                    // next throw when that timer is over.
+                    if player.weapons.reload_timer() > 0 {
+                        player.weapons.set_reload_timer(player.weapons.reload_timer() - 1);
+                    } else {
                         throw = player.release_throw();
                     }
                 }
