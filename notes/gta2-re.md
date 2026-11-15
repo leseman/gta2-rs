@@ -3094,3 +3094,12 @@ the ped) and the shocker the firing mode `Firing::Beam`.
   chain shock are computed for the targets - there are no peds in the
   rebuild yet, so the shocker has no target to beam at.
 * The bullets do not hurt anybody yet (the notes §32.5).
+
+### 33.4 A weapon without ammo is not carried
+
+When firing drops the ammo of a weapon below one (`Weapon::HasAmmo_4A4F80`
+- the ammo is counted in rounds, ten make a clip), the rebuild removes the
+weapon from the list of the player's weapons, so it cannot be carried or
+selected again until a pickup gives it ammo once more; the ped is unarmed
+(`Player::GetCurrPlayerWeapon_5648F0`) when the emptied weapon was the one
+in the hands.

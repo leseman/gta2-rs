@@ -622,16 +622,44 @@ impl PlayerWeapons {
     /// Returns the shots of the weapon; nothing happens when the player has
     /// no weapon in the hands.
     pub fn fire(&mut self, angle: f32) -> Vec<Shot> {
-        match self.current_mut() {
-            Some(weapon) => weapon.fire(angle),
-            None => Vec::new(),
+        let Some(mut weapon) = self.current_mut() else {
+            return Vec::new();
+        };
+        let kind = weapon.kind;
+        let shots = weapon.fire(angle);
+        // A weapon whose ammo is below one is not carried any more
+        // (`Weapon::HasAmmo_4A4F80`): firing the last rounds of a weapon
+        // drops it from the list of the player's weapons.
+        let keep = weapon.has_ammo();
+        if !keep {
+            self.remove(kind);
         }
+        shots
     }
 
     /// The ticks until the weapon in the hands can fire again
     /// (`Weapon::field_2_reload_timer`).
     pub fn reload_timer(&self) -> u8 {
         self.current().map(|weapon| weapon.reload_timer()).unwrap_or(0)
+    }
+
+    /// Remove a weapon from the list of the player's weapons.
+    ///
+    /// A weapon that has no ammo left is not carried any more: the engine
+    /// keeps a weapon without ammo out of the player's list
+    /// (`Weapon::HasAmmo_4A4F80`), so the rebuild drops it - and the ped is
+    /// unarmed (`Player::GetCurrPlayerWeapon_5648F0`) when it was the one
+    /// in the hands.
+    pub fn remove(&mut self, kind: WeaponType) -> bool {
+        let index = kind.index() as usize;
+        if index >= self.weapons.len() || self.weapons[index].has_ammo() {
+            return false;
+        }
+        self.weapons[index] = Weapon::new(kind);
+        if self.current == kind.index() as i16 {
+            self.current = -1;
+        }
+        true
     }
 
     /// Set the ticks until the weapon in the hands can fire again
@@ -913,6 +941,23 @@ mod tests {
         assert_eq!(throw_strength(30), 30, "the charge of the button");
         assert_eq!(throw_strength(96), 60, "the strength is capped at 60");
         assert_eq!(throw_strength(270), 60, "the charge is capped at 270");
+    }
+
+    /// A weapon whose ammo is below one is not carried any more: firing
+    /// the last rounds of the held weapon drops it from the list, so the
+    /// ped is unarmed.
+    #[test]
+    fn the_weapon_without_ammo_is_removed() {
+        let mut weapons = PlayerWeapons::new();
+        // The player holds a pistol with a single clip.
+        assert!(weapons.add_weapon_with_ammo(WeaponType::Pistol, 1));
+        assert_eq!(weapons.current_kind(), Some(WeaponType::Pistol));
+        // The pistol fires a clip and loses it: the weapon is out.
+        assert_eq!(weapons.fire(0.0).len(), 1, "the pistol fires");
+        assert!(!weapons.weapon(WeaponType::Pistol).expect("the pistol").has_ammo());
+        assert!(weapons.remove(WeaponType::Pistol), "the empty weapon is out");
+        assert_eq!(weapons.current_kind(), None, "the emptied weapon is not in the hands");
+        assert!(!weapons.has_any_ammo());
     }
 
     /// The throw of a weapon is faster the longer the player holds it, and
