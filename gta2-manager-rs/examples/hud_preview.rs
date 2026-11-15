@@ -116,16 +116,21 @@ impl eframe::App for App {
             &self.map,
             1.0 / 30.0,
         );
-        if self.ticks < 40 || self.ticks % 30 == 0 {
+        if self.ticks < 60 || self.ticks % 30 == 0 {
             let p = self.renderer.player().unwrap();
             eprintln!(
-                "tick {}: charge {} weapon {:?} clips {:?} bullets {}",
+                "tick {}: charge {} weapon {:?} clips {:?} bullets {} thrown {} explosions {}",
                 self.ticks,
                 p.throw_charge,
                 p.weapons.current_kind(),
                 p.weapons.current().map(|w| w.clips()),
-                self.renderer.bullet_count()
+                self.renderer.bullet_count(),
+                self.renderer.thrown_count(),
+                self.renderer.explosion_count(),
             );
+            for (i, o) in self.renderer.thrown_debug().iter().enumerate() {
+                eprintln!("  thrown {}: pos ({:.2}, {:.2}, {:.2}) grenade {} fuse {}", i, o.0, o.1, o.2, o.3, o.4);
+            }
         }
     }
 }

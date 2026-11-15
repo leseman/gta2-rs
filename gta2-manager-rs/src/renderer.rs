@@ -2460,6 +2460,25 @@ impl MapRenderer {
         self.bullets.len()
     }
 
+    /// How many objects the player threw (the molotov, the grenade).
+    pub fn thrown_count(&self) -> usize {
+        self.thrown.len()
+    }
+
+    /// How many explosions happened.
+    pub fn explosion_count(&self) -> usize {
+        self.explosions.len()
+    }
+
+    /// The state of the thrown objects, for the debug tools: position, the
+    /// grenade flag and the fuse.
+    pub fn thrown_debug(&self) -> Vec<(f32, f32, f32, bool, i32)> {
+        self.thrown
+            .iter()
+            .map(|object| (object.x, object.y, object.z, object.grenade, object.fuse))
+            .collect()
+    }
+
     /// Collect the pickups the player walks over.
     ///
     /// `Ped::HandlePickupCollision_45DE80` gives the player the pickup's
