@@ -91,7 +91,8 @@ impl<'a> ScrCommand<'a> {
     ///
     /// `SCRCMD_OBJ_DECSET_3D` and its `INT`/`STR` variants all start with
     /// the same data: the position (`Fix16`, 16.14 fixed point), the object
-    /// model, the rotation in degrees and the shop type.  `ScriptThread::
+    /// model, the rotation in degrees and the parameter (the shop type of a
+    /// shop, the item parameter of a pickup).  `ScriptThread::
     /// SCRCMD_OBJ_DECSET_5038D0` reads them.
     pub fn object(&self) -> Option<ScrObject> {
         match self.kind() {
@@ -104,7 +105,7 @@ impl<'a> ScrCommand<'a> {
             y: self.fix16(0x10)?,
             z: self.fix16(0x14)?,
             rotation_deg: self.u16_at(0x1A)? as f32,
-            shop_type: *self.bytes.get(0x1C)?,
+            param: *self.bytes.get(0x1C)?,
         })
     }
 }
@@ -121,8 +122,13 @@ pub struct ScrObject {
     pub z: f32,
     /// The rotation in degrees.
     pub rotation_deg: f32,
-    /// The shop type of the object.
-    pub shop_type: u8,
+    /// The parameter of the object (`SCR_OBJ_DATA::field_1C_value_shop_type`).
+    ///
+    /// The engine uses one byte for several things: it is the shop type of a
+    /// shop and the item parameter of a pickup - the number of clips a
+    /// weapon pickup gives (`ScriptThread::SCRCMD_OBJ_DECSET_5038D0` stores
+    /// it in `Object::field_26`).
+    pub param: u8,
 }
 
 /// A parsed script file.

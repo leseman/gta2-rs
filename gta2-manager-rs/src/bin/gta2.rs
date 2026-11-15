@@ -313,6 +313,12 @@ struct Settings {
     /// `[control] "6"` — DirectInput scancode for the jump button
     /// (configured in the Manager Control tab). Defaults: space.
     jump_dik: u16,
+    /// `[control] "7"` — DirectInput scancode for the "previous weapon"
+    /// button (configured in the Manager Control tab). Defaults: Z.
+    prev_weapon_dik: u16,
+    /// `[control] "8"` — DirectInput scancode for the "next weapon" button
+    /// (configured in the Manager Control tab). Defaults: X.
+    next_weapon_dik: u16,
 }
 
 impl Settings {
@@ -421,6 +427,9 @@ impl Settings {
             // GNU binding slot 6 (the jump button), space by default.
             attack_dik: get_dik("4", 0x001D), // DIK_LCONTROL
             jump_dik: get_dik("6", 0x0039), // DIK_SPACE
+            // GNU binding slots 7 and 8 (the weapon buttons).
+            prev_weapon_dik: get_dik("7", 0x002C), // DIK_Z
+            next_weapon_dik: get_dik("8", 0x002D), // DIK_X
         }
     }
 
@@ -2066,6 +2075,10 @@ impl GameApp {
             // key-down frame counts.
             attack: dik_down(ui, self.settings.attack_dik),
             jump: dik_pressed(ui, self.settings.jump_dik),
+            // The weapon buttons cycle through the weapons the player has
+            // ammo for (`Player::SelectNextOrPrevWeapon_5649D0`).
+            next_weapon: dik_pressed(ui, self.settings.next_weapon_dik),
+            prev_weapon: dik_pressed(ui, self.settings.prev_weapon_dik),
             aim,
         };
         let dt = self.frame_dt;
@@ -2098,7 +2111,7 @@ impl GameApp {
             if let Some(gmp_map) = &self.gmp_map {
                 egui::CentralPanel::default().show(ui.ctx(), |ui| {
                     renderer.render(ui, gmp_map);
-                    Self::draw_hud(ui, &*renderer);
+                    renderer.draw_hud(ui);
                 });
                 return;
             }
@@ -2116,104 +2129,6 @@ impl GameApp {
             self.screen = Screen::Intro;
         }
     }
-
-    /// Draw the heads-up display on the right side of the screen.
-///
-/// The clock of the day, the armour and the health bars and the money -
-/// the arrangement of GTA San Andreas, with the original game's font.  The
-/// armour is hidden while it is empty.
-fn draw_hud(ui: &mut egui::Ui, renderer: &MapRenderer) {
-    let screen = renderer.screen_rect();
-    if screen.width() < 1.0 || screen.height() < 1.0 {
-        return;
-    }
-    let painter = ui.painter_at(screen);
-    let right = screen.right() - 18.0;
-    let mut y = screen.top() + 12.0;
-
-    // The clock of the day: one real second is one in-game minute.
-    let minutes = renderer.clock as u32 % (24 * 60);
-    let clock = format!("{:02}:{:02}", minutes / 60, minutes % 60);
-    painter.text(
-        egui::pos2(right, y),
-        egui::Align2::RIGHT_TOP,
-        clock,
-        egui::FontId::proportional(28.0),
-        egui::Color32::WHITE,
-    );
-    y += 42.0;
-
-    let Some(player) = renderer.player() else {
-        return;
-    };
-
-    // The armour and the health bars.
-    const BAR_WIDTH: f32 = 120.0;
-    const BAR_HEIGHT: f32 = 10.0;
-    if player.armour() > 0 {
-        Self::draw_bar(
-            &painter,
-            right,
-            y,
-            BAR_WIDTH,
-            BAR_HEIGHT,
-            player.armour() as f32 / 100.0,
-            egui::Color32::from_rgb(90, 150, 255),
-        );
-        y += BAR_HEIGHT + 6.0;
-    }
-    let health = player.health();
-    let health_colour = if health < 30 {
-        egui::Color32::from_rgb(220, 60, 50)
-    } else {
-        egui::Color32::from_rgb(70, 200, 80)
-    };
-    Self::draw_bar(
-        &painter,
-        right,
-        y,
-        BAR_WIDTH,
-        BAR_HEIGHT,
-        health as f32 / 100.0,
-        health_colour,
-    );
-    y += BAR_HEIGHT + 12.0;
-
-    // The money.
-    painter.text(
-        egui::pos2(right, y),
-        egui::Align2::RIGHT_TOP,
-        format!("${}", player.score()),
-        egui::FontId::proportional(26.0),
-        egui::Color32::from_rgb(120, 230, 120),
-    );
-}
-
-/// Draw a filled bar that is `fraction` full, right aligned at `right`.
-fn draw_bar(
-    painter: &egui::Painter,
-    right: f32,
-    top: f32,
-    width: f32,
-    height: f32,
-    fraction: f32,
-    colour: egui::Color32,
-) {
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(right - width, top),
-        egui::vec2(width, height),
-    );
-    painter.rect_filled(rect, 1.0, egui::Color32::from_black_alpha(140));
-    let filled = rect.shrink(1.0);
-    painter.rect_filled(
-        egui::Rect::from_min_max(
-            filled.left_top(),
-            egui::pos2(filled.left() + filled.width() * fraction.clamp(0.0, 1.0), filled.bottom()),
-        ),
-        1.0,
-        colour,
-    );
-}
 
 /// Bring the Rust Manager to the front, or spawn it if it is not running.
     fn open_manager(&self) {

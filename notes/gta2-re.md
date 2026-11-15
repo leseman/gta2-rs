@@ -2761,3 +2761,206 @@ arrangement of GTA San Andreas, but with the original game's font:
 This is a deliberate deviation from the original game, which shows the
 armour and the health as small icons at the top left and the score as a
 number in the top right.
+
+---
+
+## 29. Weapon pickup animation — `gta2.exe`, current REA/Ghidra session (2026-11-14)
+
+Session opened fresh through REA for this question: `open_binary` on
+`/target/gta2.exe` (v11.44 Vike patch, SHA-256 `dd5381c7297bc13151bed8d129fa04a267114f92707c096772ebdd5a6cdca5a2`)
+admitted by the Ghidra provider (ghidra 12.1.4, x86 PE32), image base
+reported `0x3f0000`, 4906 procedures / 1544 strings inventoried.
+
+### 29.1 The pickup/effect cluster
+
+The only function in the `0x45de10` region that resolves cleanly:
+
+* `FUN_0045de10` @ `0x45de10` — body `0x45de10`–`0x45de9f`, 144 bytes, 9
+  basic blocks, 52 assembly instructions. Signature from Ghidra:
+  `void FUN_0045de10(uint param_1, uint param_2)` with `in_ECX` as the
+  (unnamed) `this`.
+* Callees: `FUN_0045da80` @ `0x45da80` (59-byte body, writes
+  `[ecx+0x110] = (byte)[ecx+0x11c + idx] >= 0x50`), `FUN_0045dc70` @ `0x45dc70`
+  (leaf: `[ecx + idx*324] -> RET`).
+* Callers (resolved incoming call refs): `0x426fa0`, `0x427290`, `0x434ff0`,
+  `0x43d1c0`.
+* Ghidra pseudocode (verbatim):
+
+```
+void FUN_0045de10(uint param_1,uint param_2)
+{
+  char *pcVar1; char cVar2; char cVar3; byte bVar4; int iVar5; char cVar6;
+  int in_ECX; char *pcVar7;
+  cVar3 = (char)param_2;
+  FUN_0045da80(param_1,(short)*(char *)(in_ECX + 0x139) * (short)(char)param_2);
+  param_2 = param_2 & 0xffffff00;
+  pcVar7 = (char *)(in_ECX + 0x122);
+  do {
+    iVar5 = FUN_0045dc70(param_2);
+    if (*(char *)(in_ECX + 1) != *(char *)(iVar5 + 1)) { ... }
+    bVar4 = (char)param_2 + 1; pcVar7 = pcVar7 + 1;
+    param_2 = CONCAT31(param_2._1_3_,bVar4);
+  } while (bVar4 < 10);
+}
+```
+
+* Assembly (verbatim): `PUSH ECX ... MOV AL, byte ptr [ESI + 0x139] ;
+  IMUL BL ; PUSH EAX ; PUSH EBP ; CALL 0x0045da80 ; ... CALL 0x0045dc70 ;
+  ... loop while bVar4 < 0xa`.
+
+### 29.2 Negative results in this session (important)
+
+* `Char::UpdateAnimState_546360` (notes) → Ghidra: **no procedure contains
+  0x546360** (`resolve_containing_procedure` → `not_in_procedure`).
+* `Char::CheckCollisionsAndUpdateAnim_54DD70` (notes) → Ghidra: **no procedure**
+  at `0x54dd70`.
+* `Player::CollectPowerUp_564D60` (notes) → Ghidra: **no procedure** at
+  `0x564d60`.
+* `Player::AddScore_41DC40` (notes) → resolves: `FUN_0041dc40` @ `0x41dc40`, body
+  `0x41dc40`–`0x41dc62` (35 bytes).
+
+So the fresh session's auto-analysis produced stripped names only; the
+`Class::Method_XXXXXXXX` names in the notes come from the user's own Ghidra
+annotations / an earlier session, and the PDB (`gta2.pdb`, GUID
+`571a0954-acb2-4e44-ba43-1f8b45a06db7`, age 0x2c, load state **unknown**) did not
+supply types.
+
+### 29.3 Open question for the weapon-pickup animation
+
+* Not yet located: a dedicated weapon-pickup animation entry point. The
+  candidates are the callers of `FUN_0045de10` (esp. `FUN_00434ff0`, which calls
+  `FUN_0045de10(FUN_004219d0(k), k)` with k in {1,5}) and the ped animation
+  state machine named in the notes.
+
+Next probes: `procedure_callers` on `FUN_00434ff0` / `FUN_0045de10`,
+`procedure_callees` on the callers, then decompile the ped tick
+(`Char::state_0_54DDF0` → `FUN_0054ddf0`) and the animation state machine.
+
+---
+
+## 30. Open questions / next steps (appended 2026-11-14)
+
+* Not yet located: a dedicated weapon-pickup animation entry point. The
+  candidates are the callers of `FUN_0045de10` (esp. `FUN_00434ff0`, which calls
+  `FUN_0045de10(FUN_004219d0(k), k)` with k in {1,5}) and the ped animation
+  state machine named in the notes.
+
+Next probes: `procedure_callers` on `FUN_00434ff0` / `FUN_0045de10`,
+`procedure_clees` on the callers, then decompile the ped tick
+(`Char::state_0_54DDF0` → `FUN_0054ddf0`) and the animation state machine.
+
+---
+
+## 31. The weapon manager **[implemented in gta2-manager-rs]**
+
+### 31.1 The weapon types
+
+The `weapon_type` enum of `enums.hpp` has 24 entries, and the rebuild keeps
+them (`src/weapons.rs`):
+
+| # | name | # | name |
+|---|------|---|------|
+| 0 | `pistol` | 12 | `weapon_12` |
+| 1 | `smg` | 13 | `weapon_13` |
+| 2 | `rocket` | 14 | `weapon_14` |
+| 3 | `shocker` | 15 | `car_bomb` |
+| 4 | `molotov` | 16 | `oil_stain` |
+| 5 | `grenade` | 17 | `car_mines` |
+| 6 | `shotgun` | 18 | `car_smg` |
+| 7 | `electro_batton` | 19 | `tank_main_gun` |
+| 8 | `flamethrower` | 20 | `fire_truck_gun` |
+| 9 | `silence_smg` | 21 | `fire_truck_flamethrower` |
+| 10 | `dual_pistol` | 22 | `army_gun_jeep` |
+| 11 | `weapon_11` | 23 | `weapon_0x17` |
+
+The weapons from `car_bomb` (15) on are the weapons of the vehicles
+(`WeaponManager::is_car_weapon_433820`: `kind >= 15`); the ped carries the
+first fifteen.
+
+### 31.2 The ammo
+
+`Weapon::field_0_ammo` counts **rounds**, but ten rounds make a *clip*:
+
+* `Weapon::set_ammo_clips_5DCE20(clips)` → `ammo = clips * 10`.
+* `Weapon::add_ammo_capped_5DCE40(to_add)` → adds `to_add * 10` rounds, but
+  never more than `max_ammo_capacity_5FF75C[type] * 10`.  It returns
+  **false** when the weapon is already full (or has infinite ammo) - then
+  the engine does not collect the pickup.
+* `max_ammo_capacity_5FF75C[28]` → 99 clips for everything, but 1 for the
+  car bomb.
+* `default_ammo_5FF778[40]` → the amount a pickup gives when it does not
+  name one (pistol 10, smg 10, rocket 5, shocker 20, molotov 5, grenade 5,
+  shotgun 10, electro baton 20, flamethrower 20, silenced smg 10, dual
+  pistol 10).
+* `Weapon::get_ammo_4A4FB0()` → `(ammo + 9) / 10`, the number of **clips**
+  the HUD shows; 255 means infinite ammo (`is_infinite_ammo_4A4FA0`:
+  `ammo == 0xFFFF`).
+* `Weapon::decrement_ammo_4CCA30()` → one clip (10 rounds) away - every
+  shot costs a clip.
+
+### 31.3 The pickup
+
+`Ped::HandlePickupCollision_45DE80` handles the pickups of the player:
+
+* the models **200 to 227** are the weapon pickups; the weapon is
+  `model - 200` and the ammo is the pickup's parameter;
+* the models 228 to 244 are the power-ups (`CollectPowerUp_564D60`), the
+  model 266 is the secret token.
+
+The parameter of a pickup is the byte at `+0x1C` of the script command:
+`ScriptThread::SCRCMD_OBJ_DECSET_5038D0` stores it in
+`Object::field_26` (`ObjectDefinitions.hpp`: *"static pickup (weapons,
+health, ...): field_26 is the item parameter, not a ped ref"*).
+
+`Ped::AddWeaponWithAmmo_45DD30(kind, ammo)`:
+
+* the parameter **100** means "the default amount of this weapon"
+  (`WeaponManager::get_defalt_ammo_5E3E80`);
+* the car weapons need a car, the ped weapons go to
+  `Player::AddWeaponWithAmmo_564960`.
+
+`Player::AddWeaponWithAmmo_564960` adds the ammo to the weapon of that type
+(`Player::field_718_weapons`) and - **only when the player had no ammo at
+all** - puts the weapon into the hands (`field_788_curr_weapon_idx`).  So
+the first weapon of the game is picked up automatically, the next ones are
+not.
+
+The player starts unarmed and without ammo: the constructor allocates the
+weapons 0 to 14 with 0 clips and sets `field_788_curr_weapon_idx = -1`.
+
+The levels put the weapon pickups on the streets and on the platforms with
+5 to 50 clips (wil: the machine gun at (166.5, 140.5) with 30 clips, the
+pistol at (172.5, 225.5) with 20 clips, ...).
+
+### 31.4 Choosing the weapon
+
+`Player::SelectNextOrPrevWeapon_5649D0(forward, backward)` cycles through
+the weapons 0 to 14 that have ammo; the unarmed state (-1) is part of the
+cycle.  The buttons are `input_bit::NextWeapon` (0x100) and
+`input_bit::PrevWeapon` (0x80); the default bindings of the Manager are X
+(next) and Z (previous), which the rebuild uses.
+
+### 31.5 The HUD
+
+`Hud_PlayerStats::DrawAmmo_5D6060` draws
+
+* the **user sprite** `weapon + 85` - the pistol is the user sprite 85, the
+  car bomb the user sprite 100 - and
+* the number of clips (`get_ammo_4A4FB0`) underneath it; infinite ammo is
+  shown as "K.F.".
+
+The user sprites are part of the style file of the level (the `SPRB` user
+range; in `wil.sty` the 173 user sprites start at the index 1193), so the
+rebuild decodes the icon from the style file of the level it plays.
+
+The rebuild draws the icon next to the clock with the clips underneath it,
+as part of the San Andreas style HUD of the notes §28 - the original puts
+the weapon in the bottom right corner.
+
+### 31.6 What is still missing
+
+* The weapons do not shoot yet: the attack button still punches
+  (`Char_Anim_state::Punching_4`), because the projectiles, the firing
+  animations of the ped (`Char_Anim_state::Shooting_...`) and the peds to
+  shoot at are not in the rebuild yet.
+* The pickup animation of a weapon (the notes §29 and §30).

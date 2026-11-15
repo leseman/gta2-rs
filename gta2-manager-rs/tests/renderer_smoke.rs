@@ -446,6 +446,61 @@ fn the_health_pickup_heals_the_ped() {
     );
 }
 
+/// Walking over a weapon pickup gives the player the weapon and the ammo,
+/// and the pickup disappears.
+#[test]
+fn the_weapon_pickup_gives_the_weapon_and_the_ammo() {
+    let (renderer, gmp_map) = load_area("wil");
+    let objects = ScrFile::parse(&std::fs::read("GTA2/data/wil.scr").unwrap())
+        .unwrap()
+        .objects();
+    // The pistol (the model 200) with its amount of clips.
+    let pistol = objects
+        .iter()
+        .find(|o| o.model == 200)
+        .expect("the pistol pickup");
+    let clips = pistol.param;
+    assert!(clips > 0 && clips < 100, "the pistol gives {clips} clips");
+    let before = renderer.borrow().script_object_count();
+
+    // Stand on the pickup.
+    {
+        let mut r = renderer.borrow_mut();
+        r.set_player(pistol.x, pistol.y, pistol.z, 0.0, PlayerSprites::default());
+    }
+    renderer
+        .borrow_mut()
+        .update_player(PlayerInput::default(), &gmp_map, 1.0 / 30.0);
+
+    let r = renderer.borrow();
+    let player = r.player().expect("player");
+    let weapon = player
+        .weapons
+        .current()
+        .expect("the weapon in the hands");
+    assert_eq!(weapon.kind(), gta2_manager_rs::weapons::WeaponType::Pistol);
+    assert_eq!(weapon.clips(), clips, "the pickup gives its amount of clips");
+    assert_eq!(
+        r.script_object_count(),
+        before - 1,
+        "the collected pickup is gone"
+    );
+}
+
+/// The HUD icon of a weapon is the user sprite `weapon + 85` of the style
+/// file - the pistol is the user sprite 85.
+#[test]
+fn the_weapon_icons_come_from_the_user_sprites() {
+    let (renderer, _gmp_map) = load_area("wil");
+    let ctx = egui::Context::default();
+    let mut r = renderer.borrow_mut();
+    let icon = r
+        .weapon_icon(gta2_manager_rs::weapons::WeaponType::Pistol, &ctx)
+        .expect("the pistol icon");
+    // The pistol icon of the original game is 39x31 pixels.
+    assert_eq!(icon.size(), [39, 31]);
+}
+
 /// The level script places the objects - the pickups, the phones and the
 /// secret tokens - and the renderer draws them.
 #[test]
@@ -620,3 +675,43 @@ fn player_walks_up_the_slopes_onto_the_wil_field_at_166_119() {
     );
 }
 
+
+/// A diagnostic: try to walk to every weapon pickup in a straight line.
+#[test]
+fn diagnostic_walk_to_pickups() {
+    let (renderer, gmp_map) = load_area("wil");
+    let objects = ScrFile::parse(&std::fs::read("GTA2/data/wil.scr").unwrap())
+        .unwrap()
+        .objects();
+    let pickups: Vec<_> = objects.iter().filter(|o| (200..=227).contains(&o.model)).collect();
+    for pickup in pickups {
+        let dx = pickup.x - 159.5;
+        let dy = pickup.y - 139.5;
+        let angle = dy.atan2(dx).to_degrees();
+        let mut got = false;
+        for _ in 0..600 {
+            renderer.borrow_mut().update_player(
+                PlayerInput { forward: true, aim: Some(angle), ..Default::default() },
+                &gmp_map,
+                1.0 / 30.0,
+            );
+            if renderer.borrow().player().unwrap().weapons.current().is_some() {
+                got = true;
+                break;
+            }
+        }
+        let p = renderer.borrow();
+        let pl = p.player().unwrap();
+        println!(
+            "model {} at ({}, {}) param {}: angle {:.0} -> ({:.2}, {:.2}) weapon {}",
+            pickup.model, pickup.x, pickup.y, pickup.param, angle, pl.x, pl.y,
+            pl.weapons.current_kind().map(|k| k.name()).unwrap_or("none")
+        );
+        let _ = got;
+        // Reset for the next try.
+        drop(p);
+        renderer.borrow_mut().set_player(159.5, 139.5, 0.0, 0.0, PlayerSprites::default());
+        let mut r = renderer.borrow_mut();
+        r.player_mut().unwrap().weapons = gta2_manager_rs::weapons::PlayerWeapons::new();
+    }
+}

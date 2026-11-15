@@ -622,6 +622,12 @@ pub struct PlayerInput {
     /// the ped can be steered with the mouse like in a third person game.
     /// When it is set it takes over from the turn keys.
     pub aim: Option<f32>,
+    /// The "next weapon" button was pressed during this frame
+    /// (`input_bit::NextWeapon`).
+    pub next_weapon: bool,
+    /// The "previous weapon" button was pressed during this frame
+    /// (`input_bit::PrevWeapon`).
+    pub prev_weapon: bool,
 }
 
 /// Engine logic ticks per second.
@@ -993,6 +999,8 @@ pub struct Player {
     pub armour: u32,
     /// The player's money (`Player::AddScore_41DC40`).
     pub score: u32,
+    /// The weapons of the player (`Player::field_718_weapons`).
+    pub weapons: crate::weapons::PlayerWeapons,
     /// The state of the left and right buttons in the last frame, so the
     /// rising edge - the start of a step - can be found.
     strafe_held: (bool, bool),
@@ -1005,6 +1013,16 @@ enum Pickup {
     Health,
     /// The armour pickup (`armor_powerup_231`).
     Armour,
+    /// A weapon pickup (the models 200 to 227).
+    ///
+    /// The weapon type is the model minus 200 and the ammo is the number of
+    /// clips the pickup gives (`Ped::HandlePickupCollision_45DE80`).
+    Weapon {
+        /// The kind of the weapon.
+        kind: crate::weapons::WeaponType,
+        /// The number of clips the pickup gives.
+        clips: u8,
+    },
 }
 
 /// A sideways step (rebuild extension, the notes §25).
@@ -1058,6 +1076,7 @@ impl Player {
             health: MAX_HEALTH,
             armour: 0,
             score: 0,
+            weapons: crate::weapons::PlayerWeapons::new(),
             speed: 0.0,
             turn_speed: 0.0,
             fall: None,
@@ -1509,6 +1528,10 @@ pub struct MapRenderer {
     map_objects: Vec<MapObjectSprite>,
     /// The objects the level script places.
     script_objects: Vec<ScriptObjectSprite>,
+    /// The HUD icons of the weapons, decoded from the style file's user
+    /// sprites (`Hud_PlayerStats::DrawAmmo_5D6060` draws the user sprite
+    /// `weapon + 85`).
+    weapon_icons: Vec<Option<WeaponIcon>>,
     /// The time of the day in minutes since midnight.
     ///
     /// One real second is one in-game minute, like in GTA San Andreas.
@@ -1534,6 +1557,14 @@ struct MapObjectSprite {
     texture: Option<egui::TextureHandle>,
 }
 
+/// The HUD icon of a weapon.
+struct WeaponIcon {
+    /// The decoded graphic.
+    sprite: StySprite,
+    /// The uploaded texture.
+    texture: Option<egui::TextureHandle>,
+}
+
 /// An object the level script places (`SCRCMD_OBJ_DECSET_3D`).
 struct ScriptObjectSprite {
     /// The object model (`objects::`).
@@ -1545,6 +1576,9 @@ struct ScriptObjectSprite {
     z: f32,
     /// The rotation in degrees.
     rotation: f32,
+    /// The parameter of the object - the number of clips a weapon pickup
+    /// gives.
+    param: u8,
     /// The object's graphic.
     sprite: StySprite,
     /// The uploaded texture.
@@ -1568,6 +1602,7 @@ impl MapRenderer {
             tile_animations: TileAnimations::default(),
             map_objects: Vec::new(),
             script_objects: Vec::new(),
+            weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT).map(|_| None).collect(),
             clock: 0.0,
             pal_data: pal_data.clone(),
             tick_accum: 0.0,
@@ -1639,6 +1674,7 @@ impl MapRenderer {
                 y: object.y,
                 z,
                 rotation: object.rotation_deg,
+                param: object.param,
                 sprite,
                 texture: None,
             });
@@ -1653,6 +1689,203 @@ impl MapRenderer {
     /// The player, if the level has one.
     pub fn player_mut(&mut self) -> Option<&mut Player> {
         self.player.as_mut()
+    }
+
+    /// The HUD icon of a weapon.
+    ///
+    /// `Hud_PlayerStats::DrawAmmo_5D6060` draws the *user* sprite
+    /// `weapon + 85` - the pistol is the user sprite 85 - so the icons come
+    /// from the user sprites of the style file of the level.
+    pub fn weapon_icon(
+        &mut self,
+        kind: crate::weapons::WeaponType,
+        ctx: &egui::Context,
+    ) -> Option<egui::TextureHandle> {
+        let index = kind.index() as usize;
+        if index >= self.weapon_icons.len() {
+            return None;
+        }
+        if self.weapon_icons[index].is_none() {
+            let bases = self.sty_file.sprite_graphic_bases()?;
+            let user_base = bases[4] as usize;
+            let sprite = self.sty_file.parse_sprite(
+                &self.pal_data,
+                user_base + kind.hud_sprite(),
+                crate::sty::SpritePalette::Own,
+            )?;
+            self.weapon_icons[index] = Some(WeaponIcon {
+                sprite,
+                texture: None,
+            });
+        }
+        let icon = self.weapon_icons[index].as_mut()?;
+        if icon.texture.is_none() {
+            let width = icon.sprite.width as usize;
+            let height = icon.sprite.height as usize;
+            if width == 0 || height == 0 {
+                return None;
+            }
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [width, height],
+                &icon.sprite.pixels,
+            );
+            icon.texture = Some(ctx.load_texture(
+                "weapon_icon",
+                image,
+                egui::TextureOptions::NEAREST,
+            ));
+        }
+        icon.texture.clone()
+    }
+
+    /// Draw the heads-up display on the right side of the screen.
+    ///
+    /// The clock of the day, the armour and the health bars and the money -
+    /// the arrangement of GTA San Andreas, with the original game's font.  The
+    /// armour is hidden while it is empty.  The weapon in the hands is shown
+    /// next to the clock, with the number of clips underneath it, like the
+    /// engine's `Hud_PlayerStats::DrawAmmo_5D6060`.
+    pub fn draw_hud(&mut self, ui: &mut egui::Ui) {
+    let screen = self.screen_rect();
+    if screen.width() < 1.0 || screen.height() < 1.0 {
+        return;
+    }
+    let painter = ui.painter_at(screen);
+    let right = screen.right() - 18.0;
+    let mut y = screen.top() + 12.0;
+
+    // The width of the column with the clock, the bars and the money.
+    const BAR_WIDTH: f32 = 120.0;
+
+    // The clock of the day: one real second is one in-game minute.
+    let minutes = self.clock as u32 % (24 * 60);
+    let clock = format!("{:02}:{:02}", minutes / 60, minutes % 60);
+    painter.text(
+        egui::pos2(right, y),
+        egui::Align2::RIGHT_TOP,
+        clock,
+        egui::FontId::proportional(28.0),
+        egui::Color32::WHITE,
+    );
+    y += 42.0;
+
+    // The weapon in the hands and its ammo, in the column next to the clock.
+    //
+    // The engine draws the icon of the weapon (`DrawAmmo_5D6060` uses the
+    // user sprite `weapon + 85`) with the number of clips underneath it.
+    let weapon = self
+        .player()
+        .and_then(|player| player.weapons.current())
+        .map(|weapon| (weapon.kind(), weapon.clips()));
+    if let Some((kind, clips)) = weapon {
+        // The right edge of the weapon column.
+        let weapon_right = right - BAR_WIDTH - 14.0;
+        if let Some(texture) = self.weapon_icon(kind, ui.ctx()) {
+            let [width, height] = texture.size();
+            if width > 0 && height > 0 {
+                // The icons keep their own size, but they never grow over
+                // the column.
+                let scale = (BAR_WIDTH / width as f32).min(1.5).min(44.0 / height as f32);
+                let width = width as f32 * scale;
+                let height = height as f32 * scale;
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(weapon_right - width, y),
+                    egui::vec2(width, height),
+                );
+                painter.image(
+                    texture.id(),
+                    rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+                // The ammo underneath the icon.
+                painter.text(
+                    egui::pos2(weapon_right, rect.bottom() + 2.0),
+                    egui::Align2::RIGHT_TOP,
+                    if clips == 0xFF {
+                        "K.F.".to_string()
+                    } else {
+                        format!("{clips}")
+                    },
+                    egui::FontId::proportional(20.0),
+                    egui::Color32::WHITE,
+                );
+            }
+        }
+    }
+
+    let Some(player) = self.player() else {
+        return;
+    };
+
+    // The armour and the health bars.
+    const BAR_HEIGHT: f32 = 10.0;
+    if player.armour() > 0 {
+        Self::draw_bar(
+            &painter,
+            right,
+            y,
+            BAR_WIDTH,
+            BAR_HEIGHT,
+            player.armour() as f32 / 100.0,
+            egui::Color32::from_rgb(90, 150, 255),
+        );
+        y += BAR_HEIGHT + 6.0;
+    }
+    let health = player.health();
+    let health_colour = if health < 30 {
+        egui::Color32::from_rgb(220, 60, 50)
+    } else {
+        egui::Color32::from_rgb(70, 200, 80)
+    };
+    Self::draw_bar(
+        &painter,
+        right,
+        y,
+        BAR_WIDTH,
+        BAR_HEIGHT,
+        health as f32 / 100.0,
+        health_colour,
+    );
+    y += BAR_HEIGHT + 12.0;
+
+    // The money.
+    painter.text(
+        egui::pos2(right, y),
+        egui::Align2::RIGHT_TOP,
+        format!("${}", player.score()),
+        egui::FontId::proportional(26.0),
+        egui::Color32::from_rgb(120, 230, 120),
+    );
+}
+
+    /// Draw a filled bar that is `fraction` full, right aligned at `right`.
+    fn draw_bar(
+        painter: &egui::Painter,
+        right: f32,
+        top: f32,
+        width: f32,
+        height: f32,
+        fraction: f32,
+        colour: egui::Color32,
+    ) {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(right - width, top),
+            egui::vec2(width, height),
+        );
+        painter.rect_filled(rect, 1.0, egui::Color32::from_black_alpha(140));
+        let filled = rect.shrink(1.0);
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                filled.left_top(),
+                egui::pos2(
+                    filled.left() + filled.width() * fraction.clamp(0.0, 1.0),
+                    filled.bottom(),
+                ),
+            ),
+            1.0,
+            colour,
+        );
     }
 
     /// How many objects the level script placed.
@@ -1685,6 +1918,22 @@ impl MapRenderer {
                 230 => collected.push((index, Pickup::Health)),
                 // `armor_powerup_231`: the ped gets the armour.
                 231 => collected.push((index, Pickup::Armour)),
+                // The weapon pickups: the models 200 to 227
+                // (`Ped::HandlePickupCollision_45DE80`).
+                200..=227 => {
+                    let Some(kind) =
+                        crate::weapons::WeaponType::from_index((object.model - 200) as u8)
+                    else {
+                        continue;
+                    };
+                    collected.push((
+                        index,
+                        Pickup::Weapon {
+                            kind,
+                            clips: object.param,
+                        },
+                    ));
+                }
                 _ => {}
             }
         }
@@ -1694,14 +1943,30 @@ impl MapRenderer {
         let Some(player) = self.player.as_mut() else {
             return;
         };
-        for (_, pickup) in &collected {
+        let mut taken = Vec::new();
+        for (index, pickup) in &collected {
             match pickup {
                 Pickup::Health => player.add_health(MAX_HEALTH),
                 Pickup::Armour => player.add_armour(MAX_HEALTH),
+                Pickup::Weapon { kind, clips } => {
+                    // `Ped::AddWeaponWithAmmo_45DD30`: the parameter 100
+                    // means "the default amount of this weapon".
+                    let clips = if *clips == crate::weapons::DEFAULT_AMMO_MARKER {
+                        crate::weapons::DEFAULT_AMMO[kind.index() as usize]
+                    } else {
+                        *clips
+                    };
+                    // A weapon that is already full takes no ammo, so the
+                    // pickup stays on the ground.
+                    if !player.weapons.add_weapon_with_ammo(*kind, clips) {
+                        continue;
+                    }
+                }
             }
+            taken.push(*index);
         }
         // The engine frees the object (`pPickUp->Dealloc_5291B0`).
-        for (index, _) in collected.iter().rev() {
+        for index in taken.iter().rev() {
             self.script_objects.remove(*index);
         }
     }
@@ -1879,6 +2144,13 @@ impl MapRenderer {
         // starts in the same tick.
         if let Some(player) = self.player.as_mut() {
             player.attacking = input.attack && !player.is_jumping() && !player.is_falling();
+            // `Player::SelectNextOrPrevWeapon_5649D0`: the weapon buttons
+            // cycle through the weapons the player has ammo for.
+            if input.next_weapon {
+                player.weapons.select_next();
+            } else if input.prev_weapon {
+                player.weapons.select_previous();
+            }
         }
 
         // The game logic runs at 30 Hz (`Game::GetFrameDurationMs_4B8BB0`).
@@ -3430,6 +3702,7 @@ mod tests {
             tile_animations: TileAnimations::default(),
             map_objects: Vec::new(),
             script_objects: Vec::new(),
+            weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT).map(|_| None).collect(),
             clock: 0.0,
             pal_data: None,
             tick_accum: 0.0,
@@ -5204,6 +5477,7 @@ mod tests {
             tile_animations: TileAnimations::default(),
             map_objects: Vec::new(),
             script_objects: Vec::new(),
+            weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT).map(|_| None).collect(),
             clock: 0.0,
             pal_data: None,
             tick_accum: 0.0,
