@@ -104,11 +104,11 @@ def main():
             "    CodeObjectTemplate {{ model: {}, sprites: {}, behavior: {}, touch: {}, "
             "impact: {}, next: {}, sprite_type: {}, draw_layer: {}, sprite_flags: {}, "
             "width: {}, height: {}, depth: {}, speed: {}, bullet_walls: {}, "
-            "lifetime: {} }},".format(
+            "lifetime: {}, frame_max: {} }},".format(
                 v[0], v[1], v[2], v[6], v[3], v[4], v[14], v[21], v[22],
                 fmt(v[18]), fmt(v[19]), fmt(v[20]), fmt(v[9]),
                 "true" if v[25] else "false",
-                v[11],
+                v[11], v[15],
             )
         )
 
@@ -212,6 +212,12 @@ pub struct CodeObjectTemplate {
     /// The bullets use it: the machine gun bullet moves 0.2 tiles per tick,
     /// the rocket 0.4.
     pub speed: f32,
+    /// How many ticks a frame of the object is shown
+    /// (`CodeObjectTemplate::field_3C_next_frame_max`).
+    ///
+    /// The engine counts the frames of an animated object up to this
+    /// number before it changes to the next one.
+    pub frame_max: u8,
     /// How many ticks the object lives
     /// (`CodeObjectTemplate::field_2C_next_definition_timer`).
     ///

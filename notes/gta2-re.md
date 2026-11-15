@@ -2959,11 +2959,8 @@ the weapon in the bottom right corner.
 
 ### 31.6 What is still missing
 
-* The weapons do not shoot yet: the attack button still punches
-  (`Char_Anim_state::Punching_4`), because the projectiles, the firing
-  animations of the ped (`Char_Anim_state::Shooting_...`) and the peds to
-  shoot at are not in the rebuild yet.
 * The pickup animation of a weapon (the notes §29 and §30).
+* The bullets do not hurt anybody yet (the notes §32.5).
 
 ---
 
@@ -3054,5 +3051,46 @@ instead of one.
 * The bullets do not hurt anybody: there are no peds in the rebuild yet.
 * The muzzle flash (`gParticle_8_6FD5E8->GunMuzzelFlash_53E970`) and the
   sound of the shots are not in the rebuild.
-* The weapons that throw (the molotov, the grenade) and the ones that
-  beam (the shocker, the electro baton) do not shoot yet.
+
+### 33. Throwing and beaming: the molotov, the grenade, the shocker and the electro baton **[implemented in gta2-manager-rs]**
+
+### 33.1 The throw of the molotov and the grenade
+
+`Weapon::pull_trigger_5E3670` charges the throw of the molotov and the
+grenade while the attack button is held: `Player::IncrementThrowCharge_4CCAB0`
+grows the charge (`Player::field_50_throw_charge`) and caps it at 270, and
+`Player::GetThrowStrength_4CCAD0` / `GetThrowCharge_4CCAE0` give the
+strength (the charge, capped at 60) and the charge itself.
+
+* the molotov (`weapon_type::molotov`) is thrown when the player releases
+  the button while charging (`Weapon::ChuckThrowable_5E34B0`);
+* the grenade (`weapon_type::grenade`) explodes in the hands of the player
+  when the charge reaches 96 (`Weapon::pull_trigger_5E3670`) - the
+  "holding the grenade for too long" path - and is thrown the same way
+  when the charge is still below.
+
+The thrown object (`Weapon::throwable_5DDFC0`) is a moving object: the
+molotov (`objects::moving_molotov_138`) leaves the hands half a tile above
+the feet (`kFP16Half_706DA8`) and flies with the speed of the throw, the
+grenade (`objects::grenade_obj_183`) leaves the same way.  Both fall with
+the gravity of the engine (-1/512) and spin through their sprites; the
+grenade explodes when its fuse - `(96 - charge) / 8` - is over, the molotov
+burns where it lands.
+
+### 33.2 The beam of the shocker and the electro baton
+
+`Weapon::shocker_5E06B0` chains the shock to the peds around the player
+(`Weapon::ChainShockTargets_5DFB60`) and the electro baton
+(`Weapon::electro_batton_5E0740`) fires a little bullet
+(`objects::electrobaton_bullet_277`).
+
+The rebuild gives the electro baton a bullet of its own
+(`Firing::Bullets` of the weapon type, with the muzzle of the baton at
+the ped) and the shocker the firing mode `Firing::Beam`.
+
+### 33.3 What is still missing
+
+* The beam of the shocker (`Weapon::DrawElectricArc_5DE910`) and the
+  chain shock are computed for the targets - there are no peds in the
+  rebuild yet, so the shocker has no target to beam at.
+* The bullets do not hurt anybody yet (the notes §32.5).

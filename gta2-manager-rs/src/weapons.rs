@@ -24,6 +24,10 @@ pub mod bullet {
     pub const FLAMETHROWER: u16 = 195;
     /// `objects::fire_truck_gun_bullet_199`.
     pub const FIRE_TRUCK_GUN: u16 = 199;
+    /// `objects::moving_molotov_138` - the thrown molotov.
+    pub const MOVING_MOLOTOV: u16 = 138;
+    /// `objects::grenade_obj_183` - the thrown grenade.
+    pub const GRENADE: u16 = 183;
     /// `objects::machine_gun_bullet_254`.
     pub const MACHINE_GUN: u16 = 254;
     /// `objects::pistol_bullet_265` - the clone of the machine gun bullet.
@@ -41,79 +45,163 @@ const DUAL_PISTOL_SPREAD: [f32; 2] = [-12.0, 12.0];
 
 /// How a weapon fires (`Weapon::pull_trigger_5E3670`).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Firing {
-    /// The object model of the bullet the weapon shoots.
-    pub model: u16,
-    /// The directions of the shots, relative to the ped's facing, in degrees.
-    pub spread: &'static [f32],
-    /// The ticks between two shots (`Weapon::field_2_reload_timer`).
-    pub reload: u8,
-    /// Does a shot cost a round instead of a clip?
+pub enum Firing {
+    /// The weapon shoots bullets.
+    Bullets {
+        /// The object model of the bullet the weapon shoots.
+        model: u16,
+        /// The directions of the shots, relative to the ped's facing, in
+        /// degrees.
+        spread: &'static [f32],
+        /// How far in front of the ped the bullet leaves, in tiles.
+        ///
+        /// The pistol throws its bullet a quarter of a tile ahead of the
+        /// ped (`kFP16Quarter_706CF4`), the machine gun a whole tile
+        /// (`kFpPoint1_706CF0`), the electro baton none at all.
+        muzzle: f32,
+        /// The ticks between two shots (`Weapon::field_2_reload_timer`).
+        reload: u8,
+        /// Does a shot cost a round instead of a clip?
+        ///
+        /// The automatics take a single round (`Weapon::DecreaseAmmo_4CCA60`),
+        /// the others a whole clip (`Weapon::decrement_ammo_4CCA30`).
+        round_per_shot: bool,
+    },
+    /// The weapon beams (`Weapon::shocker_5E06B0`).
     ///
-    /// The automatics take a single round (`Weapon::DecreaseAmmo_4CCA60`),
-    /// the others a whole clip (`Weapon::decrement_ammo_4CCA30`).
-    pub round_per_shot: bool,
+    /// The shocker does not shoot a bullet and does not use any ammo: it
+    /// shocks the peds around the player.
+    Beam,
+    /// The weapon is thrown (`Weapon::throwable_5DDFC0`).
+    Thrown {
+        /// The object model of the projectile.
+        model: u16,
+        /// Is it the grenade?  The grenade has a fuse, the molotov burns
+        /// where it lands.
+        grenade: bool,
+    },
 }
 
 impl WeaponType {
     /// How the weapon fires, if it fires at all.
     ///
     /// The weapons of the vehicles and the ones the rebuild does not shoot
-    /// with yet (the molotov, the grenade, the shocker, the electro baton)
-    /// have no entry.
+    /// with yet have no entry.
     pub fn firing(self) -> Option<Firing> {
         Some(match self {
             // `Weapon::pistol_5DD860`: one bullet, 20 ticks between the
             // shots, a clip per shot.
-            Self::Pistol => Firing {
+            Self::Pistol => Firing::Bullets {
                 model: bullet::PISTOL,
                 spread: &[0.0],
+                muzzle: 0.25,
                 reload: 20,
                 round_per_shot: false,
             },
             // `Weapon::smg_5DDD20`: one bullet every third tick, a round per
             // shot.
-            Self::Smg | Self::SilencedSmg => Firing {
+            Self::Smg | Self::SilencedSmg => Firing::Bullets {
                 model: bullet::MACHINE_GUN,
                 spread: &[0.0],
+                muzzle: 1.0,
                 reload: 2,
                 round_per_shot: true,
             },
             // `Weapon::shotgun_5DD290`: five pellets, 40 ticks between the
             // shots, a clip per shot.
-            Self::Shotgun => Firing {
+            Self::Shotgun => Firing::Bullets {
                 model: bullet::SHOTGUN,
                 spread: &SHOTGUN_SPREAD,
+                muzzle: 0.25,
                 reload: 40,
                 round_per_shot: false,
             },
             // `Weapon::dual_pistol_5DDA70`: two bullets, 10 ticks between
             // the shots, a clip per shot.
-            Self::DualPistol => Firing {
+            Self::DualPistol => Firing::Bullets {
                 model: bullet::PISTOL,
                 spread: &DUAL_PISTOL_SPREAD,
+                muzzle: 0.25,
                 reload: 10,
                 round_per_shot: false,
             },
             // `Weapon::rocket_5E3850`: one rocket, 50 ticks between the
             // shots, a clip per shot.
-            Self::Rocket => Firing {
+            Self::Rocket => Firing::Bullets {
                 model: bullet::ROCKET,
                 spread: &[0.0],
+                muzzle: 0.0,
                 reload: 50,
                 round_per_shot: false,
             },
             // `Weapon::flamethrower_5DD0F0`: the flame is a bullet of its
             // own, a round per shot.
-            Self::Flamethrower => Firing {
+            Self::Flamethrower => Firing::Bullets {
                 model: bullet::FLAMETHROWER,
                 spread: &[0.0],
+                muzzle: 0.25,
                 reload: 1,
                 round_per_shot: true,
+            },
+            // `Weapon::electro_batton_5E0740`: the baton throws a little
+            // bullet, 20 ticks between the shots, a clip per shot.
+            Self::ElectroBaton => Firing::Bullets {
+                model: bullet::ELECTRO_BATON,
+                spread: &[0.0],
+                muzzle: 0.0,
+                reload: 20,
+                round_per_shot: false,
+            },
+            // `Weapon::shocker_5E06B0`: the shocker beams at the peds
+            // around the player and uses no ammo.
+            Self::Shocker => Firing::Beam,
+            // `Weapon::throwable_5DDFC0`: the molotov and the grenade are
+            // thrown.
+            Self::Molotov => Firing::Thrown {
+                model: bullet::MOVING_MOLOTOV,
+                grenade: false,
+            },
+            Self::Grenade => Firing::Thrown {
+                model: bullet::GRENADE,
+                grenade: true,
             },
             _ => return None,
         })
     }
+}
+
+/// The charge of a throw at which the grenade explodes in the hand.
+///
+/// `Weapon::pull_trigger_5E3670`: the grenade explodes when the player
+/// holds it for 96 ticks.
+pub const GRENADE_MAX_CHARGE: i32 = 96;
+
+/// The strength of a throw (`Player::GetThrowStrength_4CCAD0`).
+///
+/// The strength is the number of ticks the button was held, at most 60.
+pub fn throw_strength(charge: i32) -> i32 {
+    charge.min(60)
+}
+
+/// The speed of a thrown projectile, in tiles per tick
+/// (`Weapon::throwable_5DDFC0`).
+///
+/// The grenade is thrown a little faster than the molotov.
+pub fn throw_speed(grenade: bool, strength: i32) -> f32 {
+    let factor = strength as f32 / 60.0;
+    if grenade {
+        0.01 + factor * 1.02
+    } else {
+        0.02 + factor
+    }
+}
+
+/// The fuse of a thrown grenade (`Weapon::throwable_5DDFC0`).
+///
+/// The longer the player holds the grenade, the shorter its fuse: the
+/// timer counts `(96 - charge) / 8` steps.
+pub fn throw_fuse(charge: i32) -> i32 {
+    (GRENADE_MAX_CHARGE - charge) / 8
 }
 
 /// One shot of a weapon.
@@ -124,6 +212,8 @@ pub struct Shot {
     /// The direction of the shot, in degrees (the engine's `Ang16` / 4,
     /// 0 = south).
     pub angle: f32,
+    /// How far in front of the ped the bullet leaves, in tiles.
+    pub muzzle: f32,
 }
 
 
@@ -406,6 +496,12 @@ impl Weapon {
         self.reload_timer
     }
 
+    /// Set the ticks until the weapon can fire again
+    /// (`Weapon::field_2_reload_timer`).
+    pub fn set_reload_timer(&mut self, ticks: u8) {
+        self.reload_timer = ticks;
+    }
+
     /// Fire the weapon (`Weapon::pull_trigger_5E3670`).
     ///
     /// Returns the shots - the bullet model and the direction of every
@@ -423,20 +519,32 @@ impl Weapon {
         let Some(firing) = self.kind.firing() else {
             return Vec::new();
         };
-        let shots = firing
-            .spread
+        let (model, spread, muzzle, reload, round_per_shot) = match firing {
+            Firing::Bullets {
+                model,
+                spread,
+                muzzle,
+                reload,
+                round_per_shot,
+            } => (model, spread, muzzle, reload, round_per_shot),
+            // The shocker beams at the peds around the player, and the
+            // throwables leave the hand when the button is released.
+            Firing::Beam | Firing::Thrown { .. } => return Vec::new(),
+        };
+        let shots = spread
             .iter()
             .map(|offset| Shot {
-                model: firing.model,
+                model,
                 angle: angle + offset,
+                muzzle,
             })
             .collect();
-        if firing.round_per_shot {
+        if round_per_shot {
             self.decrement_round();
         } else {
             self.decrement_ammo();
         }
-        self.reload_timer = firing.reload;
+        self.reload_timer = reload;
         shots
     }
 
@@ -517,6 +625,20 @@ impl PlayerWeapons {
         match self.current_mut() {
             Some(weapon) => weapon.fire(angle),
             None => Vec::new(),
+        }
+    }
+
+    /// The ticks until the weapon in the hands can fire again
+    /// (`Weapon::field_2_reload_timer`).
+    pub fn reload_timer(&self) -> u8 {
+        self.current().map(|weapon| weapon.reload_timer()).unwrap_or(0)
+    }
+
+    /// Set the ticks until the weapon in the hands can fire again
+    /// (`Weapon::field_2_reload_timer`).
+    pub fn set_reload_timer(&mut self, ticks: u8) {
+        if let Some(weapon) = self.current_mut() {
+            weapon.set_reload_timer(ticks);
         }
     }
 
@@ -782,5 +904,34 @@ mod tests {
         assert_eq!(DEFAULT_AMMO[WeaponType::Smg.index() as usize], 10);
         assert_eq!(DEFAULT_AMMO[WeaponType::Rocket.index() as usize], 5);
         assert_eq!(DEFAULT_AMMO[WeaponType::Shotgun.index() as usize], 10);
+    }
+
+    /// The strength of a throw is the charge of the button, at most 60.
+    #[test]
+    fn the_throw_strength_is_the_charge_of_the_button() {
+        assert_eq!(throw_strength(0), 0, "no charge, no throw");
+        assert_eq!(throw_strength(30), 30, "the charge of the button");
+        assert_eq!(throw_strength(96), 60, "the strength is capped at 60");
+        assert_eq!(throw_strength(270), 60, "the charge is capped at 270");
+    }
+
+    /// The throw of a weapon is faster the longer the player holds it, and
+    /// the grenade leaves faster than the molotov.
+    #[test]
+    fn the_thrown_projectiles_are_faster_with_more_charge() {
+        assert!(throw_speed(false, 0) < throw_speed(false, 60));
+        assert!(throw_speed(true, 0) < throw_speed(true, 60));
+        assert!(throw_speed(true, 60) > throw_speed(false, 60));
+    }
+
+    /// The fuse of the grenade is the time left when it is thrown, and the
+    /// grenade explodes in the hand when it is held for too long.
+    #[test]
+    fn the_grenade_fuses_and_explodes_in_the_hand() {
+        assert_eq!(GRENADE_MAX_CHARGE, 96);
+        assert_eq!(throw_fuse(0), 12, "the longest throw has a short fuse");
+        assert_eq!(throw_fuse(30), 8);
+        assert_eq!(throw_fuse(60), 4, "the strongest throw has no fuse left");
+        assert_eq!(throw_fuse(96), 0, "a grenade held for too long explodes");
     }
 }

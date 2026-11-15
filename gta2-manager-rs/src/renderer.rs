@@ -1038,6 +1038,16 @@ pub struct Player {
     pub score: u32,
     /// The weapons of the player (`Player::field_718_weapons`).
     pub weapons: crate::weapons::PlayerWeapons,
+    /// The throw charge (`Player::field_50_throw_charge`).
+    ///
+    /// The charge grows while the attack button is held and the projectile
+    /// leaves the hand when the button is released.
+    pub throw_charge: i32,
+    /// The attack button was pressed during this frame
+    /// (`Player::field_8D_attack_changed`).
+    attack_edge: bool,
+    /// The attack button was held in the last frame.
+    attack_held: bool,
     /// The state of the left and right buttons in the last frame, so the
     /// rising edge - the start of a step - can be found.
     strafe_held: (bool, bool),
@@ -1117,6 +1127,9 @@ impl Player {
             armour: 0,
             score: 0,
             weapons: crate::weapons::PlayerWeapons::new(),
+            throw_charge: 0,
+            attack_edge: false,
+            attack_held: false,
             speed: 0.0,
             turn_speed: 0.0,
             fall: None,
@@ -1169,6 +1182,11 @@ impl Player {
     /// * the frame counter advances once the frame timer passes the
     ///   frame delay, i.e. a frame is shown for `delay + 1` ticks.
     fn tick_anim(&mut self) {
+        // `Char::UpdateAnimState_546360`: the throwable weapons use the
+        // punch animation - the throw - when the attack button goes down.
+        if self.attack_edge && self.has_throwable() {
+            self.anim = PlayerAnim::Punching(FrameAnim::new());
+        }
         // `Char::CheckCollisionsAndUpdateAnim_54DD70`: the animation follows
         // the velocity - running when it is above
         // `k_CollisionRepulsionSpeed_6FD7BC` (1/32 of a tile per tick),
@@ -1394,6 +1412,59 @@ impl Player {
         });
     }
 
+    /// Does the ped hold a weapon that is thrown?
+    ///
+    /// The molotov and the grenade leave the hand when the attack button
+    /// is released (`Weapon::ChuckThrowable_5E34B0`).
+    pub fn has_throwable(&self) -> bool {
+        matches!(
+            self.weapons.current().and_then(|weapon| weapon.kind().firing()),
+            Some(crate::weapons::Firing::Thrown { .. })
+        )
+    }
+
+    /// The throw charge grows while the button is held
+    /// (`Player::IncrementThrowCharge_4CCAB0`).
+    fn charge_throw(&mut self) {
+        if self.throw_charge >= 0 {
+            self.throw_charge += 1;
+        }
+        if self.throw_charge > 270 {
+            self.throw_charge = 270;
+        }
+    }
+
+    /// The throw that leaves the hand (`Weapon::ChuckThrowable_5E34B0`).
+    ///
+    /// The engine only throws when the charge is bigger than zero, so a
+    /// released button without a charge does nothing.
+    fn release_throw(&mut self) -> Option<Throw> {
+        let kind = self.weapons.current().map(|weapon| weapon.kind())?;
+        let (model, grenade) = match kind.firing()? {
+            crate::weapons::Firing::Thrown { model, grenade } => (model, grenade),
+            _ => return None,
+        };
+        let strength = crate::weapons::throw_strength(self.throw_charge);
+        let charge = self.throw_charge;
+        self.throw_charge = 0;
+        if strength <= 0 {
+            return None;
+        }
+        // The throw takes the ammo of the weapon, and the engine puts the
+        // reload timer back - a thrown weapon is out of the hands for a
+        // while (`Weapon::throwable_5DDFC0`).
+        if let Some(weapon) = self.weapons.current_mut() {
+            weapon.decrement_ammo();
+            weapon.set_reload_timer(4);
+        }
+        Some(Throw {
+            model,
+            speed: crate::weapons::throw_speed(grenade, strength),
+            fuse: if grenade { crate::weapons::throw_fuse(charge) } else { 0 },
+            grenade,
+        })
+    }
+
     /// Does the ped hold a weapon in its hands?
     ///
     /// `Ped::GetWeaponFromPed_46F110` sets the flag `bNoWeapon` when the
@@ -1478,8 +1549,20 @@ impl Player {
 /// bullet bit (bit 11) of that face: a wall the peds cannot pass but the
 /// bullets can (a fence) lets them through.
 fn bullet_hits_wall(map: &GmpMap, bullet: &Bullet, nx: f32, ny: f32) -> bool {
-    let (x0, y0) = (bullet.x.floor() as i32, bullet.y.floor() as i32);
-    let (x1, y1) = (nx.floor() as i32, ny.floor() as i32);
+    shot_hits_wall(
+        map,
+        bullet.x,
+        bullet.y,
+        nx,
+        ny,
+        bullet.level,
+    )
+}
+
+/// Does a shot from (x0, y0) to (x1, y1) cross a wall that stops bullets?
+fn shot_hits_wall(map: &GmpMap, x0: f32, y0: f32, x1: f32, y1: f32, level: i32) -> bool {
+    let (x0, y0) = (x0.floor() as i32, y0.floor() as i32);
+    let (x1, y1) = (x1.floor() as i32, y1.floor() as i32);
     // The bullet left the map.
     if x1 < 0 || y1 < 0 || x1 > 255 || y1 > 255 {
         return true;
@@ -1502,7 +1585,7 @@ fn bullet_hits_wall(map: &GmpMap, bullet: &Bullet, nx: f32, ny: f32) -> bool {
     }
     sides
         .iter()
-        .any(|side| map.face_bullet_wall_at(x1, y1, bullet.level, *side))
+        .any(|side| map.face_bullet_wall_at(x1, y1, level, *side))
 }
 
 /// Does the bullet hit an object that uses the bullet walls?
@@ -1671,6 +1754,10 @@ pub struct MapRenderer {
     weapon_icons: Vec<Option<WeaponIcon>>,
     /// The bullets in flight.
     bullets: Vec<Bullet>,
+    /// The objects the player threw (the molotov, the grenade).
+    thrown: Vec<ThrownObject>,
+    /// The explosions.
+    explosions: Vec<Explosion>,
     /// The time of the day in minutes since midnight.
     ///
     /// One real second is one in-game minute, like in GTA San Andreas.
@@ -1716,6 +1803,74 @@ struct Bullet {
     lifetime: i32,
     /// The object model of the bullet (`objects::`).
     model: u16,
+    /// The graphic.
+    sprite: StySprite,
+    /// The uploaded texture.
+    texture: Option<egui::TextureHandle>,
+}
+
+/// A throw that leaves the player's hand (`Weapon::throwable_5DDFC0`).
+struct Throw {
+    /// The object model of the projectile.
+    model: u16,
+    /// The speed in tiles per tick.
+    speed: f32,
+    /// The fuse of the grenade: the timer steps until it explodes.
+    fuse: i32,
+    /// Is it the grenade?  The molotov burns where it lands.
+    grenade: bool,
+}
+
+/// A thrown object: the molotov or the grenade.
+///
+/// The engine makes them moving objects (`Weapon::throwable_5DDFC0`): they
+/// fly with the speed of the throw, fall with the gravity, spin through
+/// their sprites and - the grenade - explode when its fuse is over.
+struct ThrownObject {
+    /// The position in tiles.
+    x: f32,
+    y: f32,
+    z: f32,
+    /// The horizontal speed in tiles per tick.
+    vx: f32,
+    vy: f32,
+    /// The vertical speed in tiles per tick.
+    vz: f32,
+    /// The direction of the throw in degrees.
+    angle: f32,
+    /// The object model (`objects::`).
+    model: u16,
+    /// The graphics of the object - the spinning grenade has four.
+    sprites: Vec<StySprite>,
+    /// The uploaded textures.
+    textures: Vec<Option<egui::TextureHandle>>,
+    /// The frame of the animation.
+    frame: usize,
+    /// The ticks the frame is shown.
+    frame_counter: u8,
+    /// The ticks a frame is shown (`field_64_next_frame_max`).
+    frame_max: u8,
+    /// The fuse of the grenade: the timer steps until it explodes.
+    fuse: i32,
+    /// Is it the grenade?  The molotov burns where it lands.
+    grenade: bool,
+}
+
+/// An explosion (`Explosion` in the engine).
+///
+/// The explosion of the engine is a particle system; the rebuild draws the
+/// fireball of the explosion sprites and the fire of a molotov.
+struct Explosion {
+    /// The position in tiles.
+    x: f32,
+    y: f32,
+    z: f32,
+    /// The frame of the fireball.
+    frame: usize,
+    /// The ticks until the next frame.
+    timer: u32,
+    /// Is it the fire of a molotov (instead of the fireball)?
+    fire: bool,
     /// The graphic.
     sprite: StySprite,
     /// The uploaded texture.
@@ -1769,6 +1924,8 @@ impl MapRenderer {
             script_objects: Vec::new(),
             weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT).map(|_| None).collect(),
             bullets: Vec::new(),
+            thrown: Vec::new(),
+            explosions: Vec::new(),
             clock: 0.0,
             pal_data: pal_data.clone(),
             tick_accum: 0.0,
@@ -1937,6 +2094,175 @@ impl MapRenderer {
             sprite,
             texture: None,
         });
+    }
+
+    /// The sprites of a code object model.
+    fn code_object_sprites(&self, model: u16) -> Vec<StySprite> {
+        let Some(definition) = crate::objects::code_object(model) else {
+            return Vec::new();
+        };
+        let Some(bases) = self.sty_file.sprite_graphic_bases() else {
+            return Vec::new();
+        };
+        let base = bases[2] as usize + definition.base_sprite as usize;
+        (0..definition.num_sprites as usize)
+            .filter_map(|frame| {
+                self.sty_file.parse_sprite(
+                    &self.pal_data,
+                    base + frame,
+                    crate::sty::SpritePalette::Own,
+                )
+            })
+            .collect()
+    }
+
+    /// One of the sprites of the explosions.
+    ///
+    /// The object 112 holds the sprites of the explosions: the fireball
+    /// starts at sprite 20 (`Explosion::UpdateExplosion_18_19_20_32_33`),
+    /// the fire of a molotov at sprite 96 (`Explosion::EmitFireTrail_5`).
+    fn explosion_sprite(&self, offset: usize) -> Option<StySprite> {
+        let definition = crate::objects::code_object(112)?;
+        let bases = self.sty_file.sprite_graphic_bases()?;
+        let index = bases[2] as usize + definition.base_sprite as usize + offset;
+        self.sty_file.parse_sprite(&self.pal_data, index, crate::sty::SpritePalette::Own)
+    }
+
+    /// Throw an object (`Weapon::throwable_5DDFC0`).
+    ///
+    /// The projectile leaves the ped half a tile above its feet
+    /// (`kFP16Half_706DA8`) and flies with the speed of the throw.
+    fn spawn_thrown(&mut self, throw: &Throw, x: f32, y: f32, z: f32, angle: f32) {
+        let sprites = self.code_object_sprites(throw.model);
+        if sprites.is_empty() {
+            return;
+        }
+        let definition = crate::objects::code_object(throw.model);
+        let frame_max = definition.map(|d| d.template.frame_max).unwrap_or(0);
+        let (sin, cos) = angle.to_radians().sin_cos();
+        self.thrown.push(ThrownObject {
+            x,
+            y,
+            z,
+            vx: sin * throw.speed,
+            vy: cos * throw.speed,
+            vz: 0.0,
+            angle,
+            model: throw.model,
+            textures: (0..sprites.len()).map(|_| None).collect(),
+            sprites,
+            frame: 0,
+            frame_counter: 0,
+            frame_max,
+            fuse: throw.fuse,
+            grenade: throw.grenade,
+        });
+    }
+
+    /// An explosion (`Object_5C::CreateExplosion_52A3D0`).
+    fn spawn_explosion(&mut self, x: f32, y: f32, z: f32, fire: bool) {
+        let Some(sprite) = self.explosion_sprite(if fire { 96 } else { 20 }) else {
+            return;
+        };
+        self.explosions.push(Explosion {
+            x,
+            y,
+            z,
+            frame: 0,
+            timer: 0,
+            fire,
+            sprite,
+            texture: None,
+        });
+    }
+
+    /// Move the thrown objects and let the grenades explode.
+    fn update_thrown(&mut self, gmp_map: &GmpMap) {
+        let mut landed = Vec::new();
+        for (index, object) in self.thrown.iter_mut().enumerate() {
+            object.x += object.vx;
+            object.y += object.vy;
+            // The gravity (`-kFpOne512th_706F64`).
+            object.vz -= 1.0 / 512.0;
+            object.z += object.vz;
+
+            // The animation of the object: the frame changes every
+            // `next_frame_max` ticks (`Object::UpdateAnimation_5257D0`).
+            object.frame_counter += 1;
+            if object.frame_counter > object.frame_max {
+                object.frame_counter = 0;
+                object.frame = (object.frame + 1) % object.sprites.len().max(1);
+            }
+            // The fuse of the grenade (`Weapon::throwable_5DDFC0`) counts
+            // down each tick; the molotov has no fuse - it burns where it
+            // lands.
+            if object.grenade {
+                object.fuse -= 1;
+            }
+
+            // The ground and the walls stop the projectile.
+            let ground = gmp_map.ground_z(object.x, object.y);
+            let hit_wall = shot_hits_wall(
+                gmp_map,
+                object.x - object.vx,
+                object.y - object.vy,
+                object.x,
+                object.y,
+                crate::map::collision_level(object.z),
+            );
+            // The grenade explodes when its fuse is over; the molotov burns
+            // where it lands; the wall or the ground end the throw.
+            let exploded = object.grenade && object.fuse <= 0;
+            if exploded || hit_wall || ground.is_some_and(|g| object.z <= g) {
+                landed.push((index, ground));
+            }
+        }
+        for (index, ground) in landed.iter().rev() {
+            let object = self.thrown.remove(*index);
+            let z = ground.unwrap_or(object.z);
+            self.spawn_explosion(object.x, object.y, z, !object.grenade);
+        }
+    }
+
+    /// Advance the explosions.
+    ///
+    /// The particle of the explosion changes its frame
+    /// (`Particle_4C::Update`): every other tick in the middle of the
+    /// animation, every tick at its ends.
+    fn update_explosions(&mut self) {
+        for explosion in &mut self.explosions {
+            explosion.frame += 1;
+            explosion.timer = if explosion.frame < 6 || explosion.frame > 10 {
+                1
+            } else {
+                0
+            };
+            if explosion.timer > 0 {
+                explosion.timer -= 1;
+            }
+            // The fireball rises a tenth of a tile per frame.
+            explosion.z += 0.1;
+        }
+        self.explosions.retain(|explosion| explosion.frame < 16);
+        // The sprite of the explosion follows its frame.
+        let frames: Vec<(usize, Option<StySprite>)> = self
+            .explosions
+            .iter()
+            .map(|explosion| {
+                let offset = if explosion.fire { 96 } else { 20 + explosion.frame };
+                (explosion.frame, self.explosion_sprite(offset))
+            })
+            .collect();
+        for (explosion, (_, sprite)) in self.explosions.iter_mut().zip(frames) {
+            if let Some(sprite) = sprite {
+                if explosion.sprite.width != sprite.width
+                    || explosion.sprite.height != sprite.height
+                {
+                    explosion.texture = None;
+                }
+                explosion.sprite = sprite;
+            }
+        }
     }
 
     /// Move the bullets and remove the ones that hit a wall.
@@ -2384,7 +2710,12 @@ impl MapRenderer {
         // The engine sets the flag before the ped is updated, so the punch
         // starts in the same tick.
         if let Some(player) = self.player.as_mut() {
-            player.attacking = input.attack && !player.is_jumping() && !player.is_falling();
+            let attack = input.attack && !player.is_jumping() && !player.is_falling();
+            // `Player::field_8D_attack_changed`: the rising edge of the
+            // attack button.
+            player.attack_edge = attack && !player.attack_held;
+            player.attack_held = attack;
+            player.attacking = attack;
             // `Player::SelectNextOrPrevWeapon_5649D0`: the weapon buttons
             // cycle through the weapons the player has ammo for.
             if input.next_weapon {
@@ -2402,6 +2733,8 @@ impl MapRenderer {
             self.tick_accum -= GAME_TICK;
             self.tile_animations.update();
             let mut shots = Vec::new();
+            let mut throw = None;
+            let mut explode_in_hand = false;
             if let Some(player) = self.player.as_mut() {
                 player.tick_anim();
                 // The fall runs on the logic tick, like the engine's falling
@@ -2413,20 +2746,71 @@ impl MapRenderer {
                 // weapon pulls the trigger every tick - the weapon's reload
                 // timer decides how often that really is a shot.
                 if player.attacking && player.has_weapon() {
-                    shots = player.weapons.fire(player.angle);
+                    if player.has_throwable() {
+                        // The throwable weapons are charged while the button
+                        // is held (`Weapon::pull_trigger_5E3670`).
+                        player.charge_throw();
+                        // The grenade explodes in the hand when the player
+                        // holds it for too long.
+                        if player.throw_charge == crate::weapons::GRENADE_MAX_CHARGE
+                            && player.weapons.current().map(|w| w.kind())
+                                == Some(crate::weapons::WeaponType::Grenade)
+                        {
+                            player.throw_charge = -1;
+                            if let Some(weapon) = player.weapons.current_mut() {
+                                weapon.decrement_ammo();
+                                weapon.set_reload_timer(4);
+                            }
+                            explode_in_hand = true;
+                        }
+                    } else {
+                        shots = player.weapons.fire(player.angle);
+                    }
+                } else if player.has_throwable() {
+                    // The button was released: the projectile leaves the
+                    // hand (`Weapon::ChuckThrowable_5E34B0`).
+                    if player.weapons.reload_timer() == 0 {
+                        throw = player.release_throw();
+                    }
                 }
             }
-            // The shots leave the ped at its muzzle: a quarter of a tile in
-            // front of it (`Weapon::pistol_5DD860`).
+            // The shots leave the ped at its muzzle (`Weapon::pistol_5DD860`).
             for shot in &shots {
                 let (sin, cos) = shot.angle.to_radians().sin_cos();
                 let (x, y, z) = match self.player.as_ref() {
                     Some(player) => (player.x, player.y, player.z),
                     None => continue,
                 };
-                self.spawn_bullet(shot, x + sin * 0.25, y + cos * 0.25, z);
+                self.spawn_bullet(
+                    shot,
+                    x + sin * shot.muzzle,
+                    y + cos * shot.muzzle,
+                    z,
+                );
+            }
+            // The thrown object leaves the hand half a tile above the feet
+            // (`kFP16Half_706DA8`).
+            if let Some(throw) = &throw {
+                if let Some(player) = self.player.as_ref() {
+                    let angle = player.angle;
+                    self.spawn_thrown(
+                        throw,
+                        player.x,
+                        player.y,
+                        player.z + 0.5,
+                        angle,
+                    );
+                }
+            }
+            if explode_in_hand {
+                if let Some(player) = self.player.as_ref() {
+                    let (x, y, z) = (player.x, player.y, player.z);
+                    self.spawn_explosion(x, y, z, false);
+                }
             }
             self.update_bullets(gmp_map);
+            self.update_thrown(gmp_map);
+            self.update_explosions();
         }
 
         let Some(player) = self.player.as_mut() else {
@@ -2727,6 +3111,7 @@ impl MapRenderer {
         layer: i32,
     ) {
         self.render_bullets(ui, screen, gmp_map, layer);
+        self.render_thrown(ui, screen, gmp_map, layer);
         self.render_map_objects(ui, screen, gmp_map, layer);
         let player_layer = self
             .player
@@ -2734,6 +3119,110 @@ impl MapRenderer {
             .map(|player| sprite_layer(gmp_map, player.x, player.y, player.z));
         if player_layer == Some(layer) {
             self.render_player(ui, screen);
+        }
+    }
+
+    /// Draw the thrown objects and the explosions of block layer `layer`.
+    fn render_thrown(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: egui::Rect,
+        gmp_map: &GmpMap,
+        layer: i32,
+    ) {
+        if self.thrown.is_empty() && self.explosions.is_empty() {
+            return;
+        }
+        let camera = self.camera;
+        let screen_scale = self.screen_scale(screen.width());
+
+        for object in &mut self.thrown {
+            if sprite_layer(gmp_map, object.x, object.y, object.z) != layer {
+                continue;
+            }
+            let Some(sprite) = object.sprites.get(object.frame) else {
+                continue;
+            };
+            let width = sprite.width as usize;
+            let height = sprite.height as usize;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            let texture = object
+                .textures
+                .get_mut(object.frame)
+                .and_then(|slot| {
+                    if slot.is_none() {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [width, height],
+                            &sprite.pixels,
+                        );
+                        *slot = Some(ui.ctx().load_texture(
+                            "thrown_object",
+                            image,
+                            egui::TextureOptions::NEAREST,
+                        ));
+                    }
+                    slot.as_ref().map(|t| t.id())
+                });
+            let Some(texture) = texture else {
+                continue;
+            };
+            let z = (object.z * 64.0).round() / 64.0;
+            draw_flat_sprite(
+                ui,
+                screen,
+                &camera,
+                screen_scale,
+                texture,
+                sprite,
+                object.x,
+                object.y,
+                z,
+                object.angle,
+                1.0,
+            );
+        }
+
+        for explosion in &mut self.explosions {
+            if sprite_layer(gmp_map, explosion.x, explosion.y, explosion.z) != layer {
+                continue;
+            }
+            let width = explosion.sprite.width as usize;
+            let height = explosion.sprite.height as usize;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            if explosion.texture.is_none() {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [width, height],
+                    &explosion.sprite.pixels,
+                );
+                explosion.texture = Some(ui.ctx().load_texture(
+                    "explosion",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+            let Some(texture) = explosion.texture.as_ref().map(|t| t.id()) else {
+                continue;
+            };
+            let z = (explosion.z * 64.0).round() / 64.0;
+            // The explosion of the engine is drawn one and a half times as
+            // big (`Particle_4C::Update`: `kFP16One + kFP16Half`).
+            draw_flat_sprite(
+                ui,
+                screen,
+                &camera,
+                screen_scale,
+                texture,
+                &explosion.sprite,
+                explosion.x,
+                explosion.y,
+                z,
+                0.0,
+                1.5,
+            );
         }
     }
 
@@ -4021,6 +4510,8 @@ mod tests {
             script_objects: Vec::new(),
             weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT).map(|_| None).collect(),
             bullets: Vec::new(),
+            thrown: Vec::new(),
+            explosions: Vec::new(),
             clock: 0.0,
             pal_data: None,
             tick_accum: 0.0,
@@ -5910,6 +6401,8 @@ mod tests {
             script_objects: Vec::new(),
             weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT).map(|_| None).collect(),
             bullets: Vec::new(),
+            thrown: Vec::new(),
+            explosions: Vec::new(),
             clock: 0.0,
             pal_data: None,
             tick_accum: 0.0,
