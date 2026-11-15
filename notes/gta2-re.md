@@ -3103,3 +3103,9 @@ weapon from the list of the player's weapons, so it cannot be carried or
 selected again until a pickup gives it ammo once more; the ped is unarmed
 (`Player::GetCurrPlayerWeapon_5648F0`) when the emptied weapon was the one
 in the hands.
+
+### 33.5 The cheat code GODOFGTA
+
+Typing `GODOFGTA` during gameplay gives one clip of every weapon - a
+debug cheat for testing the weapon behaviour; the typed letters are read
+from the egui key events and the code is not case sensitive.

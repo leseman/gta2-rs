@@ -622,12 +622,16 @@ struct GameApp {
     /// frame was more than 1/15 s old, so a game that only repaints a few
     /// times per second would run in slow motion.
     frame_dt: f32,
+    /// The cheat code that is being typed during gameplay (`GODOFGTA`).
+    cheat_buffer: String,
 }
 
 /// Height of a single credits line, in points.
 const CREDITS_LINE_HEIGHT: f32 = 22.0;
 /// Scroll speed of the credits roll, in points per second.
 const CREDITS_SCROLL_SPEED: f32 = 40.0;
+/// The cheat code that gives one clip of every weapon (`GODOFGTA`).
+const CHEAT_CODE: &str = "godofgta";
 
 /// In-game radio stations (GTAudio 1.wav–11.wav). Switchable with [ and ].
 /// Includes a "Radio off" option (no music). Playback is not active yet
@@ -754,6 +758,42 @@ fn dik_pressed(ui: &egui::Ui, dik: u16) -> bool {
             _ => false,
         })
     })
+}
+
+/// The lower case letter of a typed key, if the key is a letter - the cheat
+/// codes are typed as letters.
+fn cheat_key_char(key: egui::Key) -> Option<char> {
+    use egui::Key as K;
+    let ch = match key {
+        K::A => 'a',
+        K::B => 'b',
+        K::C => 'c',
+        K::D => 'd',
+        K::E => 'e',
+        K::F => 'f',
+        K::G => 'g',
+        K::H => 'h',
+        K::I => 'i',
+        K::J => 'j',
+        K::K => 'k',
+        K::L => 'l',
+        K::M => 'm',
+        K::N => 'n',
+        K::O => 'o',
+        K::P => 'p',
+        K::Q => 'q',
+        K::R => 'r',
+        K::S => 's',
+        K::T => 't',
+        K::U => 'u',
+        K::V => 'v',
+        K::W => 'w',
+        K::X => 'x',
+        K::Y => 'y',
+        K::Z => 'z',
+        _ => return None,
+    };
+    Some(ch)
 }
 
 /// True while a key mapped to `dik` is held down - or was pressed in this
@@ -1071,6 +1111,7 @@ impl GameApp {
             current_score: 0,
             last_frame: Instant::now(),
             frame_dt: 1.0 / 60.0,
+            cheat_buffer: String::new(),
         }
     }
 
@@ -2124,6 +2165,47 @@ impl GameApp {
                 (self.settings.radio_station + 1) % RADIO_SELECTION_COUNT;
         }
 
+        // The cheat code GODOFGTA (not case sensitive) gives one clip of
+        // every weapon - for testing the weapon behaviour.
+        let typed_keys: Vec<egui::Key> = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    } => Some(*key),
+                    _ => None,
+                })
+                .collect()
+        });
+        for key in typed_keys {
+            if let Some(ch) = cheat_key_char(key) {
+                self.cheat_buffer.push(ch);
+            }
+        }
+        if self.cheat_buffer.len() > CHEAT_CODE.len() {
+            self.cheat_buffer.clear();
+        }
+        if self.cheat_buffer.ends_with(CHEAT_CODE) {
+            self.cheat_buffer.clear();
+            // Give one clip of every weapon, and make it the one in the
+            // hands when the player had none.
+            if let Some(renderer) = self.map_renderer.as_mut() {
+                if let Some(player) = renderer.player_mut() {
+                    for index in 0..gta2_manager_rs::weapons::PlayerWeapons::ped_weapon_count()
+                        as u8
+                    {
+                        if let Some(kind) = gta2_manager_rs::weapons::WeaponType::from_index(index) {
+                            player.weapons.add_weapon_with_ammo(kind, 1);
+                        }
+                    }
+                }
+            }
+        }
+
         // Handle Escape to open quit confirmation
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.play_sfx("sfx_menu_back.wav");
@@ -2933,6 +3015,7 @@ mod tests {
             current_score: 0,
             last_frame: Instant::now(),
             frame_dt: 1.0 / 60.0,
+            cheat_buffer: String::new(),
         }
     }
 
@@ -3523,6 +3606,7 @@ text_speed = 3
             current_score: 0,
             last_frame: Instant::now(),
             frame_dt: 1.0 / 60.0,
+            cheat_buffer: String::new(),
         };
         let language = app.settings.language;
         let gxt_path = app.game_root.join(format!("data/{}.gxt", language));
