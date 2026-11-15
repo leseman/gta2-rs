@@ -1457,6 +1457,16 @@ impl Player {
             weapon.decrement_ammo();
             weapon.set_reload_timer(4);
         }
+        // A thrown weapon whose ammo is below one leaves the list.
+        let kind = self.weapons.current_kind();
+        if let Some(weapon) = self.weapons.current_mut() {
+            let keep = weapon.has_ammo();
+            if !keep {
+                if let Some(kind) = kind {
+                    self.weapons.remove(kind);
+                }
+            }
+        }
         Some(Throw {
             model,
             speed: crate::weapons::throw_speed(grenade, strength),
@@ -2779,6 +2789,12 @@ impl MapRenderer {
                             if let Some(weapon) = player.weapons.current_mut() {
                                 weapon.decrement_ammo();
                                 weapon.set_reload_timer(4);
+                                let keep = weapon.has_ammo();
+                                if !keep {
+                                    if let Some(kind) = player.weapons.current_kind() {
+                                        player.weapons.remove(kind);
+                                    }
+                                }
                             }
                             explode_in_hand = true;
                         }
