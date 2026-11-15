@@ -2964,3 +2964,95 @@ the weapon in the bottom right corner.
   animations of the ped (`Char_Anim_state::Shooting_...`) and the peds to
   shoot at are not in the rebuild yet.
 * The pickup animation of a weapon (the notes §29 and §30).
+
+---
+
+## 32. Shooting: the weapon fires, the animation and the bullets **[implemented in gta2-manager-rs]**
+
+### 32.1 When a ped shoots and when it punches
+
+`Ped::GetWeaponFromPed_46F110` gives the player the weapon that is in the
+hands and sets the flag `bNoWeapon` when there is none.  That flag decides
+the animation:
+
+* **no weapon** → `Char::CheckCollisionsAndUpdateAnim_54DD70` switches the
+  animation to `Char_Anim_state::Punching_4` - the punch (the notes §26);
+* **a weapon** → the animation stays `Standing_2` / `Walking_0` /
+  `Running_1` and the ped shoots.
+
+`Player::HandleControls_5668D80` keeps the ped attacking while the button
+is held, so the weapon fires again and again - the reload timer of the
+weapon decides how often that is a real shot.
+
+`Ped::ManageWeapon_46F390` pulls the trigger every tick while the ped
+attacks (`Weapon::pull_trigger_5E3670`).
+
+### 32.2 The shooting animation
+
+`Char::UpdateAnimState_546360` picks the sprite of the ped:
+
+* `weapon_ofs` is **37** while the ped holds a weapon, so the walk shows
+  `baseId + 37 + frame` (the local ped sprites 195..) and the run shows
+  `baseId + 45 + frame` (203..);
+* `Char_Anim_state::Standing_2` shows **`baseId + 139`** (the local ped
+  sprite 297) while the ped attacks with a weapon - that is the shooting
+  pose;
+* the punch (`Char_Anim_state::Punching_4`) shows `baseId + 115 + frame`
+  (standing) or `baseId + 123 + frame` (moving) and is only used without a
+  weapon.
+
+The rebuild uses the same sprites: `PlayerSprites` has the walking and
+running frames with a weapon and the shooting frame.
+
+### 32.3 How each weapon fires
+
+| weapon | bullet | shots | reload | ammo per shot |
+|--------|--------|-------|--------|---------------|
+| pistol (`Weapon::pistol_5DD860`) | `pistol_bullet_265` | 1 | 20 ticks | a clip (10 rounds) |
+| machine gun (`Weapon::smg_5DDD20`) | `machine_gun_bullet_254` | 1 | 2 ticks | a round |
+| silenced machine gun | `machine_gun_bullet_254` | 1 | 2 ticks | a round |
+| shotgun (`Weapon::shotgun_5DD290`) | `shotgun_bullet_192` | 5 (±12°, ±24°) | 40 ticks | a clip |
+| dual pistol (`Weapon::dual_pistol_5DDA70`) | `pistol_bullet_265` | 2 (±12°) | 10 ticks | a clip |
+| rocket launcher (`Weapon::rocket_5E3850`) | `rocket_bullet_128` | 1 | 50 ticks | a clip |
+| flamethrower (`Weapon::flamethrower_5DD0F0`) | `flamethrower_bullet_195` | 1 | 1 tick | a round |
+
+The automatics use `Weapon::DecreaseAmmo_4CCA60` (a single round), the
+other weapons `Weapon::decrement_ammo_4CCA30` (a whole clip).  The engine
+does **not** look at the ammo before it shoots - an empty weapon still
+fires, it just does not get any lighter.
+
+The bullet leaves the ped a quarter of a tile in front of it
+(`kFP16Quarter_706CF4`) in the direction of the ped.
+
+### 32.4 The bullets
+
+The bullets are physics objects (`Weapon::spawn_bullet_5DCF60`):
+
+* their speed is the speed of their definition - the machine gun bullet
+  moves 0.2 tiles per tick (6 tiles/s), the rocket and the shotgun pellets
+  0.4;
+* they live `field_65_next_definition_timer` ticks (the machine gun bullet
+  25, the rocket 50, the shotgun pellets 8) and then disappear, because
+  they have no next definition;
+* the pistol bullet (265), the invisible bullet (154) and the electro
+  baton bullet (277) are clones of the machine gun bullet
+  (`ObjectDefinitions::CloneRemappedDefinitions_533C90`), so they use its
+  three sprites - the tracer of 2x3 pixels.
+
+**The bullet walls.** The faces of the map blocks carry a wall bit (bit 10)
+and a **bullet bit (bit 11)**: a wall without the bullet bit - a fence -
+lets the bullets through.  The rebuild's `map::face_bullet_wall_at` reads
+that bit and the bullets stop at the face they cross.
+
+The objects of the level that have the flag `uses_bullet_walls`
+(`CodeObjectTemplate::field_60_uses_bullet_walls`) also stop the bullets:
+`Object::GetMovementRegionSize_5222B0` gives them a region of two tiles
+instead of one.
+
+### 32.5 What the rebuild does not do yet
+
+* The bullets do not hurt anybody: there are no peds in the rebuild yet.
+* The muzzle flash (`gParticle_8_6FD5E8->GunMuzzelFlash_53E970`) and the
+  sound of the shots are not in the rebuild.
+* The weapons that throw (the molotov, the grenade) and the ones that
+  beam (the shocker, the electro baton) do not shoot yet.

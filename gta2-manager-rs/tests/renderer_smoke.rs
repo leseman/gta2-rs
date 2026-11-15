@@ -15,6 +15,14 @@ const PLAYER_STANDING_PED: usize = 211;
 const PLAYER_WALK_PED: usize = 158;
 /// Number of frames in the walking animation.
 const PLAYER_WALK_FRAMES: usize = 6;
+/// Local ped sprite for the player's first walking frame with a weapon
+/// (`Char::UpdateAnimState_546360`: `baseId + 37 + frame`).
+const PLAYER_WALK_WEAPON_PED: usize = 195;
+/// Local ped sprite for the player's first running frame with a weapon
+/// (`baseId + 45 + frame`).
+const PLAYER_RUN_WEAPON_PED: usize = 203;
+/// Local ped sprite of the player shooting (`baseId + 139`).
+const PLAYER_FIRE_PED: usize = 297;
 /// Local ped sprite for the player's first running frame
 /// (`Char_Anim_state::Running_1`: `baseId + 8 + frame` without a weapon).
 const PLAYER_RUN_PED: usize = 166;
@@ -111,6 +119,33 @@ fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
         })
         .collect();
 
+    let walk_weapon_sprites = (0..PLAYER_WALK_FRAMES)
+        .map(|frame| {
+            sty.parse_sprite(
+                &pal_data,
+                ped_base + PLAYER_WALK_WEAPON_PED + frame,
+                SpritePalette::PedRemap(start.remap),
+            )
+            .expect("player walk sprite should decode")
+        })
+        .collect();
+    let run_weapon_sprites = (0..PLAYER_RUN_FRAMES)
+        .map(|frame| {
+            sty.parse_sprite(
+                &pal_data,
+                ped_base + PLAYER_RUN_WEAPON_PED + frame,
+                SpritePalette::PedRemap(start.remap),
+            )
+            .expect("player run sprite should decode")
+        })
+        .collect();
+    let fire_sprites = vec![sty
+        .parse_sprite(
+            &pal_data,
+            ped_base + PLAYER_FIRE_PED,
+            SpritePalette::PedRemap(start.remap),
+        )
+        .expect("player fire sprite should decode")];
     let punch_sprites = (0..PLAYER_PUNCH_FRAMES)
         .map(|frame| {
             sty.parse_sprite(
@@ -171,6 +206,9 @@ fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
             standing: vec![player_sprite],
             walk: walk_sprites,
             run: run_sprites,
+            walk_weapon: walk_weapon_sprites,
+            run_weapon: run_weapon_sprites,
+            fire: fire_sprites,
             punch: punch_sprites,
             punch_move: punch_move_sprites,
             jump: jump_sprites,
@@ -485,6 +523,42 @@ fn the_weapon_pickup_gives_the_weapon_and_the_ammo() {
         before - 1,
         "the collected pickup is gone"
     );
+}
+
+/// The weapon fires: a bullet flies and the weapon loses a clip.
+#[test]
+fn the_weapon_fires_and_the_ammo_depletes() {
+    let (renderer, gmp_map) = load_area("wil");
+    {
+        let mut r = renderer.borrow_mut();
+        r.set_player(159.5, 139.5, 0.0, 90.0, PlayerSprites::default());
+        r.player_mut()
+            .expect("player")
+            .weapons
+            .add_weapon_with_ammo(gta2_manager_rs::weapons::WeaponType::Pistol, 10);
+    }
+
+    // Hold the attack button: the pistol fires every 21 ticks.
+    for _ in 0..3 {
+        renderer.borrow_mut().update_player(
+            PlayerInput {
+                attack: true,
+                ..Default::default()
+            },
+            &gmp_map,
+            1.0 / 30.0,
+        );
+    }
+
+    let r = renderer.borrow();
+    let weapon = r
+        .player()
+        .expect("player")
+        .weapons
+        .current()
+        .expect("the weapon in the hands");
+    assert_eq!(weapon.clips(), 9, "the shot costs a clip");
+    assert_eq!(r.bullet_count(), 1, "the bullet is in flight");
 }
 
 /// The HUD icon of a weapon is the user sprite `weapon + 85` of the style

@@ -797,6 +797,22 @@ pub struct PlayerSprites {
     /// The engine's `Char_Anim_state::Running_1` shows the sprite
     /// `baseId + weapon_ofs + frame + 8`: the local ped sprites 166..=171.
     pub run: Vec<StySprite>,
+    /// The walking frames of a ped with a weapon, in animation order.
+    ///
+    /// `Char::UpdateAnimState_546360` uses the offset `weapon_ofs` = 37
+    /// while the ped holds a weapon, so the walk shows the sprite
+    /// `baseId + 37 + frame` - the local ped sprites 195..=200.
+    pub walk_weapon: Vec<StySprite>,
+    /// The running frames of a ped with a weapon, in animation order.
+    ///
+    /// The engine adds 8 to the weapon offset while the ped runs, so the
+    /// sprite is `baseId + 45 + frame` - the local ped sprites 203..=208.
+    pub run_weapon: Vec<StySprite>,
+    /// The frame of a ped that shoots while it stands still.
+    ///
+    /// `Char_Anim_state::Standing_2` shows the sprite `baseId + 139` while
+    /// the ped attacks with a weapon - the local ped sprite 297.
+    pub fire: Vec<StySprite>,
     /// The eight punch frames for a standing ped, in animation order.
     ///
     /// `Char_Anim_state::Punching_4` shows the sprite
@@ -934,6 +950,21 @@ enum PlayerDraw {
         /// Index into the fall frame list.
         frame: usize,
     },
+    /// A walking frame of a ped with a weapon.
+    WalkWeapon {
+        /// Index into the walking frame list.
+        frame: usize,
+    },
+    /// A running frame of a ped with a weapon.
+    RunWeapon {
+        /// Index into the running frame list.
+        frame: usize,
+    },
+    /// The frame of a ped that shoots.
+    Fire {
+        /// Index into the fire frame list.
+        frame: usize,
+    },
     /// A punch frame of a standing ped.
     Punch {
         /// Index into the punch frame list.
@@ -964,6 +995,12 @@ pub struct Player {
     walk: Vec<PlayerFrame>,
     /// The running frames, in animation order.
     run: Vec<PlayerFrame>,
+    /// The walking frames of a ped with a weapon.
+    walk_weapon: Vec<PlayerFrame>,
+    /// The running frames of a ped with a weapon.
+    run_weapon: Vec<PlayerFrame>,
+    /// The frame of a ped that shoots while it stands still.
+    fire: Vec<PlayerFrame>,
     /// The punch frames of a standing ped, in animation order.
     punch: Vec<PlayerFrame>,
     /// The punch frames of a moving ped, in animation order.
@@ -1064,6 +1101,9 @@ impl Player {
             standing: sprites.standing.into_iter().map(PlayerFrame::new).collect(),
             walk: sprites.walk.into_iter().map(PlayerFrame::new).collect(),
             run: sprites.run.into_iter().map(PlayerFrame::new).collect(),
+            walk_weapon: sprites.walk_weapon.into_iter().map(PlayerFrame::new).collect(),
+            run_weapon: sprites.run_weapon.into_iter().map(PlayerFrame::new).collect(),
+            fire: sprites.fire.into_iter().map(PlayerFrame::new).collect(),
             punch: sprites.punch.into_iter().map(PlayerFrame::new).collect(),
             punch_move: sprites.punch_move.into_iter().map(PlayerFrame::new).collect(),
             jump: sprites.jump.into_iter().map(PlayerFrame::new).collect(),
@@ -1145,7 +1185,10 @@ impl Player {
             // out even when the button is released - the engine only
             // leaves the state when the frame reaches 6.
             PlayerAnim::Punching(anim) => {
-                if !self.attacking && anim.frame >= PUNCH_END_FRAME {
+                // `Char::CheckCollisionsAndUpdateAnim_54DD70`: the punch
+                // animation ends at frame 6 - and a ped that holds a weapon
+                // shoots instead of punching.
+                if anim.frame >= PUNCH_END_FRAME && (!self.attacking || self.has_weapon()) {
                     self.anim = if self.speed > 0.0 {
                         PlayerAnim::Walking(FrameAnim::new())
                     } else {
@@ -1154,7 +1197,7 @@ impl Player {
                 }
             }
             PlayerAnim::Standing(anim) => {
-                self.anim = if self.attacking {
+                self.anim = if self.attacking && !self.has_weapon() {
                     PlayerAnim::Punching(FrameAnim::new())
                 } else if self.speed > PLAYER_RUN_SPEED {
                     PlayerAnim::Running(FrameAnim::new())
@@ -1165,7 +1208,7 @@ impl Player {
                 };
             }
             PlayerAnim::Walking(anim) => {
-                self.anim = if self.attacking {
+                self.anim = if self.attacking && !self.has_weapon() {
                     PlayerAnim::Punching(FrameAnim::new())
                 } else if self.speed > PLAYER_RUN_SPEED {
                     PlayerAnim::Running(FrameAnim::new())
@@ -1176,7 +1219,7 @@ impl Player {
                 };
             }
             PlayerAnim::Running(anim) => {
-                self.anim = if self.attacking {
+                self.anim = if self.attacking && !self.has_weapon() {
                     PlayerAnim::Punching(FrameAnim::new())
                 } else if self.speed > PLAYER_RUN_SPEED {
                     PlayerAnim::Running(anim)
@@ -1193,27 +1236,53 @@ impl Player {
                 anim.tick(STANDING_FRAME_DELAY, STANDING_FRAMES);
                 self.anim = PlayerAnim::Standing(anim);
                 let frame = anim.frame as usize;
-                self.draw = match self.standing.get(frame) {
-                    Some(_) => PlayerDraw::Standing { frame },
-                    None => PlayerDraw::Standing { frame: 0 },
+                // `Char_Anim_state::Standing_2`: a ped that attacks with a
+                // weapon shows the shooting frame (`baseId + 139`).
+                self.draw = if self.attacking && self.has_weapon() {
+                    match self.fire.first() {
+                        Some(_) => PlayerDraw::Fire { frame: 0 },
+                        None => PlayerDraw::Standing { frame: 0 },
+                    }
+                } else {
+                    match self.standing.get(frame) {
+                        Some(_) => PlayerDraw::Standing { frame },
+                        None => PlayerDraw::Standing { frame: 0 },
+                    }
                 };
             }
             PlayerAnim::Walking(mut anim) => {
                 anim.tick(WALK_FRAME_DELAY, WALK_FRAMES);
                 self.anim = PlayerAnim::Walking(anim);
                 let frame = anim.frame as usize;
-                self.draw = match self.walk.get(frame) {
-                    Some(_) => PlayerDraw::Walk { frame },
-                    None => PlayerDraw::Walk { frame: 0 },
+                // `Char::UpdateAnimState_546360`: a ped that holds a weapon
+                // walks with the frames at `baseId + 37`.
+                self.draw = if self.has_weapon() {
+                    match self.walk_weapon.get(frame) {
+                        Some(_) => PlayerDraw::WalkWeapon { frame },
+                        None => PlayerDraw::WalkWeapon { frame: 0 },
+                    }
+                } else {
+                    match self.walk.get(frame) {
+                        Some(_) => PlayerDraw::Walk { frame },
+                        None => PlayerDraw::Walk { frame: 0 },
+                    }
                 };
             }
             PlayerAnim::Running(mut anim) => {
                 anim.tick(RUN_FRAME_DELAY, RUN_FRAMES);
                 self.anim = PlayerAnim::Running(anim);
                 let frame = anim.frame as usize;
-                self.draw = match self.run.get(frame) {
-                    Some(_) => PlayerDraw::Run { frame },
-                    None => PlayerDraw::Run { frame: 0 },
+                // The running frames with a weapon are eight higher.
+                self.draw = if self.has_weapon() {
+                    match self.run_weapon.get(frame) {
+                        Some(_) => PlayerDraw::RunWeapon { frame },
+                        None => PlayerDraw::RunWeapon { frame: 0 },
+                    }
+                } else {
+                    match self.run.get(frame) {
+                        Some(_) => PlayerDraw::Run { frame },
+                        None => PlayerDraw::Run { frame: 0 },
+                    }
                 };
             }
             PlayerAnim::Punching(mut anim) => {
@@ -1325,6 +1394,15 @@ impl Player {
         });
     }
 
+    /// Does the ped hold a weapon in its hands?
+    ///
+    /// `Ped::GetWeaponFromPed_46F110` sets the flag `bNoWeapon` when the
+    /// player has no weapon in the hands - only then the ped punches
+    /// (`Char::CheckCollisionsAndUpdateAnim_54DD70`).
+    pub fn has_weapon(&self) -> bool {
+        self.weapons.current().is_some()
+    }
+
     /// The ped's health (0..=100).
     pub fn health(&self) -> u32 {
         self.health
@@ -1385,10 +1463,69 @@ impl Player {
             PlayerDraw::Run { frame } => self.run.get_mut(frame).map(|f| (f, 1.0)),
             PlayerDraw::Jump { frame, scale } => self.jump.get_mut(frame).map(|f| (f, scale)),
             PlayerDraw::Fall { frame } => self.fall_frames.get_mut(frame).map(|f| (f, 1.0)),
+            PlayerDraw::WalkWeapon { frame } => self.walk_weapon.get_mut(frame).map(|f| (f, 1.0)),
+            PlayerDraw::RunWeapon { frame } => self.run_weapon.get_mut(frame).map(|f| (f, 1.0)),
+            PlayerDraw::Fire { frame } => self.fire.get_mut(frame).map(|f| (f, 1.0)),
             PlayerDraw::Punch { frame } => self.punch.get_mut(frame).map(|f| (f, 1.0)),
             PlayerDraw::PunchMove { frame } => self.punch_move.get_mut(frame).map(|f| (f, 1.0)),
         }
     }
+}
+
+/// Does the bullet hit a wall between its position and the new one?
+///
+/// The bullet crosses the face of the tile it enters, so the test is the
+/// bullet bit (bit 11) of that face: a wall the peds cannot pass but the
+/// bullets can (a fence) lets them through.
+fn bullet_hits_wall(map: &GmpMap, bullet: &Bullet, nx: f32, ny: f32) -> bool {
+    let (x0, y0) = (bullet.x.floor() as i32, bullet.y.floor() as i32);
+    let (x1, y1) = (nx.floor() as i32, ny.floor() as i32);
+    // The bullet left the map.
+    if x1 < 0 || y1 < 0 || x1 > 255 || y1 > 255 {
+        return true;
+    }
+    if x0 == x1 && y0 == y1 {
+        return false;
+    }
+    // The faces the bullet crosses: the one of the tile it enters and -
+    // on a diagonal - the one of the tile beside it.
+    let mut sides = Vec::new();
+    if x1 > x0 {
+        sides.push(crate::map::FaceSide::Left);
+    } else if x1 < x0 {
+        sides.push(crate::map::FaceSide::Right);
+    }
+    if y1 > y0 {
+        sides.push(crate::map::FaceSide::Bottom);
+    } else if y1 < y0 {
+        sides.push(crate::map::FaceSide::Top);
+    }
+    sides
+        .iter()
+        .any(|side| map.face_bullet_wall_at(x1, y1, bullet.level, *side))
+}
+
+/// Does the bullet hit an object that uses the bullet walls?
+///
+/// `Object::GetMovementRegionSize_5222B0` gives the objects with the
+/// `uses_bullet_walls` flag a region of two tiles, so the bullets collide
+/// with them.
+fn bullet_hits_object(renderer: &MapRenderer, bullet: &Bullet, nx: f32, ny: f32) -> bool {
+    let (x0, y0) = (bullet.x.floor() as i32, bullet.y.floor() as i32);
+    let (x1, y1) = (nx.floor() as i32, ny.floor() as i32);
+    if x0 == x1 && y0 == y1 {
+        return false;
+    }
+    renderer.script_objects.iter().any(|object| {
+        let Some(definition) = crate::objects::code_object(object.model) else {
+            return false;
+        };
+        if !definition.template.bullet_walls {
+            return false;
+        }
+        let (ox, oy) = (object.x.floor() as i32, object.y.floor() as i32);
+        (ox == x1 && oy == y1) || (ox == x0 && oy == y0)
+    })
 }
 
 /// Whether the player may occupy the destination at its current feet height.
@@ -1532,6 +1669,8 @@ pub struct MapRenderer {
     /// sprites (`Hud_PlayerStats::DrawAmmo_5D6060` draws the user sprite
     /// `weapon + 85`).
     weapon_icons: Vec<Option<WeaponIcon>>,
+    /// The bullets in flight.
+    bullets: Vec<Bullet>,
     /// The time of the day in minutes since midnight.
     ///
     /// One real second is one in-game minute, like in GTA San Andreas.
@@ -1552,6 +1691,32 @@ struct MapObjectSprite {
     /// The record from the `MOBJ` chunk.
     object: crate::map::MapObject,
     /// The object's graphic.
+    sprite: StySprite,
+    /// The uploaded texture.
+    texture: Option<egui::TextureHandle>,
+}
+
+/// A bullet in flight.
+///
+/// The engine makes the bullets physics objects (`Weapon::spawn_bullet_5DCF60`);
+/// they move with their speed until they hit something.
+struct Bullet {
+    /// The position in tiles.
+    x: f32,
+    y: f32,
+    z: f32,
+    /// The direction in degrees (the engine's `Ang16` / 4, 0 = south).
+    angle: f32,
+    /// The speed in tiles per tick (the object's `field_24_speed`).
+    speed: f32,
+    /// The block level the bullet flies at.
+    level: i32,
+    /// The ticks the bullet still flies
+    /// (`ObjectDefinition::field_65_next_definition_timer`).
+    lifetime: i32,
+    /// The object model of the bullet (`objects::`).
+    model: u16,
+    /// The graphic.
     sprite: StySprite,
     /// The uploaded texture.
     texture: Option<egui::TextureHandle>,
@@ -1603,6 +1768,7 @@ impl MapRenderer {
             map_objects: Vec::new(),
             script_objects: Vec::new(),
             weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT).map(|_| None).collect(),
+            bullets: Vec::new(),
             clock: 0.0,
             pal_data: pal_data.clone(),
             tick_accum: 0.0,
@@ -1736,6 +1902,76 @@ impl MapRenderer {
             ));
         }
         icon.texture.clone()
+    }
+
+    /// Spawn a bullet (`Weapon::spawn_bullet_5DCF60`).
+    ///
+    /// The bullets of the player, the pistol bullet and the invisible
+    /// bullet, are clones of the machine gun bullet and use its sprites
+    /// (`ObjectDefinitions::CloneRemappedDefinitions_533C90`); the shotgun
+    /// pellets have no sprite of their own and get the tracer as well.
+    pub fn spawn_bullet(&mut self, shot: &crate::weapons::Shot, x: f32, y: f32, z: f32) {
+        let sprite_model = crate::objects::bullet_sprite_model(shot.model);
+        let Some(definition) = crate::objects::code_object(sprite_model) else {
+            return;
+        };
+        let Some(bases) = self.sty_file.sprite_graphic_bases() else {
+            return;
+        };
+        let index = bases[2] as usize + definition.base_sprite as usize;
+        let Some(sprite) = self
+            .sty_file
+            .parse_sprite(&self.pal_data, index, crate::sty::SpritePalette::Own)
+        else {
+            return;
+        };
+        self.bullets.push(Bullet {
+            x,
+            y,
+            z,
+            angle: shot.angle,
+            speed: definition.template.speed,
+            level: crate::map::collision_level(z),
+            lifetime: definition.template.lifetime as i32,
+            model: shot.model,
+            sprite,
+            texture: None,
+        });
+    }
+
+    /// Move the bullets and remove the ones that hit a wall.
+    ///
+    /// The engine's bullets are physics objects: they move with the speed
+    /// of their definition until they hit something.  A wall stops a bullet
+    /// when its face has the bullet bit (bit 11) - a fence does not.
+    fn update_bullets(&mut self, gmp_map: &GmpMap) {
+        let mut dead = Vec::new();
+        for (index, bullet) in self.bullets.iter().enumerate() {
+            let (sin, cos) = bullet.angle.to_radians().sin_cos();
+            let nx = bullet.x + sin * bullet.speed;
+            let ny = bullet.y + cos * bullet.speed;
+            if bullet_hits_wall(gmp_map, bullet, nx, ny)
+                || bullet_hits_object(self, bullet, nx, ny)
+            {
+                dead.push(index);
+            }
+        }
+        for index in dead.iter().rev() {
+            self.bullets.remove(*index);
+        }
+        for bullet in &mut self.bullets {
+            let (sin, cos) = bullet.angle.to_radians().sin_cos();
+            bullet.x += sin * bullet.speed;
+            bullet.y += cos * bullet.speed;
+            // The engine turns the object into its next definition when the
+            // timer is over; the bullets have no next definition, so they
+            // disappear.
+            bullet.lifetime -= 1;
+            if bullet.lifetime <= 0 {
+                bullet.speed = 0.0;
+            }
+        }
+        self.bullets.retain(|bullet| bullet.lifetime > 0);
     }
 
     /// Draw the heads-up display on the right side of the screen.
@@ -1891,6 +2127,11 @@ impl MapRenderer {
     /// How many objects the level script placed.
     pub fn script_object_count(&self) -> usize {
         self.script_objects.len()
+    }
+
+    /// How many bullets are in flight.
+    pub fn bullet_count(&self) -> usize {
+        self.bullets.len()
     }
 
     /// Collect the pickups the player walks over.
@@ -2160,6 +2401,7 @@ impl MapRenderer {
         while self.tick_accum >= GAME_TICK {
             self.tick_accum -= GAME_TICK;
             self.tile_animations.update();
+            let mut shots = Vec::new();
             if let Some(player) = self.player.as_mut() {
                 player.tick_anim();
                 // The fall runs on the logic tick, like the engine's falling
@@ -2167,7 +2409,24 @@ impl MapRenderer {
                 if player.is_falling() {
                     fall_step(gmp_map, player);
                 }
+                // `Ped::ManageWeapon_46F390`: a ped that attacks with a
+                // weapon pulls the trigger every tick - the weapon's reload
+                // timer decides how often that really is a shot.
+                if player.attacking && player.has_weapon() {
+                    shots = player.weapons.fire(player.angle);
+                }
             }
+            // The shots leave the ped at its muzzle: a quarter of a tile in
+            // front of it (`Weapon::pistol_5DD860`).
+            for shot in &shots {
+                let (sin, cos) = shot.angle.to_radians().sin_cos();
+                let (x, y, z) = match self.player.as_ref() {
+                    Some(player) => (player.x, player.y, player.z),
+                    None => continue,
+                };
+                self.spawn_bullet(shot, x + sin * 0.25, y + cos * 0.25, z);
+            }
+            self.update_bullets(gmp_map);
         }
 
         let Some(player) = self.player.as_mut() else {
@@ -2467,6 +2726,7 @@ impl MapRenderer {
         gmp_map: &GmpMap,
         layer: i32,
     ) {
+        self.render_bullets(ui, screen, gmp_map, layer);
         self.render_map_objects(ui, screen, gmp_map, layer);
         let player_layer = self
             .player
@@ -2474,6 +2734,63 @@ impl MapRenderer {
             .map(|player| sprite_layer(gmp_map, player.x, player.y, player.z));
         if player_layer == Some(layer) {
             self.render_player(ui, screen);
+        }
+    }
+
+    /// Draw the bullets of block layer `layer`.
+    ///
+    /// The bullets are objects in the engine, so they are drawn like the
+    /// other objects: a flat sprite at their position, rotated by the
+    /// direction of the shot.
+    fn render_bullets(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: egui::Rect,
+        gmp_map: &GmpMap,
+        layer: i32,
+    ) {
+        if self.bullets.is_empty() {
+            return;
+        }
+        let camera = self.camera;
+        let screen_scale = self.screen_scale(screen.width());
+        for bullet in &mut self.bullets {
+            if sprite_layer(gmp_map, bullet.x, bullet.y, bullet.z) != layer {
+                continue;
+            }
+            let width = bullet.sprite.width as usize;
+            let height = bullet.sprite.height as usize;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            if bullet.texture.is_none() {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [width, height],
+                    &bullet.sprite.pixels,
+                );
+                bullet.texture = Some(ui.ctx().load_texture(
+                    "bullet",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+            let Some(texture) = bullet.texture.as_ref().map(|t| t.id()) else {
+                continue;
+            };
+            let z = (bullet.z * 64.0).round() / 64.0;
+            draw_flat_sprite(
+                ui,
+                screen,
+                &camera,
+                screen_scale,
+                texture,
+                &bullet.sprite,
+                bullet.x,
+                bullet.y,
+                z,
+                bullet.angle,
+                1.0,
+            );
         }
     }
 
@@ -3703,6 +4020,7 @@ mod tests {
             map_objects: Vec::new(),
             script_objects: Vec::new(),
             weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT).map(|_| None).collect(),
+            bullets: Vec::new(),
             clock: 0.0,
             pal_data: None,
             tick_accum: 0.0,
@@ -4456,6 +4774,9 @@ mod tests {
             standing: (0..4).map(|_| frame(18, 16)).collect(),
             walk: (0..6).map(|_| frame(22, 16)).collect(),
             run: (0..6).map(|_| frame(20, 18)).collect(),
+            walk_weapon: (0..6).map(|_| frame(22, 16)).collect(),
+            run_weapon: (0..6).map(|_| frame(20, 18)).collect(),
+            fire: (0..1).map(|_| frame(20, 18)).collect(),
             punch: (0..8).map(|_| frame(20, 18)).collect(),
             punch_move: (0..8).map(|_| frame(20, 24)).collect(),
             jump: (0..8).map(|_| frame(20, 20)).collect(),
@@ -4575,6 +4896,9 @@ mod tests {
                 PlayerDraw::Standing { .. } => None,
                 PlayerDraw::Walk { frame } => Some(frame),
                 PlayerDraw::Run { frame } => Some(frame),
+                PlayerDraw::WalkWeapon { frame } => Some(frame),
+                PlayerDraw::RunWeapon { frame } => Some(frame),
+                PlayerDraw::Fire { frame } => Some(frame),
                 PlayerDraw::Jump { frame, .. } => Some(frame),
                 PlayerDraw::Fall { frame } => Some(frame),
                 PlayerDraw::Punch { frame } => Some(frame),
@@ -4640,6 +4964,9 @@ mod tests {
                 PlayerDraw::Standing { .. } => 1.0,
                 PlayerDraw::Walk { .. } => 1.0,
                 PlayerDraw::Run { .. } => 1.0,
+                PlayerDraw::WalkWeapon { .. } => 1.0,
+                PlayerDraw::RunWeapon { .. } => 1.0,
+                PlayerDraw::Fire { .. } => 1.0,
                 PlayerDraw::Jump { scale, .. } => scale,
                 PlayerDraw::Fall { .. } => 1.0,
                 PlayerDraw::Punch { .. } => 1.0,
@@ -4738,6 +5065,9 @@ mod tests {
                 }],
                 walk: Vec::new(),
                 run: Vec::new(),
+                walk_weapon: Vec::new(),
+                run_weapon: Vec::new(),
+                fire: Vec::new(),
                 punch: Vec::new(),
                 punch_move: Vec::new(),
                 jump: Vec::new(),
@@ -5238,6 +5568,107 @@ mod tests {
         assert_eq!(player.score(), 150, "the money is unchanged");
     }
 
+    /// A ped with a weapon shoots instead of punching.
+    ///
+    /// `Char::CheckCollisionsAndUpdateAnim_54DD70` only uses the punch
+    /// animation (`Char_Anim_state::Punching_4`) when the ped has no
+    /// weapon; with a weapon it shows the shooting frame
+    /// (`Char_Anim_state::Standing_2` -> `baseId + 139`).
+    #[test]
+    fn a_ped_with_a_weapon_shoots_instead_of_punching() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
+
+        // Without a weapon the ped punches.
+        renderer.update_player(
+            PlayerInput {
+                attack: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        assert!(
+            matches!(
+                renderer.player.as_ref().unwrap().draw,
+                PlayerDraw::Punch { .. }
+            ),
+            "without a weapon the ped punches"
+        );
+
+        // With a weapon it shoots.
+        let mut renderer = test_renderer();
+        renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
+        renderer
+            .player_mut()
+            .unwrap()
+            .weapons
+            .add_weapon_with_ammo(crate::weapons::WeaponType::Pistol, 10);
+        renderer.update_player(
+            PlayerInput {
+                attack: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        assert!(
+            matches!(
+                renderer.player.as_ref().unwrap().draw,
+                PlayerDraw::Fire { .. }
+            ),
+            "with a weapon the ped shoots"
+        );
+    }
+
+    /// The bullets stop at a wall, but they pass a fence.
+    ///
+    /// The faces of the map blocks carry a wall bit (bit 10) and a bullet
+    /// bit (bit 11); only the second one stops a bullet.
+    #[test]
+    fn the_bullets_stop_at_a_bullet_wall() {
+        let bullet = Bullet {
+            x: 10.5,
+            y: 20.5,
+            z: 0.0,
+            angle: 90.0,
+            speed: 0.2,
+            level: 0,
+            lifetime: 25,
+            model: 254,
+            sprite: StySprite {
+                width: 2,
+                height: 3,
+                pixels: vec![255; 2 * 3 * 4],
+            },
+            texture: None,
+        };
+
+        // A wall that stops the bullets: the wall bit and the bullet bit.
+        let mut map = walkable_flat_map();
+        map.blocks[1].left = 0x0C00;
+        assert!(
+            bullet_hits_wall(&map, &bullet, 11.5, 20.5),
+            "the wall stops the bullet"
+        );
+
+        // A fence: the wall bit without the bullet bit.
+        let mut map = walkable_flat_map();
+        map.blocks[1].left = 0x0400;
+        assert!(
+            !bullet_hits_wall(&map, &bullet, 11.5, 20.5),
+            "the bullet passes the fence"
+        );
+
+        // The bullet stays in its tile.
+        let map = walkable_flat_map();
+        assert!(
+            !bullet_hits_wall(&map, &bullet, 10.9, 20.5),
+            "the bullet is still in the same tile"
+        );
+    }
+
     /// The mouse steers the ped: the turn rate is limited by the engine's
     /// maximum turn rate (`kMaxTurnSpeed_6FE700`).
     #[test]
@@ -5478,6 +5909,7 @@ mod tests {
             map_objects: Vec::new(),
             script_objects: Vec::new(),
             weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT).map(|_| None).collect(),
+            bullets: Vec::new(),
             clock: 0.0,
             pal_data: None,
             tick_accum: 0.0,

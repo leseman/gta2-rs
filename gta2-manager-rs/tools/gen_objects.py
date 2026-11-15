@@ -96,15 +96,19 @@ def main():
 
     # The fields the rebuild uses: the model, the sprite count, the
     # behaviour, the touch behaviour, the impact and next definitions, the
-    # sprite type, the draw layer, the sprite flags and the size.
+    # sprite type, the draw layer, the sprite flags, the size, the speed and
+    # the "uses bullet walls" flag.
     out = []
     for v in rows:
         out.append(
             "    CodeObjectTemplate {{ model: {}, sprites: {}, behavior: {}, touch: {}, "
             "impact: {}, next: {}, sprite_type: {}, draw_layer: {}, sprite_flags: {}, "
-            "width: {}, height: {}, depth: {} }},".format(
+            "width: {}, height: {}, depth: {}, speed: {}, bullet_walls: {}, "
+            "lifetime: {} }},".format(
                 v[0], v[1], v[2], v[6], v[3], v[4], v[14], v[21], v[22],
-                fmt(v[18]), fmt(v[19]), fmt(v[20]),
+                fmt(v[18]), fmt(v[19]), fmt(v[20]), fmt(v[9]),
+                "true" if v[25] else "false",
+                v[11],
             )
         )
 
@@ -202,6 +206,25 @@ pub struct CodeObjectTemplate {
     pub height: f32,
     /// The depth of the collision box in tiles.
     pub depth: f32,
+    /// The speed of the object, in tiles per tick
+    /// (`CodeObjectTemplate::field_24_speed`).
+    ///
+    /// The bullets use it: the machine gun bullet moves 0.2 tiles per tick,
+    /// the rocket 0.4.
+    pub speed: f32,
+    /// How many ticks the object lives
+    /// (`CodeObjectTemplate::field_2C_next_definition_timer`).
+    ///
+    /// The engine counts it down and turns the object into its next
+    /// definition when it is over; the bullets have no next definition, so
+    /// they disappear.
+    pub lifetime: i8,
+    /// Does the object use the bullet walls
+    /// (`CodeObjectTemplate::field_60_uses_bullet_walls`)?
+    ///
+    /// `Object::GetMovementRegionSize_5222B0` gives such an object a region
+    /// of two tiles instead of one, so the bullets collide with it.
+    pub bullet_walls: bool,
 }
 
 /// The code object templates, in the order of the engine's table.
@@ -238,6 +261,19 @@ pub fn code_object(model: u16) -> Option<CodeObject> {
         base_sprite += template.sprites as u16;
     }
     None
+}
+
+/// The model whose sprites a bullet uses.
+///
+/// `ObjectDefinitions::CloneRemappedDefinitions_533C90` clones the
+/// definition of the machine gun bullet (254) for the invisible bullet
+/// (154), the pistol bullet (265) and the electro baton bullet (277), so
+/// all of them use the three sprites of the machine gun bullet.
+pub fn bullet_sprite_model(model: u16) -> u16 {
+    match model {
+        154 | 265 | 277 => 254,
+        other => other,
+    }
 }
 
 #[cfg(test)]

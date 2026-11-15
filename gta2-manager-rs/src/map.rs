@@ -643,6 +643,17 @@ impl GmpMap {
             .map_or(false, |block| face_wall(block.face(side)))
     }
 
+    /// Whether the vertical face `side` of the block at (x, y, level) stops
+    /// bullets (bit 11).
+    ///
+    /// A wall without the bullet bit is a wall the bullets pass through -
+    /// a fence, for example.
+    #[inline]
+    pub fn face_bullet_wall_at(&self, x: i32, y: i32, level: i32, side: FaceSide) -> bool {
+        self.block_at(x, y, level)
+            .map_or(false, |block| face_bullet_wall(block.face(side)))
+    }
+
     /// Whether the cell (x, y) has ground at `level`.
     ///
     /// The engine's `GetBlockTypeAtCoord_420420` returns the block's surface

@@ -73,6 +73,24 @@ const PLAYER_WALK_FRAMES: usize = 6;
 const PLAYER_RUN_PED: usize = 166;
 /// Number of frames in the running animation.
 const PLAYER_RUN_FRAMES: usize = 6;
+/// Local ped sprite for the player's first walking frame with a weapon.
+///
+/// `Char::UpdateAnimState_546360` adds the offset `weapon_ofs` = 37 to the
+/// sprite id while the ped holds a weapon, so the walk is
+/// 158 + 37 + 0 ..= 158 + 37 + 5 = 195..=200.
+const PLAYER_WALK_WEAPON_PED: usize = 195;
+/// Local ped sprite for the player's first running frame with a weapon.
+///
+/// The engine adds 8 to the weapon offset while the ped runs, so the run is
+/// 158 + 45 + 0 ..= 158 + 45 + 5 = 203..=208.
+const PLAYER_RUN_WEAPON_PED: usize = 203;
+/// Local ped sprite of the player shooting while it stands still.
+///
+/// `Char_Anim_state::Standing_2` shows `baseId + 139` while the ped
+/// attacks with a weapon: 158 + 139 = 297.
+const PLAYER_FIRE_PED: usize = 297;
+/// Number of frames of the shooting pose.
+const PLAYER_FIRE_FRAMES: usize = 1;
 /// Local ped sprite for the player's first standing punch frame.
 ///
 /// `Char_Anim_state::Punching_4` shows `baseId + 115 + frame` while the
@@ -906,6 +924,9 @@ fn load_map(
             let standing = frames(PLAYER_STANDING_PED, PLAYER_STANDING_FRAMES);
             let walk = frames(PLAYER_WALK_PED, PLAYER_WALK_FRAMES);
             let run = frames(PLAYER_RUN_PED, PLAYER_RUN_FRAMES);
+            let walk_weapon = frames(PLAYER_WALK_WEAPON_PED, PLAYER_WALK_FRAMES);
+            let run_weapon = frames(PLAYER_RUN_WEAPON_PED, PLAYER_RUN_FRAMES);
+            let fire = frames(PLAYER_FIRE_PED, PLAYER_FIRE_FRAMES);
             let punch = frames(PLAYER_PUNCH_PED, PLAYER_PUNCH_FRAMES);
             let punch_move = frames(PLAYER_PUNCH_MOVE_PED, PLAYER_PUNCH_FRAMES);
             let jump = frames(PLAYER_JUMP_PED, PLAYER_JUMP_FRAMES);
@@ -914,6 +935,9 @@ fn load_map(
                 standing,
                 walk,
                 run,
+                walk_weapon,
+                run_weapon,
+                fire,
                 punch,
                 punch_move,
                 jump,

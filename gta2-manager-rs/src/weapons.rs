@@ -8,6 +8,125 @@
 //! *clip*: the HUD shows the number of clips (`Weapon::get_ammo_4A4FB0`) and
 //! every shot takes one clip away (`Weapon::decrement_ammo_4CCA30`).
 
+/// The models of the bullets (`objects::` in `enums.hpp`).
+pub mod bullet {
+    /// `objects::rocket_bullet_128`.
+    pub const ROCKET: u16 = 128;
+    /// `objects::invisible_bullet_154` - the clone of the machine gun bullet.
+    pub const INVISIBLE: u16 = 154;
+    /// `objects::invisible_rocket_159`.
+    pub const INVISIBLE_ROCKET: u16 = 159;
+    /// `objects::shotgun_bullet_192`.
+    pub const SHOTGUN: u16 = 192;
+    /// `objects::invisible_shotgun_bullet_193`.
+    pub const INVISIBLE_SHOTGUN: u16 = 193;
+    /// `objects::flamethrower_bullet_195`.
+    pub const FLAMETHROWER: u16 = 195;
+    /// `objects::fire_truck_gun_bullet_199`.
+    pub const FIRE_TRUCK_GUN: u16 = 199;
+    /// `objects::machine_gun_bullet_254`.
+    pub const MACHINE_GUN: u16 = 254;
+    /// `objects::pistol_bullet_265` - the clone of the machine gun bullet.
+    pub const PISTOL: u16 = 265;
+    /// `objects::electrobaton_bullet_277` - the clone of the machine gun
+    /// bullet.
+    pub const ELECTRO_BATON: u16 = 277;
+}
+
+/// The angles of the shotgun's pellets, in degrees (`kAng12_706D5E` = 12°,
+/// `kAng24_706D5C` = 24°).
+const SHOTGUN_SPREAD: [f32; 5] = [-24.0, -12.0, 0.0, 12.0, 24.0];
+/// The angles of the dual pistol's two bullets (± 12°).
+const DUAL_PISTOL_SPREAD: [f32; 2] = [-12.0, 12.0];
+
+/// How a weapon fires (`Weapon::pull_trigger_5E3670`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Firing {
+    /// The object model of the bullet the weapon shoots.
+    pub model: u16,
+    /// The directions of the shots, relative to the ped's facing, in degrees.
+    pub spread: &'static [f32],
+    /// The ticks between two shots (`Weapon::field_2_reload_timer`).
+    pub reload: u8,
+    /// Does a shot cost a round instead of a clip?
+    ///
+    /// The automatics take a single round (`Weapon::DecreaseAmmo_4CCA60`),
+    /// the others a whole clip (`Weapon::decrement_ammo_4CCA30`).
+    pub round_per_shot: bool,
+}
+
+impl WeaponType {
+    /// How the weapon fires, if it fires at all.
+    ///
+    /// The weapons of the vehicles and the ones the rebuild does not shoot
+    /// with yet (the molotov, the grenade, the shocker, the electro baton)
+    /// have no entry.
+    pub fn firing(self) -> Option<Firing> {
+        Some(match self {
+            // `Weapon::pistol_5DD860`: one bullet, 20 ticks between the
+            // shots, a clip per shot.
+            Self::Pistol => Firing {
+                model: bullet::PISTOL,
+                spread: &[0.0],
+                reload: 20,
+                round_per_shot: false,
+            },
+            // `Weapon::smg_5DDD20`: one bullet every third tick, a round per
+            // shot.
+            Self::Smg | Self::SilencedSmg => Firing {
+                model: bullet::MACHINE_GUN,
+                spread: &[0.0],
+                reload: 2,
+                round_per_shot: true,
+            },
+            // `Weapon::shotgun_5DD290`: five pellets, 40 ticks between the
+            // shots, a clip per shot.
+            Self::Shotgun => Firing {
+                model: bullet::SHOTGUN,
+                spread: &SHOTGUN_SPREAD,
+                reload: 40,
+                round_per_shot: false,
+            },
+            // `Weapon::dual_pistol_5DDA70`: two bullets, 10 ticks between
+            // the shots, a clip per shot.
+            Self::DualPistol => Firing {
+                model: bullet::PISTOL,
+                spread: &DUAL_PISTOL_SPREAD,
+                reload: 10,
+                round_per_shot: false,
+            },
+            // `Weapon::rocket_5E3850`: one rocket, 50 ticks between the
+            // shots, a clip per shot.
+            Self::Rocket => Firing {
+                model: bullet::ROCKET,
+                spread: &[0.0],
+                reload: 50,
+                round_per_shot: false,
+            },
+            // `Weapon::flamethrower_5DD0F0`: the flame is a bullet of its
+            // own, a round per shot.
+            Self::Flamethrower => Firing {
+                model: bullet::FLAMETHROWER,
+                spread: &[0.0],
+                reload: 1,
+                round_per_shot: true,
+            },
+            _ => return None,
+        })
+    }
+}
+
+/// One shot of a weapon.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shot {
+    /// The object model of the bullet (`objects::`).
+    pub model: u16,
+    /// The direction of the shot, in degrees (the engine's `Ang16` / 4,
+    /// 0 = south).
+    pub angle: f32,
+}
+
+
 /// The weapon types (`weapon_type` in `enums.hpp`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
@@ -186,6 +305,9 @@ pub struct Weapon {
     kind: WeaponType,
     /// The ammo in rounds (`Weapon::field_0_ammo`); 0xFFFF is infinite ammo.
     ammo: u16,
+    /// The ticks until the weapon can fire again
+    /// (`Weapon::field_2_reload_timer`).
+    reload_timer: u8,
 }
 
 impl Weapon {
@@ -194,7 +316,11 @@ impl Weapon {
     /// The engine's player starts without ammo for every weapon
     /// (`Player::Player`), so this is the state a fresh weapon is in.
     pub fn new(kind: WeaponType) -> Self {
-        Self { kind, ammo: 0 }
+        Self {
+            kind,
+            ammo: 0,
+            reload_timer: 0,
+        }
     }
 
     /// The kind of the weapon.
@@ -263,6 +389,57 @@ impl Weapon {
         self.ammo = self.ammo.saturating_sub(ROUNDS_PER_CLIP);
     }
 
+    /// Take a single round away (`Weapon::DecreaseAmmo_4CCA60`).
+    ///
+    /// The automatics (the machine gun, the flamethrower) use a round per
+    /// shot, the other weapons a whole clip.
+    pub fn decrement_round(&mut self) {
+        if self.is_infinite_ammo() {
+            return;
+        }
+        self.ammo = self.ammo.saturating_sub(1);
+    }
+
+    /// The ticks until the weapon can fire again
+    /// (`Weapon::field_2_reload_timer`).
+    pub fn reload_timer(&self) -> u8 {
+        self.reload_timer
+    }
+
+    /// Fire the weapon (`Weapon::pull_trigger_5E3670`).
+    ///
+    /// Returns the shots - the bullet model and the direction of every
+    /// bullet - and takes the ammo the shot costs.  The weapon needs a
+    /// reload (`field_2_reload_timer`) before it fires again; while it is
+    /// reloading the call only counts the timer down.
+    ///
+    /// The engine does not look at the ammo before it shoots: an empty
+    /// weapon still fires, it just does not get any lighter.
+    pub fn fire(&mut self, angle: f32) -> Vec<Shot> {
+        if self.reload_timer > 0 {
+            self.reload_timer -= 1;
+            return Vec::new();
+        }
+        let Some(firing) = self.kind.firing() else {
+            return Vec::new();
+        };
+        let shots = firing
+            .spread
+            .iter()
+            .map(|offset| Shot {
+                model: firing.model,
+                angle: angle + offset,
+            })
+            .collect();
+        if firing.round_per_shot {
+            self.decrement_round();
+        } else {
+            self.decrement_ammo();
+        }
+        self.reload_timer = firing.reload;
+        shots
+    }
+
     /// The capacity of the weapon in clips
     /// (`WeaponManager::get_max_ammo_capacity_5E3E70`).
     pub fn max_ammo_capacity(&self) -> u8 {
@@ -323,6 +500,23 @@ impl PlayerWeapons {
         match WeaponType::from_index(self.current as u8) {
             Some(kind) => self.weapon(kind),
             None => None,
+        }
+    }
+
+    /// The weapon in the hands, ready to be changed.
+    pub fn current_mut(&mut self) -> Option<&mut Weapon> {
+        let kind = WeaponType::from_index(self.current as u8)?;
+        self.weapons.get_mut(kind.index() as usize)
+    }
+
+    /// Fire the weapon in the hands (`Weapon::pull_trigger_5E3670`).
+    ///
+    /// Returns the shots of the weapon; nothing happens when the player has
+    /// no weapon in the hands.
+    pub fn fire(&mut self, angle: f32) -> Vec<Shot> {
+        match self.current_mut() {
+            Some(weapon) => weapon.fire(angle),
+            None => Vec::new(),
         }
     }
 
@@ -522,6 +716,63 @@ mod tests {
         // Backwards: the shotgun again.
         weapons.select_previous();
         assert_eq!(weapons.current_kind(), Some(WeaponType::Shotgun));
+    }
+
+    /// The pistol fires one bullet and takes a clip for it.
+    #[test]
+    fn the_pistol_fires_one_bullet_and_takes_a_clip() {
+        let mut weapon = Weapon::new(WeaponType::Pistol);
+        weapon.set_ammo_clips(3);
+        let shots = weapon.fire(90.0);
+        assert_eq!(shots.len(), 1, "the pistol fires one bullet");
+        assert_eq!(shots[0].model, bullet::PISTOL);
+        assert_eq!(shots[0].angle, 90.0);
+        assert_eq!(weapon.clips(), 2, "the shot costs a clip");
+        assert_eq!(weapon.reload_timer(), 20, "the pistol reloads");
+    }
+
+    /// The weapon does not fire again while it reloads.
+    #[test]
+    fn the_weapon_reloads_before_it_fires_again() {
+        let mut weapon = Weapon::new(WeaponType::Pistol);
+        weapon.set_ammo_clips(3);
+        assert_eq!(weapon.fire(0.0).len(), 1, "the first shot");
+        // The next 20 calls only count the reload timer down.
+        for _ in 0..20 {
+            assert!(weapon.fire(0.0).is_empty(), "the weapon is reloading");
+        }
+        assert_eq!(weapon.fire(0.0).len(), 1, "the weapon fires again");
+    }
+
+    /// The machine gun uses a round per shot, the shotgun five pellets.
+    #[test]
+    fn the_automatics_use_a_round_and_the_shotgun_five_pellets() {
+        let mut smg = Weapon::new(WeaponType::Smg);
+        smg.set_ammo_clips(1);
+        let shots = smg.fire(0.0);
+        assert_eq!(shots.len(), 1);
+        assert_eq!(shots[0].model, bullet::MACHINE_GUN);
+        assert_eq!(smg.ammo(), 9, "the machine gun uses a round");
+
+        let mut shotgun = Weapon::new(WeaponType::Shotgun);
+        shotgun.set_ammo_clips(2);
+        let shots = shotgun.fire(0.0);
+        assert_eq!(shots.len(), 5, "the shotgun fires five pellets");
+        assert_eq!(shots[0].model, bullet::SHOTGUN);
+        // The pellets spread over 24 degrees.
+        assert_eq!(shots[0].angle, -24.0);
+        assert_eq!(shots[2].angle, 0.0);
+        assert_eq!(shots[4].angle, 24.0);
+        assert_eq!(shotgun.clips(), 1, "the shotgun uses a clip");
+    }
+
+    /// The engine does not check the ammo before it shoots.
+    #[test]
+    fn an_empty_weapon_still_fires() {
+        let mut weapon = Weapon::new(WeaponType::Pistol);
+        let shots = weapon.fire(0.0);
+        assert_eq!(shots.len(), 1, "the weapon fires");
+        assert_eq!(weapon.clips(), 0, "but it has no ammo to lose");
     }
 
     /// The default ammo of a weapon comes from the engine's table.
