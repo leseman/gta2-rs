@@ -3106,6 +3106,17 @@ in the hands.
 
 ### 33.5 The cheat code GODOFGTA
 
-Typing `GODOFGTA` during gameplay gives one clip of every weapon - a
-debug cheat for testing the weapon behaviour; the typed letters are read
-from the egui key events and the code is not case sensitive.
+Typing `GODOFGTA` during gameplay gives every weapon the default amount of
+ammo - a debug cheat for testing the weapon behaviour.  The typed letters
+are read from the egui key and text events and the code is not case
+sensitive; the code is matched strictly in order, so any other key (a
+movement key for instance) restarts it.
+
+The ammo is the *default* amount of the weapon - the number of clips a
+pickup of it gives (`default_ammo_5FF778`): the pistol and the machine
+gun 10 clips, the rocket launcher 5, the shocker and the electro baton
+and the flamethrower 20, the molotov and the grenade 5, the shotgun 10,
+the silenced machine gun 10, the dual pistol 10.
+
+The unnamed weapons 11 to 14 have no default ammo - the engine never hands
+them out - so they stay out of the player's list.

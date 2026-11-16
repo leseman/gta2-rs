@@ -354,6 +354,15 @@ impl WeaponType {
     pub fn hud_sprite(self) -> usize {
         self.index() as usize + 85
     }
+
+    /// The default amount of ammo of the weapon: the number of clips a
+    /// pickup of it gives (`default_ammo_5FF778`).
+    ///
+    /// The weapons the engine never hands out - the unnamed weapons 11 to
+    /// 14 - have no default ammo.
+    pub fn default_ammo(self) -> u8 {
+        DEFAULT_AMMO[self.index() as usize]
+    }
 }
 
 /// The number of weapon types.
@@ -941,6 +950,28 @@ mod tests {
         assert_eq!(throw_strength(30), 30, "the charge of the button");
         assert_eq!(throw_strength(96), 60, "the strength is capped at 60");
         assert_eq!(throw_strength(270), 60, "the charge is capped at 270");
+    }
+
+    /// The default amount of ammo of a weapon: the number of clips a pickup
+    /// of it gives (`default_ammo_5FF778`).
+    #[test]
+    fn the_default_ammo_of_the_weapons() {
+        assert_eq!(WeaponType::Pistol.default_ammo(), 10);
+        assert_eq!(WeaponType::Smg.default_ammo(), 10);
+        assert_eq!(WeaponType::Rocket.default_ammo(), 5);
+        assert_eq!(WeaponType::Shocker.default_ammo(), 20);
+        assert_eq!(WeaponType::Molotov.default_ammo(), 5);
+        assert_eq!(WeaponType::Grenade.default_ammo(), 5);
+        assert_eq!(WeaponType::Shotgun.default_ammo(), 10);
+        assert_eq!(WeaponType::ElectroBaton.default_ammo(), 20);
+        assert_eq!(WeaponType::Flamethrower.default_ammo(), 20);
+        assert_eq!(WeaponType::SilencedSmg.default_ammo(), 10);
+        assert_eq!(WeaponType::DualPistol.default_ammo(), 10);
+        // The unnamed weapons are never given out by the engine.
+        assert_eq!(WeaponType::Weapon11.default_ammo(), 0);
+        assert_eq!(WeaponType::Weapon12.default_ammo(), 0);
+        assert_eq!(WeaponType::Weapon13.default_ammo(), 0);
+        assert_eq!(WeaponType::Weapon14.default_ammo(), 0);
     }
 
     /// A weapon whose ammo is below one is not carried any more: firing

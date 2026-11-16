@@ -622,16 +622,18 @@ struct GameApp {
     /// frame was more than 1/15 s old, so a game that only repaints a few
     /// times per second would run in slow motion.
     frame_dt: f32,
-    /// The cheat code that is being typed during gameplay (`GODOFGTA`).
-    cheat_buffer: String,
+    /// Position in the cheat code being typed (`GODOFGTA`), 0 when none is
+    /// being typed.
+    cheat_buffer_pos: usize,
 }
 
 /// Height of a single credits line, in points.
 const CREDITS_LINE_HEIGHT: f32 = 22.0;
 /// Scroll speed of the credits roll, in points per second.
 const CREDITS_SCROLL_SPEED: f32 = 40.0;
-/// The cheat code that gives one clip of every weapon (`GODOFGTA`).
-const CHEAT_CODE: &str = "godofgta";
+/// The cheat code that gives one clip of every weapon (`GODOFGTA`), as the
+/// lower case characters it is typed as (not case sensitive).
+const CHEAT_SEQUENCE: &[char] = &['g', 'o', 'd', 'o', 'f', 'g', 't', 'a'];
 
 /// In-game radio stations (GTAudio 1.wav–11.wav). Switchable with [ and ].
 /// Includes a "Radio off" option (no music). Playback is not active yet
@@ -794,6 +796,36 @@ fn cheat_key_char(key: egui::Key) -> Option<char> {
         _ => return None,
     };
     Some(ch)
+}
+
+/// The characters typed during this frame (from the egui key and text
+/// events), in order, without repeats - the cheat codes are typed as
+/// characters.
+fn typed_chars_this_frame(ui: &egui::Ui) -> Vec<char> {
+    let mut chars = Vec::new();
+    let mut last: Option<char> = None;
+    for event in ui.input(|i| i.events.clone()) {
+        let event_chars: Vec<char> = match event {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                ..
+            } => cheat_key_char(key).into_iter().collect(),
+            egui::Event::Text(text) => text.chars().filter(|c| c.is_ascii_alphabetic()).collect(),
+            _ => Vec::new(),
+        };
+        for ch in event_chars {
+            // The same physical key press can arrive as a key event and as a
+            // text event; only keep the first character of a press.
+            if Some(ch) == last {
+                continue;
+            }
+            last = Some(ch);
+            chars.push(ch);
+        }
+    }
+    chars
 }
 
 /// True while a key mapped to `dik` is held down - or was pressed in this
@@ -1111,7 +1143,7 @@ impl GameApp {
             current_score: 0,
             last_frame: Instant::now(),
             frame_dt: 1.0 / 60.0,
-            cheat_buffer: String::new(),
+            cheat_buffer_pos: 0,
         }
     }
 
@@ -2166,43 +2198,45 @@ impl GameApp {
         }
 
         // The cheat code GODOFGTA (not case sensitive) gives one clip of
-        // every weapon - for testing the weapon behaviour.
-        let typed_keys: Vec<egui::Key> = ui.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::Key {
-                        key,
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    } => Some(*key),
-                    _ => None,
-                })
-                .collect()
-        });
-        for key in typed_keys {
-            if let Some(ch) = cheat_key_char(key) {
-                self.cheat_buffer.push(ch);
-            }
-        }
-        if self.cheat_buffer.len() > CHEAT_CODE.len() {
-            self.cheat_buffer.clear();
-        }
-        if self.cheat_buffer.ends_with(CHEAT_CODE) {
-            self.cheat_buffer.clear();
-            // Give one clip of every weapon, and make it the one in the
-            // hands when the player had none.
-            if let Some(renderer) = self.map_renderer.as_mut() {
-                if let Some(player) = renderer.player_mut() {
-                    for index in 0..gta2_manager_rs::weapons::PlayerWeapons::ped_weapon_count()
-                        as u8
-                    {
-                        if let Some(kind) = gta2_manager_rs::weapons::WeaponType::from_index(index) {
-                            player.weapons.add_weapon_with_ammo(kind, 1);
+        // every weapon - for testing the weapon behaviour.  The typed
+        // letters are read from the egui key and text events; the code is
+        // matched strictly in order, so any other key (a movement key for
+        // instance) restarts the code.
+        let typed_chars = typed_chars_this_frame(ui);
+        for ch in typed_chars {
+            if self.cheat_buffer_pos < CHEAT_SEQUENCE.len()
+                && ch == CHEAT_SEQUENCE[self.cheat_buffer_pos]
+            {
+                self.cheat_buffer_pos += 1;
+                if self.cheat_buffer_pos == CHEAT_SEQUENCE.len() {
+                    // The cheat code is complete: give every weapon the
+                    // default amount of ammo - the number of clips a pickup
+                    // of it gives (`default_ammo_5FF778`) - and make the
+                    // pistol the one in the hands when the player had none.
+                    self.cheat_buffer_pos = 0;
+                    if let Some(renderer) = self.map_renderer.as_mut() {
+                        if let Some(player) = renderer.player_mut() {
+                            for index in 0..gta2_manager_rs::weapons::PlayerWeapons::ped_weapon_count()
+                                as u8
+                            {
+                                let Some(kind) =
+                                    gta2_manager_rs::weapons::WeaponType::from_index(index)
+                                else {
+                                    continue;
+                                };
+                                // The weapons the engine never gives out (the
+                                // unnamed weapons 11 to 14) have no default
+                                // ammo: they stay out of the list.
+                                let clips = kind.default_ammo();
+                                if clips > 0 {
+                                    player.weapons.add_weapon_with_ammo(kind, clips);
+                                }
+                            }
                         }
                     }
                 }
+            } else {
+                self.cheat_buffer_pos = 0;
             }
         }
 
@@ -3015,7 +3049,7 @@ mod tests {
             current_score: 0,
             last_frame: Instant::now(),
             frame_dt: 1.0 / 60.0,
-            cheat_buffer: String::new(),
+            cheat_buffer_pos: 0,
         }
     }
 
@@ -3606,7 +3640,7 @@ text_speed = 3
             current_score: 0,
             last_frame: Instant::now(),
             frame_dt: 1.0 / 60.0,
-            cheat_buffer: String::new(),
+            cheat_buffer_pos: 0,
         };
         let language = app.settings.language;
         let gxt_path = app.game_root.join(format!("data/{}.gxt", language));
