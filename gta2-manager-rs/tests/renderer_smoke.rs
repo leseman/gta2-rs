@@ -561,6 +561,132 @@ fn the_weapon_fires_and_the_ammo_depletes() {
     assert_eq!(r.bullet_count(), 1, "the bullet is in flight");
 }
 
+/// The throwable weapons: the molotov and the grenade.  A throw does not
+/// go further than four blocks, the molotov burns where it lands and a
+/// throwable that is held for too long detonates in the hand.
+#[test]
+fn the_throwables_throw_burn_and_detonate() {
+    let (renderer, gmp_map) = load_area("wil");
+    {
+        let mut r = renderer.borrow_mut();
+        r.player_mut()
+            .expect("player")
+            .weapons
+            .add_weapon_with_ammo(gta2_manager_rs::weapons::WeaponType::Molotov, 5);
+    }
+
+    // Let the ped land first: the engine ignores the attack button while
+    // the ped is in the air.
+    for _ in 0..10 {
+        renderer.borrow_mut().update_player(PlayerInput::default(), &gmp_map, 1.0 / 30.0);
+    }
+
+    // Hold the attack button: the molotov is charged.
+    for _ in 0..30 {
+        renderer.borrow_mut().update_player(
+            PlayerInput {
+                attack: true,
+                ..Default::default()
+            },
+            &gmp_map,
+            1.0 / 30.0,
+        );
+    }
+    // Release the button: the molotov leaves the hand.
+    renderer.borrow_mut().update_player(PlayerInput::default(), &gmp_map, 1.0 / 30.0);
+    assert_eq!(renderer.borrow().thrown_count(), 1, "the molotov is in flight");
+
+    // The molotov flies and burns where it lands.
+    for _ in 0..40 {
+        renderer.borrow_mut().update_player(PlayerInput::default(), &gmp_map, 1.0 / 30.0);
+    }
+    let r = renderer.borrow();
+    assert_eq!(r.thrown_count(), 0, "the molotov landed");
+    assert!(r.explosion_count() > 0, "the molotov burns where it landed");
+}
+
+/// A throw does not go further than four blocks.
+#[test]
+fn a_throw_does_not_go_further_than_four_blocks() {
+    let (renderer, gmp_map) = load_area("wil");
+    {
+        let mut r = renderer.borrow_mut();
+        r.player_mut()
+            .expect("player")
+            .weapons
+            .add_weapon_with_ammo(gta2_manager_rs::weapons::WeaponType::Grenade, 5);
+    }
+    // Let the ped land first.
+    for _ in 0..10 {
+        renderer.borrow_mut().update_player(PlayerInput::default(), &gmp_map, 1.0 / 30.0);
+    }
+    // Charge the throw as long as possible (but not so long that it
+    // detonates in the hand).
+    for _ in 0..60 {
+        renderer.borrow_mut().update_player(
+            PlayerInput {
+                attack: true,
+                ..Default::default()
+            },
+            &gmp_map,
+            1.0 / 30.0,
+        );
+    }
+    renderer.borrow_mut().update_player(PlayerInput::default(), &gmp_map, 1.0 / 30.0);
+
+    // The grenade flies and lands within four blocks.
+    let mut landed = None;
+    for _ in 0..60 {
+        renderer.borrow_mut().update_player(PlayerInput::default(), &gmp_map, 1.0 / 30.0);
+        let r = renderer.borrow();
+        if r.thrown_count() == 0 {
+            landed = Some(r.explosion_count());
+            break;
+        }
+        // The grenade is still on its way.
+        let (x, y, _, _, _) = r.thrown_debug()[0];
+        let player = r.player().expect("player");
+        let dx = x - player.x;
+        let dy = y - player.y;
+        assert!(
+            (dx * dx + dy * dy).sqrt() <= gta2_manager_rs::weapons::MAX_THROW_DISTANCE + 0.001,
+            "the grenade went {dx} / {dy} tiles"
+        );
+    }
+    assert!(landed.is_some(), "the grenade landed");
+}
+
+/// A throwable that is held for four seconds detonates in the hand.
+#[test]
+fn a_throwable_detonates_in_the_hand() {
+    let (renderer, gmp_map) = load_area("wil");
+    {
+        let mut r = renderer.borrow_mut();
+        r.player_mut()
+            .expect("player")
+            .weapons
+            .add_weapon_with_ammo(gta2_manager_rs::weapons::WeaponType::Molotov, 5);
+    }
+    // Let the ped land first.
+    for _ in 0..10 {
+        renderer.borrow_mut().update_player(PlayerInput::default(), &gmp_map, 1.0 / 30.0);
+    }
+    // Hold the attack button for four seconds.
+    for _ in 0..130 {
+        renderer.borrow_mut().update_player(
+            PlayerInput {
+                attack: true,
+                ..Default::default()
+            },
+            &gmp_map,
+            1.0 / 30.0,
+        );
+    }
+    let r = renderer.borrow();
+    assert_eq!(r.thrown_count(), 0, "nothing was thrown");
+    assert!(r.explosion_count() > 0, "the molotov detonated in the hand");
+}
+
 /// The HUD icon of a weapon is the user sprite `weapon + 85` of the style
 /// file - the pistol is the user sprite 85.
 #[test]

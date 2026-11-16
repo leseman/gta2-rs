@@ -176,6 +176,28 @@ impl WeaponType {
 /// holds it for 96 ticks.
 pub const GRENADE_MAX_CHARGE: i32 = 96;
 
+/// The charge at which a throwable detonates in the hand.
+///
+/// The engine explodes the grenade in the hand when the player holds it for
+/// 96 ticks - three seconds and a bit.  The rebuild uses 120 ticks (four
+/// seconds) and does it for the molotov as well.
+pub const THROW_IN_HAND_CHARGE: i32 = 120;
+
+/// The furthest a throw can go, in tiles (blocks).
+///
+/// The engine throws much further - its speed is a `Fix16` of about one
+/// tile per tick - but the rebuild limits the throws to four blocks.
+pub const MAX_THROW_DISTANCE: f32 = 4.0;
+
+/// The number of ticks a thrown object flies before it hits the ground.
+///
+/// The object leaves the hand half a tile above the feet and falls with the
+/// gravity of a tile every 512 ticks.
+pub const THROW_FLIGHT_TICKS: f32 = 22.0;
+
+/// The speed of the strongest throw, in tiles per tick.
+const MAX_THROW_SPEED: f32 = MAX_THROW_DISTANCE / THROW_FLIGHT_TICKS;
+
 /// The strength of a throw (`Player::GetThrowStrength_4CCAD0`).
 ///
 /// The strength is the number of ticks the button was held, at most 60.
@@ -186,22 +208,31 @@ pub fn throw_strength(charge: i32) -> i32 {
 /// The speed of a thrown projectile, in tiles per tick
 /// (`Weapon::throwable_5DDFC0`).
 ///
-/// The grenade is thrown a little faster than the molotov.
+/// The grenade is thrown a little faster than the molotov.  The speed of
+/// the engine is scaled, so that the strongest throw reaches the maximum
+/// distance of four blocks.
 pub fn throw_speed(grenade: bool, strength: i32) -> f32 {
     let factor = strength as f32 / 60.0;
-    if grenade {
+    // The formula of the engine: the speed of the grenade is a little
+    // bigger than the one of the molotov.
+    let engine_speed = if grenade {
         0.01 + factor * 1.02
     } else {
         0.02 + factor
-    }
+    };
+    // The strongest grenade throw is the fastest one of the engine
+    // (1.03); the speed is scaled with it.
+    engine_speed / 1.03 * MAX_THROW_SPEED
 }
 
 /// The fuse of a thrown grenade (`Weapon::throwable_5DDFC0`).
 ///
 /// The longer the player holds the grenade, the shorter its fuse: the
-/// timer counts `(96 - charge) / 8` steps.
+/// timer counts `(96 - charge) / 8` steps in the engine.  The rebuild
+/// counts the steps from the charge at which the throwable detonates in
+/// the hand, so that a grenade that is thrown late still has a fuse.
 pub fn throw_fuse(charge: i32) -> i32 {
-    (GRENADE_MAX_CHARGE - charge) / 8
+    (THROW_IN_HAND_CHARGE - charge) / 8
 }
 
 /// One shot of a weapon.
@@ -1000,14 +1031,44 @@ mod tests {
         assert!(throw_speed(true, 60) > throw_speed(false, 60));
     }
 
+    /// A throw does not go further than four blocks.
+    #[test]
+    fn a_throw_goes_four_blocks_at_the_most() {
+        assert_eq!(MAX_THROW_DISTANCE, 4.0);
+        // The strongest throw flies for `THROW_FLIGHT_TICKS` ticks, so it
+        // covers the four blocks.
+        let distance = throw_speed(true, 60) * THROW_FLIGHT_TICKS;
+        assert!(
+            (distance - MAX_THROW_DISTANCE).abs() < 0.001,
+            "the strongest throw goes {distance} tiles"
+        );
+        // A weak throw stays near the ped.
+        assert!(throw_speed(true, 1) * THROW_FLIGHT_TICKS < 0.5);
+    }
+
+    /// A throwable that is held for too long detonates in the hand.
+    #[test]
+    fn a_throwable_detonates_in_the_hand() {
+        // Four seconds at thirty ticks a second.
+        assert_eq!(THROW_IN_HAND_CHARGE, 120);
+    }
+
     /// The fuse of the grenade is the time left when it is thrown, and the
     /// grenade explodes in the hand when it is held for too long.
     #[test]
     fn the_grenade_fuses_and_explodes_in_the_hand() {
-        assert_eq!(GRENADE_MAX_CHARGE, 96);
-        assert_eq!(throw_fuse(0), 12, "the longest throw has a short fuse");
-        assert_eq!(throw_fuse(30), 8);
-        assert_eq!(throw_fuse(60), 4, "the strongest throw has no fuse left");
-        assert_eq!(throw_fuse(96), 0, "a grenade held for too long explodes");
+        assert_eq!(GRENADE_MAX_CHARGE, 96, "the charge of the engine");
+        assert_eq!(THROW_IN_HAND_CHARGE, 120, "four seconds");
+        // The longer the player holds the grenade, the shorter its fuse.
+        assert!(throw_fuse(0) > throw_fuse(60));
+        assert_eq!(
+            throw_fuse(THROW_IN_HAND_CHARGE),
+            0,
+            "a grenade held for too long explodes"
+        );
+        assert!(
+            throw_fuse(0) > 0,
+            "a grenade that is thrown at once has a fuse"
+        );
     }
 }

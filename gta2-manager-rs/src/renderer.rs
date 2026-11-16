@@ -1864,6 +1864,10 @@ struct ThrownObject {
     fuse: i32,
     /// Is it the grenade?  The molotov burns where it lands.
     grenade: bool,
+    /// The spot the object was thrown from - a throw does not go further
+    /// than four blocks (`weapons::MAX_THROW_DISTANCE`).
+    origin_x: f32,
+    origin_y: f32,
 }
 
 /// An explosion (`Explosion` in the engine).
@@ -1875,16 +1879,21 @@ struct Explosion {
     x: f32,
     y: f32,
     z: f32,
-    /// The frame of the fireball.
+    /// The frame of the animation.
     frame: usize,
     /// The ticks until the next frame.
     timer: u32,
     /// Is it the fire of a molotov (instead of the fireball)?
+    ///
+    /// The fire of a molotov burns for a while (`Explosion::EmitFireTrail_5`),
+    /// the fireball only lives as long as its frames.
     fire: bool,
-    /// The graphic.
-    sprite: StySprite,
-    /// The uploaded texture.
-    texture: Option<egui::TextureHandle>,
+    /// The ticks the effect lives.
+    life: i32,
+    /// The graphics of the frames.
+    sprites: Vec<StySprite>,
+    /// The uploaded textures.
+    textures: Vec<Option<egui::TextureHandle>>,
 }
 
 /// The HUD icon of a weapon.
@@ -2166,23 +2175,58 @@ impl MapRenderer {
             frame_max,
             fuse: throw.fuse,
             grenade: throw.grenade,
+            origin_x: x,
+            origin_y: y,
         });
     }
 
     /// An explosion (`Object_5C::CreateExplosion_52A3D0`).
-    fn spawn_explosion(&mut self, x: f32, y: f32, z: f32, fire: bool) {
-        let Some(sprite) = self.explosion_sprite(if fire { 96 } else { 20 }) else {
+    ///
+    /// The fireball is the particle of the explosion `small_18`: its sprite
+    /// is the sprite 20 of the object 112 plus its frame, and it grows from
+    /// a single pixel to the big fireball (`Particle_4C::PoolUpdate`).
+    fn spawn_explosion(&mut self, x: f32, y: f32, z: f32) {
+        let sprites: Vec<StySprite> = (0..16)
+            .filter_map(|frame| self.explosion_sprite(20 + frame))
+            .collect();
+        if sprites.is_empty() {
             return;
-        };
+        }
         self.explosions.push(Explosion {
             x,
             y,
             z,
             frame: 0,
             timer: 0,
-            fire,
-            sprite,
-            texture: None,
+            fire: false,
+            life: 16,
+            textures: (0..sprites.len()).map(|_| None).collect(),
+            sprites,
+        });
+    }
+
+    /// The fire of a molotov (`Explosion::EmitFireTrail_5`).
+    ///
+    /// The molotov burns where it lands: the engine emits the small flame
+    /// sprites 96 to 99 of the object 112 over and over again.
+    fn spawn_fire(&mut self, x: f32, y: f32, z: f32) {
+        let sprites: Vec<StySprite> = (0..4)
+            .filter_map(|frame| self.explosion_sprite(96 + frame))
+            .collect();
+        if sprites.is_empty() {
+            return;
+        }
+        self.explosions.push(Explosion {
+            x,
+            y,
+            z,
+            frame: 0,
+            timer: 0,
+            fire: true,
+            // The fire burns for three seconds.
+            life: 90,
+            textures: (0..sprites.len()).map(|_| None).collect(),
+            sprites,
         });
     }
 
@@ -2223,56 +2267,65 @@ impl MapRenderer {
             // The grenade explodes when its fuse is over; the molotov burns
             // where it lands; the wall or the ground end the throw.
             let exploded = object.grenade && object.fuse <= 0;
-            if exploded || hit_wall || ground.is_some_and(|g| object.z <= g) {
+            // A throw does not go further than four blocks
+            // (`weapons::MAX_THROW_DISTANCE`).
+            let too_far = {
+                let dx = object.x - object.origin_x;
+                let dy = object.y - object.origin_y;
+                dx * dx + dy * dy > crate::weapons::MAX_THROW_DISTANCE * crate::weapons::MAX_THROW_DISTANCE
+            };
+            if exploded || too_far || hit_wall || ground.is_some_and(|g| object.z <= g) {
                 landed.push((index, ground));
             }
         }
         for (index, ground) in landed.iter().rev() {
             let object = self.thrown.remove(*index);
             let z = ground.unwrap_or(object.z);
-            self.spawn_explosion(object.x, object.y, z, !object.grenade);
+            if object.grenade {
+                // The grenade explodes (`Object_5C::CreateExplosion_52A3D0`).
+                self.spawn_explosion(object.x, object.y, z);
+            } else {
+                // The molotov burns where it lands
+                // (`Explosion::EmitFireTrail_5`).
+                self.spawn_fire(object.x, object.y, z);
+            }
         }
     }
 
     /// Advance the explosions.
     ///
     /// The particle of the explosion changes its frame
-    /// (`Particle_4C::Update`): every other tick in the middle of the
-    /// animation, every tick at its ends.
+    /// (`Particle_4C::PoolUpdate`): the first frames and the last ones are
+    /// shown every other tick, the ones in the middle every tick.  The
+    /// fireball rises a tile every 64 frames.
     fn update_explosions(&mut self) {
         for explosion in &mut self.explosions {
-            explosion.frame += 1;
-            explosion.timer = if explosion.frame < 6 || explosion.frame > 10 {
-                1
-            } else {
-                0
-            };
             if explosion.timer > 0 {
                 explosion.timer -= 1;
+                continue;
             }
-            // The fireball rises a tenth of a tile per frame.
-            explosion.z += 0.1;
-        }
-        self.explosions.retain(|explosion| explosion.frame < 16);
-        // The sprite of the explosion follows its frame.
-        let frames: Vec<(usize, Option<StySprite>)> = self
-            .explosions
-            .iter()
-            .map(|explosion| {
-                let offset = if explosion.fire { 96 } else { 20 + explosion.frame };
-                (explosion.frame, self.explosion_sprite(offset))
-            })
-            .collect();
-        for (explosion, (_, sprite)) in self.explosions.iter_mut().zip(frames) {
-            if let Some(sprite) = sprite {
-                if explosion.sprite.width != sprite.width
-                    || explosion.sprite.height != sprite.height
-                {
-                    explosion.texture = None;
-                }
-                explosion.sprite = sprite;
+            explosion.frame += 1;
+            if explosion.fire {
+                // The fire of a molotov burns the frames of the flames
+                // over and over again.
+                explosion.frame %= explosion.sprites.len().max(1);
+                explosion.timer = 2;
+            } else {
+                // The timer of the engine: the frames in the middle of the
+                // animation are shown every tick, the others every other
+                // one.
+                explosion.timer = if explosion.frame < 6 || explosion.frame > 10 {
+                    1
+                } else {
+                    0
+                };
+                // The fireball rises a tile every 64 frames
+                // (`kFpPoint1_6FD2E8`).
+                explosion.z += 1.0 / 64.0;
             }
+            explosion.life -= 1;
         }
+        self.explosions.retain(|explosion| explosion.life > 0);
     }
 
     /// Move the bullets and remove the ones that hit a wall.
@@ -2763,7 +2816,7 @@ impl MapRenderer {
             self.tile_animations.update();
             let mut shots = Vec::new();
             let mut throw = None;
-            let mut explode_in_hand = false;
+            let mut explode_in_hand = None;
             if let Some(player) = self.player.as_mut() {
                 player.tick_anim();
                 // The fall runs on the logic tick, like the engine's falling
@@ -2779,13 +2832,12 @@ impl MapRenderer {
                         // The throwable weapons are charged while the button
                         // is held (`Weapon::pull_trigger_5E3670`).
                         player.charge_throw();
-                        // The grenade explodes in the hand when the player
+                        // The throwable detonates in the hand when the player
                         // holds it for too long.
-                        if player.throw_charge == crate::weapons::GRENADE_MAX_CHARGE
-                            && player.weapons.current().map(|w| w.kind())
-                                == Some(crate::weapons::WeaponType::Grenade)
-                        {
+                        if player.throw_charge == crate::weapons::THROW_IN_HAND_CHARGE {
                             player.throw_charge = -1;
+                            let grenade = player.weapons.current().map(|w| w.kind())
+                                == Some(crate::weapons::WeaponType::Grenade);
                             if let Some(weapon) = player.weapons.current_mut() {
                                 weapon.decrement_ammo();
                                 weapon.set_reload_timer(4);
@@ -2796,7 +2848,7 @@ impl MapRenderer {
                                     }
                                 }
                             }
-                            explode_in_hand = true;
+                            explode_in_hand = Some(grenade);
                         }
                     } else {
                         shots = player.weapons.fire(player.angle);
@@ -2841,10 +2893,15 @@ impl MapRenderer {
                     );
                 }
             }
-            if explode_in_hand {
+            if let Some(grenade) = explode_in_hand {
                 if let Some(player) = self.player.as_ref() {
                     let (x, y, z) = (player.x, player.y, player.z);
-                    self.spawn_explosion(x, y, z, false);
+                    // The explosion of the engine (`explosion_type::small_18`).
+                    self.spawn_explosion(x, y, z);
+                    if !grenade {
+                        // The molotov sets the ped on fire as well.
+                        self.spawn_fire(x, y, z);
+                    }
                 }
             }
             self.update_bullets(gmp_map);
@@ -3227,41 +3284,77 @@ impl MapRenderer {
             if sprite_layer(gmp_map, explosion.x, explosion.y, explosion.z) != layer {
                 continue;
             }
-            let width = explosion.sprite.width as usize;
-            let height = explosion.sprite.height as usize;
+            let Some(sprite) = explosion.sprites.get(explosion.frame) else {
+                continue;
+            };
+            let width = sprite.width as usize;
+            let height = sprite.height as usize;
             if width == 0 || height == 0 {
                 continue;
             }
-            if explosion.texture.is_none() {
-                let image = egui::ColorImage::from_rgba_unmultiplied(
-                    [width, height],
-                    &explosion.sprite.pixels,
-                );
-                explosion.texture = Some(ui.ctx().load_texture(
-                    "explosion",
-                    image,
-                    egui::TextureOptions::NEAREST,
-                ));
-            }
-            let Some(texture) = explosion.texture.as_ref().map(|t| t.id()) else {
+            let texture = explosion
+                .textures
+                .get_mut(explosion.frame)
+                .and_then(|slot| {
+                    if slot.is_none() {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [width, height],
+                            &sprite.pixels,
+                        );
+                        *slot = Some(ui.ctx().load_texture(
+                            "explosion",
+                            image,
+                            egui::TextureOptions::NEAREST,
+                        ));
+                    }
+                    slot.as_ref().map(|t| t.id())
+                });
+            let Some(texture) = texture else {
                 continue;
             };
             let z = (explosion.z * 64.0).round() / 64.0;
-            // The explosion of the engine is drawn one and a half times as
-            // big (`Particle_4C::Update`: `kFP16One + kFP16Half`).
-            draw_flat_sprite(
-                ui,
-                screen,
-                &camera,
-                screen_scale,
-                texture,
-                &explosion.sprite,
-                explosion.x,
-                explosion.y,
-                z,
-                0.0,
-                1.5,
-            );
+            if explosion.fire {
+                // The fire of a molotov is a few flames next to each other
+                // (`Explosion::EmitFireTrail_5` emits the flame sprites in
+                // all directions).
+                for (dx, dy) in [
+                    (0.0, 0.0),
+                    (-0.15, -0.1),
+                    (0.15, -0.1),
+                    (-0.1, 0.15),
+                    (0.12, 0.12),
+                ] {
+                    draw_flat_sprite(
+                        ui,
+                        screen,
+                        &camera,
+                        screen_scale,
+                        texture,
+                        sprite,
+                        explosion.x + dx,
+                        explosion.y + dy,
+                        z,
+                        0.0,
+                        2.0,
+                    );
+                }
+            } else {
+                // The small explosion of the engine is not scaled
+                // (`Particle_4C::PoolUpdate`, the state 18).
+                draw_flat_sprite(
+                    ui,
+                    screen,
+                    &camera,
+                    screen_scale,
+                    texture,
+                    sprite,
+                    explosion.x,
+                    explosion.y,
+                    z,
+                    0.0,
+                    1.0,
+                );
+            }
         }
     }
 

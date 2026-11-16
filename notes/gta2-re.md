@@ -3120,3 +3120,55 @@ the silenced machine gun 10, the dual pistol 10.
 
 The unnamed weapons 11 to 14 have no default ammo - the engine never hands
 them out - so they stay out of the player's list.
+
+### 33.6 The throwing: the distance, the fuse and the fire **[rebuild extension]**
+
+#### The charge of the throw
+
+`Player::IncrementThrowCharge_4CCAB0` adds one to the charge every logic
+tick (the weapon pulls the trigger every tick while the button is held,
+`Weapon::pull_trigger_5E3670`) and stops at 270.
+`Player::GetThrowStrength_4CCAD0` is the charge, at most 60
+(`0x3C`).
+
+`Weapon::throwable_5DDFC0` gives the speed of the throw:
+
+* the grenade: `0.01 + (strength / 60) * (1.0 + 0.02)`
+* the molotov: `0.02 + (strength / 60) * 1.0`
+
+and the grenade the fuse `(96 - charge) / 8` ticks
+(`SetO8Timer_434130`).  The molotov gets a light and a molotov fire
+object attached to it (`NewLight_529A40`, `CreateExplosion_52A3D0` with
+`explosion_type::molotov_fire_5`) - it burns where it lands.
+
+#### The detonation in the hand
+
+The engine explodes the **grenade** in the hand when the charge is
+exactly 96 (`throw_charge == 96` in `Weapon::throwable_5DDFC0`) - the
+player holds it for three seconds and a bit.  The rebuild detonates
+**both** throwables in the hand after 120 ticks (four seconds), as asked
+for, and counts the fuse of the grenade from that charge, so that a
+grenade that is thrown late still has a fuse.
+
+#### The distance of the throw
+
+The speed of the engine is a `Fix16` of about one tile per tick, which
+throws the object much further than the screen.  The rebuild scales the
+speed of the engine, so that the strongest throw reaches four blocks -
+the limit of the rebuild (`weapons::MAX_THROW_DISTANCE`); the object
+lands when it has travelled that far.
+
+#### The explosion and the fire
+
+The explosion of the engine is a particle system
+(`Particle_4C::PoolUpdate`): the particle of the explosion `small_18` uses
+the sprite `20 + sub_state` of the object 112, its sub state counts from
+0 to 15, the frames in the middle of the animation are shown every tick,
+the ones at its ends every other tick, and the particle rises a tile
+every 64 frames (`kFpPoint1_6FD2E8`).  The sprite 20 is a single pixel,
+the sprite 35 the big fireball.
+
+The fire of a molotov is the fire trail of the explosion
+(`Explosion::EmitFireTrail_5`): the small flame sprites 96 to 99 of the
+object 112, emitted again and again while the fire burns.  The rebuild
+draws them as a few flames next to each other, for three seconds.
