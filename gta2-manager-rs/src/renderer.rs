@@ -34,7 +34,7 @@
 
 use crate::map::{
     face_flat, face_lighting, face_tile, partial_block_rect, slope_gradient, BlockInfo, BlockType,
-    GmpMap, MapLight, SlopeDirection,
+    FaceSide, GmpMap, MapLight, SlopeDirection,
 };
 use crate::sty::{StyFile, StySprite, StyTile};
 use crate::tile_anim::TileAnimations;
@@ -551,6 +551,63 @@ fn draw_flat_sprite(
     mesh.add_triangle(tri[0], tri[1], tri[2]);
     mesh.add_triangle(tri[3], tri[4], tri[5]);
     ui.painter_at(screen).add(egui::Shape::mesh(mesh));
+}
+
+/// Draw a beam between two points of the world.
+///
+/// The rocket launcher draws the beam of its shot from the launcher to the
+/// rocket; the shocker draws its arc the same way.
+fn draw_beam(
+    ui: &mut egui::Ui,
+    screen: egui::Rect,
+    camera: &MapCamera,
+    screen_scale: f32,
+    from: (f32, f32, f32),
+    to: (f32, f32, f32),
+    colour: egui::Color32,
+) {
+    let project = |point: (f32, f32, f32)| {
+        let cam_height = camera.depth + 8.0;
+        let center = screen.center();
+        let depth = (cam_height - point.2).max(0.001);
+        let scale = screen_scale * depth.recip();
+        egui::pos2(
+            (point.0 - camera.center_x) * scale + center.x,
+            (point.1 - camera.center_y) * scale + center.y,
+        )
+    };
+    let start = project(from);
+    let end = project(to);
+    let delta = end - start;
+    let length = delta.length();
+    if length < 1.0 {
+        return;
+    }
+    // The beam is a thin quad between the two points.
+    let normal = egui::vec2(-delta.y, delta.x) / length * 1.5;
+    let painter = ui.painter_at(screen);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            start + normal,
+            end + normal,
+            end - normal,
+            start - normal,
+        ],
+        colour,
+        egui::Stroke::NONE,
+    ));
+    // A brighter core in the middle of the beam.
+    let core = egui::vec2(-delta.y, delta.x) / length * 0.6;
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            start + core,
+            end + core,
+            end - core,
+            start - core,
+        ],
+        egui::Color32::from_rgb(255, 240, 190),
+        egui::Stroke::NONE,
+    ));
 }
 
 /// Camera for map viewing, in world-space cell coordinates.
@@ -1570,32 +1627,36 @@ fn bullet_hits_wall(map: &GmpMap, bullet: &Bullet, nx: f32, ny: f32) -> bool {
 }
 
 /// Does a shot from (x0, y0) to (x1, y1) cross a wall that stops bullets?
+///
+/// `Map_0x370::SpriteHitsBlockFacesInArea_4E1A30` scans the sprite's
+/// bounding box, so both faces of every tile boundary the shot crosses are
+/// tested: a wall may be drawn on either of the two blocks that share it.
 fn shot_hits_wall(map: &GmpMap, x0: f32, y0: f32, x1: f32, y1: f32, level: i32) -> bool {
     let (x0, y0) = (x0.floor() as i32, y0.floor() as i32);
     let (x1, y1) = (x1.floor() as i32, y1.floor() as i32);
     // The bullet left the map.
-    if x1 < 0 || y1 < 0 || x1 > 255 || y1 > 255 {
+    if !(0..256).contains(&x1) || !(0..256).contains(&y1) {
         return true;
     }
     if x0 == x1 && y0 == y1 {
         return false;
     }
-    // The faces the bullet crosses: the one of the tile it enters and -
-    // on a diagonal - the one of the tile beside it.
-    let mut sides = Vec::new();
-    if x1 > x0 {
-        sides.push(crate::map::FaceSide::Left);
-    } else if x1 < x0 {
-        sides.push(crate::map::FaceSide::Right);
+    let mut hit = false;
+    if x1 != x0 {
+        let (left, right) = if x1 > x0 { (x0, x1) } else { (x1, x0) };
+        for y in [y0, y1] {
+            hit |= map.face_blocks_bullet_at(left, y, level, FaceSide::Right)
+                || map.face_blocks_bullet_at(right, y, level, FaceSide::Left);
+        }
     }
-    if y1 > y0 {
-        sides.push(crate::map::FaceSide::Bottom);
-    } else if y1 < y0 {
-        sides.push(crate::map::FaceSide::Top);
+    if y1 != y0 {
+        let (top, bottom) = if y1 > y0 { (y0, y1) } else { (y1, y0) };
+        for x in [x0, x1] {
+            hit |= map.face_blocks_bullet_at(x, top, level, FaceSide::Bottom)
+                || map.face_blocks_bullet_at(x, bottom, level, FaceSide::Top);
+        }
     }
-    sides
-        .iter()
-        .any(|side| map.face_bullet_wall_at(x1, y1, level, *side))
+    hit
 }
 
 /// Does the bullet hit an object that uses the bullet walls?
@@ -1813,6 +1874,10 @@ struct Bullet {
     lifetime: i32,
     /// The object model of the bullet (`objects::`).
     model: u16,
+    /// The spot the bullet was fired from - the rocket launcher draws its
+    /// beam from there to the rocket.
+    origin_x: f32,
+    origin_y: f32,
     /// The graphic.
     sprite: StySprite,
     /// The uploaded texture.
@@ -2110,6 +2175,8 @@ impl MapRenderer {
             level: crate::map::collision_level(z),
             lifetime: definition.template.lifetime as i32,
             model: shot.model,
+            origin_x: x,
+            origin_y: y,
             sprite,
             texture: None,
         });
@@ -2335,15 +2402,25 @@ impl MapRenderer {
     /// when its face has the bullet bit (bit 11) - a fence does not.
     fn update_bullets(&mut self, gmp_map: &GmpMap) {
         let mut dead = Vec::new();
+        // The places where the rockets hit something.
+        let mut impacts = Vec::new();
         for (index, bullet) in self.bullets.iter().enumerate() {
             let (sin, cos) = bullet.angle.to_radians().sin_cos();
             let nx = bullet.x + sin * bullet.speed;
             let ny = bullet.y + cos * bullet.speed;
-            if bullet_hits_wall(gmp_map, bullet, nx, ny)
-                || bullet_hits_object(self, bullet, nx, ny)
-            {
+            let hit_wall = bullet_hits_wall(gmp_map, bullet, nx, ny);
+            if hit_wall || bullet_hits_object(self, bullet, nx, ny) {
                 dead.push(index);
+                if bullet.model == crate::weapons::bullet::ROCKET {
+                    impacts.push((bullet.x, bullet.y, bullet.z));
+                }
             }
+        }
+        // The rocket explodes where it hits (`Object::HandleImpactNoSprite_528BA0`:
+        // the rocket and the molotov create an explosion, the explosion of
+        // the rocket is the small one - `explosion_type::small_18`).
+        for (x, y, z) in impacts {
+            self.spawn_explosion(x, y, z);
         }
         for index in dead.iter().rev() {
             self.bullets.remove(*index);
@@ -2531,6 +2608,24 @@ impl MapRenderer {
     /// How many explosions happened.
     pub fn explosion_count(&self) -> usize {
         self.explosions.len()
+    }
+
+    /// The state of the bullets in flight, for the debug tools: the
+    /// position, the object model and the spot the bullet was fired from.
+    pub fn bullets_debug(&self) -> Vec<(f32, f32, f32, u16, f32, f32)> {
+        self.bullets
+            .iter()
+            .map(|bullet| {
+                (
+                    bullet.x,
+                    bullet.y,
+                    bullet.z,
+                    bullet.model,
+                    bullet.origin_x,
+                    bullet.origin_y,
+                )
+            })
+            .collect()
     }
 
     /// The state of the thrown objects, for the debug tools: position, the
@@ -3378,6 +3473,19 @@ impl MapRenderer {
         for bullet in &mut self.bullets {
             if sprite_layer(gmp_map, bullet.x, bullet.y, bullet.z) != layer {
                 continue;
+            }
+            // The rocket launcher draws a beam from the launcher to the
+            // rocket, so that the shot is visible.
+            if bullet.model == crate::weapons::bullet::ROCKET {
+                draw_beam(
+                    ui,
+                    screen,
+                    &camera,
+                    screen_scale,
+                    (bullet.origin_x, bullet.origin_y, bullet.z),
+                    (bullet.x, bullet.y, bullet.z),
+                    egui::Color32::from_rgb(255, 190, 60),
+                );
             }
             let width = bullet.sprite.width as usize;
             let height = bullet.sprite.height as usize;
@@ -6260,6 +6368,8 @@ mod tests {
             level: 0,
             lifetime: 25,
             model: 254,
+            origin_x: 10.5,
+            origin_y: 20.5,
             sprite: StySprite {
                 width: 2,
                 height: 3,
@@ -6290,6 +6400,198 @@ mod tests {
             !bullet_hits_wall(&map, &bullet, 10.9, 20.5),
             "the bullet is still in the same tile"
         );
+    }
+
+    /// A bullet shot along the y axis stops at the wall in front of it - the
+    /// destination tile's top face (`wall_blocks_crossing` names the face the
+    /// destination enters by `Top` when the move goes towards bigger y).
+    #[test]
+    fn the_bullet_shot_along_the_y_axis_stops_at_the_wall() {
+        let bullet = Bullet {
+            x: 10.5,
+            y: 20.5,
+            z: 0.0,
+            angle: 0.0,
+            speed: 1.0,
+            level: 0,
+            lifetime: 25,
+            model: 254,
+            origin_x: 10.5,
+            origin_y: 20.5,
+            sprite: StySprite {
+                width: 2,
+                height: 3,
+                pixels: vec![255; 2 * 3 * 4],
+            },
+            texture: None,
+        };
+
+        // Moving towards bigger y: the destination's top face.
+        let mut map = walkable_flat_map();
+        map.blocks[1].top = 0x0C00;
+        assert!(
+            bullet_hits_wall(&map, &bullet, 10.5, 21.5),
+            "the wall in front of the bullet (top face) stops it"
+        );
+
+        // Moving towards smaller y: the destination's bottom face.
+        let mut map = walkable_flat_map();
+        map.blocks[1].bottom = 0x0C00;
+        assert!(
+            bullet_hits_wall(&map, &bullet, 10.5, 19.5),
+            "the wall in front of the bullet (bottom face) stops it"
+        );
+    }
+
+    /// The bullets fly over a half wall: `GetEffectiveBlock_4DFE60` returns
+    /// air for a partial block (slope bits `0xD4..=0xF4`), whatever its
+    /// faces say.
+    #[test]
+    fn the_bullets_fly_over_a_half_wall() {
+        let bullet = test_bullet(10.5, 20.5);
+        let mut map = walkable_flat_map();
+        set_block(
+            &mut map,
+            11,
+            20,
+            0,
+            BlockInfo {
+                left: 0x0C00,
+                right: 0x0C00,
+                top: 0x0C00,
+                bottom: 0x0C00,
+                lid: 0,
+                arrows: 0,
+                slope_type: 0xE0, // partial block
+            },
+        );
+        assert!(
+            !bullet_hits_wall(&map, &bullet, 11.5, 20.5),
+            "the half wall is air for the bullets"
+        );
+    }
+
+    /// A gradient slope lets the bullets fly along the ramp: the engine skips
+    /// the faces across the gradient (`IsNorthOrSouthGradSlope_4634B0`), but
+    /// the face of the tall edge still stops them.
+    #[test]
+    fn the_bullets_fly_along_a_slope() {
+        let bullet = test_bullet(10.5, 20.5);
+
+        // A slope that runs north-south: its east and west faces are open.
+        let mut map = walkable_flat_map();
+        set_block(&mut map, 11, 20, 0, slope_block(0x04));
+        assert!(
+            !bullet_hits_wall(&map, &bullet, 11.5, 20.5),
+            "the bullets fly along the ramp, not into its side"
+        );
+
+        // The tall edge of the same slope stops them.
+        let bullet = test_bullet(11.5, 19.5);
+        assert!(
+            bullet_hits_wall(&map, &bullet, 11.5, 20.5),
+            "the tall edge of the slope stops the bullets"
+        );
+    }
+
+    /// A diagonal wall is solid for the bullets: `GetEffectiveBlock_4DFE60`
+    /// replaces it with a block whose four faces all collide.
+    #[test]
+    fn a_diagonal_wall_stops_the_bullets() {
+        let bullet = test_bullet(10.5, 20.5);
+        let mut map = walkable_flat_map();
+        set_block(
+            &mut map,
+            11,
+            20,
+            0,
+            BlockInfo {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 0,
+                lid: 0,
+                arrows: 0,
+                slope_type: 0xC4, // diagonal wall
+            },
+        );
+        assert!(
+            bullet_hits_wall(&map, &bullet, 11.5, 20.5),
+            "the diagonal wall stops the bullets on every face"
+        );
+    }
+
+    /// A wall counts from either side: the engine scans the bounding box, so
+    /// the face of the block the bullet leaves is tested too.
+    #[test]
+    fn a_wall_stops_the_bullets_from_either_side() {
+        let bullet = test_bullet(10.5, 20.5);
+        let mut map = walkable_flat_map();
+        set_block(
+            &mut map,
+            10,
+            20,
+            0,
+            BlockInfo {
+                left: 1,
+                right: 0x0C00,
+                top: 3,
+                bottom: 4,
+                lid: 5,
+                arrows: 0,
+                slope_type: 0x02,
+            },
+        );
+        assert!(
+            bullet_hits_wall(&map, &bullet, 11.5, 20.5),
+            "the wall is drawn on the block the bullet leaves"
+        );
+    }
+
+    /// A bullet used by the wall tests.
+    fn test_bullet(x: f32, y: f32) -> Bullet {
+        Bullet {
+            x,
+            y,
+            z: 0.0,
+            angle: 90.0,
+            speed: 0.2,
+            level: 0,
+            lifetime: 25,
+            model: 254,
+            origin_x: x,
+            origin_y: y,
+            sprite: StySprite {
+                width: 2,
+                height: 3,
+                pixels: vec![255; 2 * 3 * 4],
+            },
+            texture: None,
+        }
+    }
+
+    /// A gradient slope block whose faces all carry the bullet bit.
+    fn slope_block(slope_type: u8) -> BlockInfo {
+        BlockInfo {
+            left: 0x0C00,
+            right: 0x0C00,
+            top: 0x0C00,
+            bottom: 0x0C00,
+            lid: 0,
+            arrows: 0,
+            slope_type,
+        }
+    }
+
+    /// Replace the block at (x, y, level) with a new one.
+    fn set_block(map: &mut GmpMap, x: i32, y: i32, level: i32, block: BlockInfo) {
+        let id = map.blocks.len() as u16;
+        map.blocks.push(block);
+        let column = map.columns[(y * 256 + x) as usize]
+            .as_mut()
+            .expect("the test map has a column everywhere");
+        let index = (level - column.offset as i32) as usize;
+        column.block_ids[index] = id;
     }
 
     /// The mouse steers the ped: the turn rate is limited by the engine's

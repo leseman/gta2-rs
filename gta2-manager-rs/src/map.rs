@@ -654,6 +654,48 @@ impl GmpMap {
             .map_or(false, |block| face_bullet_wall(block.face(side)))
     }
 
+    /// Whether a bullet flying at `level` is stopped by the vertical face
+    /// `side` of the block at (x, y).
+    ///
+    /// `Map_0x370::SpriteHitsBlockFacesInArea_4E1A30` tests the faces of
+    /// `GetEffectiveBlock_4DFE60`, not of the raw block:
+    ///
+    /// * a partial block (slope bits `0xD4..=0xF4` - a step shorter than a
+    ///   whole level) is air, so the bullets fly over it;
+    /// * a diagonal wall (slope bits `0xC4..=0xD0`) is replaced by a solid
+    ///   block, so every one of its faces stops the bullets;
+    /// * a gradient slope does not block the faces across its gradient - the
+    ///   bullets fly along the ramp - only the face of its tall edge.
+    ///
+    /// The remaining faces use the bullet bit (bit 11), so a fence lets the
+    /// bullets through.
+    pub fn face_blocks_bullet_at(&self, x: i32, y: i32, level: i32, side: FaceSide) -> bool {
+        let Some(block) = self.block_at(x, y, level) else {
+            return false;
+        };
+        let bits = slope_bits(block.slope_type);
+        if (0xD4..=0xF4).contains(&bits) {
+            return false;
+        }
+        if (0xC4..=0xD0).contains(&bits) {
+            return true;
+        }
+        if let Some(gradient) = slope_gradient(block.slope_type) {
+            let across_gradient = match gradient.direction {
+                SlopeDirection::North | SlopeDirection::South => {
+                    matches!(side, FaceSide::Left | FaceSide::Right)
+                }
+                SlopeDirection::West | SlopeDirection::East => {
+                    matches!(side, FaceSide::Top | FaceSide::Bottom)
+                }
+            };
+            if across_gradient {
+                return false;
+            }
+        }
+        face_bullet_wall(block.face(side))
+    }
+
     /// Whether the cell (x, y) has ground at `level`.
     ///
     /// The engine's `GetBlockTypeAtCoord_420420` returns the block's surface

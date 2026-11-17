@@ -687,6 +687,76 @@ fn a_throwable_detonates_in_the_hand() {
     assert!(r.explosion_count() > 0, "the molotov detonated in the hand");
 }
 
+/// The rocket launcher: the shot is a beam from the launcher to the rocket
+/// and the rocket explodes where it hits a wall
+/// (`Object::HandleImpactNoSprite_528BA0`).
+#[test]
+fn the_rocket_explodes_where_it_hits_a_wall() {
+    let (renderer, gmp_map) = load_area("wil");
+    // Let the ped land first.
+    for _ in 0..10 {
+        renderer.borrow_mut().update_player(PlayerInput::default(), &gmp_map, 1.0 / 30.0);
+    }
+    // Aim the ped at a wall next to it.
+    let (px, py, pz) = {
+        let r = renderer.borrow();
+        let p = r.player().expect("player");
+        (p.x, p.y, p.z)
+    };
+    let mut aim = None;
+    for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+        if gmp_map.wall_blocks_move(px, py, px + dx, py + dy, pz) {
+            // The engine's angle: 0 is south, the direction is
+            // `(sin, cos)`.
+            aim = Some(dx.atan2(dy).to_degrees());
+            break;
+        }
+    }
+    let aim = aim.expect("a wall next to the ped");
+    {
+        let mut r = renderer.borrow_mut();
+        r.player_mut().expect("player").angle = aim;
+        r.player_mut()
+            .expect("player")
+            .weapons
+            .add_weapon_with_ammo(gta2_manager_rs::weapons::WeaponType::Rocket, 5);
+    }
+
+    // The rocket leaves the launcher.
+    renderer.borrow_mut().update_player(
+        PlayerInput {
+            attack: true,
+            ..Default::default()
+        },
+        &gmp_map,
+        1.0 / 30.0,
+    );
+    {
+        let r = renderer.borrow();
+        assert_eq!(r.bullet_count(), 1, "the rocket is in flight");
+        let (x, y, _, model, ox, oy) = r.bullets_debug()[0];
+        assert_eq!(model, gta2_manager_rs::weapons::bullet::ROCKET);
+        assert!(
+            (ox - px).abs() < 0.001 && (oy - py).abs() < 0.001,
+            "the beam starts at the launcher"
+        );
+        assert!(x != ox || y != oy, "the rocket flies away");
+    }
+
+    // It flies into the wall and explodes.
+    let mut exploded = false;
+    for _ in 0..60 {
+        renderer.borrow_mut().update_player(PlayerInput::default(), &gmp_map, 1.0 / 30.0);
+        if renderer.borrow().explosion_count() > 0 {
+            exploded = true;
+            break;
+        }
+    }
+    let r = renderer.borrow();
+    assert!(exploded, "the rocket exploded at the wall");
+    assert_eq!(r.bullet_count(), 0, "the rocket is gone");
+}
+
 /// The HUD icon of a weapon is the user sprite `weapon + 85` of the style
 /// file - the pistol is the user sprite 85.
 #[test]

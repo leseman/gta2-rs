@@ -2960,7 +2960,7 @@ the weapon in the bottom right corner.
 ### 31.6 What is still missing
 
 * The pickup animation of a weapon (the notes §29 and §30).
-* The bullets do not hurt anybody yet (the notes §32.5).
+* The bullets do not hurt anybody yet (the notes §32.6).
 
 ---
 
@@ -3038,15 +3038,52 @@ The bullets are physics objects (`Weapon::spawn_bullet_5DCF60`):
 
 **The bullet walls.** The faces of the map blocks carry a wall bit (bit 10)
 and a **bullet bit (bit 11)**: a wall without the bullet bit - a fence -
-lets the bullets through.  The rebuild's `map::face_bullet_wall_at` reads
-that bit and the bullets stop at the face they cross.
+lets the bullets through.
+
+The test is not made on the raw block.  `IsTileBlockedForSprite_4E1E00`
+calls `SpriteHitsBlockFacesInArea_4E1A30` for a sprite that is off the
+ground, and that function tests the faces of
+`GetEffectiveBlock_4DFE60(x, y, z)` - the block at the bullet's level:
+
+* a **partial block** (slope bits `0xD4..=0xF4` - a step shorter than a
+  whole level) is *air*: the bullets fly over the half walls;
+* a **diagonal wall** (slope bits `0xC4..=0xD0`) is replaced by a solid
+  block whose four faces all collide (`gBlockInfo2_6F6028`);
+* a **gradient slope** does not block the faces across its gradient
+  (`IsNorthOrSouthGradSlope_4634B0` / `IsWestOrEastGradSlope_4634B0`): the
+  bullets fly along the ramp, only the face of its tall edge stops them.
+
+The scan covers the sprite's bounding box, so **both faces of every tile
+boundary** are tested - a wall may be drawn on either of the two blocks
+that share it (`field_2_right` / `field_0_left`,
+`field_6_bottom` / `field_4_top`).  The rebuild's
+`map::face_blocks_bullet_at` and `renderer::shot_hits_wall` do the same:
+the partial blocks and the slope sides were letting the rockets through a
+wall (or stopping them on a half wall) before the rules were added.
 
 The objects of the level that have the flag `uses_bullet_walls`
 (`CodeObjectTemplate::field_60_uses_bullet_walls`) also stop the bullets:
 `Object::GetMovementRegionSize_5222B0` gives them a region of two tiles
 instead of one.
 
-### 32.5 What the rebuild does not do yet
+### 32.5 The rocket launcher
+
+`Weapon::rocket_5E3850` spawns `objects::rocket_bullet_128` at the ped's
+camera position - `Ped::get_cam_x/y/z`, which is the sprite's own position,
+so at the ped's feet - with the aim angle and the ped's velocity, and sets
+the reload timer to 50 ticks.  The rebuild draws a beam from the launcher
+to the rocket so that the shot is visible.
+
+The rocket is an ordinary bullet until it hits something:
+`Object::HandleImpactNoSprite_528BA0` creates an explosion for it and for
+the molotov (`CreateExplosion_52A3D0`), and
+`GetExplosionTypeForWallSide_528E00` gives the wall impact the small
+explosion `explosion_type::small_18`.  The rebuild spawns that explosion
+where the rocket stops; its sprites are the frames 20..35 of the object 112
+and the fireball grows from a single pixel to the big fireball
+(`Particle_4C::PoolUpdate`).
+
+### 32.6 What the rebuild does not do yet
 
 * The bullets do not hurt anybody: there are no peds in the rebuild yet.
 * The muzzle flash (`gParticle_8_6FD5E8->GunMuzzelFlash_53E970`) and the
@@ -3093,7 +3130,7 @@ the ped) and the shocker the firing mode `Firing::Beam`.
 * The beam of the shocker (`Weapon::DrawElectricArc_5DE910`) and the
   chain shock are computed for the targets - there are no peds in the
   rebuild yet, so the shocker has no target to beam at.
-* The bullets do not hurt anybody yet (the notes §32.5).
+* The bullets do not hurt anybody yet (the notes §32.6).
 
 ### 33.4 A weapon without ammo is not carried
 
