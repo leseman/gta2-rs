@@ -2189,7 +2189,33 @@ impl GameApp {
         if let Some(gmp_map) = &self.gmp_map {
             if let Some(renderer) = self.map_renderer.as_mut() {
                 renderer.handle_input(ui);
-                renderer.update_player(player_input, gmp_map, dt);
+
+                // Car entry/exit: press Enter near a parked car to enter it;
+                // press again to exit.
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    // Get player position first (immutable borrow ends here)
+                    let (px, py, pz, in_car) = renderer
+                        .player()
+                        .map(|p| (p.x, p.y, p.z, p.in_car()))
+                        .unwrap_or_default();
+
+                    if in_car {
+                        if let Some(player) = renderer.player_mut() {
+                            player.set_in_car(false, None);
+                        }
+                    } else if let Some(car_idx) = renderer.car_near(px, py, pz) {
+                        if let Some(player) = renderer.player_mut() {
+                            player.set_in_car(true, Some(car_idx));
+                        }
+                    }
+                }
+
+                // Only process player movement when not in a car.
+                if let Some(player) = renderer.player_mut() {
+                    if !player.in_car() {
+                        renderer.update_player(player_input, gmp_map, dt);
+                    }
+                }
             }
         }
 

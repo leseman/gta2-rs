@@ -1116,6 +1116,24 @@ pub struct Player {
     /// The state of the left and right buttons in the last frame, so the
     /// rising edge - the start of a step - can be found.
     strafe_held: (bool, bool),
+    /// Whether the ped is inside a car (`ped_ocupation_enum::driving`).
+    in_car: bool,
+    /// The index of the parked car the ped is inside (`None` when not in a car).
+    car_index: Option<usize>,
+}
+
+impl Player {
+    /// Whether the ped is inside a car.
+    pub fn in_car(&self) -> bool {
+        self.in_car
+    }
+
+    /// Enter or exit a car. When entering, sets `car_index` to the given
+    /// index; when exiting, clears it.
+    pub fn set_in_car(&mut self, in_car: bool, car_index: Option<usize>) {
+        self.in_car = in_car;
+        self.car_index = car_index;
+    }
 }
 
 /// The pickups the player can collect.
@@ -1198,6 +1216,8 @@ impl Player {
             speed: 0.0,
             turn_speed: 0.0,
             fall: None,
+            in_car: false,
+            car_index: None,
         }
     }
 
@@ -2646,6 +2666,20 @@ impl MapRenderer {
     /// The player, if the level has one.
     pub fn player_mut(&mut self) -> Option<&mut Player> {
         self.player.as_mut()
+    }
+
+    /// Find a parked car near the given position, if any.
+    ///
+    /// Returns the index of the car into [`MapRenderer::parked_cars`], or
+    /// `None` if no car is close enough (within 0.8 tiles).
+    pub fn car_near(&self, x: f32, y: f32, z: f32) -> Option<usize> {
+        self.parked_cars.iter().enumerate().find_map(|(i, car)| {
+            if (x - car.x).abs() < 0.8 && (y - car.y).abs() < 0.8 && z >= car.z && z < car.z + 1.0 {
+                Some(i)
+            } else {
+                None
+            }
+        })
     }
 
     /// The HUD icon of a weapon.
@@ -4766,54 +4800,103 @@ impl MapRenderer {
     /// `Sprite::Draw_59EFF0`: the engine's visual shape is the sprite's pixel
     /// size converted with `PixelsToFix16` (1/64 tile per pixel), rotated by
     /// the sprite angle, and projected at `RoundZToLayer(z)`.
+    ///
+    /// If the player is inside a car, draws the car sprite instead.
     fn render_player(&mut self, ui: &mut egui::Ui, screen: egui::Rect) {
         let camera = self.camera;
         let screen_scale = self.screen_scale(screen.width());
 
-        let Some(player) = self.player.as_mut() else {
-            return;
-        };
-        let (x, y, z, angle) = (player.x, player.y, player.z, player.angle);
-        let Some((frame, anim_scale)) = player.current_frame() else {
-            return;
-        };
-        let width = frame.sprite.width as usize;
-        let height = frame.sprite.height as usize;
-        if width == 0 || height == 0 {
-            return;
-        }
+        if let Some(player) = self.player.as_mut() {
+            // If the player is in a car, draw the car sprite instead.
+            if player.in_car {
+                if let Some(car_idx) = player.car_index {
+                    if let Some(car) = self.parked_cars.get_mut(car_idx) {
+                        let width = car.sprite.width as usize;
+                        let height = car.sprite.height as usize;
+                        if width == 0 || height == 0 {
+                            return;
+                        }
 
-        if frame.texture.is_none() {
-            let image =
-                egui::ColorImage::from_rgba_unmultiplied([width, height], &frame.sprite.pixels);
-            frame.texture = Some(ui.ctx().load_texture(
-                "player_sprite",
-                image,
-                egui::TextureOptions::NEAREST,
-            ));
-        }
-        let Some(texture) = frame.texture.as_ref().map(|t| t.id()) else {
-            return;
-        };
+                        if car.texture.is_none() {
+                            let image =
+                                egui::ColorImage::from_rgba_unmultiplied(
+                                    [width, height],
+                                    &car.sprite.pixels,
+                                );
+                            car.texture = Some(ui.ctx().load_texture(
+                                "car_sprite",
+                                image,
+                                egui::TextureOptions::NEAREST,
+                            ));
+                        }
+                        let Some(texture) = car.texture.as_ref().map(|t| t.id()) else {
+                            return;
+                        };
 
-        // `RoundZToLayer_4B9C70`: (z + 1/128) truncated to 1/64-tile steps.
-        let z = (z * 64.0).round() / 64.0;
-        // The engine scales the sprite's visual shape during a jump
-        // (`Sprite::ApplyScaleToDimensions_59E4C0`), which is what makes the
-        // jump readable in the flat top-down view.
-        draw_flat_sprite(
-            ui,
-            screen,
-            &camera,
-            screen_scale,
-            texture,
-            &frame.sprite,
-            x,
-            y,
-            z,
-            angle,
-            anim_scale,
-        );
+                        // `RoundZToLayer_4B9C70`: (z + 1/128) truncated to
+                        // 1/64-tile steps.
+                        let z = (car.z * 64.0).round() / 64.0;
+                        draw_flat_sprite(
+                            ui,
+                            screen,
+                            &camera,
+                            screen_scale,
+                            texture,
+                            &car.sprite,
+                            car.x,
+                            car.y,
+                            z,
+                            car.rotation,
+                            1.0,
+                        );
+                        return;
+                    }
+                }
+            }
+
+            let (x, y, z, angle) = (player.x, player.y, player.z, player.angle);
+            let Some((frame, anim_scale)) = player.current_frame() else {
+                return;
+            };
+            let width = frame.sprite.width as usize;
+            let height = frame.sprite.height as usize;
+            if width == 0 || height == 0 {
+                return;
+            }
+
+            if frame.texture.is_none() {
+                let image =
+                    egui::ColorImage::from_rgba_unmultiplied([width, height], &frame.sprite.pixels);
+                frame.texture = Some(ui.ctx().load_texture(
+                    "player_sprite",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+            let Some(texture) = frame.texture.as_ref().map(|t| t.id()) else {
+                return;
+            };
+
+            // `RoundZToLayer_4B9C70`: (z + 1/128) truncated to 1/64-tile
+            // steps.
+            let z = (z * 64.0).round() / 64.0;
+            // The engine scales the sprite's visual shape during a jump
+            // (`Sprite::ApplyScaleToDimensions_59E4C0`), which is what makes
+            // the jump readable in the flat top-down view.
+            draw_flat_sprite(
+                ui,
+                screen,
+                &camera,
+                screen_scale,
+                texture,
+                &frame.sprite,
+                x,
+                y,
+                z,
+                angle,
+                anim_scale,
+            );
+        }
     }
 
     /// Build the whole visible map as a single textured mesh.
