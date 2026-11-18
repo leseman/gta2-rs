@@ -2190,6 +2190,11 @@ impl GameApp {
             if let Some(renderer) = self.map_renderer.as_mut() {
                 renderer.handle_input(ui);
 
+                // The clock of the day: one real second is one in-game minute,
+                // so a full day takes 24 minutes.  The clock ticks regardless
+                // of whether the player is on foot or in a car.
+                renderer.tick_clock(dt);
+
                 // Car entry/exit: press Enter near a parked car to enter it;
                 // press again to exit.
                 if ui.input(|i| i.key_pressed(egui::Key::Enter)) {

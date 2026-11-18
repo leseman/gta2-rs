@@ -2668,6 +2668,12 @@ impl MapRenderer {
         self.player.as_mut()
     }
 
+    /// Advance the in-game clock by `dt` seconds.  Runs regardless of whether
+    /// the player is on foot or in a car.
+    pub fn tick_clock(&mut self, dt: f32) {
+        self.clock = (self.clock + dt).rem_euclid(24.0 * 60.0);
+    }
+
     /// Find a parked car near the given position, if any.
     ///
     /// Returns the index of the car into [`MapRenderer::parked_cars`], or
@@ -3480,11 +3486,6 @@ impl MapRenderer {
     /// advances on the engine's 30 Hz logic tick, like the game's.
     pub fn update_player(&mut self, input: PlayerInput, gmp_map: &GmpMap, dt: f32) {
         let dt = dt.clamp(0.0, 0.1);
-
-        // The clock of the day: one real second is one in-game minute, so
-        // a full day takes 24 minutes.  The clock counts the in-game
-        // minutes, so it advances by the seconds that passed.
-        self.clock = (self.clock + dt).rem_euclid(24.0 * 60.0);
 
         // `Player::HandleControls_5668D0`: the attack button makes the ped
         // attack.  Without a weapon that is a punch
@@ -7451,7 +7452,7 @@ mod tests {
         renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites());
         assert_eq!(renderer.clock, 0.0, "the clock starts at midnight");
         for _ in 0..30 {
-            renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+            renderer.tick_clock(GAME_TICK);
         }
         assert!(
             (renderer.clock - 1.0).abs() < 0.01,
