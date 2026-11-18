@@ -40,6 +40,14 @@ pub const SCRCMD_OBJ_DECSET_3D_STR: u16 = 20;
 pub const SCRCMD_SET_AMBIENT: u16 = 226;
 /// `SCRCMD_SET_SHADING_LEV` - the face shading level.
 pub const SCRCMD_SET_SHADING_LEV: u16 = 373;
+/// `SCRCMD_PARKED_CAR_DECSET_3D` - a parked car placed in the level.
+pub const SCRCMD_PARKED_CAR_DECSET_2D: u16 = 425;
+/// `SCRCMD_PARKED_CAR_DECSET_3D` - a parked car placed in the level.
+pub const SCRCMD_PARKED_CAR_DECSET_3D: u16 = 426;
+/// `SCRCMD_PARKED_CAR_DECSET_2D_STR` - a parked car with a string name.
+pub const SCRCMD_PARKED_CAR_DECSET_2D_STR: u16 = 427;
+/// `SCRCMD_PARKED_CAR_DECSET_3D_STR` - a parked car with a string name.
+pub const SCRCMD_PARKED_CAR_DECSET_3D_STR: u16 = 428;
 
 /// The eight byte header every script command starts with
 /// (`SCR_CMD_HEADER`).
@@ -108,6 +116,30 @@ impl<'a> ScrCommand<'a> {
             param: *self.bytes.get(0x1C)?,
         })
     }
+
+    /// The parked car this command places (`SCR_CAR_DATA_DEC`).
+    ///
+    /// `SCRCMD_PARKED_CAR_DECSET_3D` and its `2D`/`STR` variants all start
+    /// with the same data: the position (`Fix16`, 16.14 fixed point), the
+    /// car model, the rotation in degrees and the remap palette.
+    /// `ScriptThread::SCRCMD_PARKED_CAR_DECSET_503F80` reads them.
+    pub fn car(&self) -> Option<ScrCar> {
+        match self.kind() {
+            SCRCMD_PARKED_CAR_DECSET_2D
+            | SCRCMD_PARKED_CAR_DECSET_3D
+            | SCRCMD_PARKED_CAR_DECSET_2D_STR
+            | SCRCMD_PARKED_CAR_DECSET_3D_STR => {}
+            _ => return None,
+        }
+        Some(ScrCar {
+            model: self.u16_at(0x1C)?,
+            x: self.fix16(0x0C)?,
+            y: self.fix16(0x10)?,
+            z: self.fix16(0x14)?,
+            rotation_deg: self.u16_at(0x18)? as f32 / 4.0,
+            remap: *self.bytes.get(0x1A)?,
+        })
+    }
 }
 
 /// An object placed by a script command.
@@ -129,6 +161,22 @@ pub struct ScrObject {
     /// weapon pickup gives (`ScriptThread::SCRCMD_OBJ_DECSET_5038D0` stores
     /// it in `Object::field_26`).
     pub param: u8,
+}
+
+/// A parked car placed by a script command (`SCR_CAR_DATA_DEC`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrCar {
+    /// The car model ID.
+    pub model: u16,
+    /// The position in tiles.
+    pub x: f32,
+    pub y: f32,
+    /// The height in tiles; 255.0 means "snap to the ground".
+    pub z: f32,
+    /// The facing in degrees (the `Ang16` counts four units per degree).
+    pub rotation_deg: f32,
+    /// The car remap palette (`car_remap_enum`).
+    pub remap: u8,
 }
 
 /// A parsed script file.
@@ -189,6 +237,14 @@ impl<'a> ScrFile<'a> {
         self.commands()
             .iter()
             .filter_map(|command| command.object())
+            .collect()
+    }
+
+    /// The parked cars the script places in the level.
+    pub fn cars(&self) -> Vec<ScrCar> {
+        self.commands()
+            .iter()
+            .filter_map(|command| command.car())
             .collect()
     }
 

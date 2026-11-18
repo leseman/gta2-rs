@@ -2229,6 +2229,8 @@ pub struct MapRenderer {
     map_objects: Vec<MapObjectSprite>,
     /// The objects the level script places.
     script_objects: Vec<ScriptObjectSprite>,
+    /// The parked cars the level script places.
+    parked_cars: Vec<ParkedCarSprite>,
     /// The HUD icons of the weapons, decoded from the style file's user
     /// sprites (`Hud_PlayerStats::DrawAmmo_5D6060` draws the user sprite
     /// `weapon + 85`).
@@ -2422,6 +2424,25 @@ struct ScriptObjectSprite {
     texture: Option<egui::TextureHandle>,
 }
 
+/// A parked car placed by the level script.
+struct ParkedCarSprite {
+    /// The car model ID.
+    model: u16,
+    /// The position in tiles.
+    x: f32,
+    y: f32,
+    /// The height in tiles.
+    z: f32,
+    /// The rotation in degrees.
+    rotation: f32,
+    /// The car remap palette (`car_remap_enum`).
+    remap: u8,
+    /// The car's graphic.
+    sprite: StySprite,
+    /// The uploaded texture.
+    texture: Option<egui::TextureHandle>,
+}
+
 impl MapRenderer {
     pub fn new(sty_file: StyFile, pal_data: Option<crate::sty::PaletteData>) -> Result<Self, String> {
         let tiles = sty_file.parse_tiles(&pal_data)?;
@@ -2439,6 +2460,7 @@ impl MapRenderer {
             tile_animations: TileAnimations::default(),
             map_objects: Vec::new(),
             script_objects: Vec::new(),
+            parked_cars: Vec::new(),
             weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT).map(|_| None).collect(),
             bullets: Vec::new(),
             thrown: Vec::new(),
@@ -2520,6 +2542,50 @@ impl MapRenderer {
                 z,
                 rotation: object.rotation_deg,
                 param: object.param,
+                sprite,
+                texture: None,
+            });
+        }
+    }
+
+    /// Place the parked cars of the level script.
+    ///
+    /// `ScriptThread::SCRCMD_PARKED_CAR_DECSET_503F80` creates a parked car
+    /// for every `SCRCMD_PARKED_CAR_DECSET_3D` command; a height of 255.0
+    /// means "snap to the ground".  Car sprites come from the `CARI` section
+    /// of the style file (`sprite_graphic_bases()[0] + sprite_index`).
+    pub fn set_parked_cars(&mut self, cars: &[crate::scr::ScrCar], gmp_map: &GmpMap) {
+        self.parked_cars.clear();
+        let car_base = match self.sty_file.sprite_graphic_bases() {
+            Some(bases) => bases[0] as usize,
+            None => return,
+        };
+        for car in cars {
+            let sprite_index = match self.sty_file.car_sprite(car.model as u8) {
+                Some(i) => i,
+                None => continue,
+            };
+            let Some(sprite) = self
+                .sty_file
+                .parse_sprite(&self.pal_data, sprite_index, crate::sty::SpritePalette::Own)
+            else {
+                continue;
+            };
+            let z = if car.z == 255.0 {
+                match gmp_map.ground_z(car.x, car.y) {
+                    Some(z) => z,
+                    None => continue,
+                }
+            } else {
+                car.z
+            };
+            self.parked_cars.push(ParkedCarSprite {
+                model: car.model,
+                x: car.x,
+                y: car.y,
+                z,
+                rotation: car.rotation_deg,
+                remap: car.remap,
                 sprite,
                 texture: None,
             });
@@ -4413,11 +4479,58 @@ impl MapRenderer {
         layer: i32,
     ) {
         self.render_script_objects(ui, screen, gmp_map, layer);
-        if self.map_objects.is_empty() {
+        if self.parked_cars.is_empty() && self.map_objects.is_empty() {
             return;
         }
         let camera = self.camera;
         let screen_scale = self.screen_scale(screen.width());
+        // Draw the parked cars first so they sit under map objects.
+        for car in &mut self.parked_cars {
+            let z = if car.z == 255.0 {
+                match gmp_map.ground_z(car.x, car.y) {
+                    Some(z) => z,
+                    None => continue,
+                }
+            } else {
+                car.z
+            };
+            if sprite_layer(gmp_map, car.x, car.y, z) != layer {
+                continue;
+            }
+            let width = car.sprite.width as usize;
+            let height = car.sprite.height as usize;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            if car.texture.is_none() {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [width, height],
+                    &car.sprite.pixels,
+                );
+                car.texture = Some(ui.ctx().load_texture(
+                    "parked_car",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+            let Some(texture) = car.texture.as_ref().map(|t| t.id()) else {
+                continue;
+            };
+            let z = (z * 64.0).round() / 64.0;
+            draw_flat_sprite(
+                ui,
+                screen,
+                &camera,
+                screen_scale,
+                texture,
+                &car.sprite,
+                car.x,
+                car.y,
+                z,
+                car.rotation,
+                1.0,
+            );
+        }
         for object in &mut self.map_objects {
             let Some(z) = gmp_map.ground_z(object.object.x, object.object.y) else {
                 continue;
@@ -5698,6 +5811,7 @@ mod tests {
             tile_animations: TileAnimations::default(),
             map_objects: Vec::new(),
             script_objects: Vec::new(),
+            parked_cars: Vec::new(),
             weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT).map(|_| None).collect(),
             bullets: Vec::new(),
             thrown: Vec::new(),
@@ -7791,6 +7905,7 @@ mod tests {
             tile_animations: TileAnimations::default(),
             map_objects: Vec::new(),
             script_objects: Vec::new(),
+            parked_cars: Vec::new(),
             weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT).map(|_| None).collect(),
             bullets: Vec::new(),
             thrown: Vec::new(),

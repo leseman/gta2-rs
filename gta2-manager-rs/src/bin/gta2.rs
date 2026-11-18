@@ -33,7 +33,7 @@ use std::time::Instant;
 
 use gta2_manager_rs::map::*;
 use gta2_manager_rs::renderer::{MapRenderer, PlayerInput, PlayerSprites};
-use gta2_manager_rs::scr::{ScrFile, ScrObject};
+use gta2_manager_rs::scr::{ScrCar, ScrFile, ScrObject};
 use gta2_manager_rs::sty::{SpritePalette, StyFile};
 
 /// Bonus stage letters A..=I (shown underneath START PLAY IN AREA).
@@ -966,6 +966,12 @@ fn load_map(
         .and_then(ScrFile::parse)
         .map(|scr| scr.objects())
         .unwrap_or_default();
+    // The parked cars the level places (`SCRCMD_PARKED_CAR_DECSET_3D`).
+    let parked_cars: Vec<ScrCar> = scr_data
+        .as_deref()
+        .and_then(ScrFile::parse)
+        .map(|scr| scr.cars())
+        .unwrap_or_default();
     let ambient = scr_lighting.map(|s| s.ambient).unwrap_or(0.3);
     let shading_level = scr_lighting.map(|s| s.shading_level).unwrap_or(15);
 
@@ -1028,6 +1034,7 @@ fn load_map(
     // objects that sit on the ground (`SpawnMapObjects_4DFB90`).
     renderer.set_map_objects(&gmp_map.map_objects);
     renderer.set_script_objects(&script_objects, &gmp_map);
+    renderer.set_parked_cars(&parked_cars, &gmp_map);
 
     // Spawn the player at the scripted `PLAYER_PED` position (not the map
     // centre). `PLAYER_PED` is the authority for both position and facing.

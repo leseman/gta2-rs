@@ -91,6 +91,24 @@ pub enum SpritePalette {
     CodeObjRemap(u8),
 }
 
+/// One entry of the `CARI` section: car info for a car model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StyCarInfo {
+    /// The car model ID.
+    pub model: u8,
+    /// The sprite index within the car sprite range
+    /// (`sprite_graphic_bases()[0] + sprite`).
+    pub sprite: u8,
+    /// The car width in pixels.
+    pub w: u8,
+    /// The car height in pixels.
+    pub h: u8,
+    /// The number of remap palettes.
+    pub num_remaps: u8,
+    /// The number of doors.
+    pub num_doors: u8,
+}
+
 /// One entry of the `OBJI` section: an object type and its sprite count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StyObjectInfo {
@@ -335,6 +353,65 @@ impl StyFile {
             .into_iter()
             .find(|entry| entry.object_type == object_type)
             .map(|entry| entry.sprites as usize)
+    }
+
+    /// The car info for a car model from the `CARI` section.
+    ///
+    /// The CARI entries are variable-length: 14 fixed bytes plus
+    /// `num_remaps` remap bytes, plus `num_doors` door entries (2 bytes each).
+    pub fn car_info(&self) -> Option<Vec<StyCarInfo>> {
+        let section = self.get_section(b"CARI")?;
+        let mut info = Vec::new();
+        let mut pos = 0;
+        while pos < section.data.len() {
+            if pos + 14 > section.data.len() {
+                break;
+            }
+            let model = section.data[pos];
+            let sprite = section.data[pos + 1];
+            let w = section.data[pos + 2];
+            let h = section.data[pos + 3];
+            let num_remaps = section.data[pos + 4];
+            let passengers = section.data[pos + 5];
+            let _wreck = section.data[pos + 6];
+            let _rating = section.data[pos + 7];
+            let _fwo = section.data[pos + 8];
+            let _rwo = section.data[pos + 9];
+            let _fwo2 = section.data[pos + 10];
+            let _rwo2 = section.data[pos + 11];
+            let _info_flags = section.data[pos + 12];
+            let _info_flags_2 = section.data[pos + 13];
+            pos += 14;
+            pos += num_remaps as usize;
+            if pos >= section.data.len() {
+                break;
+            }
+            let num_doors = section.data[pos];
+            pos += 1;
+            pos += num_doors as usize * 2;
+            info.push(StyCarInfo {
+                model,
+                sprite,
+                w,
+                h,
+                num_remaps,
+                num_doors,
+            });
+        }
+        Some(info)
+    }
+
+    /// The global sprite index of a car model's first sprite.
+    ///
+    /// `None` when the style file has no car info for that model.  The
+    /// sprites of cars live in the car sprite range
+    /// (`sprite_graphic_bases()[0] + sprite`).
+    pub fn car_sprite(&self, model: u8) -> Option<usize> {
+        let base = self.sprite_graphic_bases()?[0] as usize;
+        let info = self.car_info()?;
+        info.into_iter()
+            .find(|entry| entry.model == model)
+            .map(|entry| base + entry.sprite as usize)
     }
 
     /// Decode one global `SPRX` sprite entry with the requested palette.
