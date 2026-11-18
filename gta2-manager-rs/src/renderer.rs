@@ -1944,21 +1944,34 @@ fn bullet_hits_ped(bullet: &Bullet, ped: &Ped) -> bool {
 /// Used for player-ped and ped-ped collision: a ped blocks another ped when
 /// their 0.8 x 0.8 tiles (`gDummyW/H`) overlap at the same height.
 /// `exclude` is the index of the ped that is moving (it should not collide
-/// with itself).
-fn ped_blocks_move(
+/// with itself).  Returns the index of the blocking ped, if any.
+fn ped_blocks_move_index(
     ped_positions: &[(f32, f32, f32)],
     exclude: Option<usize>,
     x: f32,
     y: f32,
     z: f32,
-) -> bool {
+) -> Option<usize> {
     let half = 0.4; // half of gDummyW/H = 0.8
-    ped_positions.iter().enumerate().any(|(i, (px, py, pz))| {
+    ped_positions.iter().enumerate().find_map(|(i, (px, py, pz))| {
         if exclude.map_or(false, |e| e == i) {
-            return false;
+            None
+        } else if (x - px).abs() < half && (y - py).abs() < half && z >= *pz && z < pz + 1.0 {
+            Some(i)
+        } else {
+            None
         }
-        (x - px).abs() < half && (y - py).abs() < half && z >= *pz && z < pz + 1.0
     })
+}
+
+/// Pushes a ped in the given direction by a small amount,
+/// so the moving ped can take its place.
+fn push_ped(ped: &mut Ped, dx: f32, dy: f32) {
+    const PUSH_DISTANCE: f32 = 0.2;
+    ped.x += dx * PUSH_DISTANCE;
+    ped.y += dy * PUSH_DISTANCE;
+    ped.x = ped.x.clamp(0.0, 255.0);
+    ped.y = ped.y.clamp(0.0, 255.0);
 }
 
 /// Does a shot from (x0, y0) to (x1, y1) cross a wall that stops bullets?
@@ -3533,13 +3546,11 @@ impl MapRenderer {
                 dy * step,
                 false,
             );
-            // `Ped::HandlePedHitByObject_45D000`: the player cannot walk into
-            // a ped - a ped's collision box blocks movement.
-            let (x, y) = if ped_blocks_move(&ped_positions, None, x, y, player.z) {
-                (player.x, player.y)
-            } else {
-                (x, y)
-            };
+            // `Ped::HandlePedHitByObject_45D000`: the player pushes peds
+            // out of the way instead of stopping.
+            if let Some(blocking) = ped_blocks_move_index(&ped_positions, None, x, y, player.z) {
+                push_ped(&mut self.peds[blocking], dx, dy);
+            }
             player.x = x;
             player.y = y;
         } else {
@@ -3581,13 +3592,11 @@ impl MapRenderer {
                     }
                     let (x, y) =
                         try_move(gmp_map, player.x, player.y, player.z, mx * step, my * step);
-                    // `Ped::HandlePedHitByObject_45D000`: the player cannot
-                    // walk into a ped.
-                    let (x, y) = if ped_blocks_move(&ped_positions, None, x, y, player.z) {
-                        (player.x, player.y)
-                    } else {
-                        (x, y)
-                    };
+                    // `Ped::HandlePedHitByObject_45D000`: the player pushes peds
+                    // out of the way instead of stopping.
+                    if let Some(blocking) = ped_blocks_move_index(&ped_positions, None, x, y, player.z) {
+                        push_ped(&mut self.peds[blocking], mx, my);
+                    }
                     player.x = x;
                     player.y = y;
                     if let Some(state) = player.step.as_mut() {
@@ -3657,6 +3666,9 @@ impl MapRenderer {
             .iter()
             .map(|ped| (ped.x, ped.y, ped.z))
             .collect();
+        // Peds to push out of the way after the movement loop, since we
+        // cannot mutably borrow `self.peds` while iterating it.
+        let mut pushes: Vec<(usize, f32, f32)> = Vec::new();
         for (ped_index, ped) in self.peds.iter_mut().enumerate() {
             // A dead ped stays on the ground as a body; its body timer counts
             // down until it is removed.  It does not animate, move, or
@@ -3695,28 +3707,37 @@ impl MapRenderer {
             let (sin, cos) = ped.angle.to_radians().sin_cos();
             let nx = ped.x + sin * step;
             let ny = ped.y + cos * step;
-            let moved = if map.wall_blocks_move(ped.x, ped.y, nx, ny, ped.z)
-                || ped_blocks_move(&ped_positions, Some(ped_index), nx, ny, ped.z)
-            {
-                None
-            } else {
-                ped_ground(map, nx, ny, ped.z)
-            };
-            match moved {
-                Some(z) => {
-                    ped.x = nx;
-                    ped.y = ny;
-                    ped.z = z;
-                }
-                None => {
-                    // Blocked: veer to a free side
-                    // (`Char_B4_state::Veer_Right_From_Wall_8` and its left
-                    // counterpart turn the ped by a quarter circle).
-                    let turn = if self.ped_rng.int(2) == 0 { 90.0 } else { -90.0 };
-                    ped.angle = (ped.angle + turn).rem_euclid(360.0);
-                    ped.timer = ped.timer.min(30);
-                }
+            if map.wall_blocks_move(ped.x, ped.y, nx, ny, ped.z) {
+                // Blocked by a wall: veer to a free side
+                // (`Char_B4_state::Veer_Right_From_Wall_8` and its left
+                // counterpart turn the ped by a quarter circle).
+                let turn = if self.ped_rng.int(2) == 0 { 90.0 } else { -90.0 };
+                ped.angle = (ped.angle + turn).rem_euclid(360.0);
+                ped.timer = ped.timer.min(30);
+                continue;
             }
+            // Blocked by another ped?  Push it out of the way so the moving
+            // ped can take its place.
+            if let Some(blocking_index) =
+                ped_blocks_move_index(&ped_positions, Some(ped_index), nx, ny, ped.z)
+            {
+                pushes.push((blocking_index, nx - ped.x, ny - ped.y));
+            }
+            if let Some(z) = ped_ground(map, nx, ny, ped.z) {
+                ped.x = nx;
+                ped.y = ny;
+                ped.z = z;
+            } else {
+                // No ground at the destination: veer.
+                let turn = if self.ped_rng.int(2) == 0 { 90.0 } else { -90.0 };
+                ped.angle = (ped.angle + turn).rem_euclid(360.0);
+                ped.timer = ped.timer.min(30);
+            }
+        }
+
+        // Apply the deferred pushes now that the movement loop has ended.
+        for (index, dx, dy) in pushes {
+            push_ped(&mut self.peds[index], dx, dy);
         }
 
         // `Ped::StateMachineTick_4626B0`: a dummy that stays off screen for
@@ -8619,7 +8640,7 @@ mod tests {
 
         let ped_positions: Vec<(f32, f32, f32)> =
             renderer.peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
-        let blocked = ped_blocks_move(&ped_positions, None, 122.5, 120.5, 1.0);
+        let blocked = ped_blocks_move_index(&ped_positions, None, 122.5, 120.5, 1.0).is_some();
         assert!(blocked, "the player's destination overlaps the ped");
     }
 
@@ -8638,11 +8659,11 @@ mod tests {
         let ped_positions: Vec<(f32, f32, f32)> =
             renderer.peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
         // Ped 0 trying to move onto ped 1's position is blocked.
-        let blocked = ped_blocks_move(&ped_positions, Some(0), 122.5, 120.5, 1.0);
+        let blocked = ped_blocks_move_index(&ped_positions, Some(0), 122.5, 120.5, 1.0).is_some();
         assert!(blocked, "ped 0 should not walk into ped 1");
         // Ped 0 checking its own position is not blocked.
-        let not_blocked = ped_blocks_move(&ped_positions, Some(0), 120.5, 120.5, 1.0);
-        assert!(!not_blocked, "ped 0 should not block itself");
+        let not_blocked = ped_blocks_move_index(&ped_positions, Some(0), 120.5, 120.5, 1.0).is_none();
+        assert!(not_blocked, "ped 0 should not block itself");
     }
 
     /// A ped whose health reaches 0 becomes a dead body that stays on the
@@ -8697,6 +8718,100 @@ mod tests {
         assert!(
             renderer.peds.is_empty(),
             "the dead body should be removed when its timer expires"
+        );
+    }
+
+    /// Pushing a ped moves it in the push direction.
+    #[test]
+    fn push_ped_moves_it() {
+        let mut renderer = test_renderer();
+        let mut ped = test_ped(100.0, 100.0, 1.0, 0.0);
+        push_ped(&mut ped, 1.0, 0.0);
+        assert_eq!(ped.x, 100.2, "ped pushed east");
+        assert_eq!(ped.y, 100.0, "ped not pushed north/south");
+
+        let mut ped = test_ped(100.0, 100.0, 1.0, 0.0);
+        push_ped(&mut ped, -1.0, 0.0);
+        assert_eq!(ped.x, 99.8, "ped pushed west");
+    }
+
+    /// `push_ped` clamps to the map bounds.
+    #[test]
+    fn push_ped_clamps_to_map_bounds() {
+        let mut renderer = test_renderer();
+        let mut ped = test_ped(0.1, 100.0, 1.0, 0.0);
+        push_ped(&mut ped, -1.0, 0.0);
+        assert_eq!(ped.x, 0.0, "ped clamped to west map edge");
+    }
+
+    /// A moving ped pushes another ped out of its way.
+    ///
+    /// `tick_peds` defers pushes until after the movement loop, so the
+    /// pushing ped can take the destination spot.
+    #[test]
+    fn a_moving_ped_pushes_another_ped() {
+        let mut map = walkable_flat_map();
+        map.zone_infos = vec![ZoneInfo {
+            ped_density: 0,
+            ..ZoneInfo::default()
+        }];
+        let mut renderer = test_renderer();
+        renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+
+        // Ped 0 at (121.49, 120.5) facing east; ped 1 directly in front at (121.5, 120.5).
+        // Only 0.01 tiles apart, so the first step puts ped 0 into ped 1's collision box.
+        renderer.peds.push(test_ped(121.49, 120.5, 1.0, 90.0));
+        renderer.peds.push(test_ped(121.5, 120.5, 1.0, 0.0));
+        renderer.peds[0].state = 3; // brisk walk
+        renderer.peds[0].timer = 10_000; // never expires during the test
+
+        for _ in 0..10 {
+            renderer.tick_peds(&map);
+        }
+
+        assert!(
+            renderer.peds[1].x > 121.5,
+            "ped 1 pushed east: x = {}",
+            renderer.peds[1].x
+        );
+        assert!(
+            renderer.peds[0].x > 121.49,
+            "ped 0 moved east: x = {}",
+            renderer.peds[0].x
+        );
+    }
+
+    /// The player pushing a ped moves it.
+    #[test]
+    fn the_player_pushes_a_ped() {
+        let mut map = walkable_flat_map();
+        map.zone_infos = vec![ZoneInfo {
+            ped_density: 0,
+            ..ZoneInfo::default()
+        }];
+        let mut renderer = test_renderer();
+        renderer.set_player(120.5, 120.5, 1.0, 90.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+
+        // A ped directly east of the player.
+        renderer.peds.push(test_ped(121.5, 120.5, 1.0, 0.0));
+
+        // Let the player move east into the ped.
+        let ped_positions: Vec<(f32, f32, f32)> =
+            renderer.peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
+        let blocking = ped_blocks_move_index(&ped_positions, None, 121.5, 120.5, 1.0);
+        assert!(
+            blocking.is_some(),
+            "the player's destination overlaps the ped"
+        );
+        if let Some(index) = blocking {
+            push_ped(&mut renderer.peds[index], 1.0, 0.0);
+        }
+        assert!(
+            renderer.peds[0].x > 121.5,
+            "ped pushed east by player: x = {}",
+            renderer.peds[0].x
         );
     }
 }

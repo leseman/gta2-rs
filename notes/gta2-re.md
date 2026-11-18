@@ -3437,9 +3437,11 @@ to a later iteration.
 #### Collision
 
 Player-ped and ped-ped collision uses the same 0.8 x 0.8 tile box
-(`gDummyW/H`) centered on each ped's position.  When a move would place a ped
-inside another ped's box, the move is blocked and the ped veers a quarter
-circle instead.  The player's movement is also blocked by peds.
+(`gDummyW/H`) centered on each ped's position.  When a moving ped would
+place itself inside another ped's box, it **pushes** the other ped aside
+by 0.2 tiles in the movement direction (`push_ped`), then takes its place.
+Walls still block movement entirely and cause the ped to veer a quarter
+circle.  The player can walk through a crowd, pushing peds out of the way.
 
 #### Health and damage
 
