@@ -2198,28 +2198,18 @@ impl GameApp {
                 // Car entry/exit: press Enter near a parked car to enter it;
                 // press again to exit.
                 if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    // Get player position first (immutable borrow ends here)
-                    let (px, py, pz, in_car) = renderer
-                        .player()
-                        .map(|p| (p.x, p.y, p.z, p.in_car()))
-                        .unwrap_or_default();
-
-                    if in_car {
-                        if let Some(player) = renderer.player_mut() {
-                            player.set_in_car(false, None);
-                        }
-                    } else if let Some(car_idx) = renderer.car_near(px, py, pz) {
-                        if let Some(player) = renderer.player_mut() {
-                            player.set_in_car(true, Some(car_idx));
-                        }
-                    }
+                    renderer.toggle_car();
                 }
 
-                // Only process player movement when not in a car.
-                if let Some(player) = renderer.player_mut() {
-                    if !player.in_car() {
-                        renderer.update_player(player_input, gmp_map, dt);
-                    }
+                // The world keeps running while the player sits in the car:
+                // the pedestrians walk, the bullets fly and the tile
+                // animations play.  Only the player's own controls are
+                // switched off.
+                let in_car = renderer.player().is_some_and(|p| p.in_car());
+                if in_car {
+                    renderer.update_world(gmp_map, dt);
+                } else {
+                    renderer.update_player(player_input, gmp_map, dt);
                 }
             }
         }

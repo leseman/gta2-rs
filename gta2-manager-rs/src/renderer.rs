@@ -1140,6 +1140,11 @@ impl Player {
         self.in_car = in_car;
         self.car_index = car_index;
     }
+
+    /// The index of the parked car the ped is inside.
+    pub fn car_index(&self) -> Option<usize> {
+        self.car_index
+    }
 }
 
 /// The pickups the player can collect.
@@ -2757,6 +2762,68 @@ impl MapRenderer {
         icon.texture.clone()
     }
 
+    /// Get into the car next to the player, or leave the car.
+    ///
+    /// The engine's `Player::HandleControls_5668D0` uses the enter key to
+    /// get into the nearest car in front of the ped and to leave it again.
+    /// The ped moves into the car when it gets in - so the camera follows
+    /// the car - and steps out of it when it leaves.
+    pub fn toggle_car(&mut self) {
+        let in_car = self.player.as_ref().is_some_and(Player::in_car);
+        if in_car {
+            // Leave the car: step out to the right of it, outside of its
+            // collision box.
+            let car = self
+                .player
+                .as_ref()
+                .and_then(|player| player.car_index())
+                .and_then(|index| self.parked_cars.get(index));
+            let (x, y, z, angle) = match car {
+                Some(car) => {
+                    let (sin, cos) = car.rotation.to_radians().sin_cos();
+                    let distance = car.half_w + 0.4;
+                    (
+                        car.x - cos * distance,
+                        car.y + sin * distance,
+                        car.z,
+                        car.rotation,
+                    )
+                }
+                None => match self.player.as_ref() {
+                    Some(player) => (player.x, player.y, player.z, player.angle),
+                    None => return,
+                },
+            };
+            if let Some(player) = self.player.as_mut() {
+                player.x = x;
+                player.y = y;
+                player.z = z;
+                player.angle = angle;
+                player.set_in_car(false, None);
+            }
+        } else {
+            // Get into the car: the ped sits in it, so it moves to the car
+            // and turns the way the car points.
+            let Some((px, py, pz)) = self.player.as_ref().map(|p| (p.x, p.y, p.z)) else {
+                return;
+            };
+            let Some(car_index) = self.car_near(px, py, pz) else {
+                return;
+            };
+            let Some(car) = self.parked_cars.get(car_index) else {
+                return;
+            };
+            let (x, y, z, angle) = (car.x, car.y, car.z, car.rotation);
+            if let Some(player) = self.player.as_mut() {
+                player.x = x;
+                player.y = y;
+                player.z = z;
+                player.angle = angle;
+                player.set_in_car(true, Some(car_index));
+            }
+        }
+    }
+
     /// The parked cars of the level: (model, x, y, rotation in degrees, the
     /// remap palette, whether the player may enter it, the sprite's width and
     /// height in pixels).
@@ -3504,6 +3571,131 @@ impl MapRenderer {
         self.player.as_ref().is_some_and(Player::is_falling)
     }
 
+    /// The world's 30 Hz logic tick.
+    ///
+    /// The engine updates the whole world on its logic tick, no matter what
+    /// the player does: the tile animations, the bullets, the thrown objects,
+    /// the explosions and the pedestrians keep running while the player sits
+    /// in a car.  `player_active` is false while the player is in a car: the
+    /// ped is hidden inside it, so it neither walks nor shoots.
+    fn tick_world(&mut self, gmp_map: &GmpMap, dt: f32, player_active: bool) {
+        let dt = dt.clamp(0.0, 0.1);
+
+        // The game logic runs at 30 Hz (`Game::GetFrameDurationMs_4B8BB0`).
+        // The tile animations advance on that tick, like the engine's
+        // `Game::UpdateGame_4B9410` does, and so does the jump animation.
+        self.tick_accum += dt;
+        while self.tick_accum >= GAME_TICK {
+            self.tick_accum -= GAME_TICK;
+            self.tile_animations.update();
+            let mut shots = Vec::new();
+            let mut throw = None;
+            let mut explode_in_hand = None;
+            if player_active {
+                if let Some(player) = self.player.as_mut() {
+                    player.tick_anim();
+                    // The fall runs on the logic tick, like the engine's falling
+                    // state (`Char::state_8_5520A0`).
+                    if player.is_falling() {
+                        fall_step(gmp_map, &self.parked_cars, player);
+                    }
+                    // `Ped::ManageWeapon_46F390`: a ped that attacks with a
+                    // weapon pulls the trigger every tick - the weapon's reload
+                    // timer decides how often that really is a shot.
+                    if player.attacking && player.has_weapon() {
+                        if player.has_throwable() {
+                            // The throwable weapons are charged while the button
+                            // is held (`Weapon::pull_trigger_5E3670`).
+                            player.charge_throw();
+                            // The throwable detonates in the hand when the player
+                            // holds it for too long.
+                            if player.throw_charge == crate::weapons::THROW_IN_HAND_CHARGE {
+                                player.throw_charge = -1;
+                                let grenade = player.weapons.current().map(|w| w.kind())
+                                    == Some(crate::weapons::WeaponType::Grenade);
+                                if let Some(weapon) = player.weapons.current_mut() {
+                                    weapon.decrement_ammo();
+                                    weapon.set_reload_timer(4);
+                                    let keep = weapon.has_ammo();
+                                    if !keep {
+                                        if let Some(kind) = player.weapons.current_kind() {
+                                            player.weapons.remove(kind);
+                                        }
+                                    }
+                                }
+                                explode_in_hand = Some(grenade);
+                            }
+                        } else {
+                            shots = player.weapons.fire(player.angle);
+                        }
+                    } else if player.has_throwable() {
+                        // The button was released: the projectile leaves the
+                        // hand (`Weapon::ChuckThrowable_5E34B0`) - the weapon puts
+                        // its reload timer back after a throw, and Chuck lets the
+                        // next throw when that timer is over.
+                        if player.weapons.reload_timer() > 0 {
+                            player.weapons.set_reload_timer(player.weapons.reload_timer() - 1);
+                        } else {
+                            throw = player.release_throw();
+                        }
+                    }
+                }
+            }
+            // The shots leave the ped at its muzzle (`Weapon::pistol_5DD860`).
+            for shot in &shots {
+                let (sin, cos) = shot.angle.to_radians().sin_cos();
+                let (x, y, z) = match self.player.as_ref() {
+                    Some(player) => (player.x, player.y, player.z),
+                    None => continue,
+                };
+                self.spawn_bullet(
+                    shot,
+                    x + sin * shot.muzzle,
+                    y + cos * shot.muzzle,
+                    z,
+                );
+            }
+            // The thrown object leaves the hand half a tile above the feet
+            // (`kFP16Half_706DA8`).
+            if let Some(throw) = &throw {
+                if let Some(player) = self.player.as_ref() {
+                    let angle = player.angle;
+                    self.spawn_thrown(
+                        throw,
+                        player.x,
+                        player.y,
+                        player.z + 0.5,
+                        angle,
+                    );
+                }
+            }
+            if let Some(grenade) = explode_in_hand {
+                if let Some(player) = self.player.as_ref() {
+                    let (x, y, z) = (player.x, player.y, player.z);
+                    // The explosion of the engine (`explosion_type::small_18`).
+                    self.spawn_explosion(x, y, z);
+                    if !grenade {
+                        // The molotov sets the ped on fire as well.
+                        self.spawn_fire(x, y, z);
+                    }
+                }
+            }
+            self.update_bullets(gmp_map);
+            self.update_thrown(gmp_map);
+            self.update_explosions();
+            self.tick_peds(gmp_map);
+        }
+    }
+
+    /// Update the world without the player.
+    ///
+    /// The engine keeps the world running while the player is in a car, so
+    /// the rebuild does the same: the pedestrians walk, the bullets fly and
+    /// the tile animations play while the player sits in the car.
+    pub fn update_world(&mut self, gmp_map: &GmpMap, dt: f32) {
+        self.tick_world(gmp_map, dt, false);
+    }
+
     /// Apply the tank-style controls and keep the camera on the player.
     ///
     /// Forward/backward move along the facing direction, left/right rotate.
@@ -3557,105 +3749,7 @@ impl MapRenderer {
         // The game logic runs at 30 Hz (`Game::GetFrameDurationMs_4B8BB0`).
         // The tile animations advance on that tick, like the engine's
         // `Game::UpdateGame_4B9410` does, and so does the jump animation.
-        self.tick_accum += dt;
-        while self.tick_accum >= GAME_TICK {
-            self.tick_accum -= GAME_TICK;
-            self.tile_animations.update();
-            let mut shots = Vec::new();
-            let mut throw = None;
-            let mut explode_in_hand = None;
-            if let Some(player) = self.player.as_mut() {
-                player.tick_anim();
-                // The fall runs on the logic tick, like the engine's falling
-                // state (`Char::state_8_5520A0`).
-                if player.is_falling() {
-                    fall_step(gmp_map, &self.parked_cars, player);
-                }
-                // `Ped::ManageWeapon_46F390`: a ped that attacks with a
-                // weapon pulls the trigger every tick - the weapon's reload
-                // timer decides how often that really is a shot.
-                if player.attacking && player.has_weapon() {
-                    if player.has_throwable() {
-                        // The throwable weapons are charged while the button
-                        // is held (`Weapon::pull_trigger_5E3670`).
-                        player.charge_throw();
-                        // The throwable detonates in the hand when the player
-                        // holds it for too long.
-                        if player.throw_charge == crate::weapons::THROW_IN_HAND_CHARGE {
-                            player.throw_charge = -1;
-                            let grenade = player.weapons.current().map(|w| w.kind())
-                                == Some(crate::weapons::WeaponType::Grenade);
-                            if let Some(weapon) = player.weapons.current_mut() {
-                                weapon.decrement_ammo();
-                                weapon.set_reload_timer(4);
-                                let keep = weapon.has_ammo();
-                                if !keep {
-                                    if let Some(kind) = player.weapons.current_kind() {
-                                        player.weapons.remove(kind);
-                                    }
-                                }
-                            }
-                            explode_in_hand = Some(grenade);
-                        }
-                    } else {
-                        shots = player.weapons.fire(player.angle);
-                    }
-                } else if player.has_throwable() {
-                    // The button was released: the projectile leaves the
-                    // hand (`Weapon::ChuckThrowable_5E34B0`) - the weapon puts
-                    // its reload timer back after a throw, and Chuck lets the
-                    // next throw when that timer is over.
-                    if player.weapons.reload_timer() > 0 {
-                        player.weapons.set_reload_timer(player.weapons.reload_timer() - 1);
-                    } else {
-                        throw = player.release_throw();
-                    }
-                }
-            }
-            // The shots leave the ped at its muzzle (`Weapon::pistol_5DD860`).
-            for shot in &shots {
-                let (sin, cos) = shot.angle.to_radians().sin_cos();
-                let (x, y, z) = match self.player.as_ref() {
-                    Some(player) => (player.x, player.y, player.z),
-                    None => continue,
-                };
-                self.spawn_bullet(
-                    shot,
-                    x + sin * shot.muzzle,
-                    y + cos * shot.muzzle,
-                    z,
-                );
-            }
-            // The thrown object leaves the hand half a tile above the feet
-            // (`kFP16Half_706DA8`).
-            if let Some(throw) = &throw {
-                if let Some(player) = self.player.as_ref() {
-                    let angle = player.angle;
-                    self.spawn_thrown(
-                        throw,
-                        player.x,
-                        player.y,
-                        player.z + 0.5,
-                        angle,
-                    );
-                }
-            }
-            if let Some(grenade) = explode_in_hand {
-                if let Some(player) = self.player.as_ref() {
-                    let (x, y, z) = (player.x, player.y, player.z);
-                    // The explosion of the engine (`explosion_type::small_18`).
-                    self.spawn_explosion(x, y, z);
-                    if !grenade {
-                        // The molotov sets the ped on fire as well.
-                        self.spawn_fire(x, y, z);
-                    }
-                }
-            }
-            self.update_bullets(gmp_map);
-            self.update_thrown(gmp_map);
-            self.update_explosions();
-            self.tick_peds(gmp_map);
-        }
+        self.tick_world(gmp_map, dt, true);
 
         let Some(player) = self.player.as_mut() else {
             return;
@@ -8688,6 +8782,42 @@ mod tests {
             "the walking animation should have advanced"
         );
         assert_eq!(ped.z, 1.0, "the ped stays on the pavement top");
+    }
+
+    /// The world keeps running while the player sits in a car: the
+    /// pedestrians walk and the tile animations play.
+    ///
+    /// The engine updates the whole world on its 30 Hz logic tick, no matter
+    /// what the player does.
+    #[test]
+    fn the_world_keeps_running_while_the_player_is_in_a_car() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+        renderer.peds.push(test_ped(120.0, 120.0, 1.0, 0.0));
+        renderer.peds[0].state = 3; // the brisk walk, 1/32 tile per tick
+        renderer.peds[0].timer = 400;
+
+        // The player sits in a car.
+        renderer.player_mut().expect("player").set_in_car(true, Some(0));
+
+        let start = (renderer.peds[0].x, renderer.peds[0].y);
+        for _ in 0..10 {
+            renderer.update_world(&map, 1.0 / 30.0);
+        }
+
+        let ped = &renderer.peds[0];
+        assert!(
+            (ped.x - start.0).abs() > 0.05 || (ped.y - start.1).abs() > 0.05,
+            "the ped should keep walking while the player is in the car, it is at ({}, {})",
+            ped.x,
+            ped.y
+        );
+        assert!(
+            renderer.player().expect("player").in_car(),
+            "the player is still in the car"
+        );
     }
 
     /// Pedestrians only walk on pavement, not on road or field tiles.
