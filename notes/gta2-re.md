@@ -3452,13 +3452,16 @@ removed.  The damage depends on the bullet's object model:
 | 265 (`pistol_bullet`) | pistol | 50 |
 | other | any other bullet | 25 |
 
-A ped whose health reaches 0 dies and is removed from the map on the next
-tick.  Health does not regenerate.
+A ped whose health reaches 0 dies and becomes a body on the ground
+(`Ped::TakeDamage_45CE50`).  The body stays for `PED_BODY_TIME` ticks
+(about 13 seconds at 30 Hz) before being removed.  Health does not
+regenerate.
 
 #### Despawn
 
 A ped that stays off screen for `gPedOffscreenDespawnTime_678656` = 40 ticks
-is deallocated, as is a ped whose health reaches 0.
+is deallocated.  A dead body is removed when its body timer expires,
+whichever comes first.
 
 ### 34.6 The sprites
 

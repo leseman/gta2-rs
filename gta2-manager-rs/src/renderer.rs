@@ -1671,6 +1671,8 @@ const MAX_ELVIS_LEADERS: usize = 1;
 /// instead of a dummy once the elvis ratio range is hit.
 const ELVIS_CHAIN_CHANCE_DEN: u32 = 50;
 const ELVIS_CHAIN_CHANCE_NUM: u32 = 25;
+/// Ticks a dead body stays on the ground before being removed.
+const PED_BODY_TIME: u32 = 400; // ~13 seconds at 30 Hz
 
 /// A pedestrian walking around the map (`Ped` + `Char`).
 ///
@@ -1696,8 +1698,12 @@ struct Ped {
     elvis_leader: bool,
     /// The ped's health (0..=100, `Ped::field_216_health`).
     ///
-    /// A ped dies when health reaches 0 and is removed from the map.
+    /// A ped dies when health reaches 0.  The body stays on the ground for
+    /// `PED_BODY_TIME` ticks before being removed.
     health: u32,
+    /// Ticks the dead body remains on the ground before being deallocated.
+    /// Zero when the ped is alive.
+    dead_timer: u32,
     /// The current animation frame (`Char::field_68_animation_frame`).
     anim: FrameAnim,
     /// `Char::field_10_char_state`: 1 = walk, 3 = brisk walk, 4 = run,
@@ -1892,11 +1898,14 @@ fn ped_choose_behavior(ped: &mut Ped, rng: &mut PedRng) {
 
 /// `Ped::TakeDamage_45CE50`: subtract damage from the ped's health.
 ///
-/// The ped dies when health reaches 0 and should be removed from the map
-/// (the caller checks `health == 0` and deallocates).
+/// The ped dies when health reaches 0.  The body stays on the ground for
+/// `PED_BODY_TIME` ticks before being removed.
 impl Ped {
     pub fn take_damage(&mut self, damage: u32) {
         self.health = self.health.saturating_sub(damage);
+        if self.health == 0 && self.dead_timer == 0 {
+            self.dead_timer = PED_BODY_TIME;
+        }
     }
 }
 
@@ -3649,6 +3658,13 @@ impl MapRenderer {
             .map(|ped| (ped.x, ped.y, ped.z))
             .collect();
         for (ped_index, ped) in self.peds.iter_mut().enumerate() {
+            // A dead ped stays on the ground as a body; its body timer counts
+            // down until it is removed.  It does not animate, move, or
+            // choose new behaviour.
+            if ped.dead_timer > 0 {
+                ped.dead_timer -= 1;
+                continue;
+            }
             match ped.state {
                 4 => ped.anim.tick(RUN_FRAME_DELAY, RUN_FRAMES),
                 7 => ped.anim.tick(STANDING_FRAME_DELAY, STANDING_FRAMES),
@@ -3716,8 +3732,9 @@ impl MapRenderer {
                 ped.offscreen += 1;
             }
         }
-        self.peds
-            .retain(|ped| ped.offscreen < PED_OFFSCREEN_DESPAWN && ped.health > 0);
+        self.peds.retain(|ped| {
+            ped.dead_timer > 0 || (ped.health > 0 && ped.offscreen < PED_OFFSCREEN_DESPAWN)
+        });
     }
 
     /// `PedManager::SpawnDummies_46EB60`: spawn pedestrians along the edge of
@@ -3867,6 +3884,7 @@ impl MapRenderer {
             kind,
             elvis_leader: false,
             health: 100,
+            dead_timer: 0,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
@@ -3899,6 +3917,7 @@ impl MapRenderer {
             kind: PedKind::Elvis,
             elvis_leader: true,
             health: 100,
+            dead_timer: 0,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
@@ -3916,6 +3935,7 @@ impl MapRenderer {
                 kind: PedKind::Elvis,
                 elvis_leader: false,
                 health: 100,
+                dead_timer: 0,
                 anim: FrameAnim::new(),
                 state: 1,
                 timer: self.ped_rng.int(400),
@@ -8189,6 +8209,7 @@ mod tests {
             kind: PedKind::Dummy,
             elvis_leader: false,
             health: 100,
+            dead_timer: 0,
             anim: FrameAnim::new(),
             state: 1,
             timer: 400,
@@ -8624,10 +8645,15 @@ mod tests {
         assert!(!not_blocked, "ped 0 should not block itself");
     }
 
-    /// A ped whose health reaches 0 is removed from the map.
+    /// A ped whose health reaches 0 becomes a dead body that stays on the
+    /// ground until its body timer expires.
     #[test]
-    fn a_dead_ped_is_removed() {
-        let map = walkable_flat_map();
+    fn a_dead_ped_stays_as_a_body() {
+        let mut map = walkable_flat_map();
+        map.zone_infos = vec![ZoneInfo {
+            ped_density: 0,
+            ..ZoneInfo::default()
+        }];
         let mut renderer = test_renderer();
         renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites());
         renderer.screen_rect = ped_screen();
@@ -8636,12 +8662,41 @@ mod tests {
         assert_eq!(renderer.peds.len(), 1);
         renderer.peds[0].take_damage(100);
         assert_eq!(renderer.peds[0].health, 0);
+        // The ped becomes a body with a body timer instead of being removed.
+        assert_eq!(renderer.peds[0].dead_timer, PED_BODY_TIME);
 
-        // `tick_peds` removes dead peds.
+        // `tick_peds` counts down the body timer but keeps the body.
+        renderer.tick_peds(&map);
+        assert_eq!(renderer.peds.len(), 1, "the dead body is still on the map");
+        assert_eq!(
+            renderer.peds[0].dead_timer,
+            PED_BODY_TIME - 1,
+            "the body timer counts down"
+        );
+        assert_eq!(renderer.peds[0].health, 0, "the ped is still dead");
+    }
+
+    /// A dead body is removed when its body timer expires.
+    #[test]
+    fn a_dead_body_is_removed_when_timer_expires() {
+        let mut map = walkable_flat_map();
+        map.zone_infos = vec![ZoneInfo {
+            ped_density: 0,
+            ..ZoneInfo::default()
+        }];
+        let mut renderer = test_renderer();
+        renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+        renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+        renderer.peds[0].take_damage(100);
+        assert_eq!(renderer.peds[0].dead_timer, PED_BODY_TIME);
+
+        // Manually expire the body timer.
+        renderer.peds[0].dead_timer = 1;
         renderer.tick_peds(&map);
         assert!(
-            renderer.peds.iter().all(|ped| ped.health > 0),
-            "no dead peds should remain on the map"
+            renderer.peds.is_empty(),
+            "the dead body should be removed when its timer expires"
         );
     }
 }
