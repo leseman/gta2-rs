@@ -1843,17 +1843,10 @@ fn ped_speed(state: u8) -> f32 {
 /// Pedestrians only walk on pavement (`BlockType::Pavement`); grass, roads,
 /// slopes and other surfaces are not walkable for ordinary pedestrians.
 ///
-/// When `allow_escape` is true (the ped is currently on non-pavement ground),
-/// any walkable surface is accepted so the ped can navigate back to
-/// pavement.  This prevents peds pushed onto grass or roads by other peds
-/// from freezing in place.
-fn ped_ground(
-    map: &GmpMap,
-    x: f32,
-    y: f32,
-    from_z: f32,
-    allow_escape: bool,
-) -> Option<f32> {
+/// When a ped is pushed onto non-pavement ground by another ped or the
+/// player, they keep veering until they find pavement again.  This prevents
+/// peds from freezing when pushed onto grass or roads.
+fn ped_ground(map: &GmpMap, x: f32, y: f32, from_z: f32) -> Option<f32> {
     let xi = x.floor() as i32;
     let yi = y.floor() as i32;
     if !(0..256).contains(&xi) || !(0..256).contains(&yi) {
@@ -1871,7 +1864,7 @@ fn ped_ground(
         let Some(block) = map.blocks.get(block_id as usize) else {
             continue;
         };
-        if block.block_type() != BlockType::Pavement && !allow_escape {
+        if block.block_type() != BlockType::Pavement {
             continue;
         }
         let level = column.offset as i32 + i as i32;
@@ -1883,33 +1876,6 @@ fn ped_ground(
         }
     }
     None
-}
-
-/// Whether the block at the given world position is pavement.
-///
-/// Used to decide whether a ped may walk off non-pavement ground.
-fn is_on_pavement(map: &GmpMap, x: f32, y: f32, z: f32) -> bool {
-    let xi = x.floor() as i32;
-    let yi = y.floor() as i32;
-    if !(0..256).contains(&xi) || !(0..256).contains(&yi) {
-        return false;
-    }
-    let column = match map.columns[yi as usize * 256 + xi as usize].as_ref() {
-        Some(c) => c,
-        None => return false,
-    };
-    // The topmost non-air block of the column determines the surface.
-    for &block_id in column.block_ids.iter().rev() {
-        if block_id == 0 {
-            continue;
-        }
-        let Some(block) = map.blocks.get(block_id as usize) else {
-            continue;
-        };
-        let level = column.offset as i32;
-        return block.block_type() == BlockType::Pavement;
-    }
-    false
 }
 
 /// `Char::SelectRandomIdleBehavior_54C580`: pick the next idle behaviour.
@@ -3794,11 +3760,7 @@ impl MapRenderer {
                 }
                 pushes.push((blocking_index, push_dx, push_dy));
             }
-            // Whether the ped is currently on pavement.  If not, allow
-            // walking onto any surface so the ped can navigate back to
-            // pavement after being pushed onto grass or roads.
-            let allow_escape = !is_on_pavement(map, ped.x, ped.y, ped.z);
-            if let Some(z) = ped_ground(map, nx, ny, ped.z, allow_escape) {
+            if let Some(z) = ped_ground(map, nx, ny, ped.z) {
                 ped.x = nx;
                 ped.y = ny;
                 ped.z = z;
@@ -8468,10 +8430,11 @@ mod tests {
         assert_eq!(ped.z, 1.0, "the ped stays on the pavement top");
     }
 
-    /// `ped_ground` accepts any walkable surface when `allow_escape` is true
-    /// (ped currently on non-pavement), but rejects non-pavement when false.
+    /// `ped_ground` only accepts pavement, even when the ped is currently on
+    /// non-pavement ground.  A ped pushed onto grass keeps veering until they
+    /// find pavement again.
     #[test]
-    fn ped_ground_allows_escape_from_non_pavement() {
+    fn ped_ground_only_accepts_pavement() {
         // Tile (120, 120) is pavement; tile (121, 120) to its east is field.
         let mut columns = vec![None; 256 * 256];
         columns[120 * 256 + 120] = Some(crate::map::Column {
@@ -8524,25 +8487,18 @@ mod tests {
             zone_infos: Vec::new(),
         };
 
-        // From pavement, field is rejected (allow_escape = false).
+        // From pavement, field is rejected.
         assert_eq!(
-            ped_ground(&map, 121.5, 120.5, 1.0, false),
+            ped_ground(&map, 121.5, 120.5, 1.0),
             None,
-            "ped on pavement cannot walk onto field"
-        );
-
-        // From field, field is accepted (allow_escape = true).
-        assert_eq!(
-            ped_ground(&map, 121.5, 120.5, 1.0, true),
-            Some(1.0),
-            "ped on field can walk on field to escape"
+            "ped cannot walk onto field"
         );
 
         // From pavement, pavement is accepted.
         assert_eq!(
-            ped_ground(&map, 120.5, 120.5, 1.0, false),
+            ped_ground(&map, 120.5, 120.5, 1.0),
             Some(1.0),
-            "ped on pavement can walk on pavement"
+            "ped can walk on pavement"
         );
     }
 
