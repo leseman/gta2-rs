@@ -2567,7 +2567,7 @@ impl MapRenderer {
             };
             let Some(sprite) = self
                 .sty_file
-                .parse_sprite(&self.pal_data, sprite_index, crate::sty::SpritePalette::Own)
+                .parse_sprite(&self.pal_data, sprite_index, crate::sty::SpritePalette::CarRemap(car.remap))
             else {
                 continue;
             };

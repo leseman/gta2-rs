@@ -89,6 +89,8 @@ pub enum SpritePalette {
     /// A shared code object remap palette
     /// (`palette_types_enum::code_obj_remaps_5`).
     CodeObjRemap(u8),
+    /// A shared car remap palette (`palette_types_enum::car_remaps_3`).
+    CarRemap(u8),
 }
 
 /// One entry of the `CARI` section: car info for a car model.
@@ -450,6 +452,9 @@ impl StyFile {
             SpritePalette::PedRemap(remap) => pd.ped_remap_base.wrapping_add(remap as u16),
             SpritePalette::CodeObjRemap(remap) => {
                 pd.code_obj_remap_base.wrapping_add(remap as u16)
+            }
+            SpritePalette::CarRemap(remap) => {
+                pd.car_remap_base.wrapping_add(remap as u16)
             }
         };
         let colors = Self::palette_for_virtual(pal_data, virtual_palette);
