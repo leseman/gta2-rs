@@ -1677,6 +1677,7 @@ const ELVIS_CHAIN_CHANCE_NUM: u32 = 25;
 /// This is the dummy half of the engine's pedestrians: it walks, stands and
 /// plays the ped animations.  The objectives, threat handling and combat are
 /// not implemented yet.
+#[derive(Debug, Clone)]
 struct Ped {
     /// World position in tiles.
     x: f32,
@@ -1693,6 +1694,10 @@ struct Ped {
     kind: PedKind,
     /// Whether this ped is an elvis chain leader (followers trail behind it).
     elvis_leader: bool,
+    /// The ped's health (0..=100, `Ped::field_216_health`).
+    ///
+    /// A ped dies when health reaches 0 and is removed from the map.
+    health: u32,
     /// The current animation frame (`Char::field_68_animation_frame`).
     anim: FrameAnim,
     /// `Char::field_10_char_state`: 1 = walk, 3 = brisk walk, 4 = run,
@@ -1885,6 +1890,16 @@ fn ped_choose_behavior(ped: &mut Ped, rng: &mut PedRng) {
     ped.timer = timer;
 }
 
+/// `Ped::TakeDamage_45CE50`: subtract damage from the ped's health.
+///
+/// The ped dies when health reaches 0 and should be removed from the map
+/// (the caller checks `health == 0` and deallocates).
+impl Ped {
+    pub fn take_damage(&mut self, damage: u32) {
+        self.health = self.health.saturating_sub(damage);
+    }
+}
+
 /// Does the bullet hit a wall between its position and the new one?
 ///
 /// The bullet crosses the face of the tile it enters, so the test is the
@@ -1899,6 +1914,42 @@ fn bullet_hits_wall(map: &GmpMap, bullet: &Bullet, nx: f32, ny: f32) -> bool {
         ny,
         bullet.level,
     )
+}
+
+/// Does the bullet hit a ped at its current position?
+///
+/// `Ped::HandlePedHitByObject_45D000` tests the bullet against the ped's
+/// collision box: the ped is 0.8 tiles wide and deep (`gDummyW/H`),
+/// centered on its position, and its feet are at `z`.  The bullet hits when
+/// its position is inside the box and at the ped's height.
+fn bullet_hits_ped(bullet: &Bullet, ped: &Ped) -> bool {
+    let half = 0.4; // half of gDummyW/H = 0.8
+    (bullet.x - ped.x).abs() < half
+        && (bullet.y - ped.y).abs() < half
+        && bullet.z >= ped.z
+        && bullet.z < ped.z + 1.0
+}
+
+/// Does the position overlap with any ped's collision box?
+///
+/// Used for player-ped and ped-ped collision: a ped blocks another ped when
+/// their 0.8 x 0.8 tiles (`gDummyW/H`) overlap at the same height.
+/// `exclude` is the index of the ped that is moving (it should not collide
+/// with itself).
+fn ped_blocks_move(
+    ped_positions: &[(f32, f32, f32)],
+    exclude: Option<usize>,
+    x: f32,
+    y: f32,
+    z: f32,
+) -> bool {
+    let half = 0.4; // half of gDummyW/H = 0.8
+    ped_positions.iter().enumerate().any(|(i, (px, py, pz))| {
+        if exclude.map_or(false, |e| e == i) {
+            return false;
+        }
+        (x - px).abs() < half && (y - py).abs() < half && z >= *pz && z < pz + 1.0
+    })
 }
 
 /// Does a shot from (x0, y0) to (x1, y1) cross a wall that stops bullets?
@@ -2138,6 +2189,18 @@ struct MapObjectSprite {
     sprite: StySprite,
     /// The uploaded texture.
     texture: Option<egui::TextureHandle>,
+}
+
+/// A bullet in flight.
+///
+/// `Ped::HandlePedHitByObject_45D000` gives non-player peds 25 damage per
+/// bullet hit (50 for the pistol, which has damage_amplifier 2).  The
+/// rebuild uses the same values, keyed by the bullet's object model.
+fn bullet_ped_damage(model: u16) -> u32 {
+    match model {
+        crate::weapons::bullet::PISTOL => 50,
+        _ => 25,
+    }
 }
 
 /// A bullet in flight.
@@ -2686,11 +2749,15 @@ impl MapRenderer {
         self.explosions.retain(|explosion| explosion.life > 0);
     }
 
-    /// Move the bullets and remove the ones that hit a wall.
+    /// Move the bullets and remove the ones that hit a wall or a ped.
     ///
     /// The engine's bullets are physics objects: they move with the speed
     /// of their definition until they hit something.  A wall stops a bullet
     /// when its face has the bullet bit (bit 11) - a fence does not.
+    ///
+    /// A bullet that hits a ped damages it (`Ped::TakeDamage_45CE50`) and
+    /// is removed.  The pistol does 50 damage, other bullets 25
+    /// (`bullet_ped_damage`).
     fn update_bullets(&mut self, gmp_map: &GmpMap) {
         let mut dead = Vec::new();
         // The places where the rockets hit something.
@@ -2700,7 +2767,27 @@ impl MapRenderer {
             let nx = bullet.x + sin * bullet.speed;
             let ny = bullet.y + cos * bullet.speed;
             let hit_wall = bullet_hits_wall(gmp_map, bullet, nx, ny);
-            if hit_wall || bullet_hits_object(self, bullet, nx, ny) {
+            let hit_object = bullet_hits_object(self, bullet, nx, ny);
+            // `Ped::HandlePedHitByObject_45D000`: a bullet that hits a ped
+            // damages it and is removed.
+            let hit_ped = self
+                .peds
+                .iter_mut()
+                .find(|ped| bullet_hits_ped(bullet, ped))
+                .is_some();
+            if hit_ped {
+                if let Some(ped) = self
+                    .peds
+                    .iter_mut()
+                    .find(|ped| bullet_hits_ped(bullet, ped))
+                {
+                    ped.take_damage(bullet_ped_damage(bullet.model));
+                }
+                dead.push(index);
+                if bullet.model == crate::weapons::bullet::ROCKET {
+                    impacts.push((bullet.x, bullet.y, bullet.z));
+                }
+            } else if hit_wall || hit_object {
                 dead.push(index);
                 if bullet.model == crate::weapons::bullet::ROCKET {
                     impacts.push((bullet.x, bullet.y, bullet.z));
@@ -3388,6 +3475,11 @@ impl MapRenderer {
             }
         }
 
+        // Collect ped positions before moving the player, so the collision
+        // check does not borrow `self.peds` mutably and immutably at once.
+        let ped_positions: Vec<(f32, f32, f32)> =
+            self.peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
+
         // `Char::ManageZCoordAndSlopes_548590` follows the ground with the
         // feet; the engine does that during the movement, so the height is
         // up to date when the fall check looks at it.
@@ -3432,6 +3524,13 @@ impl MapRenderer {
                 dy * step,
                 false,
             );
+            // `Ped::HandlePedHitByObject_45D000`: the player cannot walk into
+            // a ped - a ped's collision box blocks movement.
+            let (x, y) = if ped_blocks_move(&ped_positions, None, x, y, player.z) {
+                (player.x, player.y)
+            } else {
+                (x, y)
+            };
             player.x = x;
             player.y = y;
         } else {
@@ -3473,6 +3572,13 @@ impl MapRenderer {
                     }
                     let (x, y) =
                         try_move(gmp_map, player.x, player.y, player.z, mx * step, my * step);
+                    // `Ped::HandlePedHitByObject_45D000`: the player cannot
+                    // walk into a ped.
+                    let (x, y) = if ped_blocks_move(&ped_positions, None, x, y, player.z) {
+                        (player.x, player.y)
+                    } else {
+                        (x, y)
+                    };
                     player.x = x;
                     player.y = y;
                     if let Some(state) = player.step.as_mut() {
@@ -3534,8 +3640,15 @@ impl MapRenderer {
         }
         self.spawn_peds(map);
 
-        let Self { peds, ped_rng, .. } = self;
-        for ped in peds.iter_mut() {
+        // Collect ped positions before moving any of them, so that the
+        // collision check does not borrow `self.peds` mutably and immutably
+        // at the same time.
+        let ped_positions: Vec<(f32, f32, f32)> = self
+            .peds
+            .iter()
+            .map(|ped| (ped.x, ped.y, ped.z))
+            .collect();
+        for (ped_index, ped) in self.peds.iter_mut().enumerate() {
             match ped.state {
                 4 => ped.anim.tick(RUN_FRAME_DELAY, RUN_FRAMES),
                 7 => ped.anim.tick(STANDING_FRAME_DELAY, STANDING_FRAMES),
@@ -3545,7 +3658,7 @@ impl MapRenderer {
                 ped.timer -= 1;
             }
             if ped.timer == 0 {
-                ped_choose_behavior(ped, ped_rng);
+                ped_choose_behavior(ped, &mut self.ped_rng);
             }
             if ped.state == 7 {
                 continue;
@@ -3554,8 +3667,8 @@ impl MapRenderer {
             // the ped by up to 45 degrees, which makes it wander instead of
             // walking in a straight line.  The jitter alternates direction so
             // the ped does not spiral off in one direction.
-            if ped_rng.int(32) > 22 {
-                let mut jitter = (ped_rng.int(16) as f32 - 8.0) * 45.0 / 8.0;
+            if self.ped_rng.int(32) > 22 {
+                let mut jitter = (self.ped_rng.int(16) as f32 - 8.0) * 45.0 / 8.0;
                 if jitter != 0.0 && jitter * ped.jitter > 0.0 {
                     jitter = -jitter;
                 }
@@ -3566,7 +3679,9 @@ impl MapRenderer {
             let (sin, cos) = ped.angle.to_radians().sin_cos();
             let nx = ped.x + sin * step;
             let ny = ped.y + cos * step;
-            let moved = if map.wall_blocks_move(ped.x, ped.y, nx, ny, ped.z) {
+            let moved = if map.wall_blocks_move(ped.x, ped.y, nx, ny, ped.z)
+                || ped_blocks_move(&ped_positions, Some(ped_index), nx, ny, ped.z)
+            {
                 None
             } else {
                 ped_ground(map, nx, ny, ped.z)
@@ -3581,7 +3696,7 @@ impl MapRenderer {
                     // Blocked: veer to a free side
                     // (`Char_B4_state::Veer_Right_From_Wall_8` and its left
                     // counterpart turn the ped by a quarter circle).
-                    let turn = if ped_rng.int(2) == 0 { 90.0 } else { -90.0 };
+                    let turn = if self.ped_rng.int(2) == 0 { 90.0 } else { -90.0 };
                     ped.angle = (ped.angle + turn).rem_euclid(360.0);
                     ped.timer = ped.timer.min(30);
                 }
@@ -3601,7 +3716,8 @@ impl MapRenderer {
                 ped.offscreen += 1;
             }
         }
-        self.peds.retain(|ped| ped.offscreen < PED_OFFSCREEN_DESPAWN);
+        self.peds
+            .retain(|ped| ped.offscreen < PED_OFFSCREEN_DESPAWN && ped.health > 0);
     }
 
     /// `PedManager::SpawnDummies_46EB60`: spawn pedestrians along the edge of
@@ -3750,6 +3866,7 @@ impl MapRenderer {
             remap,
             kind,
             elvis_leader: false,
+            health: 100,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
@@ -3781,6 +3898,7 @@ impl MapRenderer {
             remap,
             kind: PedKind::Elvis,
             elvis_leader: true,
+            health: 100,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
@@ -3797,6 +3915,7 @@ impl MapRenderer {
                 remap,
                 kind: PedKind::Elvis,
                 elvis_leader: false,
+                health: 100,
                 anim: FrameAnim::new(),
                 state: 1,
                 timer: self.ped_rng.int(400),
@@ -8069,6 +8188,7 @@ mod tests {
             remap: 27,
             kind: PedKind::Dummy,
             elvis_leader: false,
+            health: 100,
             anim: FrameAnim::new(),
             state: 1,
             timer: 400,
@@ -8419,5 +8539,109 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A bullet that hits a ped damages it and is removed.
+    ///
+    /// `Ped::HandlePedHitByObject_45D000`: non-player peds take 25 damage per
+    /// bullet hit (50 for the pistol, damage_amplifier 2).
+    #[test]
+    fn a_bullet_that_hits_a_ped_damages_it() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+        renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+
+        // A machine gun bullet (model 254) at the ped's position does 25 damage.
+        let bullet = Bullet {
+            x: 128.5,
+            y: 128.5,
+            z: 1.0,
+            angle: 0.0,
+            speed: 0.2,
+            level: 0,
+            lifetime: 25,
+            model: crate::weapons::bullet::MACHINE_GUN,
+            origin_x: 128.5,
+            origin_y: 128.5,
+            sprite: StySprite {
+                width: 2,
+                height: 3,
+                pixels: vec![255; 2 * 3 * 4],
+            },
+            texture: None,
+        };
+        let hit = bullet_hits_ped(&bullet, &renderer.peds[0]);
+        assert!(hit, "the bullet should hit the ped");
+
+        // Apply damage directly to verify the amount.
+        let mut ped = renderer.peds[0].clone();
+        ped.take_damage(bullet_ped_damage(crate::weapons::bullet::MACHINE_GUN));
+        assert_eq!(ped.health, 100 - 25, "a machine gun bullet does 25 damage");
+
+        // A pistol bullet (model 265) does 50 damage.
+        ped.take_damage(bullet_ped_damage(crate::weapons::bullet::PISTOL));
+        assert_eq!(ped.health, 100 - 25 - 50, "a pistol bullet does 50 damage");
+    }
+
+    /// The player cannot walk into a ped.
+    #[test]
+    fn the_player_cannot_walk_into_a_ped() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(120.5, 120.5, 1.0, 0.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+
+        // Place a ped directly in front of the player (to the east).
+        renderer.peds.push(test_ped(122.5, 120.5, 1.0, 0.0));
+
+        let ped_positions: Vec<(f32, f32, f32)> =
+            renderer.peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
+        let blocked = ped_blocks_move(&ped_positions, None, 122.5, 120.5, 1.0);
+        assert!(blocked, "the player's destination overlaps the ped");
+    }
+
+    /// A ped cannot walk into another ped.
+    #[test]
+    fn a_ped_cannot_walk_into_another_ped() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+
+        // Two peds side by side on pavement.
+        renderer.peds.push(test_ped(120.5, 120.5, 1.0, 0.0));
+        renderer.peds.push(test_ped(122.5, 120.5, 1.0, 0.0));
+
+        let ped_positions: Vec<(f32, f32, f32)> =
+            renderer.peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
+        // Ped 0 trying to move onto ped 1's position is blocked.
+        let blocked = ped_blocks_move(&ped_positions, Some(0), 122.5, 120.5, 1.0);
+        assert!(blocked, "ped 0 should not walk into ped 1");
+        // Ped 0 checking its own position is not blocked.
+        let not_blocked = ped_blocks_move(&ped_positions, Some(0), 120.5, 120.5, 1.0);
+        assert!(!not_blocked, "ped 0 should not block itself");
+    }
+
+    /// A ped whose health reaches 0 is removed from the map.
+    #[test]
+    fn a_dead_ped_is_removed() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+        renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+
+        assert_eq!(renderer.peds.len(), 1);
+        renderer.peds[0].take_damage(100);
+        assert_eq!(renderer.peds[0].health, 0);
+
+        // `tick_peds` removes dead peds.
+        renderer.tick_peds(&map);
+        assert!(
+            renderer.peds.iter().all(|ped| ped.health > 0),
+            "no dead peds should remain on the map"
+        );
     }
 }

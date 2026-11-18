@@ -3434,6 +3434,32 @@ veers away instead of crossing onto it.  Fleeing pedestrians (when panicked by
 gunfire, etc.) are allowed to run on other tiles - that behaviour is deferred
 to a later iteration.
 
+#### Collision
+
+Player-ped and ped-ped collision uses the same 0.8 x 0.8 tile box
+(`gDummyW/H`) centered on each ped's position.  When a move would place a ped
+inside another ped's box, the move is blocked and the ped veers a quarter
+circle instead.  The player's movement is also blocked by peds.
+
+#### Health and damage
+
+Each ped has a health pool (default 100, `Ped::field_216_health`).  Bullets
+that hit a ped's collision box damage it (`Ped::TakeDamage_45CE50`) and are
+removed.  The damage depends on the bullet's object model:
+
+| Bullet model | Weapon | Damage to ped |
+|---|---|---|
+| 265 (`pistol_bullet`) | pistol | 50 |
+| other | any other bullet | 25 |
+
+A ped whose health reaches 0 dies and is removed from the map on the next
+tick.  Health does not regenerate.
+
+#### Despawn
+
+A ped that stays off screen for `gPedOffscreenDespawnTime_678656` = 40 ticks
+is deallocated, as is a ped whose health reaches 0.
+
 ### 34.6 The sprites
 
 The pedestrian sprites live in the second graphic group of the `STY`
