@@ -3370,6 +3370,25 @@ The graphics and remaps (`ped_remap_enum`):
 The dummy remap gives the four "dummy" colours at 18..21 and the shirt
 colours at 31..51.
 
+#### Elvis chain (`SpawnPedChainGroupAt_46DB90`)
+
+When the elvis ratio range is hit, `rng(50) == 25` (a 1-in-50 chance)
+spawns an elvis chain instead of a dummy.  The engine's
+`SpawnPedChainGroupAt_46DB90(remap=12, followers=5, x, y, z)`:
+
+* Snaps the leader to the tile centre (`floor(x) + 0.5`, `floor(y) + 0.5`)
+* Gives the leader `ped_remap_elvis` (12), `graphic_type::character_1`
+  (158), `ped_type::special_ped_4`, 100 health
+* Spawns 5 followers trailing north-west at `0.1 * (i + 1)` tiles each
+  (i = 0..4), all with the same remap and graphic set
+* Only one elvis leader may be alive at a time
+  (`gNumberElvisLeadersSpawned_6787CC`)
+
+The rebuild implements this in `spawn_elvis_chain`: the leader snaps to
+the tile centre, followers trail at 0.1-tile intervals, all use
+`PED_GRAPHIC_CHARACTER` (158) with remap 12, and the guard in
+`spawn_pedestrian` prevents a second elvis leader while one exists.
+
 ### 34.5 The dummy behaviour (`Char`)
 
 The dummy's `Char` starts with `SelectRandomIdleBehavior_54C580`, which only
@@ -3443,7 +3462,10 @@ The player is a ped too: `PLAYER_WALK_PED = 158`, `PLAYER_STANDING_PED = 211`
   engine's edge-index carry-over, and it only has one camera.
 * `SpawnPedestrianAt_46E380` picks the kind from the ratios, keeps a single
   mugger / car thief / cop alive, and gives the dummy the random 18..21 /
-  31..51 remap.
+  31..51 remap.  The elvis ratio spawns a chain (`spawn_elvis_chain`): a
+  leader snapped to the tile centre with `ped_remap_elvis` (12) and
+  `graphic_type::character_1`, followed by 5 elvises trailing north-west at
+  0.1-tile intervals; only one elvis leader is alive at a time.
 * The dummies walk with the engine's velocities (1/64, 1/32, 3/64 of a tile
   per tick), turn with the ±45 degree jitter and veer a quarter circle when
   a wall blocks them.  The idle behaviour mix is drawn from the RNG instead
@@ -3452,8 +3474,8 @@ The player is a ped too: `PLAYER_WALK_PED = 158`, `PLAYER_STANDING_PED = 211`
 * The peds are drawn as flat sprites with `draw_flat_sprite`, between their
   block layer and the layer above, like the player.
 
-Not implemented yet: the elvis chain (the ratio spawns a dummy), the gang
-members (the GMP has no gang table - the gangs come from the level script,
-so the "no gang found" dummy applies), the cop's weapon and threat handling,
-the mugger's and car thief's objectives, the threat search and reactions,
-pedestrian collision with cars, and the ped health/damage.
+Not implemented yet: the gang members (the GMP has no gang table - the gangs
+come from the level script, so the "no gang found" dummy applies), the cop's
+weapon and threat handling, the mugger's and car thief's objectives, the
+threat search and reactions, pedestrian collision with cars, and the ped
+health/damage.

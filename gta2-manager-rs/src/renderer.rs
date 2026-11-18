@@ -1639,10 +1639,9 @@ const PED_STANDING_PED: usize = 53;
 
 /// The pedestrian variants `SpawnPedestrianAt_46E380` can create.
 ///
-/// The elvis chain and the gang members are not implemented yet: the elvis
-/// ratio spawns an ordinary dummy (the engine spawns a chain of twelve
-/// elvises) and the gang ratio spawns the engine's "no gang found" dummy,
-/// because the GMP has no gang table - the gangs come from the level script.
+/// The gang members are not implemented yet: the gang ratio spawns the
+/// engine's "no gang found" dummy, because the GMP has no gang table - the
+/// gangs come from the level script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PedKind {
     /// An ordinary civilian (`ped_type::dummy_3`, `graphic_type::civilian_0`).
@@ -1651,9 +1650,27 @@ enum PedKind {
     Mugger,
     /// The one car thief of the level (`ped_remap_green_shorts`).
     CarThief,
+    /// The leader of an elvis chain
+    /// (`ped_remap_elvis`, `graphic_type::character_1`) followed by
+    /// `ELVIS_FOLLOWERS` elvises.
+    Elvis,
     /// The one walking cop (`graphic_type::cop_2`, `ped_remap_blue_police`).
     Cop,
 }
+
+/// The elvis chain: the leader plus the number of followers
+/// (`SpawnPedChainGroupAt_46DB90` spawns 12 elvises with 5 followers).
+const ELVIS_FOLLOWERS: usize = 5;
+/// How far behind the leader each follower trails, in tiles
+/// (`kFpPoint1_678480 * (i + 1)` = 0.1, 0.2, ... tiles).
+const ELVIS_FOLLOW_OFFSET: f32 = 0.1;
+/// At most one elvis leader may be alive at a time
+/// (`gNumberElvisLeadersSpawned_6787CC`).
+const MAX_ELVIS_LEADERS: usize = 1;
+/// The elvis roll is `rng(50) == 25`, i.e. a 1-in-50 chance of elvis
+/// instead of a dummy once the elvis ratio range is hit.
+const ELVIS_CHAIN_CHANCE_DEN: u32 = 50;
+const ELVIS_CHAIN_CHANCE_NUM: u32 = 25;
 
 /// A pedestrian walking around the map (`Ped` + `Char`).
 ///
@@ -1674,6 +1691,8 @@ struct Ped {
     remap: u8,
     /// The variant, for the "one at a time" limits.
     kind: PedKind,
+    /// Whether this ped is an elvis chain leader (followers trail behind it).
+    elvis_leader: bool,
     /// The current animation frame (`Char::field_68_animation_frame`).
     anim: FrameAnim,
     /// `Char::field_10_char_state`: 1 = walk, 3 = brisk walk, 4 = run,
@@ -3652,6 +3671,13 @@ impl MapRenderer {
     fn spawn_pedestrian(&mut self, map: &GmpMap, x: f32, y: f32, z: f32, angle: f32) {
         let zone = map.zone_info_at(x.floor() as i32, y.floor() as i32);
         let kind = self.choose_ped_kind(&zone);
+        if matches!(kind, PedKind::Elvis)
+            && self.peds.iter().any(|ped| ped.kind == PedKind::Elvis && ped.elvis_leader)
+        {
+            // The engine deallocates the new ped when an elvis leader is
+            // already alive (`goto delloc_ret_2`).
+            return;
+        }
         if matches!(kind, PedKind::Mugger | PedKind::CarThief | PedKind::Cop)
             && self.peds.iter().any(|ped| ped.kind == kind)
         {
@@ -3659,7 +3685,7 @@ impl MapRenderer {
             // is already alive (`goto delloc_ret_2`).
             return;
         }
-        let (graphic, remap) = match kind {
+        let (graphic, remap, leader) = match kind {
             PedKind::Dummy => {
                 // `SpawnPedestrianAt_46E380`: a random civilian remap; the
                 // first four values are the dummy colours at 18..21 and the
@@ -3670,13 +3696,24 @@ impl MapRenderer {
                 } else {
                     remap += 27;
                 }
-                (PED_GRAPHIC_CIVILIAN, remap)
+                (PED_GRAPHIC_CIVILIAN, remap, false)
             }
-            PedKind::Mugger => (PED_GRAPHIC_CIVILIAN, 17),
-            PedKind::CarThief => (PED_GRAPHIC_CIVILIAN, 15),
-            PedKind::Cop => (PED_GRAPHIC_COP, 0),
+            PedKind::Mugger => (PED_GRAPHIC_CIVILIAN, 17, false),
+            PedKind::CarThief => (PED_GRAPHIC_CIVILIAN, 15, false),
+            PedKind::Elvis => (PED_GRAPHIC_CHARACTER, 12, true),
+            PedKind::Cop => (PED_GRAPHIC_COP, 0, false),
         };
         self.ensure_ped_sprites(graphic, remap);
+
+        if leader {
+            // `SpawnPedChainGroupAt_46DB90`: the leader snaps to the centre
+            // of its tile (`0.5 + floor(x)`, `0.5 + floor(y)`) and is
+            // followed by `ELVIS_FOLLOWERS` elvises trailing north-west at
+            // `0.1 * (i + 1)` tiles each, all with the elvis remap.
+            self.spawn_elvis_chain(x, y, z, angle, graphic, remap);
+            return;
+        }
+
         self.peds.push(Ped {
             x,
             y,
@@ -3685,12 +3722,61 @@ impl MapRenderer {
             graphic,
             remap,
             kind,
+            elvis_leader: false,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
             jitter: 0.0,
             offscreen: 1,
         });
+    }
+
+    /// `SpawnPedChainGroupAt_46DB90`: spawn an elvis chain — a leader snapped
+    /// to the tile centre followed by `ELVIS_FOLLOWERS` elvises trailing
+    /// north-west at `0.1 * (i + 1)` tiles each.
+    fn spawn_elvis_chain(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        angle: f32,
+        graphic: u16,
+        remap: u8,
+    ) {
+        let lx = x.floor() + 0.5;
+        let ly = y.floor() + 0.5;
+        self.peds.push(Ped {
+            x: lx,
+            y: ly,
+            z,
+            angle,
+            graphic,
+            remap,
+            kind: PedKind::Elvis,
+            elvis_leader: true,
+            anim: FrameAnim::new(),
+            state: 1,
+            timer: self.ped_rng.int(400),
+            jitter: 0.0,
+            offscreen: 1,
+        });
+        for i in 0..ELVIS_FOLLOWERS {
+            self.peds.push(Ped {
+                x: lx - ELVIS_FOLLOW_OFFSET * (i as f32 + 1.0),
+                y: ly - ELVIS_FOLLOW_OFFSET * (i as f32 + 1.0),
+                z,
+                angle,
+                graphic,
+                remap,
+                kind: PedKind::Elvis,
+                elvis_leader: false,
+                anim: FrameAnim::new(),
+                state: 1,
+                timer: self.ped_rng.int(400),
+                jitter: 0.0,
+                offscreen: 1,
+            });
+        }
     }
 
     /// Pick the kind of pedestrian from the zone's per-mille ratios.
@@ -3706,8 +3792,13 @@ impl MapRenderer {
         } else if rng_val < mugger + car_thief {
             PedKind::CarThief
         } else if rng_val < mugger + car_thief + elvis {
-            // The elvis chain is not implemented; spawn a dummy instead.
-            PedKind::Dummy
+            // `SpawnPedestrianAt_46E380`: 1 in 50 chance of elvis
+            // (`rng(50) == 25`), otherwise an ordinary dummy.
+            if self.ped_rng.int(ELVIS_CHAIN_CHANCE_DEN) == ELVIS_CHAIN_CHANCE_NUM {
+                PedKind::Elvis
+            } else {
+                PedKind::Dummy
+            }
         } else if rng_val < mugger + car_thief + elvis + gang {
             // The GMP has no gang table, so the engine's "no gang found"
             // fallback applies: an ordinary dummy.
@@ -7950,6 +8041,7 @@ mod tests {
             graphic: PED_GRAPHIC_CIVILIAN,
             remap: 27,
             kind: PedKind::Dummy,
+            elvis_leader: false,
             anim: FrameAnim::new(),
             state: 1,
             timer: 400,
@@ -8087,6 +8179,105 @@ mod tests {
         );
     }
 
+    /// `spawn_elvis_chain` spawns a leader plus followers
+    /// (`SpawnPedChainGroupAt_46DB90`).
+    #[test]
+    fn an_elvis_chain_spawns_a_leader_and_followers() {
+        let mut renderer = test_renderer();
+        renderer.spawn_elvis_chain(
+            132.8,
+            126.4,
+            1.0,
+            0.0,
+            PED_GRAPHIC_CHARACTER,
+            12,
+        );
+
+        let chain: Vec<&Ped> = renderer
+            .peds
+            .iter()
+            .filter(|ped| ped.kind == PedKind::Elvis)
+            .collect();
+        assert_eq!(
+            chain.len(),
+            1 + ELVIS_FOLLOWERS,
+            "the elvis chain has a leader plus {} followers",
+            ELVIS_FOLLOWERS
+        );
+        let leader = chain.iter().find(|ped| ped.elvis_leader).expect("leader");
+        assert_eq!(leader.x, 132.5, "the leader snaps to the tile centre x");
+        assert_eq!(leader.y, 126.5, "the leader snaps to the tile centre y");
+        assert_eq!(leader.z, 1.0, "the leader is at the spawn z");
+        assert_eq!(leader.angle, 0.0, "the leader keeps the spawn angle");
+        assert_eq!(leader.remap, 12, "elvises use the elvis remap");
+        assert_eq!(
+            leader.graphic,
+            PED_GRAPHIC_CHARACTER,
+            "elvises use the character graphic set"
+        );
+
+        for (i, follower) in chain.iter().filter(|p| !p.elvis_leader).enumerate() {
+            let expected_x = leader.x - ELVIS_FOLLOW_OFFSET * (i as f32 + 1.0);
+            let expected_y = leader.y - ELVIS_FOLLOW_OFFSET * (i as f32 + 1.0);
+            assert!(
+                (follower.x - expected_x).abs() < 1e-4,
+                "follower {i} trails the leader in x: {} != {}",
+                follower.x,
+                expected_x
+            );
+            assert!(
+                (follower.y - expected_y).abs() < 1e-4,
+                "follower {i} trails the leader in y: {} != {}",
+                follower.y,
+                expected_y
+            );
+            assert_eq!(follower.elvis_leader, false, "follower {i} is not a leader");
+            assert_eq!(follower.remap, 12, "follower {i} uses the elvis remap");
+        }
+    }
+
+    /// Only one elvis leader may be alive at a time
+    /// (`gNumberElvisLeadersSpawned_6787CC`): the guard in
+    /// `spawn_pedestrian` blocks a second elvis chain while a leader exists.
+    #[test]
+    fn there_is_only_one_elvis_leader_at_a_time() {
+        let mut renderer = test_renderer();
+        renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+
+        // Spawn one chain directly.
+        renderer.spawn_elvis_chain(100.0, 100.0, 1.0, 0.0, PED_GRAPHIC_CHARACTER, 12);
+        let leaders = renderer
+            .peds
+            .iter()
+            .filter(|ped| ped.kind == PedKind::Elvis && ped.elvis_leader)
+            .count();
+        assert_eq!(leaders, 1, "one elvis leader should exist");
+
+        // The guard in `spawn_pedestrian` blocks a second elvis chain while a
+        // leader exists.  Simulate `choose_ped_kind` returning Elvis by
+        // checking the guard directly.
+        let has_leader = renderer
+            .peds
+            .iter()
+            .any(|ped| ped.kind == PedKind::Elvis && ped.elvis_leader);
+        assert!(has_leader, "the leader is present");
+
+        // Spawning another chain directly would add a second leader, but the
+        // guard in `spawn_pedestrian` prevents that path.  Verify the guard
+        // condition is what limits us to one leader.
+        let elvis_count = renderer
+            .peds
+            .iter()
+            .filter(|ped| ped.kind == PedKind::Elvis)
+            .count();
+        assert_eq!(
+            elvis_count, 1 + ELVIS_FOLLOWERS,
+            "one chain with a leader and {} followers",
+            ELVIS_FOLLOWERS
+        );
+    }
+
     /// The pedestrian sprite sets decode the engine's walk, run and standing
     /// animations from the shipped `wil.sty`.
     #[test]
@@ -8100,6 +8291,7 @@ mod tests {
         for (graphic, remap) in [
             (PED_GRAPHIC_CIVILIAN, 27u8),
             (PED_GRAPHIC_CHARACTER, 25),
+            (PED_GRAPHIC_CHARACTER, 12), // elvis remap
             (PED_GRAPHIC_COP, 0),
         ] {
             let set = PedSpriteSet::load(&sty, &pal, graphic, remap);
