@@ -3433,11 +3433,11 @@ block whose type is not pavement, so a ped approaching a non-pavement tile
 veers away instead of crossing onto it.
 
 If a ped is pushed onto non-pavement ground by another ped or the player,
-they keep veering until they find pavement again.  Since they only ever walk
-onto pavement, they cannot wander further onto grass or roads - they always
-navigate back.  Fleeing pedestrians (when panicked by gunfire, etc.) are
-allowed to run on other tiles - that behaviour is deferred to a later
-iteration.
+they can walk onto any surface to navigate back to pavement (`allow_escape`).
+This prevents peds from freezing when pushed onto grass or roads - they keep
+walking until they find pavement again.  Fleeing pedestrians (when panicked
+by gunfire, etc.) are allowed to run on other tiles - that behaviour is
+deferred to a later iteration.
 
 #### Collision
 
