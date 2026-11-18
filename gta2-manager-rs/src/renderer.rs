@@ -212,6 +212,12 @@ fn sprite_world_corners(
 /// Tile ids >= this are sentinels and must be skipped.
 const TILE_COUNT: usize = 992;
 
+/// The `trailer` bit of a car model's `info_flags` (`car_info_flag`).
+///
+/// A car with this flag is a trailer: the engine's
+/// `Car::IsTrailerInfo_421640` refuses to enter it.
+const CAR_INFO_FLAG_TRAILER: u8 = 0x10;
+
 /// Block layer a sprite belongs to, from `Sprite::ComputeZLayer_5A1BD0`.
 ///
 /// The engine truncates `z - 1` and adds `CheckSlopeTopInFootprint_5A1A60`.
@@ -2487,6 +2493,12 @@ struct ParkedCarSprite {
     half_w: f32,
     /// Half-height of the car collision box in tiles (from CARI `h` pixels / 128).
     half_h: f32,
+    /// Whether the player may enter the car.
+    ///
+    /// The engine's `Car::IsEnterable_445360` refuses a car whose
+    /// `info_flags` have the `trailer` bit (`Car::IsTrailerInfo_421640`),
+    /// so the container (the car model 65) is not enterable.
+    enterable: bool,
     /// The car's graphic.
     sprite: StySprite,
     /// The uploaded texture.
@@ -2603,13 +2615,10 @@ impl MapRenderer {
     /// `ScriptThread::SCRCMD_PARKED_CAR_DECSET_503F80` creates a parked car
     /// for every `SCRCMD_PARKED_CAR_DECSET_3D` command; a height of 255.0
     /// means "snap to the ground".  Car sprites come from the `CARI` section
-    /// of the style file (`sprite_graphic_bases()[0] + sprite_index`).
+    /// of the style file (`sprite_graphic_bases()[0] + sprite_index`), where
+    /// `sprite_index` is the cumulative sprite number of the car's model.
     pub fn set_parked_cars(&mut self, cars: &[crate::scr::ScrCar], gmp_map: &GmpMap) {
         self.parked_cars.clear();
-        let car_base = match self.sty_file.sprite_graphic_bases() {
-            Some(bases) => bases[0] as usize,
-            None => return,
-        };
         for car in cars {
             let sprite_index = match self.sty_file.car_sprite(car.model as u8) {
                 Some(i) => i,
@@ -2635,6 +2644,11 @@ impl MapRenderer {
                 .flatten();
             let half_w = car_info.map(|c| c.w as f32 / 128.0).unwrap_or(0.4);
             let half_h = car_info.map(|c| c.h as f32 / 128.0).unwrap_or(0.4);
+            // `Car::IsEnterable_445360`: a trailer (the `trailer` bit of the
+            // `info_flags`) cannot be entered.
+            let enterable = car_info
+                .map(|c| c.info_flags & CAR_INFO_FLAG_TRAILER == 0)
+                .unwrap_or(true);
             let z = if car.z == 255.0 {
                 match gmp_map.ground_z(car.x, car.y) {
                     Some(z) => z,
@@ -2652,6 +2666,7 @@ impl MapRenderer {
                 remap: car.remap,
                 half_w,
                 half_h,
+                enterable,
                 sprite,
                 texture: None,
             });
@@ -2677,10 +2692,17 @@ impl MapRenderer {
     /// Find a parked car near the given position, if any.
     ///
     /// Returns the index of the car into [`MapRenderer::parked_cars`], or
-    /// `None` if no car is close enough (within 0.8 tiles).
+    /// `None` if no car is close enough (within 0.8 tiles).  A trailer (the
+    /// container) is never returned: the engine does not let the player enter
+    /// it (`Car::IsEnterable_445360`).
     pub fn car_near(&self, x: f32, y: f32, z: f32) -> Option<usize> {
         self.parked_cars.iter().enumerate().find_map(|(i, car)| {
-            if (x - car.x).abs() < 0.8 && (y - car.y).abs() < 0.8 && z >= car.z && z < car.z + 1.0 {
+            if car.enterable
+                && (x - car.x).abs() < 0.8
+                && (y - car.y).abs() < 0.8
+                && z >= car.z
+                && z < car.z + 1.0
+            {
                 Some(i)
             } else {
                 None
@@ -2733,6 +2755,27 @@ impl MapRenderer {
             ));
         }
         icon.texture.clone()
+    }
+
+    /// The parked cars of the level: (model, x, y, rotation in degrees, the
+    /// remap palette, whether the player may enter it, the sprite's width and
+    /// height in pixels).
+    pub fn parked_cars_debug(&self) -> Vec<(u16, f32, f32, f32, u8, bool, u16, u16)> {
+        self.parked_cars
+            .iter()
+            .map(|car| {
+                (
+                    car.model,
+                    car.x,
+                    car.y,
+                    car.rotation,
+                    car.remap,
+                    car.enterable,
+                    car.sprite.width,
+                    car.sprite.height,
+                )
+            })
+            .collect()
     }
 
     /// Spawn a bullet (`Weapon::spawn_bullet_5DCF60`).

@@ -3524,3 +3524,132 @@ come from the level script, so the "no gang found" dummy applies), the cop's
 weapon and threat handling, the mugger's and car thief's objectives, the
 threat search and reactions, pedestrian collision with cars, and the ped
 health/damage.
+
+## 35. The parked cars **[implemented in gta2-manager-rs]**
+
+### 35.1 The script command
+
+The level script places the parked cars with the opcodes 425 to 428
+(`SCRCMD_PARKED_CAR_DECSET_2D`, `_3D`, `_2D_STR`, `_3D_STR`).  All four use
+the same data block, `SCR_CAR_DATA_DEC`:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x08 | pointer | the car the command creates |
+| 0x0C | `Fix16` | the x position |
+| 0x10 | `Fix16` | the y position |
+| 0x14 | `Fix16` | the z position (255.0 means "snap to the ground") |
+| 0x18 | `Ang16` | the rotation (in degrees, see below) |
+| 0x1A | `s16` | the remap palette |
+| 0x1C | `s16` | the car model |
+| 0x1E | `s16` | the trailer model (-1: no trailer, -2: a mini car) |
+
+`ScriptThread::SCRCMD_PARKED_CAR_DECSET_503F80` calls
+`SCRCMD_CAR_DECSET_503BC0`, which snaps the height to the ground, turns the
+rotation into an `Ang16` and spawns the car with
+`CarManager::SpawnCar_426E10` (or `SpawnCabAndTrailer_446530` when the
+command has a trailer).  The remap is applied with `Car::SetCarRemap`, the
+model with `car_model_enum` (`DART` 13, `GRAHAM` 18, `MESSER` 36, `STYPE` 50,
+`TRUKCONT` 65, ...).
+
+`wil.scr` places 50 parked cars.  The parking lot around x 88, y 130 has the
+models 36, 13, 50 and 65 - in the original game a Messer, a B-Type, a Stype
+and the container.
+
+### 35.2 The rotation is in degrees
+
+The rotation field is *not* an `Ang16` value although the field is typed as
+one.  The engine converts it with
+
+```cpp
+Ang16 rotation;
+rotation.ConvertAndMultiply(&kDegreesToAng16_6F8044, &pCmd->field_18_rot);
+```
+
+and `kDegreesToAng16_6F8044` is `Ang16(0x4)` (`ScriptThread.cpp`, the
+`DEFINE_GLOBAL_INIT` at the top of the file).  `Ang16::ConvertAndMultiply`
+multiplies the two `Ang16` numbers, so the result is `4 * field_18_rot`:
+the field holds **degrees** and the `Ang16` counts four units per degree
+(1440 units per circle).  The same is true for the rotation of a ped
+(`SCRCMD_CHAR_DECSET_2D_3D_503FB0`) and for the player's spawn.
+
+The rebuild divided the field by four, which turned every car into a 45
+degree car and made the player face north-east instead of north.
+
+### 35.3 The car sprite: the `CARI` counting scheme
+
+The `CARI` chunk of the style file holds the car models.  An entry is
+variable-length: 14 fixed bytes, then `num_remaps` remap bytes, then the
+door count and `num_doors` door records of two bytes each.
+
+The second byte of an entry looks like a sprite number, but it is not: it is
+a *counter*.  `gtx_0x106C::BuildCarInfoContainer_5AA9A0` walks the whole
+section and turns the bytes into a running sprite number:
+
+```cpp
+if (pCarInfoIter->sprite)          // the byte is 0 or 1
+{
+    total_sprite += last_car_sprite;
+    last_car_sprite = pCarInfoIter->sprite;
+}
+pCarInfoIter->sprite = total_sprite;
+```
+
+So an entry with a non-zero byte starts a new sprite, and an entry with a
+zero byte reuses the number of the entry before it.  `wil.sty` has 83 car
+models and 77 car sprites (`SPRB`), which is exactly what the counting
+gives: the models 0, 1, 2, ... get the numbers 0, 1, 2, ..., the model 84
+(raw byte 0) shares the number of the model before it.
+
+The number is the index inside the car sprite range.  The global sprite index
+is `sprite_graphic_bases()[0] + sprite`, the same rule as
+`gtx_0x106C::GetSpriteTrueIndex_5AA460` uses for `sprite_types_enum::car_2`.
+The rebuild used the raw byte of the entry, so every car got the sprite
+number 1 - all parked cars looked the same.
+
+The car picture is the sprite itself; the smaller "delta" pictures of the
+style file (`DELS`/`DELX`) are the dents, the doors and the lights that are
+drawn on top of it.  The rebuild does not draw the deltas yet.
+
+### 35.4 The collision box and the remap
+
+The collision box comes from the `w` and `h` bytes of the `CARI` entry: they
+are pixel counts, the engine converts them with `gPixelsToFix16` (1/64 of a
+tile per pixel) and uses them as the full width and height of the shape, so
+the half extents are `w / 128` and `h / 128` tiles.  The visual size of the
+car is the size of the sprite (the picture is 30x58 pixels for the model 13,
+for example).
+
+The remap of the script is the *palette* of the car:
+`Car::SetCarRemap` calls `Sprite::SetRemap(remap)`, which switches the
+sprite's palette type to `palette_types_enum::car_remaps_3`, and the palette
+is `car_remap_base + remap` (3081 in `wil.sty`).  The list of remaps in the
+`CARI` entry is a different thing: it holds the palettes the *random* remap
+of a traffic car picks from (`Car::AssignRandomRemap_43A7D0`).
+
+### 35.5 Entering a car
+
+The player enters the car in front of him with the enter key
+(`Player::HandleControls_5668D0` uses
+`CarManager::GetNearestFrontVehicle_445210`).  A car can only be entered
+when it is not a trailer: `Car::IsEnterable_445360` refuses a car whose
+`info_flags` have the `trailer` bit (`Car::IsTrailerInfo_421640`).  The
+container (the model 65) and the truck trailer (the model 66) have that bit
+(0x11), the truck cabs (the models 63, 64) have the `truck_cab` bit and can
+be entered.
+
+### 35.6 What the rebuild implements
+
+* The parked cars of the level script are parsed (`ScrFile::cars`), placed on
+  the ground and drawn with their own sprite and their own remap.
+* Every car model gets its own sprite through the counting scheme of
+  `BuildCarInfoContainer_5AA9A0`; the rotation comes from the script in
+  degrees.
+* The cars block the player and the pedestrians: the collision box is the
+  `CARI` `w`/`h` footprint.
+* The enter key gets the player into the nearest car and out of it again;
+  a trailer (the container) cannot be entered.
+
+Not implemented yet: driving the car, the doors, the damage and the deltas,
+the engine sound, the trailers of the truck cabs and the traffic cars.
+

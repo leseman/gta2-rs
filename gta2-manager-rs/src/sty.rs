@@ -100,6 +100,10 @@ pub struct StyCarInfo {
     pub model: u8,
     /// The sprite index within the car sprite range
     /// (`sprite_graphic_bases()[0] + sprite`).
+    ///
+    /// This is the *cumulative* sprite number the engine computes in
+    /// `gtx_0x106C::BuildCarInfoContainer_5AA9A0`, not the raw byte of the
+    /// `CARI` entry.
     pub sprite: u8,
     /// The car width in pixels.
     pub w: u8,
@@ -109,6 +113,12 @@ pub struct StyCarInfo {
     pub num_remaps: u8,
     /// The number of doors.
     pub num_doors: u8,
+    /// The `info_flags` byte of the entry (`car_info_flag`).
+    ///
+    /// Bit 0x10 (`car_info_flag::trailer`) marks a trailer: the engine's
+    /// `Car::IsTrailerInfo_421640` refuses to enter those, so the container
+    /// (the car model 65) cannot be driven.
+    pub info_flags: u8,
 }
 
 /// One entry of the `OBJI` section: an object type and its sprite count.
@@ -361,28 +371,44 @@ impl StyFile {
     ///
     /// The CARI entries are variable-length: 14 fixed bytes plus
     /// `num_remaps` remap bytes, plus `num_doors` door entries (2 bytes each).
+    ///
+    /// The `sprite` byte of an entry is *not* the sprite number.  The
+    /// engine's `gtx_0x106C::BuildCarInfoContainer_5AA9A0` walks the whole
+    /// section and turns the bytes into a running sprite number:
+    ///
+    /// ```text
+    /// if (entry.sprite != 0) { total_sprite += last_car_sprite; last_car_sprite = entry.sprite; }
+    /// entry.sprite = total_sprite;
+    /// ```
+    ///
+    /// So an entry with a non-zero byte starts a new sprite, while an entry
+    /// with a zero byte reuses the number of the entry before it.  The
+    /// resulting number is the sprite's index inside the car sprite range.
     pub fn car_info(&self) -> Option<Vec<StyCarInfo>> {
         let section = self.get_section(b"CARI")?;
         let mut info = Vec::new();
         let mut pos = 0;
+        // The running sprite number of `BuildCarInfoContainer_5AA9A0`.
+        let mut total_sprite: u8 = 0;
+        let mut last_car_sprite: u8 = 0;
         while pos < section.data.len() {
             if pos + 14 > section.data.len() {
                 break;
             }
             let model = section.data[pos];
-            let sprite = section.data[pos + 1];
+            let raw_sprite = section.data[pos + 1];
             let w = section.data[pos + 2];
             let h = section.data[pos + 3];
             let num_remaps = section.data[pos + 4];
-            let passengers = section.data[pos + 5];
+            let _passengers = section.data[pos + 5];
             let _wreck = section.data[pos + 6];
             let _rating = section.data[pos + 7];
             let _fwo = section.data[pos + 8];
             let _rwo = section.data[pos + 9];
             let _fwo2 = section.data[pos + 10];
             let _rwo2 = section.data[pos + 11];
-            let _info_flags = section.data[pos + 12];
             let _info_flags_2 = section.data[pos + 13];
+            let info_flags = section.data[pos + 12];
             pos += 14;
             pos += num_remaps as usize;
             if pos >= section.data.len() {
@@ -391,23 +417,31 @@ impl StyFile {
             let num_doors = section.data[pos];
             pos += 1;
             pos += num_doors as usize * 2;
+            // `BuildCarInfoContainer_5AA9A0`: a non-zero byte starts a new
+            // sprite, a zero byte reuses the current one.
+            if raw_sprite != 0 {
+                total_sprite = total_sprite.wrapping_add(last_car_sprite);
+                last_car_sprite = raw_sprite;
+            }
             info.push(StyCarInfo {
                 model,
-                sprite,
+                sprite: total_sprite,
                 w,
                 h,
                 num_remaps,
                 num_doors,
+                info_flags,
             });
         }
         Some(info)
     }
 
-    /// The global sprite index of a car model's first sprite.
+    /// The global sprite index of a car model's sprite.
     ///
     /// `None` when the style file has no car info for that model.  The
     /// sprites of cars live in the car sprite range
-    /// (`sprite_graphic_bases()[0] + sprite`).
+    /// (`sprite_graphic_bases()[0] + sprite`), where `sprite` is the
+    /// cumulative sprite number of the `CARI` entry.
     pub fn car_sprite(&self, model: u8) -> Option<usize> {
         let base = self.sprite_graphic_bases()?[0] as usize;
         let info = self.car_info()?;
@@ -770,6 +804,70 @@ mod tests {
             .expect("ped/280 should decode");
         assert_eq!((punch.width, punch.height), (20, 16));
         assert_ne!(punch.pixels, standing.pixels);
+    }
+
+    /// The car models of the parking lot of the first level use different
+    /// sprites.
+    ///
+    /// The `CARI` section holds 83 car models but only 77 car sprites, so
+    /// the engine's `BuildCarInfoContainer_5AA9A0` counts the sprite bytes
+    /// into a running sprite number.  The parking lot around x 88, y 130 has
+    /// the models 13, 36, 50 and 65 - they must not share one sprite.
+    #[test]
+    fn the_car_models_use_different_sprites() {
+        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+            .expect("wil.sty should exist");
+        let sty = StyFile::parse(&data).expect("wil.sty should parse");
+        let pal = sty.extract_palette_data();
+
+        // The cumulative sprite numbers of the engine's counting scheme.
+        let info = sty.car_info().expect("CARI");
+        let sprite_of = |model: u8| info.iter().find(|e| e.model == model).unwrap().sprite;
+        assert_eq!(sprite_of(0), 0);
+        assert_eq!(sprite_of(13), 12);
+        assert_eq!(sprite_of(18), 16);
+        assert_eq!(sprite_of(36), 31);
+        assert_eq!(sprite_of(50), 44);
+        assert_eq!(sprite_of(65), 59);
+        // The highest number is the last car sprite of the style file
+        // (`SPRB` says 77 car sprites).
+        assert_eq!(info.iter().map(|e| e.sprite).max(), Some(76));
+
+        // The parking lot models get four different sprites...
+        let models = [13u8, 36, 50, 65];
+        let indices: Vec<usize> = models
+            .iter()
+            .map(|model| sty.car_sprite(*model).expect("car sprite"))
+            .collect();
+        assert_eq!(indices, vec![12, 31, 44, 59]);
+        let mut sorted = indices.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 4, "the car models must not share a sprite");
+
+        // ...and four different pictures.
+        let sprites: Vec<StySprite> = models
+            .iter()
+            .map(|model| {
+                sty.parse_sprite(
+                    &pal,
+                    sty.car_sprite(*model).expect("car sprite"),
+                    SpritePalette::CarRemap(3),
+                )
+                .expect("car sprite should decode")
+            })
+            .collect();
+        for i in 0..sprites.len() {
+            for j in (i + 1)..sprites.len() {
+                assert_ne!(
+                    sprites[i].pixels, sprites[j].pixels,
+                    "the car models {} and {} must look different",
+                    models[i], models[j]
+                );
+            }
+        }
+        // The container (model 65) is the long one.
+        assert!(sprites[3].height > sprites[0].height);
     }
 
     #[test]

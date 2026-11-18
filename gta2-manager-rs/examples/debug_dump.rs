@@ -648,6 +648,58 @@ fn dump_ped_sheet(path: &str) {
     println!("wrote {path} ({cw}x{ch})");
 }
 
+/// Dump the car sprites of the parking lot of the first level.
+///
+/// The level script places the car models 13, 36, 50 and 65 around x 88,
+/// y 130 (the B-Type, the Messer, the Stype and the truck container).  Each
+/// model has its own sprite in the `CARI` section, so the sheet shows four
+/// different cars.
+fn dump_car_sheet(path: &str) {
+    use gta2_manager_rs::sty::SpritePalette;
+    let sty_data = std::fs::read(format!("{ROOT}/data/wil.sty")).unwrap();
+    let sty = StyFile::parse(&sty_data).unwrap();
+    let pal: Option<PaletteData> = sty.extract_palette_data();
+
+    let models = [13u8, 36, 50, 65];
+    let scale = 2;
+    let cell = 80 * scale;
+    let cw = models.len() * cell;
+    let ch = cell;
+    let mut canvas = vec![0u8; cw * ch * 3];
+    for (col, model) in models.iter().enumerate() {
+        let index = sty.car_sprite(*model).expect("car sprite");
+        let sprite = sty
+            .parse_sprite(&pal, index, SpritePalette::CarRemap(3))
+            .expect("car sprite should decode");
+        let w = sprite.width as usize;
+        let h = sprite.height as usize;
+        println!("model {model} -> sprite {index} ({w}x{h})");
+        for y in 0..h {
+            for x in 0..w {
+                let si = (y * w + x) * 4;
+                if sprite.pixels[si + 3] == 0 {
+                    continue;
+                }
+                for sy in 0..scale {
+                    for sx in 0..scale {
+                        let px = col * cell + x * scale + sx + 4;
+                        let py = y * scale + sy + 4;
+                        if px >= cw || py >= ch {
+                            continue;
+                        }
+                        let di = (py * cw + px) * 3;
+                        canvas[di] = sprite.pixels[si];
+                        canvas[di + 1] = sprite.pixels[si + 1];
+                        canvas[di + 2] = sprite.pixels[si + 2];
+                    }
+                }
+            }
+        }
+    }
+    write_bmp(path, cw, ch, &canvas);
+    println!("wrote {path} ({cw}x{ch})");
+}
+
 fn main() {
     let what = std::env::args().nth(1).unwrap_or_else(|| "tiles".to_string());
     let (tiles, map) = load();
@@ -678,6 +730,7 @@ fn main() {
             render_map(&tiles, &map, a[0], a[1], a[2], a[3], a[4] as usize, "/tmp/map_area.bmp");
         }
         "peds" => dump_ped_sheet("/tmp/ped_sheet.bmp"),
+        "cars" => dump_car_sheet("/tmp/car_sheet.bmp"),
         other => println!("unknown: {other}"),
     }
 }

@@ -123,6 +123,11 @@ impl<'a> ScrCommand<'a> {
     /// with the same data: the position (`Fix16`, 16.14 fixed point), the
     /// car model, the rotation in degrees and the remap palette.
     /// `ScriptThread::SCRCMD_PARKED_CAR_DECSET_503F80` reads them.
+    ///
+    /// The rotation field holds degrees: the engine turns it into an `Ang16`
+    /// with `rotation.ConvertAndMultiply(&kDegreesToAng16_6F8044, &rot)`,
+    /// and `kDegreesToAng16_6F8044` is `Ang16(0x4)` - four `Ang16` units per
+    /// degree.
     pub fn car(&self) -> Option<ScrCar> {
         match self.kind() {
             SCRCMD_PARKED_CAR_DECSET_2D
@@ -136,7 +141,7 @@ impl<'a> ScrCommand<'a> {
             x: self.fix16(0x0C)?,
             y: self.fix16(0x10)?,
             z: self.fix16(0x14)?,
-            rotation_deg: self.u16_at(0x18)? as f32 / 4.0,
+            rotation_deg: self.u16_at(0x18)? as f32,
             remap: *self.bytes.get(0x1A)?,
         })
     }
@@ -173,7 +178,8 @@ pub struct ScrCar {
     pub y: f32,
     /// The height in tiles; 255.0 means "snap to the ground".
     pub z: f32,
-    /// The facing in degrees (the `Ang16` counts four units per degree).
+    /// The facing in degrees (the engine multiplies it with
+    /// `kDegreesToAng16_6F8044` to get the `Ang16`).
     pub rotation_deg: f32,
     /// The car remap palette (`car_remap_enum`).
     pub remap: u8,
@@ -249,6 +255,10 @@ impl<'a> ScrFile<'a> {
     }
 
     /// The player's spawn (`SCRCMD_PLAYER_PED`), if the level has one.
+    ///
+    /// The rotation field holds degrees, like the rotation of a parked car:
+    /// the engine multiplies it with `kDegreesToAng16_6F8044` (`Ang16(0x4)`)
+    /// to get the `Ang16` of the spawned ped.
     pub fn player_start(&self) -> Option<ScrPlayerStart> {
         self.commands()
             .iter()
@@ -258,7 +268,7 @@ impl<'a> ScrFile<'a> {
                     x: command.fix16(0x0C)?,
                     y: command.fix16(0x10)?,
                     z: command.fix16(0x14)?,
-                    rotation: command.u16_at(0x18)? as f32 / 4.0,
+                    rotation: command.u16_at(0x18)? as f32,
                     remap: *command.bytes.get(0x1A)? as u8,
                 })
             })
@@ -306,7 +316,8 @@ pub struct ScrPlayerStart {
     pub y: f32,
     /// The height in tiles; 255.0 means "snap to the ground".
     pub z: f32,
-    /// The facing in degrees (the `Ang16` counts four units per degree).
+    /// The facing in degrees (the engine multiplies it with
+    /// `kDegreesToAng16_6F8044` to get the `Ang16`).
     pub rotation: f32,
     /// The ped remap (skin number).
     pub remap: u8,
@@ -382,7 +393,9 @@ mod tests {
         let scr = ScrFile::parse(&data).unwrap();
         let start = scr.player_start().expect("the script must have a player");
         assert_eq!((start.x, start.y), (159.5, 139.5));
-        assert_eq!(start.rotation, 45.0);
+        // The script stores the rotation in degrees (the engine multiplies it
+        // with `kDegreesToAng16_6F8044` to get the `Ang16`).
+        assert_eq!(start.rotation, 180.0);
         assert_eq!(start.remap, 25);
         let lighting = scr.lighting().expect("the script must set the ambient");
         assert!(lighting.ambient > 0.0);

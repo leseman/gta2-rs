@@ -196,6 +196,13 @@ fn load_area(area: &str) -> (std::cell::RefCell<MapRenderer>, GmpMap) {
     renderer
         .borrow_mut()
         .set_script_objects(&script_objects, &gmp_map);
+    // The parked cars the level script places (`SCRCMD_PARKED_CAR_DECSET_3D`).
+    let parked_cars = ScrFile::parse(&scr_data)
+        .unwrap_or_else(|| panic!("{area}.scr parse"))
+        .cars();
+    renderer
+        .borrow_mut()
+        .set_parked_cars(&parked_cars, &gmp_map);
     let [x, y, z] = start.position(&gmp_map);
     renderer.borrow_mut().set_player(
         x,
@@ -795,6 +802,58 @@ fn the_level_places_its_objects() {
     let count = renderer.borrow().script_object_count();
     assert!(count > 100, "the renderer placed {count} objects");
     let _ = gmp_map;
+}
+
+/// The level script places parked cars.  Every car model has its own sprite
+/// (the `CARI` section counts them into a running sprite number) and its own
+/// rotation - the script stores the rotation in degrees.
+#[test]
+fn the_level_places_its_parked_cars() {
+    let (renderer, _gmp_map) = load_area("wil");
+    let cars = ScrFile::parse(&std::fs::read("GTA2/data/wil.scr").unwrap())
+        .unwrap()
+        .cars();
+    assert_eq!(cars.len(), 50, "wil places 50 parked cars");
+
+    let parked = renderer.borrow().parked_cars_debug();
+    assert_eq!(parked.len(), 50, "the renderer placed every car");
+
+    // The parking lot around x 88, y 130 has four different car models:
+    // 13 (the B-Type), 36, 50 and 65 (the container).
+    let lot: Vec<_> = parked
+        .iter()
+        .filter(|(_, x, y, ..)| (*x - 88.0).abs() < 6.0 && (*y - 130.0).abs() < 6.0)
+        .collect();
+    assert_eq!(lot.len(), 4, "the parking lot has four cars: {lot:?}");
+    let models: Vec<u16> = lot.iter().map(|(model, ..)| *model).collect();
+    assert_eq!(models, vec![36, 13, 50, 65]);
+    // Four different models, four different pictures.
+    let sizes: Vec<(u16, u16)> = lot.iter().map(|c| (c.6, c.7)).collect();
+    let mut unique = sizes.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), 4, "the four cars must look different: {sizes:?}");
+
+    // The container (the model 65) is a trailer: the engine does not let the
+    // player enter it (`Car::IsEnterable_445360`).
+    let container = lot
+        .iter()
+        .find(|c| c.0 == 65)
+        .expect("the container in the parking lot");
+    assert!(!container.5, "the container must not be enterable");
+    // The other three cars can be entered.
+    for car in lot.iter().filter(|c| c.0 != 65) {
+        assert!(car.5, "the car model {} must be enterable", car.0);
+    }
+
+    // The rotation comes from the script in degrees: the cars in the lot
+    // point north (180) or a bit off it.
+    for car in &lot {
+        assert!(
+            car.3 >= 178.0 && car.3 <= 190.0,
+            "the rotation is in degrees: {car:?}"
+        );
+    }
 }
 
 #[test]
