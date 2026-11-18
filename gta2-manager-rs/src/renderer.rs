@@ -1966,12 +1966,20 @@ fn ped_blocks_move_index(
 
 /// Pushes a ped in the given direction by a small amount,
 /// so the moving ped can take its place.
-fn push_ped(ped: &mut Ped, dx: f32, dy: f32) {
-    const PUSH_DISTANCE: f32 = 0.2;
-    ped.x += dx * PUSH_DISTANCE;
-    ped.y += dy * PUSH_DISTANCE;
-    ped.x = ped.x.clamp(0.0, 255.0);
-    ped.y = ped.y.clamp(0.0, 255.0);
+///
+/// Returns `false` when the push destination hits a wall or the map edge,
+/// in which case the moving ped should be blocked instead of pushing.
+fn push_ped(map: &GmpMap, ped: &mut Ped, dx: f32, dy: f32) -> bool {
+    const PUSH_DISTANCE: f32 = 0.1; // smaller, smoother nudge
+    let nx = ped.x + dx * PUSH_DISTANCE;
+    let ny = ped.y + dy * PUSH_DISTANCE;
+    // Don't push into a wall or off the map.
+    if map.wall_blocks_move(ped.x, ped.y, nx, ny, ped.z) {
+        return false;
+    }
+    ped.x = nx.clamp(0.0, 255.0);
+    ped.y = ny.clamp(0.0, 255.0);
+    true
 }
 
 /// Does a shot from (x0, y0) to (x1, y1) cross a wall that stops bullets?
@@ -3548,11 +3556,15 @@ impl MapRenderer {
             );
             // `Ped::HandlePedHitByObject_45D000`: the player pushes peds
             // out of the way instead of stopping.
-            if let Some(blocking) = ped_blocks_move_index(&ped_positions, None, x, y, player.z) {
-                push_ped(&mut self.peds[blocking], dx, dy);
+            let can_move = if let Some(blocking) = ped_blocks_move_index(&ped_positions, None, x, y, player.z) {
+                push_ped(gmp_map, &mut self.peds[blocking], dx, dy)
+            } else {
+                true
+            };
+            if can_move {
+                player.x = x;
+                player.y = y;
             }
-            player.x = x;
-            player.y = y;
         } else {
             // The engine looks 3/16 of a tile ahead of the ped: when
             // there is no ground there the ped falls - even when it stands
@@ -3594,11 +3606,15 @@ impl MapRenderer {
                         try_move(gmp_map, player.x, player.y, player.z, mx * step, my * step);
                     // `Ped::HandlePedHitByObject_45D000`: the player pushes peds
                     // out of the way instead of stopping.
-                    if let Some(blocking) = ped_blocks_move_index(&ped_positions, None, x, y, player.z) {
-                        push_ped(&mut self.peds[blocking], mx, my);
+                    let can_move = if let Some(blocking) = ped_blocks_move_index(&ped_positions, None, x, y, player.z) {
+                        push_ped(gmp_map, &mut self.peds[blocking], mx, my)
+                    } else {
+                        true
+                    };
+                    if can_move {
+                        player.x = x;
+                        player.y = y;
                     }
-                    player.x = x;
-                    player.y = y;
                     if let Some(state) = player.step.as_mut() {
                         state.remaining -= step;
                         if state.remaining <= 0.0 {
@@ -3721,7 +3737,21 @@ impl MapRenderer {
             if let Some(blocking_index) =
                 ped_blocks_move_index(&ped_positions, Some(ped_index), nx, ny, ped.z)
             {
-                pushes.push((blocking_index, nx - ped.x, ny - ped.y));
+                // Check that the push destination is not a wall, so we don't
+                // shove a ped into a solid block.
+                let (bx, by, bz) = ped_positions[blocking_index];
+                let push_dx = nx - ped.x;
+                let push_dy = ny - ped.y;
+                let push_x = bx + push_dx * 0.1;
+                let push_y = by + push_dy * 0.1;
+                if map.wall_blocks_move(bx, by, push_x, push_y, bz) {
+                    // Wall behind the blocked ped: veer instead of pushing.
+                    let turn = if self.ped_rng.int(2) == 0 { 90.0 } else { -90.0 };
+                    ped.angle = (ped.angle + turn).rem_euclid(360.0);
+                    ped.timer = ped.timer.min(30);
+                    continue;
+                }
+                pushes.push((blocking_index, push_dx, push_dy));
             }
             if let Some(z) = ped_ground(map, nx, ny, ped.z) {
                 ped.x = nx;
@@ -3737,7 +3767,7 @@ impl MapRenderer {
 
         // Apply the deferred pushes now that the movement loop has ended.
         for (index, dx, dy) in pushes {
-            push_ped(&mut self.peds[index], dx, dy);
+            push_ped(map, &mut self.peds[index], dx, dy);
         }
 
         // `Ped::StateMachineTick_4626B0`: a dummy that stays off screen for
@@ -8724,23 +8754,25 @@ mod tests {
     /// Pushing a ped moves it in the push direction.
     #[test]
     fn push_ped_moves_it() {
+        let map = walkable_flat_map();
         let mut renderer = test_renderer();
         let mut ped = test_ped(100.0, 100.0, 1.0, 0.0);
-        push_ped(&mut ped, 1.0, 0.0);
-        assert_eq!(ped.x, 100.2, "ped pushed east");
+        assert!(push_ped(&map, &mut ped, 1.0, 0.0));
+        assert_eq!(ped.x, 100.1, "ped pushed east");
         assert_eq!(ped.y, 100.0, "ped not pushed north/south");
 
         let mut ped = test_ped(100.0, 100.0, 1.0, 0.0);
-        push_ped(&mut ped, -1.0, 0.0);
-        assert_eq!(ped.x, 99.8, "ped pushed west");
+        assert!(push_ped(&map, &mut ped, -1.0, 0.0));
+        assert_eq!(ped.x, 99.9, "ped pushed west");
     }
 
     /// `push_ped` clamps to the map bounds.
     #[test]
     fn push_ped_clamps_to_map_bounds() {
+        let map = walkable_flat_map();
         let mut renderer = test_renderer();
         let mut ped = test_ped(0.1, 100.0, 1.0, 0.0);
-        push_ped(&mut ped, -1.0, 0.0);
+        assert!(push_ped(&map, &mut ped, -1.0, 0.0));
         assert_eq!(ped.x, 0.0, "ped clamped to west map edge");
     }
 
@@ -8806,7 +8838,10 @@ mod tests {
             "the player's destination overlaps the ped"
         );
         if let Some(index) = blocking {
-            push_ped(&mut renderer.peds[index], 1.0, 0.0);
+            assert!(
+                push_ped(&map, &mut renderer.peds[index], 1.0, 0.0),
+                "push should succeed"
+            );
         }
         assert!(
             renderer.peds[0].x > 121.5,
