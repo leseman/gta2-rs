@@ -578,7 +578,11 @@ pub fn diagonal_solid_half(block: &BlockInfo, x_off: f32, y_off: f32) -> bool {
 /// covered by the engine's dummy collision object, so the game expects level
 /// designers to stop peds from reaching them.  Partial blocks only support a
 /// position inside their sub-cell footprint.
-fn walkable_top(block: &BlockInfo, level: i32, x_off: f32, y_off: f32) -> Option<f32> {
+/// The walkable top surface of a block at cell-local offset `(x_off, y_off)`.
+///
+/// Returns `None` for diagonal/triangular slopes (indices 45-52) which are
+/// not walkable.
+pub fn walkable_top(block: &BlockInfo, level: i32, x_off: f32, y_off: f32) -> Option<f32> {
     let slope_idx = block.slope_type >> 2;
     if (45..=52).contains(&slope_idx) {
         return None;

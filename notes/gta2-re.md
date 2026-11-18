@@ -3426,6 +3426,14 @@ ticks is deallocated (`Ped::StateMachineTick_4626B0`); `UpdateOnScreenCounter`
 resets the counter and counts the ped in `gNumPedsOnScreen_6787EC` while it is
 on screen.
 
+Pedestrians only walk on pavement (`BlockType::Pavement`, slope_type low bits
+= 2).  Grass, roads, slopes and other surfaces are not walkable for ordinary
+pedestrians.  The rebuild's `ped_ground` queries `walkable_top` but skips any
+block whose type is not pavement, so a ped approaching a non-pavement tile
+veers away instead of crossing onto it.  Fleeing pedestrians (when panicked by
+gunfire, etc.) are allowed to run on other tiles - that behaviour is deferred
+to a later iteration.
+
 ### 34.6 The sprites
 
 The pedestrian sprites live in the second graphic group of the `STY`

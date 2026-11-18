@@ -33,8 +33,8 @@
 //! the engine's order, preserving painter order exactly.
 
 use crate::map::{
-    face_flat, face_lighting, face_tile, partial_block_rect, slope_gradient, BlockInfo, BlockType,
-    FaceSide, GmpMap, MapLight, SlopeDirection, ZoneInfo,
+    face_flat, face_lighting, face_tile, partial_block_rect, slope_gradient, walkable_top,
+    BlockInfo, BlockType, FaceSide, GmpMap, MapLight, SlopeDirection, ZoneInfo,
 };
 use crate::sty::{StyFile, StySprite, StyTile};
 use crate::tile_anim::TileAnimations;
@@ -1826,11 +1826,38 @@ fn ped_speed(state: u8) -> f32 {
 /// The height a ped can walk to at (x, y), or `None` when there is nothing
 /// to stand on.
 ///
-/// The engine's pedestrians walk onto roads and up kerbs; `ground_z_near`
-/// accepts any surface within the step-up limit and reports the drop below a
-/// kerb, which is the height the ped lands on.
+/// Pedestrians only walk on pavement (`BlockType::Pavement`); grass, roads,
+/// slopes and other surfaces are not walkable for ordinary pedestrians.
 fn ped_ground(map: &GmpMap, x: f32, y: f32, from_z: f32) -> Option<f32> {
-    map.ground_z_near(x, y, from_z)
+    let xi = x.floor() as i32;
+    let yi = y.floor() as i32;
+    if !(0..256).contains(&xi) || !(0..256).contains(&yi) {
+        return None;
+    }
+    let column = map.columns[yi as usize * 256 + xi as usize].as_ref()?;
+    let x_off = x - xi as f32;
+    let y_off = y - yi as f32;
+    let limit = from_z + crate::map::MAX_STEP_UP;
+
+    for (i, &block_id) in column.block_ids.iter().enumerate().rev() {
+        if block_id == 0 {
+            continue;
+        }
+        let Some(block) = map.blocks.get(block_id as usize) else {
+            continue;
+        };
+        if block.block_type() != BlockType::Pavement {
+            continue;
+        }
+        let level = column.offset as i32 + i as i32;
+        let Some(top) = walkable_top(block, level, x_off, y_off) else {
+            continue;
+        };
+        if top <= limit + 1e-4 {
+            return Some(top);
+        }
+    }
+    None
 }
 
 /// `Char::SelectRandomIdleBehavior_54C580`: pick the next idle behaviour.
@@ -8118,6 +8145,89 @@ mod tests {
             ped.anim.frame, start_frame,
             "the walking animation should have advanced"
         );
+        assert_eq!(ped.z, 1.0, "the ped stays on the pavement top");
+    }
+
+    /// Pedestrians only walk on pavement, not on road or field tiles.
+    #[test]
+    fn the_peds_only_walk_on_pavement() {
+        // Tile (120, 120) is pavement; tile (121, 120) to its east is field.
+        let mut columns = vec![None; 256 * 256];
+        columns[120 * 256 + 120] = Some(crate::map::Column {
+            height: 1,
+            offset: 0,
+            block_ids: vec![1],
+        });
+        columns[121 * 256 + 120] = Some(crate::map::Column {
+            height: 1,
+            offset: 0,
+            block_ids: vec![2],
+        });
+        let map = crate::map::GmpMap {
+            base: vec![[0u16; 256]; 256],
+            columns,
+            blocks: vec![
+                crate::map::BlockInfo {
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                    lid: 0,
+                    arrows: 0,
+                    slope_type: 0,
+                },
+                crate::map::BlockInfo {
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                    lid: 0,
+                    arrows: 0,
+                    slope_type: 0x02, // pavement
+                },
+                crate::map::BlockInfo {
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                    lid: 0,
+                    arrows: 0,
+                    slope_type: 0x03, // field
+                },
+            ],
+            lights: Vec::new(),
+            tile_animations: Vec::new(),
+            map_objects: Vec::new(),
+            zones: Vec::new(),
+            zone_info_indices: Vec::new(),
+            zone_infos: Vec::new(),
+        };
+        let mut renderer = test_renderer();
+        renderer.set_player(119.5, 120.5, 1.0, 90.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+
+        // Place the ped at the centre of the pavement tile, facing east
+        // toward the field tile.
+        renderer.peds.push(test_ped(120.5, 120.5, 1.0, 90.0));
+        renderer.peds[0].state = 3; // brisk walk
+        renderer.peds[0].timer = 400;
+
+        for _ in 0..50 {
+            renderer.tick_peds(&map);
+        }
+        let ped = renderer
+            .peds
+            .iter()
+            .find(|ped| (ped.kind == PedKind::Dummy))
+            .expect("the test ped is still on the map");
+
+        // The ped must not have crossed onto the field tile at x = 121.
+        assert!(
+            ped.x < 121.0,
+            "the ped should not walk onto the field tile, got x = {}",
+            ped.x
+        );
+        // The ped must still be standing on the pavement top (z = 1.0).
         assert_eq!(ped.z, 1.0, "the ped stays on the pavement top");
     }
 
