@@ -34,11 +34,12 @@
 
 use crate::map::{
     face_flat, face_lighting, face_tile, partial_block_rect, slope_gradient, BlockInfo, BlockType,
-    FaceSide, GmpMap, MapLight, SlopeDirection,
+    FaceSide, GmpMap, MapLight, SlopeDirection, ZoneInfo,
 };
 use crate::sty::{StyFile, StySprite, StyTile};
 use crate::tile_anim::TileAnimations;
 use eframe::egui;
+use std::collections::HashMap;
 
 /// Dark fill for undrawn void regions so rare gaps do not look like render bugs.
 const VOID_COLOR: egui::Color32 = egui::Color32::from_rgb(30, 30, 36);
@@ -779,6 +780,13 @@ const STANDING_FRAMES: u8 = 4;
 const WALK_FRAMES: u8 = 6;
 /// The number of frames in the running animation.
 const RUN_FRAMES: u8 = 6;
+/// The maximum number of dummies on the map
+/// (`PedManager::field_0_max_dummy_chars`).
+const MAX_DUMMY_CHARS: usize = 50;
+/// Ticks an off-screen pedestrian survives (`gPedOffscreenDespawnTime_678656`).
+const PED_OFFSCREEN_DESPAWN: u32 = 40;
+/// The scale of the spawn jitter (`gSpawnJitterScale_678618`): 1/64 tile.
+const SPAWN_JITTER_SCALE: f32 = 1.0 / 64.0;
 /// Ticks a punch frame is shown (the engine's timer > 2).
 const PUNCH_FRAME_DELAY: u32 = 2;
 /// The number of frames in the punch animation.
@@ -1610,6 +1618,227 @@ impl Player {
     }
 }
 
+/// The local sprite base of each ped graphic type (`ped_graphic_type`).
+///
+/// `Char::field_26C_graphic_type` selects one of the three 158-sprite ped
+/// sets: the civilians (0), the named characters (158) and the cops (316).
+const PED_GRAPHIC_CIVILIAN: u16 = 0;
+#[allow(dead_code)]
+const PED_GRAPHIC_CHARACTER: u16 = 158;
+const PED_GRAPHIC_COP: u16 = 316;
+
+/// The local sprite index of the walking animation within a ped set
+/// (`Char_Anim_state::Walking_0`: `baseId + weapon_ofs + frame`).
+const PED_WALK_PED: usize = 0;
+/// The local sprite index of the running animation
+/// (`Char_Anim_state::Running_1`: `baseId + weapon_ofs + frame + 8`).
+const PED_RUN_PED: usize = 8;
+/// The local sprite index of the standing animation
+/// (`Char_Anim_state::Standing_2`: `baseId + 53 + frame`).
+const PED_STANDING_PED: usize = 53;
+
+/// The pedestrian variants `SpawnPedestrianAt_46E380` can create.
+///
+/// The elvis chain and the gang members are not implemented yet: the elvis
+/// ratio spawns an ordinary dummy (the engine spawns a chain of twelve
+/// elvises) and the gang ratio spawns the engine's "no gang found" dummy,
+/// because the GMP has no gang table - the gangs come from the level script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PedKind {
+    /// An ordinary civilian (`ped_type::dummy_3`, `graphic_type::civilian_0`).
+    Dummy,
+    /// The one mugger of the level (`ped_remap_mugger`, civilian art).
+    Mugger,
+    /// The one car thief of the level (`ped_remap_green_shorts`).
+    CarThief,
+    /// The one walking cop (`graphic_type::cop_2`, `ped_remap_blue_police`).
+    Cop,
+}
+
+/// A pedestrian walking around the map (`Ped` + `Char`).
+///
+/// This is the dummy half of the engine's pedestrians: it walks, stands and
+/// plays the ped animations.  The objectives, threat handling and combat are
+/// not implemented yet.
+struct Ped {
+    /// World position in tiles.
+    x: f32,
+    y: f32,
+    /// Feet height in tiles.
+    z: f32,
+    /// Facing direction in degrees (the engine's `Ang16` / 4, 0 = south).
+    angle: f32,
+    /// The sprite set (`Char::field_26C_graphic_type`).
+    graphic: u16,
+    /// The remap palette (`Ped::field_26A_remap`).
+    remap: u8,
+    /// The variant, for the "one at a time" limits.
+    kind: PedKind,
+    /// The current animation frame (`Char::field_68_animation_frame`).
+    anim: FrameAnim,
+    /// `Char::field_10_char_state`: 1 = walk, 3 = brisk walk, 4 = run,
+    /// 7 = stand still.
+    state: u8,
+    /// Ticks left in the current idle behaviour (`Char::field_46_timer`).
+    timer: u32,
+    /// The last rotation jitter (`Char::field_42_rotation_jitter`), used to
+    /// alternate its direction.
+    jitter: f32,
+    /// Ticks the ped has been off screen (`Ped::field_20E_offscreen_counter`).
+    offscreen: u32,
+}
+
+/// The animation frames of one ped sprite set and remap.
+struct PedSpriteSet {
+    walk: Vec<PlayerFrame>,
+    run: Vec<PlayerFrame>,
+    standing: Vec<PlayerFrame>,
+}
+
+impl PedSpriteSet {
+    /// Load the walk, run and standing frames of a ped graphic and remap.
+    fn load(
+        sty: &StyFile,
+        pal_data: &Option<crate::sty::PaletteData>,
+        graphic: u16,
+        remap: u8,
+    ) -> Self {
+        let Some(bases) = sty.sprite_graphic_bases() else {
+            return Self {
+                walk: Vec::new(),
+                run: Vec::new(),
+                standing: Vec::new(),
+            };
+        };
+        let base = bases[1] as usize + graphic as usize;
+        let frames = |first: usize, count: usize| {
+            (0..count)
+                .map(|frame| {
+                    sty.parse_sprite(
+                        pal_data,
+                        base + first + frame,
+                        crate::sty::SpritePalette::PedRemap(remap),
+                    )
+                    .map(PlayerFrame::new)
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default()
+        };
+        Self {
+            walk: frames(PED_WALK_PED, WALK_FRAMES as usize),
+            run: frames(PED_RUN_PED, RUN_FRAMES as usize),
+            standing: frames(PED_STANDING_PED, STANDING_FRAMES as usize),
+        }
+    }
+}
+
+/// A small deterministic RNG for the pedestrian spawner.
+///
+/// The engine uses its own `Rng` (`gRng_6F6784`); the rebuild only needs the
+/// same range of values, not the same sequence.
+struct PedRng(u32);
+
+impl PedRng {
+    fn next(&mut self) -> u32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        x
+    }
+
+    /// `Rng::get_int_4F7AE0`: a value in `0..max`.
+    fn int(&mut self, max: u32) -> u32 {
+        if max == 0 {
+            0
+        } else {
+            self.next() % max
+        }
+    }
+}
+
+/// The world rectangle the camera can see at height `z`.
+fn camera_view_bounds(
+    camera: &MapCamera,
+    screen: egui::Rect,
+    z: f32,
+) -> (f32, f32, f32, f32) {
+    let cam_height = camera.depth + 8.0;
+    let scale = screen.width() * camera.zoom / (cam_height - z).max(0.001);
+    let half_w = screen.width() * 0.5 / scale;
+    let half_h = screen.height() * 0.5 / scale;
+    (
+        camera.center_x - half_w,
+        camera.center_y - half_h,
+        camera.center_x + half_w,
+        camera.center_y + half_h,
+    )
+}
+
+/// The spawn side the camera owner's facing selects
+/// (`SpawnDummies_46EB60` + `Ang16::GetAngleFace_4F78F0`).
+fn angle_spawn_side(angle: f32) -> i32 {
+    // 0 = south, 90 = east, 180 = north, 270 = west.
+    let angle = angle.rem_euclid(360.0);
+    if angle < 45.0 || angle >= 315.0 {
+        3 // south: the bottom edge
+    } else if angle < 135.0 {
+        2 // east: the right edge
+    } else if angle < 225.0 {
+        1 // north: the top edge
+    } else {
+        0 // west: the left edge
+    }
+}
+
+/// The walking speed of a ped state, in tiles per logic tick.
+///
+/// `Char::TickMovementStateMachine_54C900`: state 1 walks at 1/64, state 3
+/// at `k_CollisionRepulsionSpeed` (1/32) and state 4 at 3/64 of a tile.
+fn ped_speed(state: u8) -> f32 {
+    match state {
+        3 => 1.0 / 32.0,
+        4 => 3.0 / 64.0,
+        _ => 1.0 / 64.0,
+    }
+}
+
+/// The height a ped can walk to at (x, y), or `None` when there is nothing
+/// to stand on.
+///
+/// The engine's pedestrians walk onto roads and up kerbs; `ground_z_near`
+/// accepts any surface within the step-up limit and reports the drop below a
+/// kerb, which is the height the ped lands on.
+fn ped_ground(map: &GmpMap, x: f32, y: f32, from_z: f32) -> Option<f32> {
+    map.ground_z_near(x, y, from_z)
+}
+
+/// `Char::SelectRandomIdleBehavior_54C580`: pick the next idle behaviour.
+///
+/// The engine switches on its global character counter: 0-8 walk, 9-14 walk
+/// briskly, 15 runs and 20 stands still.  The rebuild draws the same choices
+/// from the RNG, which gives the crowd the same mix of walkers, runners and
+/// people waiting around.
+fn ped_choose_behavior(ped: &mut Ped, rng: &mut PedRng) {
+    let (state, timer) = match rng.int(21) {
+        0..=8 => (1u8, rng.int(400)),
+        9..=14 => (3u8, rng.int(200)),
+        15 => (4u8, rng.int(200)),
+        20 => (7u8, rng.int(200)),
+        _ => (1u8, rng.int(400)),
+    };
+    let standing = state == 7;
+    let was_standing = ped.state == 7;
+    if standing != was_standing {
+        // The walk and stand animations have different frame counts, so
+        // restart the cycle when the pose changes.
+        ped.anim = FrameAnim::new();
+    }
+    ped.state = state;
+    ped.timer = timer;
+}
+
 /// Does the bullet hit a wall between its position and the new one?
 ///
 /// The bullet crosses the face of the tile it enters, so the test is the
@@ -1842,6 +2071,17 @@ pub struct MapRenderer {
     /// The mouse position is in window coordinates, so the pointer has to be
     /// moved into this rectangle before it can be unprojected.
     screen_rect: egui::Rect,
+    /// The pedestrian population (`PedManager`).
+    peds: Vec<Ped>,
+    /// The decoded ped sprite sets, keyed by `(graphic, remap)`.
+    ped_sprites: HashMap<(u16, u8), PedSpriteSet>,
+    /// The side of the view the next pedestrian spawns on
+    /// (`gSpawnSide_6787C8`): 0 = left, 1 = top, 2 = right, 3 = bottom.
+    ped_spawn_side: i32,
+    /// The position along the spawn side (`gSpawnIndex_6787C9`).
+    ped_spawn_index: i32,
+    /// The pedestrian RNG (`gRng_6F6784`).
+    ped_rng: PedRng,
 }
 
 /// A map object with its decoded sprite.
@@ -2014,6 +2254,11 @@ impl MapRenderer {
             pal_data: pal_data.clone(),
             tick_accum: 0.0,
             screen_rect: egui::Rect::NOTHING,
+            peds: Vec::new(),
+            ped_sprites: HashMap::new(),
+            ped_spawn_side: 0,
+            ped_spawn_index: 0,
+            ped_rng: PedRng(0x2545_F491),
         })
     }
 
@@ -3002,6 +3247,7 @@ impl MapRenderer {
             self.update_bullets(gmp_map);
             self.update_thrown(gmp_map);
             self.update_explosions();
+            self.tick_peds(gmp_map);
         }
 
         let Some(player) = self.player.as_mut() else {
@@ -3219,6 +3465,269 @@ impl MapRenderer {
         self.collect_pickups();
     }
 
+    /// The world rectangle the camera can see at height `z`.
+    fn view_bounds(&self, z: f32) -> (f32, f32, f32, f32) {
+        camera_view_bounds(&self.camera, self.screen_rect, z)
+    }
+
+    /// Whether a world point projects inside the camera's view.
+    fn point_on_screen(&self, x: f32, y: f32, z: f32) -> bool {
+        let (left, top, right, bottom) = self.view_bounds(z);
+        x >= left && x <= right && y >= top && y <= bottom
+    }
+
+    /// One logic tick of the pedestrian population (`PedManager`).
+    ///
+    /// The spawner follows `PedManager::Dummies_470330` /
+    /// `SpawnDummies_46EB60`: pedestrians appear along the edge of the view,
+    /// on pavement only, up to the zone's `ped_density / 25` on screen and
+    /// the engine's maximum of 50 dummies.
+    fn tick_peds(&mut self, map: &GmpMap) {
+        if self.player.is_none() {
+            return;
+        }
+        self.spawn_peds(map);
+
+        let Self { peds, ped_rng, .. } = self;
+        for ped in peds.iter_mut() {
+            match ped.state {
+                4 => ped.anim.tick(RUN_FRAME_DELAY, RUN_FRAMES),
+                7 => ped.anim.tick(STANDING_FRAME_DELAY, STANDING_FRAMES),
+                _ => ped.anim.tick(WALK_FRAME_DELAY, WALK_FRAMES),
+            }
+            if ped.timer > 0 {
+                ped.timer -= 1;
+            }
+            if ped.timer == 0 {
+                ped_choose_behavior(ped, ped_rng);
+            }
+            if ped.state == 7 {
+                continue;
+            }
+            // `Char::ApplyRandomRotationJitter_54C6C0`: one tick in 32 turns
+            // the ped by up to 45 degrees, which makes it wander instead of
+            // walking in a straight line.  The jitter alternates direction so
+            // the ped does not spiral off in one direction.
+            if ped_rng.int(32) > 22 {
+                let mut jitter = (ped_rng.int(16) as f32 - 8.0) * 45.0 / 8.0;
+                if jitter != 0.0 && jitter * ped.jitter > 0.0 {
+                    jitter = -jitter;
+                }
+                ped.jitter = jitter;
+                ped.angle = (ped.angle + jitter).rem_euclid(360.0);
+            }
+            let step = ped_speed(ped.state);
+            let (sin, cos) = ped.angle.to_radians().sin_cos();
+            let nx = ped.x + sin * step;
+            let ny = ped.y + cos * step;
+            let moved = if map.wall_blocks_move(ped.x, ped.y, nx, ny, ped.z) {
+                None
+            } else {
+                ped_ground(map, nx, ny, ped.z)
+            };
+            match moved {
+                Some(z) => {
+                    ped.x = nx;
+                    ped.y = ny;
+                    ped.z = z;
+                }
+                None => {
+                    // Blocked: veer to a free side
+                    // (`Char_B4_state::Veer_Right_From_Wall_8` and its left
+                    // counterpart turn the ped by a quarter circle).
+                    let turn = if ped_rng.int(2) == 0 { 90.0 } else { -90.0 };
+                    ped.angle = (ped.angle + turn).rem_euclid(360.0);
+                    ped.timer = ped.timer.min(30);
+                }
+            }
+        }
+
+        // `Ped::StateMachineTick_4626B0`: a dummy that stays off screen for
+        // `gPedOffscreenDespawnTime_678656` ticks is deallocated.
+        let camera = self.camera;
+        let screen = self.screen_rect;
+        for ped in self.peds.iter_mut() {
+            let (left, top, right, bottom) = camera_view_bounds(&camera, screen, ped.z);
+            let on_screen = ped.x >= left && ped.x <= right && ped.y >= top && ped.y <= bottom;
+            if on_screen {
+                ped.offscreen = 0;
+            } else {
+                ped.offscreen += 1;
+            }
+        }
+        self.peds.retain(|ped| ped.offscreen < PED_OFFSCREEN_DESPAWN);
+    }
+
+    /// `PedManager::SpawnDummies_46EB60`: spawn pedestrians along the edge of
+    /// the view.
+    fn spawn_peds(&mut self, map: &GmpMap) {
+        if self.peds.len() >= MAX_DUMMY_CHARS {
+            return;
+        }
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        let (player_angle, player_z) = (player.angle, player.z);
+        // `Dummies_470330`: while the camera owner moves, the spawn side is
+        // locked to the direction it faces and only one ped spawns per tick;
+        // a standing owner lets the spawner walk around the whole view.
+        let moving = player.speed > 0.0 || player.step.is_some();
+        let (view_left, view_top, view_right, view_bottom) = self.view_bounds(player_z);
+        if view_right <= view_left || view_bottom <= view_top {
+            return;
+        }
+
+        let tile_left = (view_left - 0.5).trunc() as i32;
+        let tile_right = (view_right + 0.5).trunc() as i32;
+        let tile_top = (view_top - 0.5).trunc() as i32;
+        let tile_bottom = (view_bottom + 0.5).trunc() as i32;
+        if tile_right <= tile_left || tile_bottom <= tile_top {
+            return;
+        }
+
+        let mut side = self.ped_spawn_side;
+        if moving {
+            side = angle_spawn_side(player_angle);
+        }
+        let count = if moving { 1 } else { 2 };
+
+        for _ in 0..count {
+            let bound_max = match side {
+                0 | 2 => tile_bottom - tile_top,
+                _ => tile_right - tile_left,
+            };
+            if self.ped_spawn_index > bound_max {
+                self.ped_spawn_index = 0;
+                if !moving {
+                    side = (side + 1) % 4;
+                }
+            }
+
+            // The engine's spawn rotations (`gSpawnRotation*_678*`): a ped
+            // spawns on an edge facing into the view.  `Ang16` counts
+            // quarter degrees, so 360 / 0 / 1080 / 720 are 90 / 0 / 270 / 180
+            // degrees in this rebuild's convention (0 = south).
+            let (mut x, mut y, angle) = match side {
+                0 => (tile_left as f32, (tile_top + self.ped_spawn_index) as f32, 90.0),
+                1 => ((tile_left + self.ped_spawn_index) as f32, tile_top as f32, 0.0),
+                2 => (tile_right as f32, (tile_top + self.ped_spawn_index) as f32, 270.0),
+                _ => ((tile_left + self.ped_spawn_index) as f32, tile_bottom as f32, 180.0),
+            };
+            // `GetSpawnJitter`: 1/64 tile times a random 8..39.
+            x += SPAWN_JITTER_SCALE * (self.ped_rng.int(32) + 8) as f32;
+            y += SPAWN_JITTER_SCALE * (self.ped_rng.int(32) + 8) as f32;
+            self.ped_spawn_index += 1;
+
+            if !(x > 1.0 && x < 254.0 && y > 1.0 && y < 254.0) {
+                continue;
+            }
+            let xi = x.floor() as i32;
+            let yi = y.floor() as i32;
+            let zone = map.zone_info_at(xi, yi);
+            let on_screen = self
+                .peds
+                .iter()
+                .filter(|ped| self.point_on_screen(ped.x, ped.y, ped.z))
+                .count();
+            if on_screen >= (zone.ped_density.max(0) as usize) / 25 {
+                continue;
+            }
+            let Some(zpos) = map.find_pavement_z(xi, yi) else {
+                continue;
+            };
+            let z = (zpos + 1) as f32;
+            if self.point_on_screen(x, y, z) {
+                continue;
+            }
+            if map.slope_b4_to_d0_at(xi, yi, zpos + 1) {
+                continue;
+            }
+            self.spawn_pedestrian(map, x, y, z, angle);
+        }
+        self.ped_spawn_side = side;
+    }
+
+    /// `SpawnPedestrianAt_46E380`: pick the kind of pedestrian from the
+    /// zone's ratios and give it its sprite set.
+    fn spawn_pedestrian(&mut self, map: &GmpMap, x: f32, y: f32, z: f32, angle: f32) {
+        let zone = map.zone_info_at(x.floor() as i32, y.floor() as i32);
+        let kind = self.choose_ped_kind(&zone);
+        if matches!(kind, PedKind::Mugger | PedKind::CarThief | PedKind::Cop)
+            && self.peds.iter().any(|ped| ped.kind == kind)
+        {
+            // The engine deallocates the new ped when the one of this kind
+            // is already alive (`goto delloc_ret_2`).
+            return;
+        }
+        let (graphic, remap) = match kind {
+            PedKind::Dummy => {
+                // `SpawnPedestrianAt_46E380`: a random civilian remap; the
+                // first four values are the dummy colours at 18..21 and the
+                // rest the dummy shirts at 31..51.
+                let mut remap = self.ped_rng.int(25) as u8;
+                if remap < 4 {
+                    remap += 18;
+                } else {
+                    remap += 27;
+                }
+                (PED_GRAPHIC_CIVILIAN, remap)
+            }
+            PedKind::Mugger => (PED_GRAPHIC_CIVILIAN, 17),
+            PedKind::CarThief => (PED_GRAPHIC_CIVILIAN, 15),
+            PedKind::Cop => (PED_GRAPHIC_COP, 0),
+        };
+        self.ensure_ped_sprites(graphic, remap);
+        self.peds.push(Ped {
+            x,
+            y,
+            z,
+            angle,
+            graphic,
+            remap,
+            kind,
+            anim: FrameAnim::new(),
+            state: 1,
+            timer: self.ped_rng.int(400),
+            jitter: 0.0,
+            offscreen: 1,
+        });
+    }
+
+    /// Pick the kind of pedestrian from the zone's per-mille ratios.
+    fn choose_ped_kind(&mut self, zone: &ZoneInfo) -> PedKind {
+        let rng_val = self.ped_rng.int(1000) as i32;
+        let mugger = zone.mugger_ratio.max(0) as i32;
+        let car_thief = zone.car_thief_ratio.max(0) as i32;
+        let elvis = zone.elvis_ratio.max(0) as i32;
+        let gang = zone.gang_char_ratio.max(0) as i32;
+        let cop = zone.police_ped_ratio.max(0) as i32;
+        if rng_val < mugger {
+            PedKind::Mugger
+        } else if rng_val < mugger + car_thief {
+            PedKind::CarThief
+        } else if rng_val < mugger + car_thief + elvis {
+            // The elvis chain is not implemented; spawn a dummy instead.
+            PedKind::Dummy
+        } else if rng_val < mugger + car_thief + elvis + gang {
+            // The GMP has no gang table, so the engine's "no gang found"
+            // fallback applies: an ordinary dummy.
+            PedKind::Dummy
+        } else if rng_val < mugger + car_thief + elvis + gang + cop {
+            PedKind::Cop
+        } else {
+            PedKind::Dummy
+        }
+    }
+
+    /// Decode a ped sprite set once per `(graphic, remap)`.
+    fn ensure_ped_sprites(&mut self, graphic: u16, remap: u8) {
+        if self.ped_sprites.contains_key(&(graphic, remap)) {
+            return;
+        }
+        let set = PedSpriteSet::load(&self.sty_file, &self.pal_data, graphic, remap);
+        self.ped_sprites.insert((graphic, remap), set);
+    }
+
     /// Sum the static point lights at a world position.
     fn light_sum(&self, pos: [f32; 3]) -> [f32; 3] {
         let mut sum = [0.0f32; 3];
@@ -3304,6 +3813,7 @@ impl MapRenderer {
         self.render_bullets(ui, screen, gmp_map, layer);
         self.render_thrown(ui, screen, gmp_map, layer);
         self.render_map_objects(ui, screen, gmp_map, layer);
+        self.render_peds(ui, screen, gmp_map, layer);
         let player_layer = self
             .player
             .as_ref()
@@ -3637,6 +4147,74 @@ impl MapRenderer {
                 object.y,
                 z,
                 object.rotation,
+                1.0,
+            );
+        }
+    }
+
+    /// Draw the pedestrians of block layer `layer`.
+    ///
+    /// A ped is a flat top-down sprite like the player's, rotated by its
+    /// facing and drawn at `RoundZToLayer(z)`.  The frames come from the
+    /// shared sprite set of its graphic and remap, so a whole crowd shares
+    /// one texture per frame.
+    fn render_peds(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: egui::Rect,
+        gmp_map: &GmpMap,
+        layer: i32,
+    ) {
+        if self.peds.is_empty() {
+            return;
+        }
+        let camera = self.camera;
+        let screen_scale = self.screen_scale(screen.width());
+        let Self { peds, ped_sprites, .. } = self;
+        for ped in peds.iter() {
+            if sprite_layer(gmp_map, ped.x, ped.y, ped.z) != layer {
+                continue;
+            }
+            let Some(set) = ped_sprites.get_mut(&(ped.graphic, ped.remap)) else {
+                continue;
+            };
+            let frames = match ped.state {
+                4 => &mut set.run,
+                7 => &mut set.standing,
+                _ => &mut set.walk,
+            };
+            let Some(frame) = frames.get_mut(ped.anim.frame as usize) else {
+                continue;
+            };
+            let width = frame.sprite.width as usize;
+            let height = frame.sprite.height as usize;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            if frame.texture.is_none() {
+                let image =
+                    egui::ColorImage::from_rgba_unmultiplied([width, height], &frame.sprite.pixels);
+                frame.texture = Some(ui.ctx().load_texture(
+                    "ped_sprite",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+            let Some(texture) = frame.texture.as_ref().map(|t| t.id()) else {
+                continue;
+            };
+            let z = (ped.z * 64.0).round() / 64.0;
+            draw_flat_sprite(
+                ui,
+                screen,
+                &camera,
+                screen_scale,
+                texture,
+                &frame.sprite,
+                ped.x,
+                ped.y,
+                z,
+                ped.angle,
                 1.0,
             );
         }
@@ -4690,6 +5268,9 @@ mod tests {
             lights: Vec::new(),
             tile_animations: Vec::new(),
             map_objects: Vec::new(),
+            zones: Vec::new(),
+            zone_info_indices: Vec::new(),
+            zone_infos: Vec::new(),
         }
     }
 
@@ -4727,6 +5308,9 @@ mod tests {
             lights: Vec::new(),
             tile_animations: Vec::new(),
             map_objects: Vec::new(),
+            zones: Vec::new(),
+            zone_info_indices: Vec::new(),
+            zone_infos: Vec::new(),
         }
     }
 
@@ -4756,6 +5340,11 @@ mod tests {
             pal_data: None,
             tick_accum: 0.0,
             screen_rect: egui::Rect::NOTHING,
+            peds: Vec::new(),
+            ped_sprites: HashMap::new(),
+            ped_spawn_side: 0,
+            ped_spawn_index: 0,
+            ped_rng: PedRng(0x2545_F491),
         }
     }
 
@@ -6763,6 +7352,9 @@ mod tests {
             lights: Vec::new(),
             tile_animations: Vec::new(),
             map_objects: Vec::new(),
+            zones: Vec::new(),
+            zone_info_indices: Vec::new(),
+            zone_infos: Vec::new(),
         }
     }
 
@@ -6841,6 +7433,11 @@ mod tests {
             pal_data: None,
             tick_accum: 0.0,
             screen_rect: egui::Rect::NOTHING,
+            peds: Vec::new(),
+            ped_sprites: HashMap::new(),
+            ped_spawn_side: 0,
+            ped_spawn_index: 0,
+            ped_rng: PedRng(0x2545_F491),
         }
     }
 
@@ -7335,6 +7932,190 @@ mod tests {
             renderer.camera.center_y = y as f32 + 0.5;
             // Must not panic while building the diagonal/triangular geometry.
             let _ = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+        }
+    }
+
+    /// A 640x480 view, the size the live tests use.
+    fn ped_screen() -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0))
+    }
+
+    /// A pedestrian with the given position, for the movement tests.
+    fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
+        Ped {
+            x,
+            y,
+            z,
+            angle,
+            graphic: PED_GRAPHIC_CIVILIAN,
+            remap: 27,
+            kind: PedKind::Dummy,
+            anim: FrameAnim::new(),
+            state: 1,
+            timer: 400,
+            jitter: 0.0,
+            offscreen: 0,
+        }
+    }
+
+    /// The spawner puts the pedestrians on the pavement just outside the
+    /// view, walking inwards (`PedManager::SpawnDummies_46EB60`).
+    #[test]
+    fn the_peds_spawn_on_the_pavement_outside_the_view() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+
+        // The view is about 9x6.8 tiles, so the spawner walks its edge.
+        for _ in 0..12 {
+            renderer.tick_peds(&map);
+        }
+
+        assert!(
+            !renderer.peds.is_empty(),
+            "the spawner should have created pedestrians"
+        );
+        let (left, top, right, bottom) = renderer.view_bounds(1.0);
+        for ped in &renderer.peds {
+            assert!(
+                ped.x < left || ped.x > right || ped.y < top || ped.y > bottom,
+                "a ped spawned inside the view at ({}, {})",
+                ped.x,
+                ped.y
+            );
+            assert!(
+                (ped.z - 1.0).abs() < 1e-4,
+                "a ped should stand on the pavement top (z = 1), got {}",
+                ped.z
+            );
+        }
+    }
+
+    /// The pedestrians walk, and their animation advances.
+    #[test]
+    fn the_peds_walk_and_animate() {
+        let map = walkable_flat_map();
+        let mut renderer = test_renderer();
+        renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+        renderer.peds.push(test_ped(120.0, 120.0, 1.0, 0.0));
+        renderer.peds[0].state = 3; // the brisk walk, 1/32 tile per tick
+        renderer.peds[0].timer = 400;
+
+        let start = (renderer.peds[0].x, renderer.peds[0].y);
+        let start_frame = renderer.peds[0].anim.frame;
+        for _ in 0..10 {
+            renderer.tick_peds(&map);
+        }
+        let ped = renderer
+            .peds
+            .iter()
+            .find(|ped| (ped.x - start.0).abs() < 2.0 && (ped.y - start.1).abs() < 2.0)
+            .expect("the test ped is still on the map");
+
+        assert!(
+            (ped.x - start.0).abs() > 0.05 || (ped.y - start.1).abs() > 0.05,
+            "the ped should have walked away from ({}, {}), it is at ({}, {})",
+            start.0,
+            start.1,
+            ped.x,
+            ped.y
+        );
+        assert_ne!(
+            ped.anim.frame, start_frame,
+            "the walking animation should have advanced"
+        );
+        assert_eq!(ped.z, 1.0, "the ped stays on the pavement top");
+    }
+
+    /// A pedestrian that stays off screen for the engine's despawn time is
+    /// deallocated (`Ped::StateMachineTick_4626B0`).
+    #[test]
+    fn the_peds_despawn_when_they_stay_off_screen() {
+        let mut map = walkable_flat_map();
+        // No pedestrians spawn on their own, so only the test ped is left.
+        map.zone_infos = vec![ZoneInfo {
+            ped_density: 0,
+            ..ZoneInfo::default()
+        }];
+        let mut renderer = test_renderer();
+        renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+        renderer.peds.push(test_ped(5.5, 5.5, 1.0, 0.0));
+
+        for _ in 0..(PED_OFFSCREEN_DESPAWN - 1) {
+            renderer.tick_peds(&map);
+        }
+        assert_eq!(
+            renderer.peds.len(),
+            1,
+            "the ped survives just under the despawn time"
+        );
+        renderer.tick_peds(&map);
+        assert!(
+            renderer.peds.is_empty(),
+            "the off-screen ped should have been deallocated"
+        );
+    }
+
+    /// Only one mugger and one car thief are alive at a time
+    /// (`SpawnPedestrianAt_46E380`'s `delloc_ret_2`).
+    #[test]
+    fn there_is_only_one_mugger_at_a_time() {
+        let mut map = walkable_flat_map();
+        map.zone_infos = vec![ZoneInfo {
+            mugger_ratio: 1000,
+            ..ZoneInfo::default()
+        }];
+        let mut renderer = test_renderer();
+        renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+
+        for _ in 0..30 {
+            renderer.tick_peds(&map);
+        }
+        let muggers = renderer
+            .peds
+            .iter()
+            .filter(|ped| ped.kind == PedKind::Mugger)
+            .count();
+        assert_eq!(muggers, 1, "the engine keeps a single mugger alive");
+        assert!(
+            renderer.peds.iter().all(|ped| ped.remap == 17),
+            "the mugger uses the mugger remap"
+        );
+    }
+
+    /// The pedestrian sprite sets decode the engine's walk, run and standing
+    /// animations from the shipped `wil.sty`.
+    #[test]
+    fn the_ped_sprite_sets_decode() {
+        let data = match std::fs::read("GTA2/data/wil.sty") {
+            Ok(data) => data,
+            Err(_) => return,
+        };
+        let sty = crate::sty::StyFile::parse(&data).unwrap();
+        let pal = sty.extract_palette_data();
+        for (graphic, remap) in [
+            (PED_GRAPHIC_CIVILIAN, 27u8),
+            (PED_GRAPHIC_CHARACTER, 25),
+            (PED_GRAPHIC_COP, 0),
+        ] {
+            let set = PedSpriteSet::load(&sty, &pal, graphic, remap);
+            assert_eq!(set.walk.len(), WALK_FRAMES as usize, "walk frames");
+            assert_eq!(set.run.len(), RUN_FRAMES as usize, "run frames");
+            assert_eq!(
+                set.standing.len(),
+                STANDING_FRAMES as usize,
+                "standing frames"
+            );
+            for frame in &set.walk {
+                assert!(
+                    frame.sprite.pixels.iter().skip(3).step_by(4).any(|&a| a == 255),
+                    "the walk frame should have opaque pixels"
+                );
+            }
         }
     }
 }

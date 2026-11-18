@@ -23,6 +23,105 @@ pub struct GmpMap {
     pub tile_animations: Vec<TileAnimation>,
     /// Map objects from the GMP `MOBJ` chunk.
     pub map_objects: Vec<MapObject>,
+    /// Zones from the GMP `ZONE` chunk (`gmp_map_zone`).
+    pub zones: Vec<GmpZone>,
+    /// For each zone, the index of its record in [`GmpMap::zone_infos`].
+    ///
+    /// The engine's `Map_0x370::field_330_pZoneArray`: only the navigation
+    /// zones (types 1, 10 and 15) get a record, and zones that share a name
+    /// share one record.  Everything else is 0, the default record.
+    pub zone_info_indices: Vec<u8>,
+    /// The deduplicated zone info records (`gmp_zone_info`).
+    ///
+    /// Index 0 is the default that applies outside every navigation zone.
+    pub zone_infos: Vec<ZoneInfo>,
+}
+
+/// A zone from the GMP `ZONE` chunk.
+///
+/// The records are variable length (`Map_0x370::build_zone_list_4E90E0`):
+///
+/// ```text
+/// u8 zone_type;   // `gmp_zone_type`
+/// u8 x, y, w, h;  // tile rectangle, x/y inclusive, w/h in tiles
+/// u8 name_length;
+/// char name[name_length];
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GmpZone {
+    /// The `gmp_zone_type` value (1 = navigation, 10 = information,
+    /// 14 = gang, 15 = local navigation, ...).
+    pub zone_type: u8,
+    /// Left tile of the rectangle.
+    pub x: u8,
+    /// Top tile of the rectangle.
+    pub y: u8,
+    /// Width of the rectangle in tiles.
+    pub w: u8,
+    /// Height of the rectangle in tiles.
+    pub h: u8,
+    /// The zone name (the level script refers to zones by this name).
+    pub name: String,
+}
+
+impl GmpZone {
+    /// `gmp_map_zone::ContainsPoint_463020`.
+    #[inline]
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x as i32
+            && y >= self.y as i32
+            && x < self.x as i32 + self.w as i32
+            && y < self.y as i32 + self.h as i32
+    }
+}
+
+/// The densities and character ratios of one zone (`gmp_zone_info`).
+///
+/// The values are `s16` in the engine; the script's `SET_ZONE_INFO` and the
+/// `SET_*` commands modify them.  The defaults are the ones
+/// `Map_0x370::do_process_loaded_zone_data_4E8E30` writes into every record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZoneInfo {
+    /// `field_0_car_density`.
+    pub car_density: i16,
+    /// `field_2_goodcar_ratio`.
+    pub good_car_ratio: i16,
+    /// `field_4_badcar_ratio`.
+    pub bad_car_ratio: i16,
+    /// `field_6_policecar_ratio`.
+    pub police_car_ratio: i16,
+    /// `field_8_gangcar_ratio`.
+    pub gang_car_ratio: i16,
+    /// `field_A_ped_density`.
+    pub ped_density: i16,
+    /// `field_C_mugger_ratio` (per mille).
+    pub mugger_ratio: i16,
+    /// `field_E_carthief_ratio` (per mille).
+    pub car_thief_ratio: i16,
+    /// `field_10_elvis_ratio` (per mille).
+    pub elvis_ratio: i16,
+    /// `field_12_gangchar_ratio` (per mille).
+    pub gang_char_ratio: i16,
+    /// `field_14_policeped_ratio` (per mille).
+    pub police_ped_ratio: i16,
+}
+
+impl Default for ZoneInfo {
+    fn default() -> Self {
+        Self {
+            car_density: 500,
+            good_car_ratio: 300,
+            bad_car_ratio: 300,
+            police_car_ratio: 100,
+            gang_car_ratio: 0,
+            ped_density: 500,
+            mugger_ratio: 50,
+            car_thief_ratio: 40,
+            elvis_ratio: 10,
+            gang_char_ratio: 200,
+            police_ped_ratio: 40,
+        }
+    }
 }
 
 /// A map object from the GMP `MOBJ` chunk.
@@ -929,6 +1028,86 @@ impl GmpMap {
         };
         level >= column.offset as i32 && level < column.height as i32
     }
+
+    /// Index of the first navigation zone containing the tile, if any.
+    ///
+    /// `Map_0x370::GetNavZoneAtPos_4DF5C0` accepts the navigation types
+    /// `Information_10`, `Navigation_1` and `Local_Navigation_15` and takes
+    /// the first match in file order.
+    pub fn nav_zone_index_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.zones.iter().position(|zone| {
+            matches!(zone.zone_type, 1 | 10 | 15) && zone.contains(x, y)
+        })
+    }
+
+    /// The first navigation zone containing the tile.
+    pub fn nav_zone_at(&self, x: i32, y: i32) -> Option<&GmpZone> {
+        self.nav_zone_index_at(x, y).map(|index| &self.zones[index])
+    }
+
+    /// The first zone of `zone_type` containing the tile
+    /// (`Map_0x370::GetZoneAtPosOfType_4DF4D0`).
+    pub fn zone_of_type_at(&self, x: i32, y: i32, zone_type: u8) -> Option<&GmpZone> {
+        self.zones
+            .iter()
+            .find(|zone| zone.zone_type == zone_type && zone.contains(x, y))
+    }
+
+    /// The zone info that applies at a tile
+    /// (`Map_0x370::GetZoneInfoAt_4DF890`).
+    ///
+    /// A tile outside every navigation zone uses the default record 0.
+    pub fn zone_info_at(&self, x: i32, y: i32) -> ZoneInfo {
+        let Some(zone_index) = self.nav_zone_index_at(x, y) else {
+            return self.zone_infos.first().copied().unwrap_or_default();
+        };
+        let info_index = self
+            .zone_info_indices
+            .get(zone_index)
+            .copied()
+            .unwrap_or(0) as usize;
+        self.zone_infos
+            .get(info_index)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The block level of the topmost non-air block at (x, y) when it is
+    /// pavement (`Map_0x370::FindPavementBlockForCoord_4E4BB0`).
+    ///
+    /// The engine walks the column from its highest non-empty block down:
+    /// air blocks are skipped, the first pavement block is the answer, and
+    /// any other surface type means "no pavement here".  So a pavement under
+    /// a fence or a roof does not count - the topmost block must be pavement.
+    pub fn find_pavement_z(&self, x: i32, y: i32) -> Option<i32> {
+        if !(0..256).contains(&x) || !(0..256).contains(&y) {
+            return None;
+        }
+        let column = self.columns[y as usize * 256 + x as usize].as_ref()?;
+        for (index, &block_id) in column.block_ids.iter().enumerate().rev() {
+            if block_id == 0 {
+                continue;
+            }
+            let Some(block) = self.blocks.get(block_id as usize) else {
+                continue;
+            };
+            match block.block_type() {
+                BlockType::Air => continue,
+                BlockType::Pavement => return Some(column.offset as i32 + index as i32),
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Whether the block at (x, y, level) is one of the diagonal or
+    /// triangular diagonal slope types (`Map_0x370::IsSlopeB4ToD0At_433430`).
+    ///
+    /// The pedestrians are not spawned on these blocks.
+    pub fn slope_b4_to_d0_at(&self, x: i32, y: i32, level: i32) -> bool {
+        self.block_at(x, y, level)
+            .map_or(false, |block| (0xB4..=0xD0).contains(&slope_bits(block.slope_type)))
+    }
 }
 
 /// Parse a GMP file's CMAP chunk.
@@ -976,7 +1155,81 @@ pub fn parse_gmp(data: &[u8]) -> Result<GmpMap, String> {
     map.lights = parse_lights(data);
     map.tile_animations = parse_tile_animations(data);
     map.map_objects = parse_map_objects(data);
+    map.zones = parse_zones(data);
+    let (zone_info_indices, zone_infos) = build_zone_info(&map.zones);
+    map.zone_info_indices = zone_info_indices;
+    map.zone_infos = zone_infos;
     Ok(map)
+}
+
+/// Parse the GMP `ZONE` chunk into zones.
+///
+/// The records are variable length (`build_zone_list_4E90E0` walks them with
+/// `name_length + 6` bytes each).
+fn parse_zones(data: &[u8]) -> Vec<GmpZone> {
+    let Some(chunk) = find_chunk_data(data, b"ZONE") else {
+        return Vec::new();
+    };
+    let mut zones = Vec::new();
+    let mut pos = 0usize;
+    while pos + 6 <= chunk.len() {
+        let zone_type = chunk[pos];
+        let x = chunk[pos + 1];
+        let y = chunk[pos + 2];
+        let w = chunk[pos + 3];
+        let h = chunk[pos + 4];
+        let name_length = chunk[pos + 5] as usize;
+        let name_start = pos + 6;
+        let name_end = name_start + name_length;
+        if name_end > chunk.len() {
+            break;
+        }
+        let name = String::from_utf8_lossy(&chunk[name_start..name_end]).into_owned();
+        zones.push(GmpZone {
+            zone_type,
+            x,
+            y,
+            w,
+            h,
+            name,
+        });
+        pos = name_end;
+    }
+    zones
+}
+
+/// Build the engine's zone info table and per-zone indices
+/// (`Map_0x370::do_process_loaded_zone_data_4E8E30`).
+///
+/// Only the navigation zone types get a record, and zones with the same name
+/// share one.  Record 0 is the default and is used outside every navigation
+/// zone.
+fn build_zone_info(zones: &[GmpZone]) -> (Vec<u8>, Vec<ZoneInfo>) {
+    let mut indices = vec![0u8; zones.len()];
+    let mut infos = vec![ZoneInfo::default()];
+    let mut count = 0u8;
+    for (zone_index, zone) in zones.iter().enumerate() {
+        if !matches!(zone.zone_type, 1 | 10 | 15) {
+            continue;
+        }
+        let mut shared = 0u8;
+        for previous in 0..zone_index {
+            if indices[previous] == 0 {
+                continue;
+            }
+            if zones[previous].name == zone.name {
+                shared = indices[previous];
+                break;
+            }
+        }
+        if shared == 0 {
+            count += 1;
+            shared = count;
+            infos.push(ZoneInfo::default());
+        }
+        indices[zone_index] = shared;
+    }
+    (indices, infos)
 }
 
 /// Parse the GMP `MOBJ` chunk into map objects.
@@ -1286,6 +1539,9 @@ fn parse_dmap(dmap_data: &[u8]) -> Result<GmpMap, String> {
         lights: Vec::new(),
         tile_animations: Vec::new(),
         map_objects: Vec::new(),
+        zones: Vec::new(),
+        zone_info_indices: Vec::new(),
+        zone_infos: Vec::new(),
     })
 }
 
@@ -1372,6 +1628,9 @@ fn parse_cmap(cmap_data: &[u8]) -> Result<GmpMap, String> {
         lights: Vec::new(),
         tile_animations: Vec::new(),
         map_objects: Vec::new(),
+        zones: Vec::new(),
+        zone_info_indices: Vec::new(),
+        zone_infos: Vec::new(),
     })
 }
 
@@ -1529,6 +1788,9 @@ mod tests {
             lights: Vec::new(),
             tile_animations: Vec::new(),
             map_objects: Vec::new(),
+            zones: Vec::new(),
+            zone_info_indices: Vec::new(),
+            zone_infos: Vec::new(),
         }
     }
 
@@ -1942,5 +2204,129 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name}: no ground at ({x}, {y})"));
             assert!((z - 2.0).abs() < 1e-3, "{name}: ground z {z}");
         }
+    }
+
+    /// The `ZONE` chunk holds the variable-length zone records.
+    #[test]
+    fn the_zones_parse_from_the_area_gmp() {
+        let data = std::fs::read("GTA2/data/wil.gmp").expect("wil.gmp");
+        let map = parse_gmp(&data).expect("wil.gmp should parse");
+        assert_eq!(map.zones.len(), 175, "wil.gmp zone count");
+
+        let types: std::collections::BTreeSet<u8> =
+            map.zones.iter().map(|zone| zone.zone_type).collect();
+        assert_eq!(types, [1, 2, 6, 7, 10, 11, 12, 13, 14, 15, 16, 20].into());
+
+        // The first record is the `bus3` general-purpose zone; the first
+        // navigation zone is the `road_yh2` information zone.
+        let first = &map.zones[0];
+        assert_eq!(first.zone_type, 7);
+        assert_eq!((first.x, first.y, first.w, first.h), (105, 48, 1, 1));
+        assert_eq!(first.name, "bus3");
+
+        let nav = map.nav_zone_at(53, 169).expect("(53, 169) is navigable");
+        assert_eq!(nav.zone_type, 10);
+        assert_eq!((nav.x, nav.y, nav.w, nav.h), (53, 169, 4, 6));
+        assert_eq!(nav.name, "road_yh2");
+        assert!(nav.contains(53, 169));
+        assert!(nav.contains(56, 174));
+        assert!(!nav.contains(57, 169), "the right edge is exclusive");
+        assert!(!nav.contains(53, 175), "the bottom edge is exclusive");
+    }
+
+    /// Only the navigation zones get a zone info record, and the records are
+    /// deduplicated by name (`do_process_loaded_zone_data_4E8E30`).
+    #[test]
+    fn the_zone_infos_are_deduplicated_by_name() {
+        let data = std::fs::read("GTA2/data/wil.gmp").expect("wil.gmp");
+        let map = parse_gmp(&data).expect("wil.gmp should parse");
+
+        let nav = map
+            .zones
+            .iter()
+            .filter(|zone| matches!(zone.zone_type, 1 | 10 | 15))
+            .count();
+        let names: std::collections::BTreeSet<&str> = map
+            .zones
+            .iter()
+            .filter(|zone| matches!(zone.zone_type, 1 | 10 | 15))
+            .map(|zone| zone.name.as_str())
+            .collect();
+        assert_eq!(nav, 68, "wil.gmp navigation zones");
+        assert_eq!(names.len(), 51, "wil.gmp distinct navigation names");
+        // Record 0 is the default outside every navigation zone.
+        assert_eq!(map.zone_infos.len(), names.len() + 1);
+        assert_eq!(map.zone_info_indices.len(), map.zones.len());
+
+        // The shared `road_yh2` zones point at the same record.
+        let road: Vec<usize> = map
+            .zones
+            .iter()
+            .enumerate()
+            .filter(|(_, zone)| zone.name == "road_yh2")
+            .map(|(index, _)| index)
+            .collect();
+        assert!(road.len() > 1, "wil.gmp has several road_yh2 zones");
+        let info = map.zone_info_indices[road[0]];
+        assert!(info > 0, "a navigation zone gets a real record");
+        for index in road {
+            assert_eq!(map.zone_info_indices[index], info, "shared record");
+        }
+        // Non-navigation zones never get one.
+        for (index, zone) in map.zones.iter().enumerate() {
+            if !matches!(zone.zone_type, 1 | 10 | 15) {
+                assert_eq!(map.zone_info_indices[index], 0, "{}", zone.name);
+            }
+        }
+    }
+
+    /// `zone_info_at` picks the first navigation zone containing the point
+    /// and falls back to the default record elsewhere.
+    #[test]
+    fn the_zone_info_at_a_point_uses_the_navigation_zone() {
+        let data = std::fs::read("GTA2/data/wil.gmp").expect("wil.gmp");
+        let map = parse_gmp(&data).expect("wil.gmp should parse");
+
+        let zone = map
+            .nav_zone_at(53, 169)
+            .expect("(53, 169) is inside the first navigation zone");
+        assert_eq!(zone.name, "road_yh2");
+        let info = map.zone_info_at(53, 169);
+        assert_eq!(info, ZoneInfo::default(), "no script has changed it yet");
+
+        // A tile outside every navigation zone uses record 0.
+        let outside = (0..256)
+            .flat_map(|y| (0..256).map(move |x| (x, y)))
+            .find(|&(x, y)| map.nav_zone_at(x, y).is_none())
+            .expect("some tile is outside every zone");
+        assert_eq!(map.zone_info_at(outside.0, outside.1), ZoneInfo::default());
+    }
+
+    /// `FindPavementBlockForCoord_4E4BB0` only accepts a pavement as the
+    /// topmost non-air block of the column.
+    #[test]
+    fn find_pavement_z_requires_pavement_on_top() {
+        let map = collision_map(
+            &[
+                (10, 10, 0, &[1]),    // level 0: pavement
+                (11, 11, 0, &[2]),    // level 0: pavement under a roof
+                (11, 11, 1, &[3]),    // level 1: solid block
+                (12, 12, 0, &[2]),    // level 0: grass
+            ],
+            vec![
+                test_block(0),
+                test_block(0x02), // pavement
+                test_block(0x03), // field
+                test_block(0x03),
+            ],
+        );
+        assert_eq!(map.find_pavement_z(10, 10), Some(0));
+        assert_eq!(
+            map.find_pavement_z(11, 11),
+            None,
+            "a block above the pavement hides it"
+        );
+        assert_eq!(map.find_pavement_z(12, 12), None, "grass is not pavement");
+        assert_eq!(map.find_pavement_z(200, 200), None, "empty column");
     }
 }

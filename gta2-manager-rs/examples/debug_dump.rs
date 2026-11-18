@@ -565,6 +565,89 @@ fn render_map_proj(
     );
 }
 
+/// Dump the ped animation frames as a contact sheet.
+///
+/// Rows are (graphic, animation): civilian walk/run/standing, character
+/// walk/run/standing, cop walk/run/standing.  Columns are the animation
+/// frames.  Each cell is the sprite scaled 4x over a row-tinted background.
+fn dump_ped_sheet(path: &str) {
+    use gta2_manager_rs::sty::SpritePalette;
+    let sty_data = std::fs::read(format!("{ROOT}/data/wil.sty")).unwrap();
+    let sty = StyFile::parse(&sty_data).unwrap();
+    let pal: Option<PaletteData> = sty.extract_palette_data();
+    let bases = sty.sprite_graphic_bases().unwrap();
+    let ped_base = bases[1] as usize;
+
+    // (graphic base, remap, first local sprite, frame count)
+    let rows: [(usize, u8, usize, usize); 9] = [
+        (0, 27, 0, 6),
+        (0, 27, 8, 6),
+        (0, 27, 53, 4),
+        (158, 25, 0, 6),
+        (158, 25, 8, 6),
+        (158, 25, 53, 4),
+        (316, 0, 0, 6),
+        (316, 0, 8, 6),
+        (316, 0, 53, 4),
+    ];
+    let cell = 24 * 4;
+    let cols = 6;
+    let cw = cols * cell;
+    let ch = rows.len() * cell;
+    let mut canvas = vec![0u8; cw * ch * 3];
+    for (row, &(graphic, remap, first, count)) in rows.iter().enumerate() {
+        let tint = [30 + row as u8 * 12, 40, 90 - row as u8 * 6];
+        for y in 0..cell {
+            for x in 0..cw {
+                let di = ((row * cell + y) * cw + x) * 3;
+                canvas[di] = tint[0];
+                canvas[di + 1] = tint[1];
+                canvas[di + 2] = tint[2];
+            }
+        }
+        for frame in 0..count {
+            let sprite = sty
+                .parse_sprite(
+                    &pal,
+                    ped_base + graphic + first + frame,
+                    SpritePalette::PedRemap(remap),
+                )
+                .expect("ped sprite should decode");
+            let w = sprite.width as usize;
+            let h = sprite.height as usize;
+            for y in 0..h {
+                for x in 0..w {
+                    let si = (y * w + x) * 4;
+                    if sprite.pixels[si + 3] == 0 {
+                        continue;
+                    }
+                    for sy in 0..4 {
+                        for sx in 0..4 {
+                            let px = frame * cell + x * 4 + sx + 4;
+                            let py = row * cell + y * 4 + sy + 4;
+                            if px >= cw || py >= ch {
+                                continue;
+                            }
+                            let di = (py * cw + px) * 3;
+                            canvas[di] = sprite.pixels[si];
+                            canvas[di + 1] = sprite.pixels[si + 1];
+                            canvas[di + 2] = sprite.pixels[si + 2];
+                        }
+                    }
+                }
+            }
+            println!(
+                "row {row} graphic {graphic} sprite {} -> {}x{}",
+                graphic + first + frame,
+                w,
+                h
+            );
+        }
+    }
+    write_bmp(path, cw, ch, &canvas);
+    println!("wrote {path} ({cw}x{ch})");
+}
+
 fn main() {
     let what = std::env::args().nth(1).unwrap_or_else(|| "tiles".to_string());
     let (tiles, map) = load();
@@ -594,6 +677,7 @@ fn main() {
             let a: Vec<i32> = std::env::args().skip(2).map(|v| v.parse().unwrap()).collect();
             render_map(&tiles, &map, a[0], a[1], a[2], a[3], a[4] as usize, "/tmp/map_area.bmp");
         }
+        "peds" => dump_ped_sheet("/tmp/ped_sheet.bmp"),
         other => println!("unknown: {other}"),
     }
 }

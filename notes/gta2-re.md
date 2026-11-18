@@ -3209,3 +3209,251 @@ The fire of a molotov is the fire trail of the explosion
 (`Explosion::EmitFireTrail_5`): the small flame sprites 96 to 99 of the
 object 112, emitted again and again while the fire burns.  The rebuild
 draws them as a few flames next to each other, for three seconds.
+
+---
+
+## 34. The pedestrians: the `ZONE` chunk, the spawner and the dummy AI **[implemented in gta2-manager-rs]**
+
+The pedestrians come from three places: the map's `ZONE` chunk (where they
+may spawn and how many), `PedManager` (the spawner that walks the edge of the
+camera view) and `Ped`/`Char` (the behaviour and the animation).
+
+### 34.1 The `ZONE` chunk
+
+`Map_0x370::build_zone_list_4E90E0` walks the chunk with variable-length
+records:
+
+```
+u8 zone_type;   // gmp_zone_type
+u8 x, y, w, h;  // tile rectangle, x/y inclusive, w/h in tiles
+u8 name_length;
+char name[name_length];
+```
+
+The next record starts at `name_length + 6` bytes.  `wil.gmp` has **175**
+zones at file offset 1 114 992 (size 2 783), of the types 1, 2, 6, 7, 10, 11,
+12, 13, 14, 15, 16 and 20.  The first record is `bus3` (type 7, one tile at
+105/48); the first navigation zone is `road_yh2` (type 10, 53/169, 4x6).
+
+`gmp_map_zone::ContainsPoint_463020` is `x >= zx && y >= zy && x < zx + w &&
+y < zy + h` - the right and bottom edges are exclusive.
+
+The zone types that matter here:
+
+| Value | Name | Use |
+|---|---|---|
+| 1 | `Navigation_1` | navigation zone, has a zone info record |
+| 10 | `Information_10` | navigation zone, has a zone info record |
+| 14 | `Gang_14` | a gang's territory (`GetZoneAtPosOfType(x, y, 14)`) |
+| 15 | `Local_Navigation_15` | navigation zone, has a zone info record |
+
+### 34.2 The zone info records
+
+`Map_0x370::do_process_loaded_zone_data_4E8E30` gives **only** the navigation
+zones (types 1, 10 and 15) an entry in `field_330_pZoneArray`; every other
+zone keeps the index 0, and index 0 is the default record that applies
+outside every navigation zone.  Zones with the **same name** share one
+record: the loop compares `name_length` and the name bytes against every
+earlier navigation zone and reuses its index, otherwise it takes
+`++zone_count`.  `wil.gmp` has 68 navigation zones but only **51 distinct
+names**, so it ends up with 52 records (the default plus 51).
+
+`Map_0x370::GetNavZoneAtPos_4DF5C0` takes the **first** zone of type 1, 10 or
+15 (in file order) that contains the point and remembers its index;
+`GetZoneInfoAt_4DF890` returns `field_334_pZoneInfo[field_330_pZoneArray[i]]`,
+or record 0 when no zone contains the point.
+
+The record (`gmp_zone_info`, `map_0x370.hpp:208`) is 11 `s16`s, all starting
+at the engine's defaults:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `field_0_car_density` | 500 | cars per zone |
+| `field_2_goodcar_ratio` | 300 | per mille |
+| `field_4_badcar_ratio` | 300 | per mille |
+| `field_6_policecar_ratio` | 100 | per mille |
+| `field_8_gangcar_ratio` | 0 | per mille |
+| `field_A_ped_density` | 500 | pedestrians, see below |
+| `field_C_mugger_ratio` | 50 | per mille |
+| `field_E_carthief_ratio` | 40 | per mille |
+| `field_10_elvis_ratio` | 10 | per mille |
+| `field_12_gangchar_ratio` | 200 | per mille |
+| `field_14_policeped_ratio` | 40 | per mille |
+
+`wil.scr` only sends `SET_CAR_DENSITY` (103), `SET_BAD_CAR` (105) and
+`SET_MUGGER` (108) - it never sends `SET_PED_DENSITY` (107) - so the whole
+map keeps the default ped density of 500.  That gives at most `500 / 25 =
+20` pedestrians on screen at a time.
+
+### 34.3 The spawner (`PedManager::Dummies_470330` / `SpawnDummies_46EB60`)
+
+`Dummies_470330` runs every tick from `PedsService_4703F0` and only does
+anything while `gNumDummyChars_6787E2 < field_0_max_dummy_chars` (50; halved
+to 25 once the wanted level is above 3).  For each player camera it sets
+
+* `spawnSideLocked_6787D5` = the camera's owner is moving
+  (`ReturnOwnerVelocity_435A20() > 0`),
+* `cameraFacingAng_678760` = `ComputeTargetFacingAngle_4358D0()` when locked,
+* `spawnCountLimit_6787D6` = 1 when locked, 2 when the owner stands still.
+
+`SpawnDummies_46EB60` then:
+
+1. Takes the camera's view bounds and shrinks them by half a tile
+   (`tileLeft = (left - 0.5).ToInt()`, `tileRight = (right + 0.5).ToInt()`,
+   likewise top/bottom).
+2. When locked, maps the facing to a side with `Ang16::GetAngleFace_4F78F0`:
+   north -> side 1 (top), east -> 2 (right), south -> 3 (bottom), west -> 0
+   (left).  So the pedestrians appear on the edge the camera is heading for.
+3. For `spawnCountLimit` iterations: `bound_max` is the height of the view
+   for the left/right sides and its width for the top/bottom sides.  When
+   `gSpawnIndex_6787C9 > bound_max` the index restarts at 0 and, unless the
+   side is locked, `gSpawnSide_6787C8` advances (0 -> 1 -> 2 -> 3 -> 0).
+4. Places the candidate on the side:
+
+   | Side | Position | Rotation (`gSpawnRotation*`) |
+   |---|---|---|
+   | 0 left | `(tileLeft, tileTop + index)` | `Ang16(360)` = 90 deg (east) |
+   | 1 top | `(tileLeft + index, tileTop)` | `Ang16(0)` = 0 deg (south) |
+   | 2 right | `(tileRight, tileTop + index)` | `Ang16(1080)` = 270 deg (west) |
+   | 3 bottom | `(tileLeft + index, tileBottom)` | `Ang16(720)` = 180 deg (north) |
+
+   `Ang16` counts quarter degrees (1440 per circle), so 360 / 1080 / 720 are
+   a quarter / three quarters / half a turn.  The ped always faces **into**
+   the view.
+5. Adds `GetSpawnJitter()` to both coordinates: `gSpawnJitterScale_678618` =
+   `Fix16(256, 0)` = 1/64 of a tile, times `rng(32) + 8`, so 0.125 to 0.609
+   tiles.
+6. Rejects the candidate unless `1 < x < 254`, `1 < y < 254`, the zone's
+   `ped_density / 25` is above `field_6_num_peds_on_screen`,
+   `FindPavementBlockForCoord_4E4BB0` finds a pavement,
+   `IsPointOnScreen_4B9A80(x, y)` is false (the ped must appear off screen)
+   and `IsSlopeB4ToD0At_433430(x, y, zpos + 1)` is false (no diagonal or
+   triangular slopes, `0xB4..=0xD0`).
+7. Calls `SpawnPedestrianAt_46E380(x, y, zpos + 1, rotation)` and increments
+   `gSpawnIndex_6787C9` at the end of every iteration, spawned or not.
+
+`FindPavementBlockForCoord_4E4BB0` walks the column from its highest non-air
+block down: an air block is skipped, a pavement is the answer (it returns the
+**block level**, and the ped is spawned at `level + 1`), and any other
+surface type means "no pavement here" - a pavement under a fence or a roof
+does not count.
+
+### 34.4 The kind of pedestrian (`SpawnPedestrianAt_46E380`)
+
+One `rng(1000)` picks the kind from the zone's per-mille ratios, in this
+order (the thresholds are cumulative):
+
+| Roll | Kind |
+|---|---|
+| `< mugger_ratio` | mugger |
+| `< mugger + carthief` | car thief |
+| `< + elvis` | `rng(50) == 25 ? elvis : dummy` |
+| `< + gangchar` | gang member while `gNumberArmedGangMembers < 8`, else dummy |
+| `< + policeped` | cop |
+| otherwise | dummy |
+
+The mugger, car thief, elvis leader and walking cop are each limited to
+**one alive at a time** (`gNumberMuggersSpawned_6787CA` etc.); a second one is
+allocated and immediately deallocated (`goto delloc_ret_2`).
+
+The graphics and remaps (`ped_remap_enum`):
+
+| Kind | `graphic_type` | Remap | Notes |
+|---|---|---|---|
+| mugger | `civilian_0` (0) | `ped_remap_mugger` (17) | `special_ped_4`, area threat search |
+| car thief | `civilian_0` (0) | `ped_remap_green_shorts` (15) | `dummy_with_occupation_6` |
+| elvis | - | `ped_remap_elvis` (12) | spawns a chain group of 12 |
+| gang member | `character_1` (158) | the gang's remap | armed, `pistol`, at most 4 armed |
+| cop | `cop_2` (316) | `ped_remap_blue_police` (0) | `Police::SpawnWalkingGuard_570320` |
+| dummy | `civilian_0` (0) | `rng(25)`, `< 4 ? +18 : +27` | 18..21 or 31..51 |
+
+The dummy remap gives the four "dummy" colours at 18..21 and the shirt
+colours at 31..51.
+
+### 34.5 The dummy behaviour (`Char`)
+
+The dummy's `Char` starts with `SelectRandomIdleBehavior_54C580`, which only
+acts when `field_46_timer` is 0 and switches on the global
+`gCharB4_UpdateCounter_6FDB48` (0..20, incremented every tick in
+`Char::Update_545720`):
+
+| Counter | State | Animation | Timer |
+|---|---|---|---|
+| 0..8 | 1 (walk) | `Walking_0` | `rng(400)` |
+| 9..14 | 3 (brisk walk) | `Walking_0` | `rng(200)` |
+| 15..19 | 4 (run) | `Running_1` | `rng(200)` |
+| 20 | 7 (stand still) | `Standing_2` | `rng(200)` |
+
+`Char::TickMovementStateMachine_54C900` sets the velocity of each state:
+
+| State | Velocity | In tiles/tick |
+|---|---|---|
+| 1 walk | `kFpOne64th_6FD7B8` | 1/64 |
+| 3 brisk walk | `k_CollisionRepulsionSpeed_6FD7BC` | 1/32 |
+| 4 run | `kFpThreeSixtyFourths_6FD7CC` | 3/64 |
+| 7 stand | `kZeroVelocity_6FD7C0` | 0 |
+
+States 3 and 4 fall back to state 1 when their timer runs out.
+
+`Char::ApplyRandomRotationJitter_54C6C0` turns the ped on one tick in 32
+(`rng(32) > 22`) by `(rng(16) - 8) / 64` of a circle, i.e. up to 45 degrees,
+and flips the sign when the previous jitter pointed the same way, so the ped
+wanders instead of spiralling.  When the ped is blocked, the wall veer states
+(`Veer_Right_From_Wall_8` / `Veer_Left_From_Wall_9`) turn it by a quarter
+circle and send it on.
+
+A dummy that stays off screen for `gPedOffscreenDespawnTime_678656` = **40**
+ticks is deallocated (`Ped::StateMachineTick_4626B0`); `UpdateOnScreenCounter`
+resets the counter and counts the ped in `gNumPedsOnScreen_6787EC` while it is
+on screen.
+
+### 34.6 The sprites
+
+The pedestrian sprites live in the second graphic group of the `STY`
+(`sprite_graphic_bases()[1]`, base 77 in `wil.sty`).  The global sprite index
+is `base + graphic_type + animation offset`:
+
+| Animation | Sprite | Frames | Frame delay |
+|---|---|---|---|
+| `Walking_0` | `base + weapon_ofs + frame` | 6 | > 2 (3 ticks) |
+| `Running_1` | `base + weapon_ofs + frame + 8` | 6 | > 1 (2 ticks) |
+| `Standing_2` | `base + 53 + frame` | 4 | > 8 (9 ticks) |
+
+`weapon_ofs` is 0 for an unarmed ped and 37 for an armed one; the rebuild
+only draws the unarmed set.  The three graphic types are `civilian_0` (0),
+`character_1` (158) and `cop_2` (316), each 158 sprites wide.  The remap is
+`SpritePalette::PedRemap(n)`, the `ped_remap_enum` value, which the STY
+resolves to `ped_remap_base + n` (3118 in `wil.sty`).
+
+The player is a ped too: `PLAYER_WALK_PED = 158`, `PLAYER_STANDING_PED = 211`
+(= 158 + 53), `PLAYER_REMAP = 25`.
+
+### 34.7 What the rebuild implements
+
+* The `ZONE` chunk parses into `GmpZone` records (`map.rs`), with
+  `nav_zone_at` / `zone_of_type_at` / `zone_info_at` and the deduplicated
+  zone info table from `do_process_loaded_zone_data_4E8E30` (record 0 is the
+  default).  `find_pavement_z` and `slope_b4_to_d0_at` are the spawner's
+  queries.
+* The spawner follows `Dummies_470330` / `SpawnDummies_46EB60`: view-edge
+  walking with the side lock and the two-per-tick limit, the quarter-degree
+  rotations, the 1/64-tile jitter, the `1..254` bounds, the pavement, the
+  on-screen test, the slope rejection and the `ped_density / 25` limit, with
+  at most 50 dummies.  It walks the edge **every** tick rather than the
+  engine's edge-index carry-over, and it only has one camera.
+* `SpawnPedestrianAt_46E380` picks the kind from the ratios, keeps a single
+  mugger / car thief / cop alive, and gives the dummy the random 18..21 /
+  31..51 remap.
+* The dummies walk with the engine's velocities (1/64, 1/32, 3/64 of a tile
+  per tick), turn with the ±45 degree jitter and veer a quarter circle when
+  a wall blocks them.  The idle behaviour mix is drawn from the RNG instead
+  of the global 21-tick counter, and the walk uses `ground_z_near` so peds
+  walk off kerbs and across roads like the engine's.
+* The peds are drawn as flat sprites with `draw_flat_sprite`, between their
+  block layer and the layer above, like the player.
+
+Not implemented yet: the elvis chain (the ratio spawns a dummy), the gang
+members (the GMP has no gang table - the gangs come from the level script,
+so the "no gang found" dummy applies), the cop's weapon and threat handling,
+the mugger's and car thief's objectives, the threat search and reactions,
+pedestrian collision with cars, and the ped health/damage.
