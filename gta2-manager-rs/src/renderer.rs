@@ -2018,6 +2018,30 @@ fn ped_blocks_move_index(
     })
 }
 
+/// Does a position overlap with any parked car's collision box?
+///
+/// Used for player-ped and ped-car collision: a car blocks movement when
+/// its 0.8 x 0.8 tile collision box (from CARI `w`/`h` pixels / 128)
+/// overlaps the moving entity's position.
+fn cars_block_move_index(
+    cars: &[ParkedCarSprite],
+    x: f32,
+    y: f32,
+    z: f32,
+) -> Option<usize> {
+    cars.iter().enumerate().find_map(|(i, car)| {
+        if (x - car.x).abs() < car.half_w
+            && (y - car.y).abs() < car.half_h
+            && z >= car.z
+            && z < car.z + 1.0
+        {
+            Some(i)
+        } else {
+            None
+        }
+    })
+}
+
 /// Pushes a ped in the given direction by a small amount,
 /// so the moving ped can take its place.
 ///
@@ -2180,14 +2204,16 @@ fn falls_ahead(map: &GmpMap, x: f32, y: f32, z: f32, direction: (f32, f32)) -> b
 /// The ped keeps drifting forward with the speed it was walking with, its
 /// vertical speed grows by 1/100 of a tile per tick (up to a tenth) and the
 /// ped lands when it is within an eighth of a tile above the ground.
-fn fall_step(map: &GmpMap, player: &mut Player) {
+fn fall_step(map: &GmpMap, cars: &[ParkedCarSprite], player: &mut Player) {
     let Some(fall) = player.fall else {
         return;
     };
     // The ped keeps drifting forward with the speed it was walking with.
     let nx = player.x + fall.direction.0 * fall.speed;
     let ny = player.y + fall.direction.1 * fall.speed;
-    if !map.wall_blocks_move(player.x, player.y, nx, ny, player.z) {
+    if !map.wall_blocks_move(player.x, player.y, nx, ny, player.z)
+        && cars_block_move_index(cars, nx, ny, player.z).is_none()
+    {
         player.x = nx;
         player.y = ny;
     }
@@ -2437,6 +2463,10 @@ struct ParkedCarSprite {
     rotation: f32,
     /// The car remap palette (`car_remap_enum`).
     remap: u8,
+    /// Half-width of the car collision box in tiles (from CARI `w` pixels / 128).
+    half_w: f32,
+    /// Half-height of the car collision box in tiles (from CARI `h` pixels / 128).
+    half_h: f32,
     /// The car's graphic.
     sprite: StySprite,
     /// The uploaded texture.
@@ -2571,6 +2601,20 @@ impl MapRenderer {
             else {
                 continue;
             };
+            // Look up the car's collision footprint from CARI (w/h in pixels,
+            // converted to half-tile extents).
+            let car_info = self
+                .sty_file
+                .car_info()
+                .map(|infos| {
+                    infos
+                        .iter()
+                        .find(|c| c.model == car.model as u8)
+                        .copied()
+                })
+                .flatten();
+            let half_w = car_info.map(|c| c.w as f32 / 128.0).unwrap_or(0.4);
+            let half_h = car_info.map(|c| c.h as f32 / 128.0).unwrap_or(0.4);
             let z = if car.z == 255.0 {
                 match gmp_map.ground_z(car.x, car.y) {
                     Some(z) => z,
@@ -2586,6 +2630,8 @@ impl MapRenderer {
                 z,
                 rotation: car.rotation_deg,
                 remap: car.remap,
+                half_w,
+                half_h,
                 sprite,
                 texture: None,
             });
@@ -3445,7 +3491,7 @@ impl MapRenderer {
                 // The fall runs on the logic tick, like the engine's falling
                 // state (`Char::state_8_5520A0`).
                 if player.is_falling() {
-                    fall_step(gmp_map, player);
+                    fall_step(gmp_map, &self.parked_cars, player);
                 }
                 // `Ped::ManageWeapon_46F390`: a ped that attacks with a
                 // weapon pulls the trigger every tick - the weapon's reload
@@ -3678,6 +3724,8 @@ impl MapRenderer {
             // out of the way instead of stopping.
             let can_move = if let Some(blocking) = ped_blocks_move_index(&ped_positions, None, x, y, player.z) {
                 push_ped(gmp_map, &mut self.peds[blocking], dx, dy)
+            } else if cars_block_move_index(&self.parked_cars, x, y, player.z).is_some() {
+                false
             } else {
                 true
             };
@@ -3843,8 +3891,10 @@ impl MapRenderer {
             let (sin, cos) = ped.angle.to_radians().sin_cos();
             let nx = ped.x + sin * step;
             let ny = ped.y + cos * step;
-            if map.wall_blocks_move(ped.x, ped.y, nx, ny, ped.z) {
-                // Blocked by a wall: veer to a free side
+            if map.wall_blocks_move(ped.x, ped.y, nx, ny, ped.z)
+                || cars_block_move_index(&self.parked_cars, nx, ny, ped.z).is_some()
+            {
+                // Blocked by a wall or a parked car: veer to a free side
                 // (`Char_B4_state::Veer_Right_From_Wall_8` and its left
                 // counterpart turn the ped by a quarter circle).
                 let turn = if self.ped_rng.int(2) == 0 { 90.0 } else { -90.0 };
