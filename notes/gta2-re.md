@@ -3430,9 +3430,13 @@ Pedestrians only walk on pavement (`BlockType::Pavement`, slope_type low bits
 = 2).  Grass, roads, slopes and other surfaces are not walkable for ordinary
 pedestrians.  The rebuild's `ped_ground` queries `walkable_top` but skips any
 block whose type is not pavement, so a ped approaching a non-pavement tile
-veers away instead of crossing onto it.  Fleeing pedestrians (when panicked by
-gunfire, etc.) are allowed to run on other tiles - that behaviour is deferred
-to a later iteration.
+veers away instead of crossing onto it.
+
+If a ped is pushed onto non-pavement ground by another ped or the player, the
+`allow_escape` flag lets it walk off any surface until it reaches pavement
+again.  This prevents peds from freezing in place when they end up on grass
+or roads.  Fleeing pedestrians (when panicked by gunfire, etc.) are allowed
+to run on other tiles - that behaviour is deferred to a later iteration.
 
 #### Collision
 
