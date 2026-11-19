@@ -807,6 +807,12 @@ const PUNCH_END_FRAME: u8 = 6;
 /// The engine's `case 8` of the `Jumping_5` switch is the landing: it puts
 /// the ped back into `Char_B4_state` 1 and shows the landing sprite.
 const JUMP_LANDING_FRAME: u8 = 8;
+/// How long the jump may be extended when the landing spot is blocked.
+///
+/// The jump flies on until it finds an open spot; this limit makes sure
+/// that a ped that cannot move (a wall in front of it) does not jump for
+/// ever.
+const JUMP_MAX_EXTEND: u32 = 60; // 2 seconds at 30 Hz
 /// The number of fall animation frames (`Char_Anim_state::Normal_Fall_11`).
 ///
 /// The engine's fall runs from frame 0 to 16; frames 14 to 16 are the
@@ -977,6 +983,12 @@ struct JumpAnim {
     scale_counter: u32,
     /// The scale applied on the previous tick.
     scale: f32,
+    /// Ticks the landing has been deferred.
+    ///
+    /// The jump is extended when it would come down on a blocked spot, so
+    /// the player keeps flying until it reaches an open one (see the
+    /// notes, §36).
+    extend: u32,
 }
 
 /// The fall animation's per-tick bookkeeping.
@@ -1254,6 +1266,7 @@ impl Player {
             timer: 0,
             scale_counter: 0,
             scale: 1.0,
+            extend: 0,
         });
     }
 
@@ -1277,7 +1290,11 @@ impl Player {
     ///   advances, so the last tick of a frame still shows the old art;
     /// * the frame counter advances once the frame timer passes the
     ///   frame delay, i.e. a frame is shown for `delay + 1` ticks.
-    fn tick_anim(&mut self) {
+    ///
+    /// `can_land` is false when the spot the ped would come down on is
+    /// blocked: the jump is then extended and the ped keeps flying until
+    /// it reaches an open spot (a rebuild extension, see the notes §36).
+    fn tick_anim(&mut self, can_land: bool) {
         // `Char::UpdateAnimState_546360`: the throwable weapons use the
         // punch animation - the throw - when the attack button goes down.
         if self.attack_edge && self.has_throwable() {
@@ -1420,6 +1437,14 @@ impl Player {
             PlayerAnim::Jumping(mut jump) => {
                 jump.timer += 1;
                 if jump.frame >= JUMP_LANDING_FRAME {
+                    if !can_land && jump.extend < JUMP_MAX_EXTEND {
+                        // The jump is extended: the ped keeps flying over
+                        // the blocked spot until it finds an open one.
+                        jump.extend += 1;
+                        jump.timer = 0;
+                        self.anim = PlayerAnim::Jumping(jump);
+                        return;
+                    }
                     // The landing. The engine's sprite id (`baseId + 23`)
                     // is the same art as the last jump frame, so the
                     // scale of the previous tick is kept.
@@ -1704,6 +1729,19 @@ const ELVIS_CHAIN_CHANCE_DEN: u32 = 50;
 const ELVIS_CHAIN_CHANCE_NUM: u32 = 25;
 /// Ticks a dead body stays on the ground before being removed.
 const PED_BODY_TIME: u32 = 400; // ~13 seconds at 30 Hz
+/// Half of the collision box of a ped - and of the player.
+///
+/// The engine's dummy peds get a collision shape of `gDummyW` x `gDummyW`
+/// tiles (`kFpPoint2_678488` = 0.2) and the player the same size
+/// (`gCharB4_WorldCollisionOffset_6FD8D8`), so two peds bump into each
+/// other when their centres are less than 0.2 tiles apart.
+const PED_HALF_SIZE: f32 = 0.1;
+/// The speed of the repulsion, in tiles per logic tick.
+///
+/// `k_CollisionRepulsionSpeed_6FD7BC` (1/32 of a tile).
+const PED_REPULSION_SPEED: f32 = 1.0 / 32.0;
+/// The ticks a repulsion lasts (`Char::field_6A_repulsion_timer` = 4).
+const PED_REPULSION_TIME: u32 = 4;
 
 /// A pedestrian walking around the map (`Ped` + `Char`).
 ///
@@ -1745,6 +1783,15 @@ struct Ped {
     /// The last rotation jitter (`Char::field_42_rotation_jitter`), used to
     /// alternate its direction.
     jitter: f32,
+    /// The ticks the ped is pushed away (`Char::field_6A_repulsion_timer`).
+    ///
+    /// A ped that was bumped into is pushed away from the player for a
+    /// few ticks: it walks at the repulsion speed
+    /// (`k_CollisionRepulsionSpeed_6FD7BC`) in `repulsion_angle` and does
+    /// not change its behaviour while it is pushed.
+    repulsion: u32,
+    /// The direction the ped is pushed to (`Char::field_74_repulsion_rotation`).
+    repulsion_angle: f32,
     /// Ticks the ped has been off screen (`Ped::field_20E_offscreen_counter`).
     offscreen: u32,
 }
@@ -2013,11 +2060,11 @@ fn bullet_hits_wall(map: &GmpMap, bullet: &Bullet, nx: f32, ny: f32) -> bool {
 /// Does the bullet hit a ped at its current position?
 ///
 /// `Ped::HandlePedHitByObject_45D000` tests the bullet against the ped's
-/// collision box: the ped is 0.8 tiles wide and deep (`gDummyW/H`),
-/// centered on its position, and its feet are at `z`.  The bullet hits when
-/// its position is inside the box and at the ped's height.
+/// collision box: the ped is 0.2 tiles wide (`gDummyW` = `kFpPoint2`), and
+/// its feet are at `z`.  The bullet hits when its position is inside the
+/// box and at the ped's height.
 fn bullet_hits_ped(bullet: &Bullet, ped: &Ped) -> bool {
-    let half = 0.4; // half of gDummyW/H = 0.8
+    let half = PED_HALF_SIZE;
     (bullet.x - ped.x).abs() < half
         && (bullet.y - ped.y).abs() < half
         && bullet.z >= ped.z
@@ -2027,7 +2074,13 @@ fn bullet_hits_ped(bullet: &Bullet, ped: &Ped) -> bool {
 /// Does the position overlap with any ped's collision box?
 ///
 /// Used for player-ped and ped-ped collision: a ped blocks another ped when
-/// their 0.8 x 0.8 tiles (`gDummyW/H`) overlap at the same height.
+/// their collision boxes overlap at the same height.
+///
+/// The engine's dummy peds get a collision shape of `gDummyW` x `gDummyW`
+/// tiles (`kFpPoint2_678488` = 0.2) and the player the same size
+/// (`gCharB4_WorldCollisionOffset_6FD8D8`), so two peds bump into each
+/// other when their centres are less than 0.2 tiles apart.
+///
 /// `exclude` is the index of the ped that is moving (it should not collide
 /// with itself).  Returns the index of the blocking ped, if any.
 fn ped_blocks_move_index(
@@ -2037,7 +2090,7 @@ fn ped_blocks_move_index(
     y: f32,
     z: f32,
 ) -> Option<usize> {
-    let half = 0.4; // half of gDummyW/H = 0.8
+    let half = PED_HALF_SIZE;
     ped_positions.iter().enumerate().find_map(|(i, (px, py, pz))| {
         if exclude.map_or(false, |e| e == i) {
             None
@@ -2073,22 +2126,180 @@ fn cars_block_move_index(
     })
 }
 
-/// Pushes a ped in the given direction by a small amount,
-/// so the moving ped can take its place.
+/// The direction from one point to another, in degrees.
 ///
-/// Returns `false` when the push destination hits a wall or the map edge,
-/// in which case the moving ped should be blocked instead of pushing.
-fn push_ped(map: &GmpMap, ped: &mut Ped, dx: f32, dy: f32) -> bool {
-    const PUSH_DISTANCE: f32 = 0.1; // smaller, smoother nudge
-    let nx = ped.x + dx * PUSH_DISTANCE;
-    let ny = ped.y + dy * PUSH_DISTANCE;
-    // Don't push into a wall or off the map.
-    if map.wall_blocks_move(ped.x, ped.y, nx, ny, ped.z) {
+/// `Fix16::atan2_fixed_405320(y, x)` returns the angle whose direction
+/// vector is `(sin, cos)` - the arguments are swapped compared to the
+/// standard `atan2`.
+fn angle_between(from: (f32, f32), to: (f32, f32)) -> f32 {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    dx.atan2(dy).to_degrees().rem_euclid(360.0)
+}
+
+/// Sets the repulsion of a ped.
+///
+/// `Char::field_6A_repulsion_timer` and `Char::field_74_repulsion_rotation`:
+/// a ped that is bumped into turns to the repulsion direction and walks at
+/// the repulsion speed (`k_CollisionRepulsionSpeed_6FD7BC`) until the timer
+/// runs out.
+fn set_ped_repulsion(ped: &mut Ped, angle: f32) {
+    ped.repulsion = PED_REPULSION_TIME;
+    ped.repulsion_angle = angle;
+}
+
+/// Can the ped at `index` walk `distance` tiles in the given direction?
+///
+/// The repulsion moves the ped a few ticks, so the way has to be free: no
+/// wall, no parked car and no other ped in the way.
+fn ped_can_walk(
+    map: &GmpMap,
+    peds: &[Ped],
+    index: usize,
+    dx: f32,
+    dy: f32,
+    distance: f32,
+    cars: &[ParkedCarSprite],
+) -> bool {
+    let (px, py, pz) = (peds[index].x, peds[index].y, peds[index].z);
+    let nx = px + dx * distance;
+    let ny = py + dy * distance;
+    if !(0.0..=255.0).contains(&nx) || !(0.0..=255.0).contains(&ny) {
         return false;
     }
-    ped.x = nx.clamp(0.0, 255.0);
-    ped.y = ny.clamp(0.0, 255.0);
+    if map.wall_blocks_move(px, py, nx, ny, pz) {
+        return false;
+    }
+    if cars_block_move_index(cars, nx, ny, pz).is_some() {
+        return false;
+    }
+    let positions: Vec<(f32, f32, f32)> = peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
+    ped_blocks_move_index(&positions, Some(index), nx, ny, pz).is_none()
+}
+
+/// The direction a ped is pushed to when the player walks into it.
+///
+/// The engine pushes the ped directly away from the player
+/// (`Char::HandlePedCollision_548BD0` sets the ped's repulsion rotation to
+/// the direction away from the player), but the rebuild pushes it to the
+/// side of the player's path, so the player's front is cleared instead of
+/// the ped being shoved down the street (a rebuild extension, see the
+/// notes, §36).
+///
+/// The ped is pushed to the side it is already walking to, so it keeps its
+/// direction.  When that side is blocked, the other one is used; when both
+/// are blocked, the ped is pushed away from the player, like the engine
+/// does it.
+fn ped_repulsion_angle(
+    map: &GmpMap,
+    peds: &[Ped],
+    index: usize,
+    direction: (f32, f32),
+    cars: &[ParkedCarSprite],
+    player: (f32, f32),
+) -> f32 {
+    let (dx, dy) = direction;
+    if dx == 0.0 && dy == 0.0 {
+        return peds[index].angle;
+    }
+    // The two sides of the direction: the left one is the direction plus
+    // 90° (the `Ang16` grows counter-clockwise), the right one the
+    // direction minus 90°.
+    let sides = [(dy, -dx), (-dy, dx)];
+    // The ped is pushed to the side it is already walking to, so it does
+    // not have to turn around.
+    let (sin, cos) = peds[index].angle.to_radians().sin_cos();
+    let first = if sides[0].0 * sin + sides[0].1 * cos >= sides[1].0 * sin + sides[1].1 * cos {
+        0
+    } else {
+        1
+    };
+    // The distance the repulsion covers: four ticks at the repulsion
+    // speed.
+    let reach = PED_REPULSION_SPEED * PED_REPULSION_TIME as f32;
+    for side in [first, 1 - first] {
+        if ped_can_walk(map, peds, index, sides[side].0, sides[side].1, reach, cars) {
+            return angle_between((0.0, 0.0), sides[side]);
+        }
+    }
+    // Both sides are blocked: push the ped away from the player.
+    angle_between((peds[index].x, peds[index].y), player) + 180.0
+}
+
+/// Moves the player out of the parked car it landed on.
+///
+/// The jump ignores the parked cars, so the player can come down on top of
+/// one.  The engine slides the ped along the obstacle it collided with
+/// (`Char::ContinueMovementAfterCollision_54B8F0`); the rebuild moves the
+/// player to the closest spot next to the car.
+fn push_player_out_of_car(
+    map: &GmpMap,
+    cars: &[ParkedCarSprite],
+    peds: &[Ped],
+    player: &mut Player,
+) -> bool {
+    let Some(car) = cars.iter().find(|car| {
+        (player.x - car.x).abs() < car.half_w
+            && (player.y - car.y).abs() < car.half_h
+            && player.z >= car.z
+            && player.z < car.z + 1.0
+    }) else {
+        return false;
+    };
+    // The closest way out of the box: the side the player is nearest to.
+    let dx = (player.x - car.x) / car.half_w;
+    let dy = (player.y - car.y) / car.half_h;
+    let (mut nx, mut ny) = (player.x, player.y);
+    if dx.abs() > dy.abs() {
+        nx = if player.x >= car.x {
+            car.x + car.half_w
+        } else {
+            car.x - car.half_w
+        };
+    } else {
+        ny = if player.y >= car.y {
+            car.y + car.half_h
+        } else {
+            car.y - car.half_h
+        };
+    }
+    // A small margin, so the player is really outside the box.
+    nx += if nx > player.x { 0.05 } else { -0.05 };
+    ny += if ny > player.y { 0.05 } else { -0.05 };
+    if map.wall_blocks_move(player.x, player.y, nx, ny, player.z) {
+        return false;
+    }
+    if cars_block_move_index(cars, nx, ny, player.z).is_some() {
+        return false;
+    }
+    let positions: Vec<(f32, f32, f32)> = peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
+    if ped_blocks_move_index(&positions, None, nx, ny, player.z).is_some() {
+        return false;
+    }
+    player.x = nx;
+    player.y = ny;
     true
+}
+
+/// Handles the player's landing.
+///
+/// `Char::HandlePedCollision_548BD0`: the ped that is in the way when the
+/// player lands is pushed aside.  The rebuild pushes it to the side (see
+/// [`ped_repulsion_angle`]), so the player's front is clear.
+fn land_player(map: &GmpMap, peds: &mut [Ped], cars: &[ParkedCarSprite], player: &mut Player) {
+    let positions: Vec<(f32, f32, f32)> = peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
+    if let Some(index) = ped_blocks_move_index(&positions, None, player.x, player.y, player.z) {
+        let (sin, cos) = player.angle.to_radians().sin_cos();
+        let angle = ped_repulsion_angle(
+            map,
+            peds,
+            index,
+            (sin, cos),
+            cars,
+            (player.x, player.y),
+        );
+        set_ped_repulsion(&mut peds[index], angle);
+    }
+    push_player_out_of_car(map, cars, peds, player);
 }
 
 /// Does a shot from (x0, y0) to (x1, y1) cross a wall that stops bullets?
@@ -2155,8 +2366,14 @@ fn bullet_hits_object(renderer: &MapRenderer, bullet: &Bullet, nx: f32, ny: f32)
 /// `need_ground` is false for a jump: the engine's jump is a leap over
 /// gaps, so the ped moves on even when there is nothing below it (and
 /// falls afterwards if it does not reach the other side).
+///
+/// `cars` are the parked cars: a car blocks the way, like the walls do
+/// (`Char::HandleGenericCollision_54A530` restores the position of a ped
+/// that walks into a car).  The jump passes the cars, so it calls this
+/// function with an empty list.
 fn can_move(
     map: &GmpMap,
+    cars: &[ParkedCarSprite],
     from_x: f32,
     from_y: f32,
     to_x: f32,
@@ -2167,18 +2384,31 @@ fn can_move(
     if map.wall_blocks_move(from_x, from_y, to_x, to_y, z) {
         return false;
     }
+    if cars_block_move_index(cars, to_x, to_y, z).is_some() {
+        return false;
+    }
     !need_ground || map.ground_z_near(to_x, to_y, z).is_some()
 }
 
 /// Try a full move, then each axis on its own, so the player slides along a
 /// wall instead of stopping dead when walking diagonally into it.
-fn try_move(map: &GmpMap, x: f32, y: f32, z: f32, dx: f32, dy: f32) -> (f32, f32) {
-    try_move_with_ground(map, x, y, z, dx, dy, true)
+fn try_move(
+    map: &GmpMap,
+    cars: &[ParkedCarSprite],
+    x: f32,
+    y: f32,
+    z: f32,
+    dx: f32,
+    dy: f32,
+) -> (f32, f32) {
+    try_move_with_ground(map, cars, x, y, z, dx, dy, true)
 }
 
 /// [`try_move`] without the ground check (the jump).
+#[allow(clippy::too_many_arguments)]
 fn try_move_with_ground(
     map: &GmpMap,
+    cars: &[ParkedCarSprite],
     x: f32,
     y: f32,
     z: f32,
@@ -2189,18 +2419,18 @@ fn try_move_with_ground(
     let clamp = |v: f32| v.clamp(0.0, 255.999);
     let nx = clamp(x + dx);
     let ny = clamp(y + dy);
-    if can_move(map, x, y, nx, ny, z, need_ground) {
+    if can_move(map, cars, x, y, nx, ny, z, need_ground) {
         return (nx, ny);
     }
     if dx != 0.0 {
         let sx = clamp(x + dx);
-        if can_move(map, x, y, sx, y, z, need_ground) {
+        if can_move(map, cars, x, y, sx, y, z, need_ground) {
             return (sx, y);
         }
     }
     if dy != 0.0 {
         let sy = clamp(y + dy);
-        if can_move(map, x, y, x, sy, z, need_ground) {
+        if can_move(map, cars, x, y, x, sy, z, need_ground) {
             return (x, sy);
         }
     }
@@ -2637,6 +2867,15 @@ impl MapRenderer {
             };
             // Look up the car's collision footprint from CARI (w/h in pixels,
             // converted to half-tile extents).
+            //
+            // `Car::InitSprite` gives the car a collision shape of
+            // `gPixelsToFix16.list[w]` x `gPixelsToFix16.list[h]` tiles and
+            // `PixelsToFix16Table` converts a pixel with `Fix16(i) / 64`,
+            // so the shape is w/64 x h/64 tiles.  The shape's width and
+            // height are the *full* extents (`SpriteShape::
+            // UpdateRotatedBoundingBox_5A3550` puts the corners at
+            // +/-(w/2)), so the half extents are the pixel counts divided
+            // by 128.
             let car_info = self
                 .sty_file
                 .car_info()
@@ -2781,7 +3020,8 @@ impl MapRenderer {
             let (x, y, z, angle) = match car {
                 Some(car) => {
                     let (sin, cos) = car.rotation.to_radians().sin_cos();
-                    let distance = car.half_w + 0.4;
+                    // Just outside of the car's collision box.
+                    let distance = car.half_w.max(car.half_h) + PED_HALF_SIZE;
                     (
                         car.x - cos * distance,
                         car.y + sin * distance,
@@ -3571,6 +3811,15 @@ impl MapRenderer {
         self.player.as_ref().is_some_and(Player::is_falling)
     }
 
+    /// Whether the player stands inside the collision box of a parked car.
+    ///
+    /// The jump ignores the parked cars, so the player can come down on
+    /// top of one.  The jump is then extended until the player is clear of
+    /// the car (see the notes, §36).
+    fn player_inside_car(&self, player: &Player) -> bool {
+        cars_block_move_index(&self.parked_cars, player.x, player.y, player.z).is_some()
+    }
+
     /// The world's 30 Hz logic tick.
     ///
     /// The engine updates the whole world on its logic tick, no matter what
@@ -3592,8 +3841,16 @@ impl MapRenderer {
             let mut throw = None;
             let mut explode_in_hand = None;
             if player_active {
+                // The jump only comes down on an open spot: when the ped
+                // would land on a parked car, the jump is extended and the
+                // ped keeps flying until it is clear of the car (a rebuild
+                // extension, see the notes §36).
+                let can_land = match self.player.as_ref() {
+                    Some(player) => !self.player_inside_car(player),
+                    None => true,
+                };
                 if let Some(player) = self.player.as_mut() {
-                    player.tick_anim();
+                    player.tick_anim(can_land);
                     // The fall runs on the logic tick, like the engine's falling
                     // state (`Char::state_8_5520A0`).
                     if player.is_falling() {
@@ -3749,11 +4006,22 @@ impl MapRenderer {
         // The game logic runs at 30 Hz (`Game::GetFrameDurationMs_4B8BB0`).
         // The tile animations advance on that tick, like the engine's
         // `Game::UpdateGame_4B9410` does, and so does the jump animation.
+        //
+        // The jump ends on that tick as well, so the ped's state before and
+        // after the world tick tells whether it just landed.
+        let was_jumping = self.player.as_ref().is_some_and(Player::is_jumping);
         self.tick_world(gmp_map, dt, true);
+        let landed = was_jumping && !self.player.as_ref().is_some_and(Player::is_jumping);
 
         let Some(player) = self.player.as_mut() else {
             return;
         };
+
+        if landed {
+            // The player came down on a ped or on a parked car: the ped is
+            // pushed aside and the player is moved out of the car.
+            land_player(gmp_map, &mut self.peds, &self.parked_cars, player);
+        }
 
         if input.jump {
             player.start_jump();
@@ -3883,8 +4151,12 @@ impl MapRenderer {
             // is standing still that is its facing.
             let (dx, dy) = if moving { (mx, my) } else { (sin, cos) };
             let step = PLAYER_WALK_SPEED * dt;
+            // The jump flies over the parked cars: the sprite collision
+            // check is skipped while the ped is jumping, so an empty list
+            // of cars is passed here.
             let (x, y) = try_move_with_ground(
                 gmp_map,
+                &[],
                 player.x,
                 player.y,
                 player.z,
@@ -3892,19 +4164,12 @@ impl MapRenderer {
                 dy * step,
                 false,
             );
-            // `Ped::HandlePedHitByObject_45D000`: the player pushes peds
-            // out of the way instead of stopping.
-            let can_move = if let Some(blocking) = ped_blocks_move_index(&ped_positions, None, x, y, player.z) {
-                push_ped(gmp_map, &mut self.peds[blocking], dx, dy)
-            } else if cars_block_move_index(&self.parked_cars, x, y, player.z).is_some() {
-                false
-            } else {
-                true
-            };
-            if can_move {
-                player.x = x;
-                player.y = y;
-            }
+            // `Char::CheckCollisionsAndUpdateAnim_54DD70`: the sprite
+            // collision check is skipped while the ped is jumping, so the
+            // jumping ped passes over the pedestrians, the parked cars and
+            // the objects.  Only the walls stop it.
+            player.x = x;
+            player.y = y;
         } else {
             // The engine looks 3/16 of a tile ahead of the ped: when
             // there is no ground there the ped falls - even when it stands
@@ -3942,19 +4207,33 @@ impl MapRenderer {
                     if let Some(state) = player.step.as_mut() {
                         step = step.min(state.remaining);
                     }
-                    let (x, y) =
-                        try_move(gmp_map, player.x, player.y, player.z, mx * step, my * step);
-                    // `Ped::HandlePedHitByObject_45D000`: the player pushes peds
-                    // out of the way instead of stopping.
-                    let can_move = if let Some(blocking) = ped_blocks_move_index(&ped_positions, None, x, y, player.z) {
-                        push_ped(gmp_map, &mut self.peds[blocking], mx, my)
-                    } else {
-                        true
-                    };
-                    if can_move {
-                        player.x = x;
-                        player.y = y;
+                    let (x, y) = try_move(
+                        gmp_map,
+                        &self.parked_cars,
+                        player.x,
+                        player.y,
+                        player.z,
+                        mx * step,
+                        my * step,
+                    );
+                    // `Char::HandlePedCollision_548BD0`: the player pushes the
+                    // ped it walks into aside - the engine only repels the
+                    // other ped, the player is not blocked by a pedestrian.
+                    // The ped is pushed to the side, so the player's front
+                    // is cleared (see `ped_repulsion_angle`).
+                    if let Some(index) = ped_blocks_move_index(&ped_positions, None, x, y, player.z) {
+                        let angle = ped_repulsion_angle(
+                            gmp_map,
+                            &self.peds,
+                            index,
+                            (mx, my),
+                            &self.parked_cars,
+                            (player.x, player.y),
+                        );
+                        set_ped_repulsion(&mut self.peds[index], angle);
                     }
+                    player.x = x;
+                    player.y = y;
                     if let Some(state) = player.step.as_mut() {
                         state.remaining -= step;
                         if state.remaining <= 0.0 {
@@ -4024,7 +4303,7 @@ impl MapRenderer {
             .collect();
         // Peds to push out of the way after the movement loop, since we
         // cannot mutably borrow `self.peds` while iterating it.
-        let mut pushes: Vec<(usize, f32, f32)> = Vec::new();
+        let mut pushes: Vec<(usize, f32)> = Vec::new();
         for (ped_index, ped) in self.peds.iter_mut().enumerate() {
             // A dead ped stays on the ground as a body; its body timer counts
             // down until it is removed.  It does not animate, move, or
@@ -4038,20 +4317,28 @@ impl MapRenderer {
                 7 => ped.anim.tick(STANDING_FRAME_DELAY, STANDING_FRAMES),
                 _ => ped.anim.tick(WALK_FRAME_DELAY, WALK_FRAMES),
             }
+            // `Char::field_6A_repulsion_timer`: a ped that was bumped into
+            // is pushed away for a few ticks.  The engine turns it to the
+            // repulsion direction, walks it at the repulsion speed and does
+            // not let it change its behaviour while it is pushed.
+            let repelled = ped.repulsion > 0;
+            if repelled {
+                ped.repulsion -= 1;
+            }
             if ped.timer > 0 {
                 ped.timer -= 1;
             }
-            if ped.timer == 0 {
+            if ped.timer == 0 && !repelled {
                 ped_choose_behavior(ped, &mut self.ped_rng);
             }
-            if ped.state == 7 {
+            if ped.state == 7 && !repelled {
                 continue;
             }
             // `Char::ApplyRandomRotationJitter_54C6C0`: one tick in 32 turns
             // the ped by up to 45 degrees, which makes it wander instead of
             // walking in a straight line.  The jitter alternates direction so
             // the ped does not spiral off in one direction.
-            if self.ped_rng.int(32) > 22 {
+            if !repelled && self.ped_rng.int(32) > 22 {
                 let mut jitter = (self.ped_rng.int(16) as f32 - 8.0) * 45.0 / 8.0;
                 if jitter != 0.0 && jitter * ped.jitter > 0.0 {
                     jitter = -jitter;
@@ -4059,13 +4346,28 @@ impl MapRenderer {
                 ped.jitter = jitter;
                 ped.angle = (ped.angle + jitter).rem_euclid(360.0);
             }
-            let step = ped_speed(ped.state);
-            let (sin, cos) = ped.angle.to_radians().sin_cos();
+            // The repulsion replaces the ped's own movement: it walks at the
+            // repulsion speed in the repulsion direction.
+            let step = if repelled {
+                PED_REPULSION_SPEED
+            } else {
+                ped_speed(ped.state)
+            };
+            let move_angle = if repelled {
+                ped.repulsion_angle
+            } else {
+                ped.angle
+            };
+            let (sin, cos) = move_angle.to_radians().sin_cos();
             let nx = ped.x + sin * step;
             let ny = ped.y + cos * step;
             if map.wall_blocks_move(ped.x, ped.y, nx, ny, ped.z)
                 || cars_block_move_index(&self.parked_cars, nx, ny, ped.z).is_some()
             {
+                if repelled {
+                    // The engine does not veer while it is pushed.
+                    continue;
+                }
                 // Blocked by a wall or a parked car: veer to a free side
                 // (`Char_B4_state::Veer_Right_From_Wall_8` and its left
                 // counterpart turn the ped by a quarter circle).
@@ -4074,26 +4376,38 @@ impl MapRenderer {
                 ped.timer = ped.timer.min(30);
                 continue;
             }
-            // Blocked by another ped?  Push it out of the way so the moving
-            // ped can take its place.
+            // Blocked by another ped?  The engine pushes that ped away
+            // (`Char::HandlePedCollision_548BD0`), so the moving ped can
+            // take its place.
             if let Some(blocking_index) =
                 ped_blocks_move_index(&ped_positions, Some(ped_index), nx, ny, ped.z)
             {
-                // Check that the push destination is not a wall, so we don't
-                // shove a ped into a solid block.
-                let (bx, by, bz) = ped_positions[blocking_index];
-                let push_dx = nx - ped.x;
-                let push_dy = ny - ped.y;
-                let push_x = bx + push_dx * 0.1;
-                let push_y = by + push_dy * 0.1;
-                if map.wall_blocks_move(bx, by, push_x, push_y, bz) {
-                    // Wall behind the blocked ped: veer instead of pushing.
-                    let turn = if self.ped_rng.int(2) == 0 { 90.0 } else { -90.0 };
-                    ped.angle = (ped.angle + turn).rem_euclid(360.0);
-                    ped.timer = ped.timer.min(30);
-                    continue;
+                // The other ped is pushed away from the mover, with the
+                // engine's 16° turn (`TurnBy16Deg_548BD0`).
+                let (bx, by, _) = ped_positions[blocking_index];
+                let angle = angle_between((bx, by), (ped.x, ped.y)) + 180.0 + 16.0;
+                pushes.push((blocking_index, angle.rem_euclid(360.0)));
+            }
+            // The ped walks into the player?  `Char::HandlePedCollision_548BD0`
+            // (the dummy's side of the collision): a moving player makes the
+            // ped slow down, a standing one makes it turn to face him.
+            if let Some(player) = self.player.as_ref() {
+                if (nx - player.x).abs() < PED_HALF_SIZE
+                    && (ny - player.y).abs() < PED_HALF_SIZE
+                    && player.z >= ped.z
+                    && player.z < ped.z + 1.0
+                {
+                    if player.speed > 0.0 {
+                        // The ped slows down to a crawl.
+                        let slow = 1.0 / 128.0;
+                        let (sin, cos) = move_angle.to_radians().sin_cos();
+                        ped.x += sin * slow;
+                        ped.y += cos * slow;
+                        continue;
+                    }
+                    // The ped turns to face the player.
+                    ped.angle = angle_between((ped.x, ped.y), (player.x, player.y));
                 }
-                pushes.push((blocking_index, push_dx, push_dy));
             }
             // Whether the ped is currently on pavement.  If not, allow
             // walking onto any surface so the ped can navigate back to
@@ -4103,6 +4417,11 @@ impl MapRenderer {
                 ped.x = nx;
                 ped.y = ny;
                 ped.z = z;
+                if repelled {
+                    // The engine turns the ped to the repulsion direction
+                    // while it is pushed and restores the facing after it.
+                    ped.angle = move_angle;
+                }
             } else {
                 // No ground at the destination: veer.
                 let turn = if self.ped_rng.int(2) == 0 { 90.0 } else { -90.0 };
@@ -4111,9 +4430,9 @@ impl MapRenderer {
             }
         }
 
-        // Apply the deferred pushes now that the movement loop has ended.
-        for (index, dx, dy) in pushes {
-            push_ped(map, &mut self.peds[index], dx, dy);
+        // Apply the deferred repulses now that the movement loop has ended.
+        for (index, angle) in pushes {
+            set_ped_repulsion(&mut self.peds[index], angle);
         }
 
         // `Ped::StateMachineTick_4626B0`: a dummy that stays off screen for
@@ -4286,6 +4605,8 @@ impl MapRenderer {
             state: 1,
             timer: self.ped_rng.int(400),
             jitter: 0.0,
+            repulsion: 0,
+            repulsion_angle: 0.0,
             offscreen: 1,
         });
     }
@@ -4319,6 +4640,8 @@ impl MapRenderer {
             state: 1,
             timer: self.ped_rng.int(400),
             jitter: 0.0,
+            repulsion: 0,
+            repulsion_angle: 0.0,
             offscreen: 1,
         });
         for i in 0..ELVIS_FOLLOWERS {
@@ -4337,6 +4660,8 @@ impl MapRenderer {
                 state: 1,
                 timer: self.ped_rng.int(400),
                 jitter: 0.0,
+                repulsion: 0,
+                repulsion_angle: 0.0,
                 offscreen: 1,
             });
         }
@@ -6913,6 +7238,7 @@ mod tests {
                 timer: 0,
                 scale_counter: 0,
                 scale: 1.0,
+                extend: 0,
             }),
             "the jump starts on frame 0"
         );
@@ -6935,6 +7261,7 @@ mod tests {
                 timer: 1,
                 scale_counter: 1,
                 scale: jump_scale(1),
+                extend: 0,
             }),
             "one logic tick bumps the frame timer"
         );
@@ -8709,8 +9036,60 @@ mod tests {
             state: 1,
             timer: 400,
             jitter: 0.0,
+            repulsion: 0,
+            repulsion_angle: 0.0,
             offscreen: 0,
         }
+    }
+
+    /// A parked car with the given collision box, for the movement tests.
+    fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSprite {
+        ParkedCarSprite {
+            model: 13,
+            x,
+            y,
+            z: 1.0,
+            rotation: 0.0,
+            remap: 0,
+            half_w,
+            half_h,
+            enterable: true,
+            sprite: StySprite {
+                width: 58,
+                height: 58,
+                pixels: vec![255; 58 * 58 * 4],
+            },
+            texture: None,
+        }
+    }
+
+    /// Runs a jump east and returns the spot the player comes down on.
+    ///
+    /// The spot is the player's position in the tick the jump ends - the
+    /// ped that stands there is the one the player lands on.
+    fn jump_landing_point(renderer: &mut MapRenderer, map: &GmpMap) -> (f32, f32) {
+        let input = PlayerInput {
+            forward: true,
+            ..Default::default()
+        };
+        renderer.update_player(
+            PlayerInput {
+                jump: true,
+                ..input
+            },
+            map,
+            0.016,
+        );
+        let mut before = (0.0, 0.0);
+        for _ in 0..120 {
+            let player = renderer.player.as_ref().unwrap();
+            before = (player.x, player.y);
+            renderer.update_player(input, map, GAME_TICK);
+            if !renderer.player_is_jumping() {
+                return before;
+            }
+        }
+        before
     }
 
     /// The spawner puts the pedestrians on the pavement just outside the
@@ -9316,35 +9695,42 @@ mod tests {
         );
     }
 
-    /// Pushing a ped moves it in the push direction.
+    /// The repulsion pushes a ped away from the player for a few ticks.
+    ///
+    /// `Char::field_6A_repulsion_timer` = 4 ticks and
+    /// `k_CollisionRepulsionSpeed_6FD7BC` = 1/32 of a tile per tick.
     #[test]
-    fn push_ped_moves_it() {
+    fn the_repulsion_pushes_a_ped_away() {
         let map = walkable_flat_map();
         let mut renderer = test_renderer();
-        let mut ped = test_ped(100.0, 100.0, 1.0, 0.0);
-        assert!(push_ped(&map, &mut ped, 1.0, 0.0));
-        assert_eq!(ped.x, 100.1, "ped pushed east");
-        assert_eq!(ped.y, 100.0, "ped not pushed north/south");
+        renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
 
-        let mut ped = test_ped(100.0, 100.0, 1.0, 0.0);
-        assert!(push_ped(&map, &mut ped, -1.0, 0.0));
-        assert_eq!(ped.x, 99.9, "ped pushed west");
-    }
+        // A ped east of the player: the repulsion pushes it away from the
+        // player, i.e. to the east.
+        renderer.peds.push(test_ped(130.5, 128.5, 1.0, 0.0));
+        let angle = angle_between((130.5, 128.5), (128.5, 128.5)) + 180.0;
+        set_ped_repulsion(&mut renderer.peds[0], angle.rem_euclid(360.0));
+        assert_eq!(renderer.peds[0].repulsion, PED_REPULSION_TIME);
 
-    /// `push_ped` clamps to the map bounds.
-    #[test]
-    fn push_ped_clamps_to_map_bounds() {
-        let map = walkable_flat_map();
-        let mut renderer = test_renderer();
-        let mut ped = test_ped(0.1, 100.0, 1.0, 0.0);
-        assert!(push_ped(&map, &mut ped, -1.0, 0.0));
-        assert_eq!(ped.x, 0.0, "ped clamped to west map edge");
+        // The ped walks away at the repulsion speed and stops when the
+        // timer runs out.
+        for _ in 0..PED_REPULSION_TIME {
+            renderer.tick_peds(&map);
+        }
+        assert_eq!(
+            renderer.peds[0].x,
+            130.5 + PED_REPULSION_SPEED * PED_REPULSION_TIME as f32,
+            "the ped was pushed away from the player"
+        );
+        assert_eq!(renderer.peds[0].repulsion, 0, "the repulsion is over");
     }
 
     /// A moving ped pushes another ped out of its way.
     ///
-    /// `tick_peds` defers pushes until after the movement loop, so the
-    /// pushing ped can take the destination spot.
+    /// `Char::HandlePedCollision_548BD0`: the ped that is in the way gets a
+    /// repulsion - it is pushed away from the mover.  The engine does that
+    /// in both directions: the two peds push each other apart.
     #[test]
     fn a_moving_ped_pushes_another_ped() {
         let mut map = walkable_flat_map();
@@ -9373,15 +9759,19 @@ mod tests {
             renderer.peds[1].x
         );
         assert!(
-            renderer.peds[0].x > 121.49,
-            "ped 0 moved east: x = {}",
+            renderer.peds[0].x < 121.49,
+            "ped 0 pushed back by ped 1: x = {}",
             renderer.peds[0].x
         );
     }
 
-    /// The player pushing a ped moves it.
+    /// The player pushes the ped it walks into to the side.
+    ///
+    /// The engine pushes the ped directly away from the player
+    /// (`Char::HandlePedCollision_548BD0`); the rebuild pushes it to the
+    /// side of the player's path, so the player's front is cleared.
     #[test]
-    fn the_player_pushes_a_ped() {
+    fn the_player_pushes_a_ped_to_the_side() {
         let mut map = walkable_flat_map();
         map.zone_infos = vec![ZoneInfo {
             ped_density: 0,
@@ -9391,27 +9781,243 @@ mod tests {
         renderer.set_player(120.5, 120.5, 1.0, 90.0, jumping_player_sprites());
         renderer.screen_rect = ped_screen();
 
-        // A ped directly east of the player.
-        renderer.peds.push(test_ped(121.5, 120.5, 1.0, 0.0));
+        // A ped directly east of the player, walking south.
+        renderer.peds.push(test_ped(120.9, 120.5, 1.0, 0.0));
+        renderer.peds[0].state = 7; // standing still
 
-        // Let the player move east into the ped.
-        let ped_positions: Vec<(f32, f32, f32)> =
-            renderer.peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
-        let blocking = ped_blocks_move_index(&ped_positions, None, 121.5, 120.5, 1.0);
+        // The player walks east into the ped.
+        for _ in 0..20 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+        }
+
+        // The ped was pushed to the side, not along the player's path.
         assert!(
-            blocking.is_some(),
-            "the player's destination overlaps the ped"
+            renderer.peds[0].y > 120.5,
+            "the ped was pushed to the side: y = {}",
+            renderer.peds[0].y
         );
-        if let Some(index) = blocking {
-            assert!(
-                push_ped(&map, &mut renderer.peds[index], 1.0, 0.0),
-                "push should succeed"
+        assert!(
+            (renderer.peds[0].x - 120.9).abs() < 0.05,
+            "the ped was not pushed forward: x = {}",
+            renderer.peds[0].x
+        );
+        // The player is not blocked by the ped.
+        assert!(
+            renderer.player.as_ref().unwrap().x > 121.0,
+            "the player walked past the ped: x = {}",
+            renderer.player.as_ref().unwrap().x
+        );
+    }
+
+    /// The player can jump over a ped.
+    ///
+    /// `Char::CheckCollisionsAndUpdateAnim_54DD70` skips the collision
+    /// check while the ped is jumping, so it flies over the pedestrians.
+    #[test]
+    fn the_player_can_jump_over_a_ped() {
+        let mut map = walkable_flat_map();
+        map.zone_infos = vec![ZoneInfo {
+            ped_density: 0,
+            ..ZoneInfo::default()
+        }];
+        let mut renderer = test_renderer();
+        renderer.set_player(120.5, 120.5, 1.0, 90.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+
+        // A ped right in front of the player.
+        renderer.peds.push(test_ped(121.0, 120.5, 1.0, 0.0));
+        renderer.peds[0].state = 7; // standing still
+
+        renderer.update_player(
+            PlayerInput {
+                jump: true,
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            0.016,
+        );
+        for _ in 0..10 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+        }
+
+        let player = renderer.player.as_ref().unwrap();
+        assert!(
+            player.x > 121.0,
+            "the player flew over the ped: x = {}",
+            player.x
+        );
+        assert!(
+            (renderer.peds[0].x - 121.0).abs() < 0.01,
+            "the ped was not pushed by the jump: x = {}",
+            renderer.peds[0].x
+        );
+    }
+
+    /// The player can jump over a parked car.
+    ///
+    /// The jump ignores the parked cars, so the player flies over them.
+    #[test]
+    fn the_player_can_jump_over_a_parked_car() {        let mut map = walkable_flat_map();
+        map.zone_infos = vec![ZoneInfo {
+            ped_density: 0,
+            ..ZoneInfo::default()
+        }];
+        let mut renderer = test_renderer();
+        renderer.set_player(120.5, 120.5, 1.0, 90.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+
+        // A car right in front of the player.
+        renderer.parked_cars.push(test_car(121.5, 120.5, 0.2, 0.2));
+
+        renderer.update_player(
+            PlayerInput {
+                jump: true,
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            0.016,
+        );
+        for _ in 0..20 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+        }
+
+        let player = renderer.player.as_ref().unwrap();
+        assert!(
+            player.x > 121.7,
+            "the player flew over the car: x = {}",
+            player.x
+        );
+    }
+
+    /// The jump is extended until the player comes down on an open spot.
+    #[test]
+    fn the_jump_is_extended_over_a_blocked_spot() {
+        let mut map = walkable_flat_map();
+        map.zone_infos = vec![ZoneInfo {
+            ped_density: 0,
+            ..ZoneInfo::default()
+        }];
+        let mut renderer = test_renderer();
+        renderer.set_player(120.5, 120.5, 1.0, 90.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+
+        // A long car in front of the player: the jump has to fly over it.
+        renderer.parked_cars.push(test_car(122.0, 120.5, 0.5, 0.2));
+
+        renderer.update_player(
+            PlayerInput {
+                jump: true,
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            0.016,
+        );
+        // The jump would end after about 26 ticks, but the player is still
+        // over the car.
+        for _ in 0..26 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
             );
         }
         assert!(
-            renderer.peds[0].x > 121.5,
-            "ped pushed east by player: x = {}",
+            renderer.player_is_jumping(),
+            "the jump is extended while the spot is blocked"
+        );
+
+        // The player flies on until it is clear of the car.
+        for _ in 0..30 {
+            renderer.update_player(
+                PlayerInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                &map,
+                GAME_TICK,
+            );
+            if !renderer.player_is_jumping() {
+                break;
+            }
+        }
+        assert!(
+            !renderer.player_is_jumping(),
+            "the player landed after the car"
+        );
+        let player = renderer.player.as_ref().unwrap();
+        assert!(
+            player.x > 122.5,
+            "the player is clear of the car: x = {}",
+            player.x
+        );
+    }
+
+    /// Landing on a ped pushes that ped to the side.
+    #[test]
+    fn landing_on_a_ped_pushes_it_aside() {
+        let mut map = walkable_flat_map();
+        map.zone_infos = vec![ZoneInfo {
+            ped_density: 0,
+            ..ZoneInfo::default()
+        }];
+
+        // First find out where the player comes down.
+        let mut renderer = test_renderer();
+        renderer.set_player(120.5, 120.5, 1.0, 90.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+        let landing = jump_landing_point(&mut renderer, &map);
+
+        // The same jump, with a ped on the landing spot.
+        let mut renderer = test_renderer();
+        renderer.set_player(120.5, 120.5, 1.0, 90.0, jumping_player_sprites());
+        renderer.screen_rect = ped_screen();
+        renderer.peds.push(test_ped(landing.0, landing.1, 1.0, 0.0));
+        renderer.peds[0].state = 7; // standing still
+
+        jump_landing_point(&mut renderer, &map);
+
+        // The repulsion moves the ped to the side over the next ticks.
+        for _ in 0..4 {
+            renderer.tick_peds(&map);
+        }
+
+        assert!(
+            (renderer.peds[0].y - landing.1).abs() > 0.001,
+            "the ped was pushed to the side: y = {}",
+            renderer.peds[0].y
+        );
+        assert!(
+            (renderer.peds[0].x - landing.0).abs() < 0.05,
+            "the ped was not pushed forward: x = {}",
             renderer.peds[0].x
         );
     }
 }
+

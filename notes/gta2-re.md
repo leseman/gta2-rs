@@ -3653,3 +3653,103 @@ be entered.
 Not implemented yet: driving the car, the doors, the damage and the deltas,
 the engine sound, the trailers of the truck cabs and the traffic cars.
 
+## 36. Collision, pushing and the jump **[reworked in gta2-manager-rs]**
+
+### 36.1 The collision box sizes
+
+The rebuild used a 0.8 × 0.8 tile box for both peds and the player.  That is
+four times too big — the engine's dummy peds get a collision shape of
+`gDummyW` × `gDummyW` tiles (`kFpPoint2_678488` = `Fix16(0xCCC, 0)` = 0.2)
+and the player the same size (`gCharB4_WorldCollisionOffset_6FD8D8` = 0.2,
+see `char.cpp` line 510).  Two peds bump into each other when their centres
+are less than 0.2 tiles apart.
+
+The rebuild's bullet test (`bullet_hits_ped`) and the ped/player query
+(`ped_blocks_move_index`) were changed to use a half extent of `PED_HALF_SIZE = 0.1`
+instead of 0.4.
+
+### 36.2 The car collision box
+
+A car's collision shape comes from the `CARI` entry's `w`/`h` bytes.  The
+engine converts them with `PixelsToFix16Table` (`Fix16(i) / 64`, i.e. 1 pixel
+= 1/64 of a tile, `Car::InitSprite` calls
+`AllocCollisionShape_59F950(gPixelsToFix16.list[w], gPixelsToFix16.list[h],
+kFpHalf)`), and `SpriteShape::UpdateRotatedBoundingBox_5A3550` places the
+corners at +/-(w/2).  So the shape is w/64 × h/64 tiles as a full extent and
+its half extents are `w / 128` and `h / 128` tiles — the rebuild previously
+used `w / 128` as the *full* extent (`half = w / 128` meant `full = w / 64`,
+so the boxes were twice as big as they should be).  The rebuild now uses
+`half_w = w / 128.0`, `half_h = h / 128.0`.
+
+### 36.3 The jump skips sprite collisions
+
+`Char::CheckCollisionsAndUpdateAnim_54DD70` skips the sprite-grid collision
+check while the ped is jumping: the jumping ped passes over pedestrians,
+parked cars and objects.  Only the map walls stop it (`try_move_with_ground`
+is called with an empty car list for the jump).  The player never blocks on a
+pedestrian — `HandlePedCollision_548BD0` returns early while jumping.
+
+### 36.4 The repulsion model
+
+A ped that is bumped into gets a repulsion for four ticks
+(`Char::field_6A_repulsion_timer`, `PED_REPULSION_TIME = 4`).  During that
+time the engine turns the ped to the repulsion direction
+(`field_74_repulsion_rotation`) and walks it at the repulsion speed
+(`k_CollisionRepulsionSpeed_6FD7BC` = `kFpOneThirtySecond` = 1/32 of a tile
+per tick, `PED_REPULSION_SPEED`), without letting it change its behaviour.
+The rebuild adds `Ped.repulsion` and `Ped.repulsion_angle` and applies that
+in `tick_peds`: while repelled the ped walks at `PED_REPULSION_SPEED` in
+`repulsion_angle`, and the timer counts down.
+
+### 36.5 Player vs ped — sideways push (rebuild extension)
+
+The engine's `Char::HandlePedCollision_548BD0` pushes the ped directly away
+from the player (`atan2_fixed_405320(y, x) + kAng180`), the player is not
+blocked and keeps walking.  The rebuild keeps "the player is not blocked",
+but pushes the ped to the side of the player's path instead of shoving it
+down the street: the ped is pushed to the side it is already walking to,
+the other side is tried when that one is blocked, and only when both are
+blocked does the ped get pushed away from the player (like the engine does).
+The repulsion angle is computed with `ped_repulsion_angle` and set with
+`set_ped_repulsion`.
+
+### 36.6 Ped vs ped
+
+When a moving ped overlaps another ped, the blocked ped is given a repulsion
+that points away from the mover with the engine's extra 16° turn
+(`TurnBy16Deg_548BD0` adds `kAng16_6FD888` = 64 units = 16°).  Both peds
+push each other apart — the moving one takes the destination spot, the other
+one is repelled.
+
+### 36.7 Landing
+
+When the player lands on a ped (`Char::HandlePedCollision_548BD0`), the ped
+is repelled sideways (`land_player` → `ped_repulsion_angle` →
+`set_ped_repulsion`), so the player's front is clear.  If the player comes
+down on a parked car, `push_player_out_of_car` moves it to the closest side
+of the car's collision box (the engine slides the ped along the obstacle,
+`Char::ContinueMovementAfterCollision_54B8F0`; the rebuild moves to the
+closest edge — a rebuild extension).
+
+### 36.8 Jump extension (rebuild extension)
+
+The engine has no jump extension — the jump runs its fixed number of frames
+and lands even on a blocked spot.  The rebuild extends the jump until it
+finds an open spot: `JumpAnim.extend` counts the deferred ticks
+(`JUMP_MAX_EXTEND = 60`, two seconds at 30 Hz), `tick_anim(can_land)` defers
+the landing while `can_land` is false, and `MapRenderer::player_inside_car`
+tells whether the player is above a parked car (the landing spot is blocked).
+
+### 36.9 Deviations from the engine
+
+| behaviour | engine | rebuild | notes |
+|---|---|---|---|
+| player vs ped position | player not blocked | player not blocked | match |
+| ped direction when bumped | directly away from player | sideways (free side first) | rebuild extension |
+| ped vs ped repulsion | other ped away + 16° | same | match |
+| landing on a ped | ped pushed aside | ped pushed to the side | match (sideways per user request) |
+| jump length | fixed | extended until open spot | rebuild extension |
+| jump over cars/objects | skips sprite collisions | same | match |
+| car collision box | half = w/128 tiles | same | fixed in rework |
+| ped/player collision box | 0.2 × 0.2 tile | same | fixed in rework |
+
