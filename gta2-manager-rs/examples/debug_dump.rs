@@ -731,6 +731,58 @@ fn main() {
         }
         "peds" => dump_ped_sheet("/tmp/ped_sheet.bmp"),
         "cars" => dump_car_sheet("/tmp/car_sheet.bmp"),
+        "roads" => dump_roads(&map),
         other => println!("unknown: {other}"),
     }
+}
+
+/// The road blocks of the map and their arrows (`gmp_block_info::field_A_arrows`).
+fn dump_roads(map: &GmpMap) {
+    use gta2_manager_rs::map::BlockType;
+    let mut road = 0;
+    let mut road_with_arrows = 0;
+    let mut arrows: [u32; 8] = [0; 8];
+    let mut rows: Vec<(u8, u8, u8, u8)> = Vec::new();
+    for y in 0..256 {
+        for x in 0..256 {
+            let Some(column) = map.columns[y * 256 + x].as_ref() else {
+                continue;
+            };
+            for (index, block_id) in column.block_ids.iter().enumerate() {
+                let Some(block) = map.blocks.get(*block_id as usize) else {
+                    continue;
+                };
+                if block.block_type() != BlockType::Road {
+                    continue;
+                }
+                road += 1;
+                if block.arrows != 0 {
+                    road_with_arrows += 1;
+                    for bit in 0..8 {
+                        if block.arrows & (1 << bit) != 0 {
+                            arrows[bit] += 1;
+                        }
+                    }
+                }
+                if block.arrows & 0x0F != 0 && rows.len() < 24 {
+                    let z = column.offset as i32 + index as i32;
+                    rows.push((x as u8, y as u8, block.arrows, z as u8));
+                }
+            }
+        }
+    }
+    println!("road blocks: {road}, with green arrows: {road_with_arrows}");
+    println!("arrows: left(0x01)={} right(0x02)={} up(0x04)={} down(0x08)={}",
+        arrows[0], arrows[1], arrows[2], arrows[3]);
+    println!("red: left(0x10)={} right(0x20)={} up(0x40)={} down(0x80)={}",
+        arrows[4], arrows[5], arrows[6], arrows[7]);
+    println!("first road blocks with a green arrow (x, y, arrows, z):");
+    for (x, y, a, z) in rows {
+        println!("  ({x}, {y}) arrows=0x{a:02X} z={z}");
+    }
+    let (px, py) = (128.0, 128.0);
+    let info = map.zone_info_at(px as i32, py as i32);
+    println!("zone at ({px}, {py}): car_density={} good={} bad={} police={} gang={} ped={}",
+        info.car_density, info.good_car_ratio, info.bad_car_ratio,
+        info.police_car_ratio, info.gang_car_ratio, info.ped_density);
 }

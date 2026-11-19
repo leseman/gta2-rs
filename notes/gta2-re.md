@@ -3753,3 +3753,138 @@ tells whether the player is above a parked car (the landing spot is blocked).
 | car collision box | half = w/128 tiles | same | fixed in rework |
 | ped/player collision box | 0.2 × 0.2 tile | same | fixed in rework |
 
+## 37. The traffic cars: roads, spawning and driving **[investigated, not yet implemented]**
+
+### 37.1 The road blocks and their arrows
+
+Every map block has a slope byte.  Its low two bits are the surface type
+(`map_0x370.hpp`):
+
+| value | surface |
+|---|---|
+| 0 | air |
+| 1 | road |
+| 2 | pavement |
+| 3 | field |
+
+The rebuild already parses this as `BlockType`
+(`BlockType::from_slope_byte`), and it parses the block's `arrows` byte as
+well.  The arrows are the low nibble (green) and the high nibble (red) of
+`gmp_block_info::field_A_arrows`:
+
+| bit | value | meaning |
+|---|---|---|
+| 0 | 0x01 | green arrow left (west) |
+| 1 | 0x02 | green arrow right (east) |
+| 2 | 0x04 | green arrow up (north) |
+| 3 | 0x08 | green arrow down (south) |
+| 4 | 0x10 | red arrow left |
+| 5 | 0x20 | red arrow right |
+| 6 | 0x40 | red arrow up |
+| 7 | 0x80 | red arrow down |
+
+A green arrow shows the way a car may drive, a red arrow the way it must
+not.  The direction to angle mapping is
+`ReturnAngleFromRoadDirection_4F7940`: up = 180 (north), right = 90 (east),
+down = 0 (south), left = 270 (west) - the same convention as §24.
+Note that the engine's `road_direction` and the map's `gmp_arrow_direction`
+number left and right the other way round (the source says so explicitly).
+
+`Map_0x370::GetArrowDirectionFromBlock_4E5FC0` returns the direction of the
+first green arrow it finds (up, right, down or left), so a car can always
+tell which way the road it stands on runs.
+
+### 37.2 The traffic spawner
+
+`TrafficSpawner::GenerateTraffic_583670` runs once per tick and iterates the
+player's cameras.  For every camera that follows something,
+`MakeTrafficForCurrCamera_5832C0`:
+
+1. computes a density scale from the camera's padded view bounds:
+   `(width * height) / 86 * wanted_traffic_scale`, where the scale is 1.0 for
+   no wanted level, 0.6 at police_3, 0.8 at police_2/fbi and 0.4 at
+   swat/army;
+2. rolls `rng(5)` and tries `SpawnTrafficCar_582480` from the screen edges
+   (spawn type 1 = top, 2 = bottom, 3 = right, 4 = left; the second argument
+   is the road direction the car drives in, the third the one it may not)
+   until one of them succeeds.
+
+`SpawnTrafficCar_582480(spawn_type, arrow_direction, blocked_direction)`:
+
+1. gives up when 16 recycled cars exist, the direction is the blocked one or
+   spawning is blocked;
+2. takes the car model's collision box (`w`/`h` pixels through
+   `PixelsToFix16`), swaps them for the vertical directions and scales them
+   by 1.5 along the driving axis;
+3. starts 5 tiles outside the view edge and walks inwards along the edge,
+   looking for a block whose surface is a road (type 1), that is not a
+   gradient slope, and where the *whole* 5 tile column ahead matches the
+   wanted arrow type (`Fix16_Rect::EveryTileMatchesArrowType_59DFB0`);
+4. counts the free road ahead (1 to 4 tiles), picks a lane slot
+   (`GetLaneOffset_5838E0`: -2, -1, +1 or +2 tiles, 0 for the only tile)
+   and a speed band with `GetRandomTrafficSpeed_583750`:
+   slow = 0.03 .. 0.2, medium = 0.2 .. 0.3, fast = 0.3 .. 0.4 tiles per
+   logic tick;
+5. refuses to spawn when the zone's `car_density` is 0, when the model
+   category is `k_traffic_none` or when the spawn rect is blocked, visible
+   to a player or overlaps another zone;
+6. spawns the car with `CarManager::SpawnCarAtCorrectZ_WithScale(x, y,
+   angle, model, 1.0)` at the tile centre (`floor(x) + 0.5`), gives it a
+   random remap (`Car::AssignRandomRemap_43A7D0`), a driver ped
+   (`Car::SpawnDriverPed`), AI control (`Car::InitCarAIControl_440590`),
+   starts the engine and stores `max_speed` in `field_74_max_speed`.
+
+The model comes from `CarManager::SelectTrafficCarModel_444AB0`: the zone's
+ratios pick good / bad / police / gang / average cars.  The lists are built
+by `CarManager::DistributeCarsByRating_444980` from the `CARI` `rating`
+byte - a rating below 10 is a "bad" car (added `rating % 10` times), 10..19
+"average", 20..29 "good" and 99 keeps the model out of the traffic.
+
+### 37.3 The driving AI
+
+`Car::PoolUpdate_443170` calls `CarAI::AI_Service_453BB0` for every car
+that has physics, an AI and a driver that is not the player:
+
+* `AI_Service` reads the car's rotation into `field_10_angle`, turns it
+  into a compass direction with `Ang16::GetAngleFace_4F78F0` and calls
+  `UpdateDriving_453470`;
+* `UpdateDriving` brakes when the AI is halted, otherwise
+  `UpdateDrivingAI_452DF0`;
+* `UpdateDrivingAI` reads the block under the car, gets its arrow
+  direction (`GetArrowDirectionFromBlock_4E5FC0`), scans ahead for
+  obstacles, handles collisions and then `ManageTrafficCarDirection_448CE0`;
+* `ManageTrafficCarDirection` steers the car towards the arrow direction:
+  it probes half a car length ahead, follows the green arrows, avoids the
+  red ones and turns at junctions with
+  `CarAI::TrySetTargetDirectionFromArrows_447D40`;
+* the result is a set of inputs (gas, brake, left, right, handbrake) that
+  go into `CarPhysics::HandleUserInputs_55A860` through
+  `Car::HandleUserInput_4418D0`.
+
+`CarAI::UpdateStateMachine_44E560` is the police / gang chase state
+machine (follow behind, move left, alongside, ...) - it only runs for cars
+that chase something and is not needed for ordinary traffic.
+
+### 37.4 The physics
+
+`CarPhysics` is a full rigid-body simulation: linear and angular
+acceleration, four wheel drive forces with slip, gear-dependent max speed,
+collision sweeps against the map and the other sprites, skid marks, damage.
+The time step is one logic tick (`gRemainingTimeStep_6FE198` is 1.0 and
+`ApplyMovementStep_560F20` uses it directly), so the car's linear velocity
+is in **tiles per logic tick**, which is why the traffic speeds of 0.03 to
+0.4 make sense (0.9 to 12 tiles per second at 30 Hz).
+
+`CarPhysics::ProcessCarPhysicsStateMachine_562FE0` runs the whole body of
+input, forces, steering, max speed and collision each step; the car's sprite
+position and rotation are then taken from the physics
+(`UpdateCarAndTrailerSpriteFromPhysics_5636C0`).
+
+### 37.5 What this means for the rebuild
+
+Everything the traffic needs is already parsed: the map has the road blocks
+and their arrows, the `CARI` chunk has the footprints, remaps and ratings,
+and the zones carry `car_density` and the model ratios.  The parked cars
+of the level script are already drawn and collide; the traffic adds a
+movement model on top of them.
+
