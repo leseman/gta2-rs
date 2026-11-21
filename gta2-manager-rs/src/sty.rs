@@ -94,7 +94,7 @@ pub enum SpritePalette {
 }
 
 /// One entry of the `CARI` section: car info for a car model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyCarInfo {
     /// The car model ID.
     pub model: u8,
@@ -119,6 +119,20 @@ pub struct StyCarInfo {
     /// `Car::IsTrailerInfo_421640` refuses to enter those, so the container
     /// (the car model 65) cannot be driven.
     pub info_flags: u8,
+    /// The car's rating byte: 0-9 "bad", 10-19 "average", 20-29 "good" and
+    /// 99 keeps the model out of the traffic altogether.
+    ///
+    /// `CarManager::DistributeCarsByRating_444980` weights every model with
+    /// `rating % 10` entries in the good/bad/average list the traffic picks
+    /// its models from.
+    pub rating: u8,
+    /// The remap palettes a traffic car may pick from
+    /// (`Car::AssignRandomRemap_43A7D0`).
+    ///
+    /// The last pick is "no remap" - the car keeps its own palette
+    /// (`Sprite::SetPaletteSprites_420700`), so the list has
+    /// `num_remaps + 1` entries in the engine's own numbering.
+    pub remaps: Vec<u8>,
 }
 
 /// One entry of the `OBJI` section: an object type and its sprite count.
@@ -402,7 +416,10 @@ impl StyFile {
             let num_remaps = section.data[pos + 4];
             let _passengers = section.data[pos + 5];
             let _wreck = section.data[pos + 6];
-            let _rating = section.data[pos + 7];
+            let rating = section.data[pos + 7];
+            let remaps: Vec<u8> = section.data
+                [pos + 14..pos + 14 + num_remaps as usize]
+                .to_vec();
             let _fwo = section.data[pos + 8];
             let _rwo = section.data[pos + 9];
             let _fwo2 = section.data[pos + 10];
@@ -431,6 +448,8 @@ impl StyFile {
                 num_remaps,
                 num_doors,
                 info_flags,
+                rating,
+                remaps,
             });
         }
         Some(info)
