@@ -3213,6 +3213,27 @@ impl MapRenderer {
             .collect()
     }
 
+    /// Traffic cars (cars with AI): (model, x, y, rotation, direction, speed, max_speed, lane_offset)
+    pub fn traffic_cars_debug(&self) -> Vec<(u16, f32, f32, f32, u8, f32, f32, f32)> {
+        self.parked_cars
+            .iter()
+            .filter_map(|car| {
+                car.traffic.as_ref().map(|t| {
+                    (
+                        car.model,
+                        car.x,
+                        car.y,
+                        car.rotation,
+                        t.direction,
+                        t.speed,
+                        t.max_speed,
+                        t.lane_offset,
+                    )
+                })
+            })
+            .collect()
+    }
+
     /// Spawn a bullet (`Weapon::spawn_bullet_5DCF60`).
     ///
     /// The bullets of the player, the pistol bullet and the invisible
@@ -4626,10 +4647,8 @@ impl MapRenderer {
     ///   it, accelerate/decelerate to the target speed, keep to the lane
     ///   centre, brake for a car/ped ahead, despawn off-screen.
     fn tick_traffic(&mut self, map: &GmpMap) {
-        if self.player.is_none() {
-            return;
-        }
-        if self.parked_cars.len() >= MAX_TRAFFIC_CARS {
+        let traffic_car_count = self.parked_cars.iter().filter(|c| c.traffic.is_some()).count();
+        if traffic_car_count >= MAX_TRAFFIC_CARS {
             return;
         }
 
@@ -4671,8 +4690,9 @@ impl MapRenderer {
     /// Try to spawn a traffic car from the given screen edge.
     ///
     /// `spawn_edge`: 0 = left, 1 = top, 2 = right, 3 = bottom.
-    /// The engine's `SpawnTrafficCar_582480` walks inwards from the edge
-    /// until it finds a road column whose tiles all match the wanted arrow.
+    /// The engine's `SpawnTrafficCar_582480` scans along the camera edge
+    /// and walks inwards from each position until it finds a road column
+    /// whose tiles all match the wanted arrow.
     fn try_spawn_traffic(
         &mut self,
         map: &GmpMap,
@@ -4682,24 +4702,24 @@ impl MapRenderer {
         zone: &ZoneInfo,
     ) -> Option<bool> {
         // Camera bounds in tiles (approximately the screen width/height).
-        let view_half_w = 16.0; // ~32 tiles wide at zoom 1
-        let view_half_h = 12.0; // ~24 tiles tall
+        let _view_half_w = 16.0; // ~32 tiles wide at zoom 1
+        let _view_half_h = 12.0; // ~24 tiles tall
 
-        let (start_x, start_y, dir, check_dir) = match spawn_edge {
-            0 => (cx - view_half_w, cy, ROAD_RIGHT, ROAD_LEFT), // left edge -> drives right
-            1 => (cx, cy - view_half_h, ROAD_DOWN, ROAD_UP),    // top edge -> drives down
-            2 => (cx + view_half_w, cy, ROAD_LEFT, ROAD_RIGHT), // right edge -> drives left
-            3 => (cx, cy + view_half_h, ROAD_UP, ROAD_DOWN),    // bottom edge -> drives up
+        // The driving direction and required arrow for this spawn edge.
+        let dir = match spawn_edge {
+            // Top edge: drives down, needs DOWN arrows
+            1 => ROAD_DOWN,
+            // Bottom edge: drives up, needs UP arrows
+            3 => ROAD_UP,
+            // Left edge: drives right, needs RIGHT arrows
+            0 => ROAD_RIGHT,
+            // Right edge: drives left, needs LEFT arrows
+            2 => ROAD_LEFT,
             _ => return Some(false),
         };
 
         // Pick a model weighted by the zone's good/bad ratios.
-        let model = match self.pick_traffic_model(zone) {
-            Some(m) => m,
-            None => {
-                return Some(false);
-            }
-        };
+        let model = self.pick_traffic_model(zone)?;
         let car_info = self
             .sty_file
             .car_info()
@@ -4714,125 +4734,150 @@ impl MapRenderer {
         let half_w = car_info.as_ref().map(|c| c.w as f32 / 128.0).unwrap_or(0.4);
         let half_h = car_info.as_ref().map(|c| c.h as f32 / 128.0).unwrap_or(0.4);
 
-        // Walk inwards from the edge, looking for a road column that matches
-        // the driving direction and has a clear lane.
-        let (mut x, mut y) = (start_x, start_y);
-        for _ in 0..64 {
-            let xi = x.round() as i32;
-            let yi = y.round() as i32;
-            if !(0..256).contains(&xi) || !(0..256).contains(&yi) {
-                break;
-            }
+        // Scan along the camera edge for a valid spawn position.
+        // The engine scans a range of positions along the edge.
+        let scan_range = if spawn_edge == 1 || spawn_edge == 3 {
+            32 // scan 32 tiles along x
+        } else {
+            24 // scan 24 tiles along y
+        };
+        let start_scan = match spawn_edge {
+            1 | 3 => cx - 16.0, // x start (left edge of camera view)
+            _ => cy - 12.0,     // y start (top edge of camera view)
+        };
+        // The engine scans in the positive direction along the edge
+        let scan_step = 1.0f32;
 
-            // Check the block at this position.
-            let Some(block) = map.block_at(xi, yi, 1) else {
-                break;
+        for scan_offset in 0..scan_range {
+            let scan_pos = start_scan + scan_offset as f32 * scan_step;
+            let (start_x, start_y) = match spawn_edge {
+                1 => (scan_pos, cy - 12.0),  // top edge: y = cy - 12, x varies
+                3 => (scan_pos, cy + 12.0),  // bottom edge: y = cy + 12, x varies
+                0 => (cx - 16.0, scan_pos),  // left edge: x = cx - 16, y varies
+                _ => (cx + 16.0, scan_pos),  // right edge: x = cx + 16, y varies
             };
-            if block.block_type() != crate::map::BlockType::Road {
-                break;
-            }
-            // The block must have the green arrow in the direction we drive.
-            if block.arrows & Self::arrow_bit_for_direction(dir) == 0 {
-                break;
-            }
 
-            // Check a few tiles ahead - the road must be continuous.
-            let mut road_len = 0;
-            for step in 0..5 {
-                let ax = (x + Self::dir_dx(dir) * step as f32).round() as i32;
-                let ay = (y + Self::dir_dy(dir) * step as f32).round() as i32;
-                let Some(ablock) = map.block_at(ax, ay, 1) else {
+            // Walk inwards from this edge position, looking for a road column
+            // that matches the driving direction and has a clear lane.
+            let (mut x, mut y) = (start_x, start_y);
+            for _ in 0..64 {
+                let xi = x.round() as i32;
+                let yi = y.round() as i32;
+                if !(0..256).contains(&xi) || !(0..256).contains(&yi) {
+                    break;
+                }
+
+                // Check the block at this position.
+                let Some(block) = map.block_at(xi, yi, 1) else {
                     break;
                 };
-                if ablock.block_type() != crate::map::BlockType::Road {
+                if block.block_type() != crate::map::BlockType::Road {
                     break;
                 }
-                if ablock.arrows & Self::arrow_bit_for_direction(dir) == 0 {
+                // The block must have the green arrow in the direction we drive.
+                let arrow_bit = Self::arrow_bit_for_direction(dir);
+                if block.arrows & arrow_bit == 0 {
                     break;
                 }
-                road_len += 1;
-            }
-            if road_len < 2 {
-                break;
-            }
 
-            // Found a valid spawn spot at the tile centre.
-            let spawn_x = xi as f32 + 0.5;
-            let spawn_y = yi as f32 + 0.5;
-
-            // Pick a lane offset: -2, -1, +1, or +2 tiles (like the engine's
-            // `GetLaneOffset_5838E0`), but prefer the centre.
-            let lane_offset = match self.ped_rng.int(4) {
-                0 => 0.0,
-                1 => 1.0,
-                2 => -1.0,
-                _ => 2.0,
-            };
-            // Apply lateral offset perpendicular to the driving direction.
-            let (px, py) = Self::perpendicular_offset(dir, lane_offset);
-            let final_x = spawn_x + px;
-            let final_y = spawn_y + py;
-
-            if map.wall_blocks_move(final_x, final_y, final_x, final_y, 1.0) {
-                return Some(false);
-            }
-
-            // Pick a remap: either from the CARI remap list, or no remap.
-            let remap = car_info.as_ref().and_then(|c| {
-                if c.remaps.is_empty() {
-                    None
-                } else {
-                    Some(c.remaps[self.ped_rng.int(c.remaps.len() as u32) as usize])
-                }
-            }).unwrap_or(0);
-
-            // Decode the sprite.
-            let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
-            let sprite_index = car_info.as_ref().map(|c| c.sprite as usize + bases[0] as usize).unwrap_or(0);
-            let sprite = match self
-                .sty_file
-                .parse_sprite(&self.pal_data, sprite_index, crate::sty::SpritePalette::CarRemap(remap))
-            {
-                Some(s) => s,
-                None => {
-                    // Fallback dummy sprite for tests
-                    StySprite {
-                        width: 32,
-                        height: 32,
-                        pixels: vec![255; 32 * 32 * 4],
+                // Check a few tiles ahead - the road must be continuous.
+                let mut road_len = 0;
+                for step in 0..5 {
+                    let ax = (x + Self::dir_dx(dir) * step as f32).round() as i32;
+                    let ay = (y + Self::dir_dy(dir) * step as f32).round() as i32;
+                    let Some(ablock) = map.block_at(ax, ay, 1) else {
+                        break;
+                    };
+                    if ablock.block_type() != crate::map::BlockType::Road {
+                        break;
                     }
+                    if ablock.arrows & Self::arrow_bit_for_direction(dir) == 0 {
+                        break;
+                    }
+                    road_len += 1;
                 }
-            };
+                if road_len < 2 {
+                    break;
+                }
 
-            // Speed band like the engine's `GetRandomTrafficSpeed_583750`.
-            let max_speed = match self.ped_rng.int(3) {
-                0 => TRAFFIC_SPEED_SLOW,
-                1 => TRAFFIC_SPEED_MEDIUM,
-                _ => TRAFFIC_SPEED_FAST,
-            };
-            let speed = self.ped_rng.int(1000) as f32 / 1000.0 * (max_speed.1 - max_speed.0) + max_speed.0;
+                // Found a valid spawn spot at the tile centre.
+                let spawn_x = xi as f32 + 0.5;
+                let spawn_y = yi as f32 + 0.5;
 
-            self.parked_cars.push(ParkedCarSprite {
-                model: model as u16,
-                x: final_x,
-                y: final_y,
-                z: 1.0,
-                rotation: Self::angle_of_direction(dir),
-                remap,
-                half_w,
-                half_h,
-                enterable: true,
-                sprite,
-                texture: None,
-                traffic: Some(TrafficState {
-                    direction: dir,
-                    target_angle: Self::angle_of_direction(dir),
-                    speed,
-                    max_speed: speed,
-                    lane_offset,
-                }),
-            });
-            return Some(true);
+                // Pick a lane offset: -2, -1, +1, or +2 tiles (like the engine's
+                // `GetLaneOffset_5838E0`), but prefer the centre.
+                let lane_offset = match self.ped_rng.int(4) {
+                    0 => 0.0,
+                    1 => 1.0,
+                    2 => -1.0,
+                    _ => 2.0,
+                };
+                // Apply lateral offset perpendicular to the driving direction.
+                let (px, py) = Self::perpendicular_offset(dir, lane_offset);
+                let final_x = spawn_x + px;
+                let final_y = spawn_y + py;
+
+                if map.wall_blocks_move(final_x, final_y, final_x, final_y, 1.0) {
+                    break;
+                }
+
+                // Pick a remap: either from the CARI remap list, or no remap.
+                let remap = car_info.as_ref().and_then(|c| {
+                    if c.remaps.is_empty() {
+                        None
+                    } else {
+                        Some(c.remaps[self.ped_rng.int(c.remaps.len() as u32) as usize])
+                    }
+                }).unwrap_or(0);
+
+                // Decode the sprite.
+                let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
+                let sprite_index = car_info.as_ref().map(|c| c.sprite as usize + bases[0] as usize).unwrap_or(0);
+                let sprite = match self
+                    .sty_file
+                    .parse_sprite(&self.pal_data, sprite_index, crate::sty::SpritePalette::CarRemap(remap))
+                {
+                    Some(s) => s,
+                    None => {
+                        // Fallback dummy sprite for tests
+                        StySprite {
+                            width: 32,
+                            height: 32,
+                            pixels: vec![255; 32 * 32 * 4],
+                        }
+                    }
+                };
+
+                // Speed band like the engine's `GetRandomTrafficSpeed_583750`.
+                let max_speed = match self.ped_rng.int(3) {
+                    0 => TRAFFIC_SPEED_SLOW,
+                    1 => TRAFFIC_SPEED_MEDIUM,
+                    _ => TRAFFIC_SPEED_FAST,
+                };
+                let speed = self.ped_rng.int(1000) as f32 / 1000.0 * (max_speed.1 - max_speed.0) + max_speed.0;
+
+                self.parked_cars.push(ParkedCarSprite {
+                    model: model as u16,
+                    x: final_x,
+                    y: final_y,
+                    z: 1.0,
+                    rotation: Self::angle_of_direction(dir),
+                    remap,
+                    half_w,
+                    half_h,
+                    enterable: true,
+                    sprite,
+                    texture: None,
+                    traffic: Some(TrafficState {
+                        direction: dir,
+                        target_angle: Self::angle_of_direction(dir),
+                        speed,
+                        max_speed: speed,
+                        lane_offset,
+                    }),
+                });
+                return Some(true);
+            }
         }
         Some(false)
     }

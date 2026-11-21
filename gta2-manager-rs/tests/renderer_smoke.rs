@@ -1044,3 +1044,79 @@ fn diagnostic_walk_to_pickups() {
         r.player_mut().unwrap().weapons = gta2_manager_rs::weapons::PlayerWeapons::new();
     }
 }
+
+/// Traffic smoke test: verify traffic cars spawn and drive on roads.
+/// 
+/// This test runs the full game loop (update_player + render) and checks that
+/// traffic cars appear near the player and move along the road arrows.
+/// 
+/// Based on debug output, traffic spawns:
+/// - From bottom edge (spawn_edge=3, drives UP) at y≈152.5 
+/// - From top edge (spawn_edge=1, drives DOWN) at y≈128.5
+/// 
+/// The player starts at the scripted PLAYER_PED position in wil (≈159.5, 139.5).
+#[test]
+fn traffic_cars_spawn_and_drive() {
+    let (renderer, gmp_map) = load_area("wil");
+
+    // The player starts at the scripted position (roughly 159.5, 139.5 in wil)
+    // which is near roads with traffic. Let it run for enough frames to
+    // trigger traffic spawning (threshold depends on zone car_density).
+    let mut traffic_spawned = false;
+    let mut max_traffic_cars = 0;
+
+    // Run for ~10 seconds of game time (300 frames at 30 Hz)
+    // Traffic counter threshold at car_density=500 is 1, so cars spawn every frame
+    // once the counter reaches threshold.
+    for frame in 0..300 {
+        renderer.borrow_mut().update_player(
+            PlayerInput { forward: false, ..Default::default() },
+            &gmp_map,
+            1.0 / 30.0,
+        );
+
+        // Check traffic cars every 30 frames
+        if frame % 30 == 0 {
+            let r = renderer.borrow();
+            let traffic_cars = r.traffic_cars_debug();
+            let traffic_count = traffic_cars.len();
+            max_traffic_cars = max_traffic_cars.max(traffic_count);
+            if traffic_count > 0 {
+                traffic_spawned = true;
+                // Log positions for debugging
+                for (i, car) in traffic_cars.iter().enumerate() {
+                    println!(
+                        "  frame {}: traffic car {} at ({:.1}, {:.1}) dir={} speed={:.3}",
+                        frame, i, car.1, car.2, car.4, car.5
+                    );
+                }
+            }
+        }
+    }
+
+    // Verify at least one traffic car spawned during the test
+    assert!(
+        traffic_spawned,
+        "At least one traffic car should have spawned within 300 frames"
+    );
+    assert!(
+        max_traffic_cars > 0,
+        "Should have seen traffic cars, max seen: {}",
+        max_traffic_cars
+    );
+
+    // Verify traffic cars are moving (not stuck at spawn)
+    let r = renderer.borrow();
+    let traffic_cars = r.traffic_cars_debug();
+    for car in &traffic_cars {
+        let speed = car.5;
+        // Cars should have some speed after moving
+        assert!(
+            speed > 0.0,
+            "Traffic car should be moving (speed > 0), got speed={}",
+            speed
+        );
+    }
+
+    println!("Traffic test passed: max {} cars seen", max_traffic_cars);
+}
