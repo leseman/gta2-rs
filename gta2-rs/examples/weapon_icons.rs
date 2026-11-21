@@ -6,8 +6,8 @@
 //!
 //! Run with: `cargo run --release --example weapon_icons`
 
-use gta2_manager_rs::sty::{SpritePalette, StyFile};
-use gta2_manager_rs::weapons::WeaponType;
+use gta2_rs::sty::{SpritePalette, StyFile};
+use gta2_rs::weapons::WeaponType;
 
 fn main() {
     let mut args = std::env::args().skip(1);

@@ -6,11 +6,11 @@
 //! Run with: `cargo run --release --example hud_preview`
 
 use eframe::egui;
-use gta2_manager_rs::map::{parse_gmp, parse_scr_lighting, parse_scr_player_start, GmpMap};
-use gta2_manager_rs::renderer::{MapRenderer, PlayerInput, PlayerSprites};
-use gta2_manager_rs::scr::ScrFile;
-use gta2_manager_rs::sty::{SpritePalette, StyFile};
-use gta2_manager_rs::weapons::WeaponType;
+use gta2_rs::map::{parse_gmp, parse_scr_lighting, parse_scr_player_start, GmpMap};
+use gta2_rs::renderer::{MapRenderer, PlayerInput, PlayerSprites};
+use gta2_rs::scr::ScrFile;
+use gta2_rs::sty::{SpritePalette, StyFile};
+use gta2_rs::weapons::WeaponType;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -81,7 +81,7 @@ impl App {
             fall: frames(239, 17),
         };
         let [x, y, z] = start.position(&map);
-        renderer.set_player(x, y, z, start.rotation, sprites);
+        renderer.set_player(x, y, z, start.rotation, sprites, Some(&map));
         {
             let player = renderer.player_mut().expect("the player");
             player.add_armour(60);

@@ -942,13 +942,12 @@ impl GmpMap {
             }
         };
 
-        if !self.is_step_up(src_x, src_y, dst_x, dst_y, feet_level, above_level, crossing) {
-            if self.face_wall_at(src_x, src_y, feet_level, src_face)
-                || self.face_wall_at(dst_x, dst_y, feet_level, dst_face)
-            {
-                return true;
-            }
+        if self.face_wall_at(src_x, src_y, feet_level, src_face)
+            || self.face_wall_at(dst_x, dst_y, feet_level, dst_face)
+        {
+            return true;
         }
+
         if above_level != feet_level
             && (self.face_wall_at(src_x, src_y, above_level, src_face)
                 || self.face_wall_at(dst_x, dst_y, above_level, dst_face))
@@ -2050,7 +2049,7 @@ mod tests {
 
     #[test]
     fn test_wil_uses_dmap_with_full_coverage() {
-        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.gmp")
+        let data = std::fs::read("../data/wil.gmp")
             .expect("wil.gmp should exist");
         let map = parse_gmp(&data).expect("wil.gmp should parse");
 
@@ -2078,7 +2077,7 @@ mod tests {
 
     #[test]
     fn test_parse_lorne2e_gmp() {
-        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/lorne2e.gmp")
+        let data = std::fs::read("../data/lorne2e.gmp")
             .expect("lorne2e.gmp should exist");
         let map = parse_gmp(&data).expect("lorne2e.gmp should parse");
 
@@ -2103,9 +2102,7 @@ mod tests {
     #[test]
     fn test_lght_chunk_parses_area_lights() {
         for (area, expected) in [("wil", 1982usize), ("ste", 1743), ("bil", 1646)] {
-            let path = format!(
-                "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/{area}.gmp"
-            );
+            let path = format!("../data/{area}.gmp");
             let data = std::fs::read(&path).expect("area gmp should exist");
             let map = parse_gmp(&data).expect("area gmp should parse");
             assert_eq!(map.lights.len(), expected, "{area}: LGHT light count");
@@ -2121,7 +2118,7 @@ mod tests {
 
     #[test]
     fn test_scr_lighting_matches_level_scripts() {
-        let base = "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data";
+        let base = "../data";
         // (script, ambient, shading level)
         let cases = [
             ("wil", 0.30, 15),
@@ -2156,7 +2153,7 @@ mod tests {
 
     #[test]
     fn test_scr_player_starts_match_scripts() {
-        let base = "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data";
+        let base = "../data";
         // (script, x, y, z, rotation) — z None means the 255.0 ground sentinel.
         let cases = [
             ("wil", 159.5, 139.5, Some(2.0), 45.0),
@@ -2195,7 +2192,7 @@ mod tests {
 
     #[test]
     fn test_ground_z_at_area_player_starts() {
-        let base = "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data";
+        let base = "../data";
         // All three area starts are on flat level-1 ground, so the walkable
         // surface is z = 2.0. ste uses the 255 sentinel and must resolve to
         // the same height.
@@ -2213,7 +2210,7 @@ mod tests {
     /// The `ZONE` chunk holds the variable-length zone records.
     #[test]
     fn the_zones_parse_from_the_area_gmp() {
-        let data = std::fs::read("GTA2/data/wil.gmp").expect("wil.gmp");
+        let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
         let map = parse_gmp(&data).expect("wil.gmp should parse");
         assert_eq!(map.zones.len(), 175, "wil.gmp zone count");
 
@@ -2242,7 +2239,7 @@ mod tests {
     /// deduplicated by name (`do_process_loaded_zone_data_4E8E30`).
     #[test]
     fn the_zone_infos_are_deduplicated_by_name() {
-        let data = std::fs::read("GTA2/data/wil.gmp").expect("wil.gmp");
+        let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
         let map = parse_gmp(&data).expect("wil.gmp should parse");
 
         let nav = map
@@ -2288,7 +2285,7 @@ mod tests {
     /// and falls back to the default record elsewhere.
     #[test]
     fn the_zone_info_at_a_point_uses_the_navigation_zone() {
-        let data = std::fs::read("GTA2/data/wil.gmp").expect("wil.gmp");
+        let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
         let map = parse_gmp(&data).expect("wil.gmp should parse");
 
         let zone = map

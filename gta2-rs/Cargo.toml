@@ -1,8 +1,8 @@
 [package]
-name = "gta2-manager-rs"
+name = "gta2-rs"
 version = "0.1.0"
 edition = "2021"
-description = "Rust rebuild of the GTA2 Manager Welcome tab (language + text speed)"
+description = "Rust rebuild of GTA2 (1999) — gameplay, rendering, and engine-faithful mechanics"
 
 [dependencies]
 eframe = "0.31"

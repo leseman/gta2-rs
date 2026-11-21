@@ -622,7 +622,7 @@ mod tests {
     #[test]
     fn test_parse_fstyle_sty() {
         let data =
-            std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/fstyle.sty")
+            std::fs::read("../data/fstyle.sty")
                 .expect("fstyle.sty should exist");
         let sty = StyFile::parse(&data).expect("fstyle.sty should parse");
 
@@ -645,7 +645,7 @@ mod tests {
     #[test]
     fn map_object_info_gives_every_type_a_sprite_range() {
         let data =
-            std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+            std::fs::read("../data/wil.sty")
                 .expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
@@ -674,7 +674,7 @@ mod tests {
 
     #[test]
     fn test_parse_wil_sty() {        let data =
-            std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+            std::fs::read("../data/wil.sty")
                 .expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
@@ -700,7 +700,7 @@ mod tests {
     #[test]
     fn test_parse_ste_sty() {
         let data =
-            std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/ste.sty")
+            std::fs::read("../data/ste.sty")
                 .expect("ste.sty should exist");
         let sty = StyFile::parse(&data).expect("ste.sty should parse");
 
@@ -711,7 +711,7 @@ mod tests {
     #[test]
     fn test_parse_bil_sty() {
         let data =
-            std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/bil.sty")
+            std::fs::read("../data/bil.sty")
                 .expect("bil.sty should exist");
         let sty = StyFile::parse(&data).expect("bil.sty should parse");
 
@@ -722,7 +722,7 @@ mod tests {
     #[test]
     fn test_parse_tiles() {
         let data =
-            std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+            std::fs::read("../data/wil.sty")
                 .expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
@@ -745,7 +745,7 @@ mod tests {
     #[test]
     fn test_parse_tiles_ste() {
         let data =
-            std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/ste.sty")
+            std::fs::read("../data/ste.sty")
                 .expect("ste.sty should exist");
         let sty = StyFile::parse(&data).expect("ste.sty should parse");
         let pal_data = sty.extract_palette_data().expect("Should extract palette data");
@@ -756,7 +756,7 @@ mod tests {
     #[test]
     fn test_parse_tiles_bil() {
         let data =
-            std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/bil.sty")
+            std::fs::read("../data/bil.sty")
                 .expect("bil.sty should exist");
         let sty = StyFile::parse(&data).expect("bil.sty should parse");
         let pal_data = sty.extract_palette_data().expect("Should extract palette data");
@@ -766,7 +766,7 @@ mod tests {
 
     #[test]
     fn test_palette_bases_are_cumulative() {
-        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+        let data = std::fs::read("../data/wil.sty")
             .expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data().expect("palette data");
@@ -781,7 +781,7 @@ mod tests {
 
     #[test]
     fn test_sprite_graphic_bases() {
-        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+        let data = std::fs::read("../data/wil.sty")
             .expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
@@ -796,7 +796,7 @@ mod tests {
 
     #[test]
     fn test_parse_ped_sprites() {
-        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+        let data = std::fs::read("../data/wil.sty")
             .expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data();
@@ -834,7 +834,7 @@ mod tests {
     /// the models 13, 36, 50 and 65 - they must not share one sprite.
     #[test]
     fn the_car_models_use_different_sprites() {
-        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+        let data = std::fs::read("../data/wil.sty")
             .expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data();
@@ -891,7 +891,7 @@ mod tests {
 
     #[test]
     fn test_physical_palettes_are_column_major() {
-        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+        let data = std::fs::read("../data/wil.sty")
             .expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data().expect("palette data");
@@ -911,7 +911,7 @@ mod tests {
 
     #[test]
     fn test_tiles_are_paged() {
-        let data = std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/wil.sty")
+        let data = std::fs::read("../data/wil.sty")
             .expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data();
@@ -931,7 +931,7 @@ mod tests {
     #[test]
     fn test_section_sizes() {
         let data =
-            std::fs::read("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data/fstyle.sty")
+            std::fs::read("../data/fstyle.sty")
                 .expect("fstyle.sty should exist");
         let sty = StyFile::parse(&data).expect("fstyle.sty should parse");
 

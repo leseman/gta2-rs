@@ -1343,7 +1343,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gta2-manager-rs"
+name = "gta2-rs"
 version = "0.1.0"
 dependencies = [
  "eframe",

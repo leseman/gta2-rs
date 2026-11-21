@@ -336,7 +336,7 @@ pub struct ScrLighting {
 mod tests {
     use super::*;
 
-    const BASE: &str = "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data";
+    const BASE: &str = "../data";
 
     /// The level scripts place the objects, the phones, the powerups and the
     /// secret tokens.

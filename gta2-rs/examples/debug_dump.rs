@@ -5,10 +5,10 @@
 //!   map     -> /tmp/map_full.bmp (256x256 cells, 8px each)
 //!   zoom    -> /tmp/map_zoom.bmp (cells 0..48 x 0..36, 32px each)
 
-use gta2_manager_rs::map::{face_lighting, face_tile, parse_gmp, BlockInfo, GmpMap};
-use gta2_manager_rs::sty::{PaletteData, StyFile, StyTile};
+use gta2_rs::map::{face_lighting, face_tile, parse_gmp, BlockInfo, GmpMap};
+use gta2_rs::sty::{PaletteData, StyFile, StyTile};
 
-const ROOT: &str = "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2";
+const ROOT: &str = "/Users/leseman/Documents/GTA2-RE/GTA2";
 
 fn write_bmp(path: &str, w: usize, h: usize, rgb: &[u8]) {
     // 24-bit BMP, rows bottom-up, BGR, padded to 4 bytes.
@@ -47,7 +47,7 @@ fn write_bmp(path: &str, w: usize, h: usize, rgb: &[u8]) {
     std::fs::write(path, out).unwrap();
 }
 
-fn load() -> (Vec<StyTile>, gta2_manager_rs::map::GmpMap) {
+fn load() -> (Vec<StyTile>, gta2_rs::map::GmpMap) {
     let sty_data = std::fs::read(format!("{ROOT}/data/wil.sty")).unwrap();
     let gmp_data = std::fs::read(format!("{ROOT}/data/wil.gmp")).unwrap();
     let sty = StyFile::parse(&sty_data).unwrap();
@@ -103,7 +103,7 @@ fn dump_atlas(tiles: &[StyTile], start: usize, count: usize, cols: usize, scale:
     println!("wrote {path} ({cw}x{ch}) tiles {start}..{}", start + count);
 }
 
-fn render_map(tiles: &[StyTile], map: &gta2_manager_rs::map::GmpMap, x0: i32, y0: i32, w: i32, h: i32, ts: usize, path: &str) {
+fn render_map(tiles: &[StyTile], map: &gta2_rs::map::GmpMap, x0: i32, y0: i32, w: i32, h: i32, ts: usize, path: &str) {
     let cw = w as usize * ts;
     let ch = h as usize * ts;
     let mut canvas = vec![0u8; cw * ch * 3];
@@ -156,7 +156,7 @@ fn render_map(tiles: &[StyTile], map: &gta2_manager_rs::map::GmpMap, x0: i32, y0
 /// street is extruded upward, exposing real side textures.
 fn render_map_3d(
     tiles: &[StyTile],
-    map: &gta2_manager_rs::map::GmpMap,
+    map: &gta2_rs::map::GmpMap,
     x0: i32, y0: i32, w: i32, h: i32,
     ts: usize, zh: usize, path: &str,
 ) {
@@ -571,7 +571,7 @@ fn render_map_proj(
 /// walk/run/standing, cop walk/run/standing.  Columns are the animation
 /// frames.  Each cell is the sprite scaled 4x over a row-tinted background.
 fn dump_ped_sheet(path: &str) {
-    use gta2_manager_rs::sty::SpritePalette;
+    use gta2_rs::sty::SpritePalette;
     let sty_data = std::fs::read(format!("{ROOT}/data/wil.sty")).unwrap();
     let sty = StyFile::parse(&sty_data).unwrap();
     let pal: Option<PaletteData> = sty.extract_palette_data();
@@ -655,7 +655,7 @@ fn dump_ped_sheet(path: &str) {
 /// model has its own sprite in the `CARI` section, so the sheet shows four
 /// different cars.
 fn dump_car_sheet(path: &str) {
-    use gta2_manager_rs::sty::SpritePalette;
+    use gta2_rs::sty::SpritePalette;
     let sty_data = std::fs::read(format!("{ROOT}/data/wil.sty")).unwrap();
     let sty = StyFile::parse(&sty_data).unwrap();
     let pal: Option<PaletteData> = sty.extract_palette_data();
@@ -738,7 +738,7 @@ fn main() {
 
 /// The road blocks of the map and their arrows (`gmp_block_info::field_A_arrows`).
 fn dump_roads(map: &GmpMap) {
-    use gta2_manager_rs::map::BlockType;
+    use gta2_rs::map::BlockType;
     let mut road = 0;
     let mut road_with_arrows = 0;
     let mut arrows: [u32; 8] = [0; 8];

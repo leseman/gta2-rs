@@ -31,10 +31,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use gta2_manager_rs::map::*;
-use gta2_manager_rs::renderer::{MapRenderer, PlayerInput, PlayerSprites};
-use gta2_manager_rs::scr::{ScrCar, ScrFile, ScrObject};
-use gta2_manager_rs::sty::{SpritePalette, StyFile};
+use gta2_rs::map::*;
+use gta2_rs::renderer::{MapRenderer, PlayerInput, PlayerSprites};
+use gta2_rs::scr::{ScrCar, ScrFile, ScrObject};
+use gta2_rs::sty::{SpritePalette, StyFile};
 
 /// Bonus stage letters A..=I (shown underneath START PLAY IN AREA).
 const BONUS_LETTERS: &[char] = &['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
@@ -1051,7 +1051,7 @@ fn load_map(
             0.0,
         ),
     };
-    renderer.set_player(x, y, z, angle, player_sprites);
+    renderer.set_player(x, y, z, angle, player_sprites, Some(&gmp_map));
 
     Ok((renderer, gmp_map, player_start))
 }
@@ -2244,11 +2244,11 @@ impl GameApp {
                     self.cheat_buffer_pos = 0;
                     if let Some(renderer) = self.map_renderer.as_mut() {
                         if let Some(player) = renderer.player_mut() {
-                            for index in 0..gta2_manager_rs::weapons::PlayerWeapons::ped_weapon_count()
+                            for index in 0..gta2_rs::weapons::PlayerWeapons::ped_weapon_count()
                                 as u8
                             {
                                 let Some(kind) =
-                                    gta2_manager_rs::weapons::WeaponType::from_index(index)
+                                    gta2_rs::weapons::WeaponType::from_index(index)
                                 else {
                                     continue;
                                 };
@@ -3344,7 +3344,7 @@ mod tests {
         let gmp = parse_gmp(&gmp_data).expect("wil.gmp parses");
         let mut renderer = MapRenderer::new(sty, pal_data).expect("renderer");
         // The scripted spawn, with the camera on the player.
-        renderer.set_player(159.5, 139.5, 2.0, 0.0, PlayerSprites::default());
+        renderer.set_player(159.5, 139.5, 2.0, 0.0, PlayerSprites::default(), Some(&gmp));
 
         let ctx = egui::Context::default();
         ctx.set_fonts(egui::FontDefinitions::empty());

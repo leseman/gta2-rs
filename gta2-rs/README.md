@@ -1,127 +1,133 @@
-# gta2-manager-rs
+# gta2-rs
 
-Rust rebuild of the GTA2 Manager (v6.66 / "fingerbob"). Implemented so far:
-the **Welcome** tab (language selection + text speed, notes §12), the
-**Video** tab (Noon/Dusk lighting, notes §3), the **Audio** tab (volumes + 3D
-sound, notes §5/§5b) and the **Control** tab (11-key binding editor, notes
-§13), reverse-engineered from `gta2manager.exe` (see
-`../notes/gta2-re.md` for the binary-level evidence), plus the first
-end-to-end launch milestone: the **Play** button pushes the current settings
-into the wine registry and launches the original `gta2.exe` through wine
-(`src/launcher.rs`).
+Rust rebuild of GTA2 (1999) — gameplay, rendering, and engine-faithful mechanics.
 
-## Run
+## Project Structure
 
-From this folder (`gta2-manager-rs/`):
+```
+GTA2-RE/
+├── gta2-rs/                 # Source code (Cargo project)
+│   ├── src/                 # All Rust source
+│   ├── tests/               # 246 tests (all pass)
+│   ├── examples/
+│   ├── Cargo.toml
+│   ├── Cargo.lock
+│   ├── MicrogrammaD-Bold.ttf
+│   └── target/
+├── data/                    # Game data (wil.gmp, wil.sty, wil.scr, etc.)
+├── player/                  # Player saves
+├── gta2                     # Built game binary (run this)
+├── gta2.toml                # Settings (persists to game root)
+└── notes/                   # Documentation
+```
+
+## Run the Game
 
 ```sh
-cargo run --release              # GUI
-cargo run --release -- --dump    # print resolved settings + probe diagnostics
+cd /Users/leseman/Documents/GTA2-RE
+./gta2
 ```
 
-### The game root
+Or from the source folder (always uses latest build):
+```sh
+cd /Users/leseman/Documents/GTA2-RE/gta2-rs
+cargo run --release --bin gta2 -- --game-root /Users/leseman/Documents/GTA2-RE
+```
 
-The manager needs to find the GTA2 install (a directory containing `data/`).
-It is resolved in this order:
+The game finds its data directory (`data/` with `wil.gmp`, `wil.sty`, `wil.scr`, etc.) by probing:
+1. `--game-root DIR` — explicit path
+2. Current working directory
+3. `GTA2` subdirectory
+4. `GTA 2` subdirectory
 
-1. `--game DIR` — used as-is, exactly as given
-2. `GTA2_GAME_ROOT` env var — used as-is
-3. probe the **current working directory**, then `GTA2`, then `GTA 2` —
-   the first one holding a `data/` dir wins; if none does, the cwd is the
-   final fallback (and `--dump` prints an advisory note)
+### Game Controls
+- **Title screen**: Enter on **PLAY** → Intro → **START PLAY IN AREA** → Enter
+- **In-game**: WASD/Arrow keys to move, Mouse to aim, Enter to enter car, ESC for settings
+- **ESC in-game**: Opens integrated settings (Text/Language, Video, Audio, Controls with key rebinding)
 
-This probing is a rebuild extension: the original manager only ever looked
-at its own working directory, never one level deeper.
-
-The layout inside this project: `GTA2/` is a **real directory, a full copy**
-of a GTA2 install (the original install stays untouched — editing through a
-symlink once broke the Wine-run game, so experiments now happen on the copy).
-A copy or a symlink work identically here; the probe only needs `data/` to
-exist. `cargo run` runs the binary **from the directory you invoke it in**
-(it does *not* `cd` into `target/`), so `GTA2/` matches probe #2:
+## Build
 
 ```sh
-cargo run --release -- --dump                 # probed ✓ GTA2
+cd gta2-rs
+cargo build --release --bin gta2    # builds to target/release/gta2
 ```
 
-Pitfalls:
+All 246 tests pass:
+```sh
+cargo test
+```
 
-* `--game "/GTA 2"` means a folder at the **filesystem root** (`/GTA 2`) —
-  nonexistent. The install tree inside this project is called `GTA2` (no
-  space); use `--game GTA2` if you pass the flag at all.
-* Leading-slash paths are absolute; relative paths stay relative to the
-  cwd, which `cargo run` preserves.
-* `--dump` prints every probed candidate with a ✓/✗ verdict, so a wrong
-  `--game` is visible immediately.
+## Settings File (`gta2.toml`)
 
-| flag / env | meaning | default |
-|---|---|---|
-| `--game DIR` / `GTA2_GAME_ROOT` | install dir whose `data/bob_*.gxt` files decide which languages are offered | probed (cwd, `GTA2`, `GTA 2`) |
-| `--settings PATH` / `GTA2_MANAGER_SETTINGS` | where the settings file lives | `gta2.toml` (cwd) |
-| `--dump` | print resolved settings (incl. all control bindings) and exit (no UI) | — |
+The game uses `gta2.toml` in the game root directory for persistent settings:
 
-## Launch (first end-to-end milestone)
+```toml
+[option]
+language = "e"    # single char: e f g s j i r  (original Option\Language REG_SZ)
+text_speed = 3    # 1..=5, 3 = default          (original Option\text_speed REG_DWORD)
 
-Every settings page (Welcome / Video / Audio / Control) carries a
-**Launch Game** button:
+[control]
+"0" = 200  # forward   (DIK_UP)      — mirrors Control\"0" REG_DWORD
+"1" = 208  # back      (DIK_DOWN)
+"2" = 203  # left      (DIK_LEFT)
+"3" = 205  # right     (DIK_RIGHT)
+"4" = 29   # attack    (DIK_LCONTROL / "ctrl")
+"5" = 28   # enter car (DIK_RETURN)
+"6" = 57   # jump      (DIK_SPACE)
+"7" = 44   # prev weapon (DIK_Z)
+"8" = 45   # next weapon (DIK_X)
+"9" = 15   # special   (DIK_TAB)
+"10" = 56  # special 2  (DIK_LALT)
+"11" = 56  # special 2  (DIK_LALT)
 
-* **Launch Game** — resolves the game binary (`--game-bin PATH` >
-  `GTA2_GAME_BIN` > default `<game_root>/gta2.exe`) and launches it: Windows
-  `.exe` targets run through wine (with the settings `wine reg add` writes);
-  any other binary (the Rust rebuild) is spawned directly (cwd = game root).
-  Implemented in `src/launcher.rs` (`resolve_game_bin` + `launch`); the button
-  lives in each tab's panel (Welcome in `main.rs`, Video/Audio/Control via
-  their `show`).
+[sound]
+cd_vol = 127         # Sound\CDVol REG_DWORD: 0..=127, 127 = full volume
+sfx_vol = 127        # Sound\SFXVol REG_DWORD, same scale
 
-This milestone launches the **original** `gta2.exe` through wine (unmodified);
-the settings flow manager(`gta2.toml`) -> wine registry -> original game is the
-seam the future rebuilt `gta2.exe` will eventually read directly.
+[video]
+lighting = false     # false = Noon, true = Dusk
+gamma = 10           # Screen\gamma: REG_DWORD gamma value (0..=30, default 10)
+max_frame_rate = true # limiter on ⇒ ~30 FPS cap
+start_mode = true    # true = Window, false = Full Screen
+do_play_movie = true # intro movie enabled
+```
 
-Requirements for the milestone: a working `wine` on PATH (e.g. `brew install
-wine`; the REA docker image has run the game before).
+Settings are **auto-saved** immediately when changed in the in-game settings menu (ESC during gameplay).
 
-## The Rust game (placeholder, `src/bin/gta2.rs`)
-
-The *game* side of the rebuild lives in the same crate as the manager:
+## Testing
 
 ```sh
-cargo run --release --bin gta2    # the placeholder game binary
+cd gta2-rs
+cargo test                    # all 246 tests
+cargo test --lib              # library unit tests
+cargo test --bin gta2         # binary integration tests
+cargo test --test renderer_smoke # smoke tests with real game data
 ```
 
-Currently **empty scaffolding**: the first screen when opening the game is
-recreated — an egui window titled "GTA2" with the intro options **Play /
-Options / Quit**. Next steps: wire the buttons to the real engine behaviours,
-then the game loop, rendering, audio, etc.
+## Architecture
 
-### Installing the rebuilt binaries (`./install.sh`)
+- **`gta2-rs` crate** — Core library with renderer, map parser, physics, etc.
+- **`src/bin/gta2.rs`** — Game binary with integrated settings UI
+- **`tests/renderer_smoke.rs`** — Smoke tests against real game data
+- **`notes/gta2-re.md`** — Reverse-engineering notes for original engine
 
-After `cargo build --release`, install the two binaries into the unified
-directory with
+## Development Notes
 
-```sh
-./install.sh              # -> gta2-unified/gta2 and gta2-unified/gta2-manager-rs
-```
+See [`notes/gta2-re.md`](notes/gta2-re.md) for detailed reverse-engineering notes on the original GTA2 engine mechanics.
 
-**Do not use a plain `cp` for this.** `cp` writes into the destination
-inode, and macOS then refuses to execute that file: the process is killed
-at launch with
+### Key Features Implemented
+- Engine-faithful collision (0.2×0.2 tile ped boxes, CARI-based car extents)
+- Repulsion-based ped pushing (4 ticks at 1/32 tile/tick)
+- Player vs ped: player not blocked, ped repelled sideways
+- Ped vs ped: repel away + 16° turn
+- Jump extension (max 60 ticks until clear landing spot)
+- Traffic car spawning with road arrow scanning
+- Parked car parsing, rendering, collision, entry/exit
+- Traffic cars drive on road arrows, despawn off-screen
 
-```
-SIGKILL (Code Signature Invalid)   /   termination: "Invalid Page"
-```
+## Legacy Manager (Removed)
 
-(`~/Library/Logs/DiagnosticReports/gta2-*.ips`). `codesign -v` still says
-the file is valid — the embedded ad-hoc signature is fine, it is the
-kernel's cached validation of the *old* inode that is stale. Renaming the
-new file into place gives it a fresh inode and it is validated from
-scratch, which is what `install.sh` does (copy to `<name>.new`, then
-`mv`).
-
-The symptom is confusing: the manager reports
-`launched Rust GTA2 (pid 12345)` — the process was created and then
-killed by the kernel before it could open its window.
-
-## Settings file (`gta2.toml`)
+The separate `gta2-manager-rs` launcher binary has been **removed**. Settings are now integrated directly into the game binary. The old workflow of "manager → wine registry → original exe" is replaced by the game reading `gta2.toml` directly.
 
 ```toml
 [option]

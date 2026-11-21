@@ -1,5 +1,7 @@
 # GTA2 — `gta2manager.exe` reverse-engineering notes
 
+> **Current Status (2026-11-21)**: The separate `gta2-manager-rs` launcher has been **removed**. Settings are now integrated directly into the game binary (`gta2-rs`). The game reads/writes `gta2.toml` directly instead of using the Wine registry. These notes remain as historical reference for the original `gta2manager.exe` reverse-engineering.
+
 Working notes from static analysis of the GTA2 settings/launcher front-end.
 Every address below was read out of the binary (Ghidra 12.1.4 via REA, plus
 `objdump -d --arch=i386` on a copy for regions Ghidra did not recognize as
@@ -26,7 +28,7 @@ original install (`/Users/leseman/Documents/GTA 2`, mounted read-only as
 `/target` in the REA docker); `gta2.exe` there (v11.44 Vike patch) has SHA-256
 `dd5381c7297bc13151bed8d129fa04a267114f92707c096772ebdd5a6cdca5a2`. The
 project tree also keeps a **full copy** of an install at
-`gta2-manager-rs/GTA2/` (a real directory, not a symlink — the user broke
+`GTA2-RE/data/` (a real directory, not a symlink — the user broke
 the Wine-run game once by editing through a symlinked install; original
 stays untouched for analysis, experiments happen on the copy).
 
