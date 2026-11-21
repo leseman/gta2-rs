@@ -4692,17 +4692,6 @@ impl MapRenderer {
             3 => (cx, cy + view_half_h, ROAD_UP, ROAD_DOWN),    // bottom edge -> drives up
             _ => return Some(false),
         };
-        // Camera bounds in tiles (approximately the screen width/height).
-        let view_half_w = 16.0; // ~32 tiles wide at zoom 1
-        let view_half_h = 12.0; // ~24 tiles tall
-
-        let (start_x, start_y, dir, check_dir) = match spawn_edge {
-            0 => (cx - view_half_w, cy, ROAD_RIGHT, ROAD_LEFT), // left edge -> drives right
-            1 => (cx, cy - view_half_h, ROAD_DOWN, ROAD_UP),    // top edge -> drives down
-            2 => (cx + view_half_w, cy, ROAD_LEFT, ROAD_RIGHT), // right edge -> drives left
-            3 => (cx, cy + view_half_h, ROAD_UP, ROAD_DOWN),    // bottom edge -> drives up
-            _ => return Some(false),
-        };
 
         // Pick a model weighted by the zone's good/bad ratios.
         let model = match self.pick_traffic_model(zone) {

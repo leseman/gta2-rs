@@ -785,4 +785,37 @@ fn dump_roads(map: &GmpMap) {
     println!("zone at ({px}, {py}): car_density={} good={} bad={} police={} gang={} ped={}",
         info.car_density, info.good_car_ratio, info.bad_car_ratio,
         info.police_car_ratio, info.gang_car_ratio, info.ped_density);
+
+    // Check road arrows at camera top edge (y=116) and bottom edge (y=140)
+    println!("\nRoad arrows at y=116 (camera top edge):");
+    for x in 100..160 {
+        let col_idx = 116 * 256 + x;
+        if let Some(column) = map.columns[col_idx].as_ref() {
+            for (index, block_id) in column.block_ids.iter().enumerate() {
+                let level = column.offset as i32 + index as i32;
+                if level == 1 {
+                    let block = &map.blocks[*block_id as usize];
+                    if block.block_type() == BlockType::Road && block.arrows & 0x0F != 0 {
+                        println!("  ({x}, 116) arrows=0x{:02X} z=1", block.arrows);
+                    }
+                }
+            }
+        }
+    }
+
+    println!("\nRoad arrows at y=140 (camera bottom edge):");
+    for x in 100..160 {
+        let col_idx = 140 * 256 + x;
+        if let Some(column) = map.columns[col_idx].as_ref() {
+            for (index, block_id) in column.block_ids.iter().enumerate() {
+                let level = column.offset as i32 + index as i32;
+                if level == 1 {
+                    let block = &map.blocks[*block_id as usize];
+                    if block.block_type() == BlockType::Road && block.arrows & 0x0F != 0 {
+                        println!("  ({x}, 140) arrows=0x{:02X} z=1", block.arrows);
+                    }
+                }
+            }
+        }
+    }
 }
