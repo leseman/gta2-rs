@@ -2930,13 +2930,16 @@ fn main() {
     let _ = result;
 }
 
-/// Load MicrogrammaD-Bold.ttf font from cwd or next to the executable.
+/// Load MicrogrammaD-Bold.ttf font from cwd, next to the executable,
+/// or in the gta2-rs directory.
 /// Returns egui::FontDefinitions with the font registered as "microgramma".
 fn load_font() -> Option<eframe::egui::FontDefinitions> {
     let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
     let candidates: Vec<PathBuf> = vec![
         exe_dir.join("MicrogrammaD-Bold.ttf"),
+        exe_dir.join("gta2-rs").join("MicrogrammaD-Bold.ttf"),
         PathBuf::from("MicrogrammaD-Bold.ttf"),
+        PathBuf::from("gta2-rs/MicrogrammaD-Bold.ttf"),
     ];
 
     for path in &candidates {
