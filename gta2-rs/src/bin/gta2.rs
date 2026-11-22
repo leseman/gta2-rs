@@ -506,8 +506,8 @@ enum Screen {
     EditName,
     ViewHighScores,
     Playing,
+    Pause,
     DeleteConfirm,
-    QuitConfirm,
     Credits,
     Results,
 }
@@ -624,6 +624,7 @@ struct GameApp {
     options_row: usize,
     options_capture: Option<usize>,
     in_options_menu: bool,
+    pause_row: usize, // 0=Resume game, 1=Play, 2=Options, 3=Quit
     intro_selected: usize, // 0=PLAYER, 1=RESUME, 2=HIGH SCORES, 3=START PLAY IN AREA, 4=BONUS STAGE
     player_slots: Vec<PlayerSlot>,
     selected_slot: usize,
@@ -754,9 +755,9 @@ fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
         | Screen::ViewHighScores
         | Screen::DeleteConfirm
         | Screen::Results => MusicTrack::Menu,
-        // The city ambience plays during gameplay and behind the quit
-        // confirmation overlay until the player actually leaves the level.
-        Screen::Playing | Screen::QuitConfirm => MusicTrack::Ambient,
+        // The city ambience plays during gameplay and the pause menu until
+        // the player actually leaves the level.
+        Screen::Playing | Screen::Pause => MusicTrack::Ambient,
     }
 }
 
@@ -1164,6 +1165,7 @@ impl GameApp {
             options_row: 0,
             options_capture: None,
             in_options_menu: false,
+            pause_row: 0,
             intro_selected: 0,
             player_slots,
             selected_slot: 0,
@@ -1581,6 +1583,94 @@ impl GameApp {
             self.start_credits();
         }
 
+    }
+
+    /// Draw the pause menu — shown when Escape is pressed during gameplay.
+    /// Options: Resume game, Play, Options, Quit.
+    /// Pressing ESC behaves the same as Resume game.
+    fn show_pause_menu(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(60.0);
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("PAUSED").heading().strong());
+        });
+        ui.add_space(60.0);
+
+        let options = ["Resume game", "Play", "Options", "Quit"];
+        let n = options.len();
+
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            self.pause_row = (self.pause_row + n - 1) % n;
+            self.play_sfx("sfx_menu_up.wav");
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            self.pause_row = (self.pause_row + 1) % n;
+            self.play_sfx("sfx_menu_down.wav");
+        }
+
+        for (i, option) in options.iter().enumerate() {
+            let selected = self.pause_row == i;
+            let response = ui.add(
+                egui::SelectableLabel::new(
+                    selected,
+                    egui::RichText::new(if selected {
+                        format!("< {} >", option)
+                    } else {
+                        option.to_string()
+                    })
+                    .heading()
+                    .color(if selected {
+                        egui::Color32::RED
+                    } else {
+                        egui::Color32::WHITE
+                    }),
+                ),
+            );
+            if response.hovered() {
+                self.pause_row = i;
+            }
+            let enter_or_click = if selected {
+                ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    || ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
+            } else {
+                response.clicked()
+            };
+            if enter_or_click {
+                self.play_sfx("sfx_menu_select.wav");
+                match *option {
+                    "Resume game" => {
+                        self.screen = Screen::Playing;
+                        self.pause_row = 0;
+                    }
+                    "Play" => {
+                        self.screen = Screen::Title;
+                        self.title_selected = 0;
+                        self.pause_row = 0;
+                    }
+                    "Options" => {
+                        self.options_view = OptionsView::CategorySelect;
+                        self.options_row = 0;
+                        self.options_capture = None;
+                        self.in_options_menu = true;
+                        self.pause_row = 0;
+                    }
+                    "Quit" => {
+                        self.start_credits();
+                        self.pause_row = 0;
+                    }
+                    _ => {}
+                }
+            } else if selected && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.play_sfx("sfx_menu_back.wav");
+                self.screen = Screen::Playing;
+                self.pause_row = 0;
+            }
+        }
+
+        ui.add_space(120.0);
+        ui.label(egui::RichText::new(
+            "Arrow keys: navigate  Enter / Left Click: select  Esc: resume game",
+        )
+        .weak());
     }
 
     /// Options category selection screen (shown inside the title menu).
@@ -2324,29 +2414,6 @@ impl GameApp {
         }
     }
 
-    /// Draw the quit confirmation overlay on top of the map. Shows the localized
-    /// "Is that it?" (quit1), "Press the ENTER key to quit play." (quit2),
-    /// and "Press the ESC key to resume play." (quit3) messages.
-    /// Pressing ENTER returns to the title screen, pressing ESC resumes play.
-    fn show_quit_confirm_overlay(&self, ctx: &egui::Context) {
-        egui::Window::new("quit_confirm")
-            .title_bar(false)
-            .resizable(false)
-            .collapsible(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(60.0);
-                    ui.heading(&self.label("quit1", "Is that it?"));
-                    ui.add_space(24.0);
-                    ui.label(&self.label("quit2", "Press the ENTER key to quit play."));
-                    ui.add_space(8.0);
-                    ui.label(&self.label("quit3", "Press the ESC key to resume play."));
-                    ui.add_space(40.0);
-                });
-            });
-    }
-
     /// Draw the credits roll — color-coded lines scrolling upward over a
     /// black background, matching the original GTA2 end credits.  Escape
     /// skips the roll; once every line has scrolled off the top the game
@@ -2721,10 +2788,10 @@ impl GameApp {
             }
         }
 
-        // Handle Escape to open quit confirmation
+        // Handle Escape to open pause menu
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.play_sfx("sfx_menu_back.wav");
-            self.screen = Screen::QuitConfirm;
+            self.play_sfx("sfx_menu_pause.wav");
+            self.screen = Screen::Pause;
         }
 
         // Render the map
@@ -3289,23 +3356,10 @@ impl eframe::App for GameApp {
                     Screen::EditName => self.show_edit_name(ui),
                     Screen::ViewHighScores => self.show_high_scores(ui),
                     Screen::Playing => self.show_playing(ui),
-                    Screen::DeleteConfirm => self.show_delete_confirm(ui),
-                    Screen::QuitConfirm => {
-                        // Render the map behind the overlay
-                        self.show_playing(ui);
-                        // Draw the quit confirmation overlay on top
-                        self.show_quit_confirm_overlay(ctx);
-
-                        // Handle input
-                        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            self.play_sfx("sfx_menu_select.wav");
-                            self.enter_results();
-                        }
-                        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            self.play_sfx("sfx_menu_back.wav");
-                            self.screen = Screen::Playing;
-                        }
+                    Screen::Pause => {
+                        self.show_pause_menu(ui);
                     }
+                    Screen::DeleteConfirm => self.show_delete_confirm(ui),
                     Screen::Credits => self.show_credits(ui, ctx),
                     Screen::Results => self.show_results(ui),
                 }
@@ -3656,7 +3710,7 @@ mod tests {
         // Areas and bonus stages run the city ambience, including behind the
         // quit-confirmation overlay; results/menus switch back to D.wav.
         assert_eq!(music_track(Screen::Playing, false), MusicTrack::Ambient);
-        assert_eq!(music_track(Screen::QuitConfirm, false), MusicTrack::Ambient);
+        assert_eq!(music_track(Screen::Pause, false), MusicTrack::Ambient);
 
         // The intro movie carries its own audio, even over a menu screen.
         assert_eq!(music_track(Screen::Title, true), MusicTrack::None);
