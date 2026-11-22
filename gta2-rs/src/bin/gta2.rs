@@ -1589,6 +1589,20 @@ impl GameApp {
     /// Options: Resume game, Play, Options, Quit.
     /// Pressing ESC behaves the same as Resume game.
     fn show_pause_menu(&mut self, ui: &mut egui::Ui) {
+        // If in Options sub-menu, render that instead of the pause menu
+        if self.in_options_menu {
+            match self.options_view {
+                OptionsView::CategorySelect => {
+                    self.show_options_categories(ui);
+                    return;
+                }
+                OptionsView::ControlSettings => {
+                    self.show_control_settings(ui);
+                    return;
+                }
+            }
+        }
+
         ui.add_space(60.0);
         ui.vertical_centered(|ui| {
             ui.label(egui::RichText::new("PAUSED").heading().strong());
@@ -1682,8 +1696,10 @@ impl GameApp {
             self.options_view = OptionsView::CategorySelect;
             self.options_row = 0;
             self.options_capture = None;
-            self.screen = Screen::Title;
-            self.title_selected = 0;
+            if self.screen != Screen::Pause {
+                self.screen = Screen::Title;
+                self.title_selected = 0;
+            }
             return;
         }
 
@@ -1740,8 +1756,10 @@ impl GameApp {
                         self.options_view = OptionsView::CategorySelect;
                         self.options_row = 0;
                         self.options_capture = None;
-                        self.screen = Screen::Title;
-                        self.title_selected = 0;
+                        if self.screen != Screen::Pause {
+                            self.screen = Screen::Title;
+                            self.title_selected = 0;
+                        }
                     }
                     _ => {}
                 }
@@ -1758,8 +1776,10 @@ impl GameApp {
                         self.options_view = OptionsView::CategorySelect;
                         self.options_row = 0;
                         self.options_capture = None;
-                        self.screen = Screen::Title;
-                        self.title_selected = 0;
+                        if self.screen != Screen::Pause {
+                            self.screen = Screen::Title;
+                            self.title_selected = 0;
+                        }
                     }
                     _ => {}
                 }
