@@ -623,6 +623,7 @@ struct GameApp {
     options_view: OptionsView,
     options_row: usize,
     options_capture: Option<usize>,
+    in_options_menu: bool,
     intro_selected: usize, // 0=PLAYER, 1=RESUME, 2=HIGH SCORES, 3=START PLAY IN AREA, 4=BONUS STAGE
     player_slots: Vec<PlayerSlot>,
     selected_slot: usize,
@@ -1162,6 +1163,7 @@ impl GameApp {
             options_view: OptionsView::CategorySelect,
             options_row: 0,
             options_capture: None,
+            in_options_menu: false,
             intro_selected: 0,
             player_slots,
             selected_slot: 0,
@@ -1483,14 +1485,16 @@ impl GameApp {
     /// original GTA2 main menu.
     fn show_title(&mut self, ui: &mut egui::Ui) {
         // If in Options sub-menu, render that instead of the title menu
-        match self.options_view {
-            OptionsView::CategorySelect => {
-                self.show_options_categories(ui);
-                return;
-            }
-            OptionsView::ControlSettings => {
-                self.show_control_settings(ui);
-                return;
+        if self.in_options_menu {
+            match self.options_view {
+                OptionsView::CategorySelect => {
+                    self.show_options_categories(ui);
+                    return;
+                }
+                OptionsView::ControlSettings => {
+                    self.show_control_settings(ui);
+                    return;
+                }
             }
         }
 
@@ -1560,6 +1564,7 @@ impl GameApp {
                 }
                 1 => {
                     // OPTIONS → enter in-game Options menu
+                    self.in_options_menu = true;
                     self.options_view = OptionsView::CategorySelect;
                     self.options_row = 0;
                     self.options_capture = None;
@@ -1623,6 +1628,7 @@ impl GameApp {
                     }
                     "Back" => {
                         self.play_sfx("sfx_menu_back.wav");
+                        self.in_options_menu = false;
                         self.options_view = OptionsView::CategorySelect;
                         self.options_row = 0;
                         self.options_capture = None;
@@ -1799,6 +1805,7 @@ impl GameApp {
             || ui.input(|i| i.key_pressed(egui::Key::Escape))
         {
             self.play_sfx("sfx_menu_back.wav");
+            self.in_options_menu = false;
             self.options_view = OptionsView::CategorySelect;
             self.options_row = 0;
             self.options_capture = None;
