@@ -454,6 +454,48 @@ impl Settings {
     fn reload(&mut self, path: &Path) {
         *self = Self::load(path);
     }
+
+    /// Persist all settings to gta2.toml.
+    fn save(&self, path: &Path) -> Result<(), std::io::Error> {
+        use std::fmt::Write;
+        let mut out = String::new();
+        let mut result = Ok(());
+        macro_rules! wl {
+            ($($arg:tt)*) => { if result.is_ok() { result = writeln!(out, $($arg)*).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e)); } }
+        }
+        wl!("[option]");
+        wl!("language = \"{}\"", self.language);
+        wl!();
+        wl!("[video]");
+        wl!("lighting = {}", self.lighting);
+        wl!("gamma = {}", self.gamma);
+        wl!("max_frame_rate = {}", self.max_frame_rate);
+        wl!("start_mode = {}", self.start_mode);
+        wl!("do_play_movie = {}", self.do_play_movie);
+        wl!("full_width = {}", self.full_width);
+        wl!("full_height = {}", self.full_height);
+        wl!("window_width = {}", self.window_width);
+        wl!("window_height = {}", self.window_height);
+        wl!();
+        wl!("[sound]");
+        wl!("cd_vol = {}", self.cd_vol);
+        wl!("sfx_vol = {}", self.sfx_vol);
+        wl!("radio_station = {}", self.radio_station);
+        wl!();
+        wl!("[control]");
+        wl!("\"0\" = {}", self.move_forward_dik);
+        wl!("\"1\" = {}", self.move_backward_dik);
+        wl!("\"2\" = {}", self.turn_left_dik);
+        wl!("\"3\" = {}", self.turn_right_dik);
+        wl!("\"4\" = {}", self.attack_dik);
+        wl!("\"6\" = {}", self.jump_dik);
+        wl!("\"7\" = {}", self.prev_weapon_dik);
+        wl!("\"8\" = {}", self.next_weapon_dik);
+        wl!("\"12\" = {}", self.radio_prev_dik);
+        wl!("\"13\" = {}", self.radio_next_dik);
+        result?;
+        std::fs::write(path, out)
+    }
 }
 
 /// Which screen of the placeholder game is currently shown.
@@ -563,6 +605,14 @@ fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> {
         .collect()
 }
 
+/// Which sub-view is currently shown inside the in-game Options menu.
+enum OptionsView {
+    /// Category selection: Control Settings, Back
+    CategorySelect,
+    /// Control mapping: list of bindings with arrow-key navigation
+    ControlSettings,
+}
+
 struct GameApp {
     gxt: Gxt,
     settings: Settings,
@@ -570,6 +620,9 @@ struct GameApp {
     game_root: PathBuf,
     screen: Screen,
     title_selected: usize, // 0=PLAY, 1=OPTIONS, 2=QUIT
+    options_view: OptionsView,
+    options_row: usize,
+    options_capture: Option<usize>,
     intro_selected: usize, // 0=PLAYER, 1=RESUME, 2=HIGH SCORES, 3=START PLAY IN AREA, 4=BONUS STAGE
     player_slots: Vec<PlayerSlot>,
     selected_slot: usize,
@@ -625,6 +678,8 @@ struct GameApp {
     /// Position in the cheat code being typed (`GODOFGTA`), 0 when none is
     /// being typed.
     cheat_buffer_pos: usize,
+    /// Status message shown at bottom of options screen.
+    status: String,
 }
 
 /// Height of a single credits line, in points.
@@ -1104,6 +1159,9 @@ impl GameApp {
             game_root: game_root.to_path_buf(),
             screen: Screen::Title,
             title_selected: 0,
+            options_view: OptionsView::CategorySelect,
+            options_row: 0,
+            options_capture: None,
             intro_selected: 0,
             player_slots,
             selected_slot: 0,
@@ -1151,11 +1209,62 @@ impl GameApp {
             last_frame: Instant::now(),
             frame_dt: 1.0 / 60.0,
             cheat_buffer_pos: 0,
+            status: String::new(),
         }
     }
 
     fn label(&self, key: &str, fallback: &str) -> String {
         self.gxt.get(key).unwrap_or(fallback).to_string()
+    }
+
+    /// Display name for a DIK scancode.
+    fn dik_name(&self, dik: u16) -> Option<String> {
+        let k = dik & 0x7FFF;
+        if k == 0 || k > 0xD3 {
+            return None;
+        }
+        const TABLE: [&str; 0x3B] = [
+            "", "Esc", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=",
+            "Backspace", "Tab", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P",
+            "[", "]", "Enter", "L Ctrl", "A", "S", "D", "F", "G", "H", "J", "K",
+            "L", ";", "'", "`", "L Shift", "\\", "Z", "X", "C", "V", "B", "N", "M",
+            ",", ".", "/", "R Shift", "Num *", "L Alt", "Space", "Caps Lock",
+        ];
+        if k <= 0x3A {
+            let n = TABLE[k as usize];
+            return if n.is_empty() { None } else { Some(n.into()) };
+        }
+        if (0x3B..=0x45).contains(&k) {
+            return None;
+        }
+        const SW1: [&str; 14] = [
+            "Scroll Lock", "Num 7", "Num 8", "Num 9", "Num -", "Num 4", "Num 5",
+            "Num 6", "Num +", "Num 1", "Num 2", "Num 3", "Num 0", "Num .",
+        ];
+        if (0x46..=0x53).contains(&k) {
+            return Some(SW1[(k - 0x46) as usize].into());
+        }
+        if k == 0xC7 { return Some("Home".into()); }
+        if k == 0xC8 { return Some("Arrow Up".into()); }
+        if k == 0xC9 { return Some("Page Up".into()); }
+        if k == 0xCB { return Some("Arrow Left".into()); }
+        if k == 0xCD { return Some("Arrow Right".into()); }
+        if k == 0xCF { return Some("End".into()); }
+        if k == 0xD0 { return Some("Arrow Down".into()); }
+        if k == 0xD1 { return Some("Page Down".into()); }
+        if k == 0xD2 { return Some("Insert".into()); }
+        if k == 0xD3 { return Some("Delete".into()); }
+        None
+    }
+
+    /// Persist control bindings (and other settings) to gta2.toml.
+    fn save_settings(&mut self) {
+        match self.settings.save(&self.settings_path) {
+            Ok(()) => {}
+            Err(e) => {
+                self.status = format!("save FAILED: {e}");
+            }
+        }
     }
 
     /// Returns the translated "BONUS STAGE" label for the current language.
@@ -1373,6 +1482,18 @@ impl GameApp {
     /// Draw the title/intro screen — Play / Options / Quit, matching the
     /// original GTA2 main menu.
     fn show_title(&mut self, ui: &mut egui::Ui) {
+        // If in Options sub-menu, render that instead of the title menu
+        match self.options_view {
+            OptionsView::CategorySelect => {
+                self.show_options_categories(ui);
+                return;
+            }
+            OptionsView::ControlSettings => {
+                self.show_control_settings(ui);
+                return;
+            }
+        }
+
         ui.add_space(60.0);
 
         // GTA2 logo placeholder
@@ -1438,8 +1559,10 @@ impl GameApp {
                     self.intro_selected = 0;
                 }
                 1 => {
-                    // OPTIONS → bring manager to front
-                    self.open_manager();
+                    // OPTIONS → enter in-game Options menu
+                    self.options_view = OptionsView::CategorySelect;
+                    self.options_row = 0;
+                    self.options_capture = None;
                 }
                 2 => {
                     // QUIT → show credits roll, then exit
@@ -1454,6 +1577,239 @@ impl GameApp {
         }
 
     }
+
+    /// Options category selection screen (shown inside the title menu).
+    fn show_options_categories(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(60.0);
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("OPTIONS").heading().strong());
+        });
+        ui.add_space(60.0);
+
+        let categories = ["Control Settings", "Back"];
+        let n = categories.len();
+
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            self.options_row = (self.options_row + n - 1) % n;
+            self.play_sfx("sfx_menu_up.wav");
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            self.options_row = (self.options_row + 1) % n;
+            self.play_sfx("sfx_menu_down.wav");
+        }
+
+        for (i, cat) in categories.iter().enumerate() {
+            let selected = self.options_row == i;
+            let clicked = if selected {
+                ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    || ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
+            } else {
+                false
+            };
+
+            let btn = egui::Button::new(if selected {
+                format!("▶ {cat}")
+            } else {
+                format!("  {cat}")
+            });
+            let response = ui.add(btn);
+            if response.clicked() || (selected && clicked) {
+                match *cat {
+                    "Control Settings" => {
+                        self.play_sfx("sfx_menu_select.wav");
+                        self.options_view = OptionsView::ControlSettings;
+                        self.options_row = 0;
+                        self.options_capture = None;
+                    }
+                    "Back" => {
+                        self.play_sfx("sfx_menu_back.wav");
+                        self.options_view = OptionsView::CategorySelect;
+                        self.options_row = 0;
+                        self.options_capture = None;
+                        self.screen = Screen::Title;
+                        self.title_selected = 0;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        ui.add_space(120.0);
+        ui.label(egui::RichText::new(
+            "Arrow keys: navigate  Enter / Left Click: select  Esc: back",
+        )
+        .weak());
+    }
+
+    /// Control settings screen — remap keyboard bindings.
+    fn show_control_settings(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(20.0);
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("CONTROL SETTINGS").heading().strong());
+        });
+        ui.add_space(20.0);
+
+        // Available remappable actions mapped to the game's Settings dik fields.
+        // Each entry: (display name, field getter, field setter).
+        let actions: &[(&str, &dyn Fn(&Settings) -> u16, &dyn Fn(&mut Settings, u16))] = &[
+            ("Forward", &|s: &Settings| s.move_forward_dik, &|s: &mut Settings, v: u16| s.move_forward_dik = v),
+            ("Backward", &|s: &Settings| s.move_backward_dik, &|s: &mut Settings, v: u16| s.move_backward_dik = v),
+            ("Strafe Left", &|s: &Settings| s.turn_left_dik, &|s: &mut Settings, v: u16| s.turn_left_dik = v),
+            ("Strafe Right", &|s: &Settings| s.turn_right_dik, &|s: &mut Settings, v: u16| s.turn_right_dik = v),
+            ("Attack (Fire)", &|s: &Settings| s.attack_dik, &|s: &mut Settings, v: u16| s.attack_dik = v),
+            ("Jump", &|s: &Settings| s.jump_dik, &|s: &mut Settings, v: u16| s.jump_dik = v),
+            ("Prev Weapon", &|s: &Settings| s.prev_weapon_dik, &|s: &mut Settings, v: u16| s.prev_weapon_dik = v),
+            ("Next Weapon", &|s: &Settings| s.next_weapon_dik, &|s: &mut Settings, v: u16| s.next_weapon_dik = v),
+            ("Radio Prev", &|s: &Settings| s.radio_prev_dik, &|s: &mut Settings, v: u16| s.radio_prev_dik = v),
+            ("Radio Next", &|s: &Settings| s.radio_next_dik, &|s: &mut Settings, v: u16| s.radio_next_dik = v),
+        ];
+        let n_actions = actions.len();
+
+        // Arrow-key navigation
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            if self.options_row > 0 {
+                self.options_row -= 1;
+                self.play_sfx("sfx_menu_up.wav");
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            if self.options_row < n_actions - 1 {
+                self.options_row += 1;
+                self.play_sfx("sfx_menu_down.wav");
+            }
+        }
+
+        // If a capture is armed, poll for key press
+        if let Some(slot) = self.options_capture {
+            ui.add_space(10.0);
+            ui.vertical_centered(|ui| {
+                ui.colored_label(
+                    egui::Color32::from_rgb(0xE5, 0xB0, 0x30),
+                    "Press a key… (Esc to cancel)",
+                );
+            });
+            ui.add_space(10.0);
+
+            let events: Vec<egui::Event> = ui.input(|i| i.events.clone());
+            for event in events {
+                match event {
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        ..
+                    } => {
+                        self.options_capture = None;
+                        self.play_sfx("sfx_menu_back.wav");
+                    }
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    } => {
+                        let Some(dik) = egui_key_to_dik(key) else { continue };
+                        // Check duplicate against all current dik values
+                        let all_diks: Vec<u16> = actions.iter().map(|(_, g, _)| g(&self.settings)).collect();
+                        if let Some(pos) = all_diks.iter().position(|&d| d == dik) {
+                            if pos != slot {
+                                let other_name = actions[pos].0;
+                                self.status = format!(
+                                    "Already bound: {} uses {} — rejected",
+                                    other_name,
+                                    self.dik_name(dik).unwrap_or_default(),
+                                );
+                                continue; // stay armed
+                            }
+                        }
+                        actions[slot].2(&mut self.settings, dik);
+                        self.options_capture = None;
+                        self.save_settings();
+                        self.play_sfx("sfx_menu_select.wav");
+                        self.status = format!(
+                            "bound {} to {}",
+                            actions[slot].0,
+                            self.dik_name(dik).unwrap_or_default(),
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new(
+                "Arrow keys: navigate  Enter / Left Click: remap  Esc: back",
+            )
+            .weak());
+            ui.add_space(10.0);
+        }
+
+        // List of actions with current bindings
+        for (i, (name, getter, _)) in actions.iter().enumerate() {
+            let selected = self.options_row == i;
+            let dik = getter(&self.settings);
+            let label = self.dik_name(dik).unwrap_or_else(|| format!("{dik:#06x}"));
+            let btn_text = format!("{name: >16}:  [{label}]");
+            let response = if selected {
+                ui.add(
+                    egui::Button::new(btn_text)
+                        .fill(egui::Color32::from_rgb(0x30, 0x60, 0x90)),
+                )
+            } else {
+                ui.add(egui::Button::new(btn_text))
+            };
+
+            let enter_or_click = if selected {
+                ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    || ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
+            } else {
+                response.clicked()
+            };
+            if enter_or_click && self.options_capture.is_none() {
+                self.options_capture = Some(i);
+                self.play_sfx("sfx_menu_select.wav");
+            }
+        }
+
+        ui.add_space(20.0);
+        ui.separator();
+        ui.add_space(10.0);
+
+        // Revert to defaults
+        if ui.button("Revert to Defaults").clicked() {
+            self.settings.move_forward_dik = 0xC8;
+            self.settings.move_backward_dik = 0xD0;
+            self.settings.turn_left_dik = 0xCB;
+            self.settings.turn_right_dik = 0xCD;
+            self.settings.attack_dik = 0x1D;
+            self.settings.jump_dik = 0x39;
+            self.settings.prev_weapon_dik = 0x2C;
+            self.settings.next_weapon_dik = 0x2D;
+            self.settings.radio_prev_dik = 0x1A;
+            self.settings.radio_next_dik = 0x1B;
+            self.save_settings();
+            self.play_sfx("sfx_menu_select.wav");
+            self.status = "Control bindings reset to defaults".into();
+        }
+
+        ui.add_space(10.0);
+
+        // Back
+        if ui.button("Back").clicked()
+            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.play_sfx("sfx_menu_back.wav");
+            self.options_view = OptionsView::CategorySelect;
+            self.options_row = 0;
+            self.options_capture = None;
+        }
+
+        ui.add_space(40.0);
+        if !self.status.is_empty() {
+            ui.label(egui::RichText::new(&self.status).weak());
+        }
+    }
+
     /// Draw the intro/main menu — vertical list matching the original GTA2.
     fn show_intro(&mut self, ui: &mut egui::Ui) {
         ui.add_space(40.0);
