@@ -4111,40 +4111,6 @@ impl MapRenderer {
             }
             self.update_bullets(gmp_map);
 
-            // `Char::Attack_54DD70`: when unarmed, the attack is a punch.
-            // The punch hits on the rising edge of the attack button and
-            // damages peds within one tile in front of the player.
-            if let Some(player) = self.player.as_mut() {
-                if player.attack_edge && player.weapons.current().is_none() {
-                    let (sin, cos) = player.angle.to_radians().sin_cos();
-                    // The punch reaches about one tile in front of the ped.
-                    let (px, py) = (player.x + sin * 1.0, player.y + cos * 1.0);
-                    let mut hit_any = false;
-                    for ped in self.peds.iter_mut() {
-                        if ped.dead_timer > 0 {
-                            continue;
-                        }
-                        if (ped.x - px).abs() < PED_HALF_SIZE + 0.5
-                            && (ped.y - py).abs() < PED_HALF_SIZE + 0.5
-                            && ped.z >= player.z - 0.5
-                            && ped.z < player.z + 1.5
-                        {
-                            ped.take_damage(25);
-                            // Repulse the ped away from the player.
-                            let angle = angle_between(
-                                (player.x, player.y),
-                                (ped.x, ped.y),
-                            );
-                            set_ped_repulsion(ped, angle);
-                            hit_any = true;
-                        }
-                    }
-                    if hit_any {
-                        // Sound effect omitted for now; punch connects.
-                    }
-                }
-            }
-
             self.update_thrown(gmp_map);
             self.update_explosions();
             self.tick_peds(gmp_map);
@@ -4233,6 +4199,35 @@ impl MapRenderer {
 
         if input.jump {
             player.start_jump();
+        }
+
+        // `Char::Attack_54DD70`: when unarmed, the attack is a punch.
+        // The punch hits on the rising edge of the attack button and
+        // damages peds within one tile in front of the player.
+        if player.attack_edge && player.weapons.current().is_none() {
+            let (sin, cos) = player.angle.to_radians().sin_cos();
+            // The punch reaches about one tile in front of the player.
+            let (px, py) = (player.x + sin * 1.0, player.y + cos * 1.0);
+            let mut hit_any = false;
+            for ped in self.peds.iter_mut() {
+                if ped.dead_timer > 0 {
+                    continue;
+                }
+                if (ped.x - px).abs() < PED_HALF_SIZE + 0.5
+                    && (ped.y - py).abs() < PED_HALF_SIZE + 0.5
+                    && ped.z >= player.z - 0.5
+                    && ped.z < player.z + 1.5
+                {
+                    ped.take_damage(25);
+                    // Repulse the ped away from the player.
+                    let angle = angle_between(
+                        (player.x, player.y),
+                        (ped.x, ped.y),
+                    );
+                    set_ped_repulsion(ped, angle);
+                    hit_any = true;
+                }
+            }
         }
 
 
