@@ -1585,6 +1585,18 @@ impl GameApp {
 
     /// Options category selection screen (shown inside the title menu).
     fn show_options_categories(&mut self, ui: &mut egui::Ui) {
+        // Esc: back to title screen
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.play_sfx("sfx_menu_back.wav");
+            self.in_options_menu = false;
+            self.options_view = OptionsView::CategorySelect;
+            self.options_row = 0;
+            self.options_capture = None;
+            self.screen = Screen::Title;
+            self.title_selected = 0;
+            return;
+        }
+
         ui.add_space(60.0);
         ui.vertical_centered(|ui| {
             ui.label(egui::RichText::new("OPTIONS").heading().strong());
@@ -1605,29 +1617,53 @@ impl GameApp {
 
         for (i, cat) in categories.iter().enumerate() {
             let selected = self.options_row == i;
-            let clicked = if selected {
-                ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    || ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
+            let label_text = if selected {
+                format!("< {} >", cat)
             } else {
-                false
+                cat.to_string()
             };
-
-            let btn = egui::Button::new(if selected {
-                format!("▶ {cat}")
-            } else {
-                format!("  {cat}")
-            });
-            let response = ui.add(btn);
-            if response.clicked() || (selected && clicked) {
+            let response = ui.add(
+                egui::SelectableLabel::new(
+                    selected,
+                    egui::RichText::new(&label_text)
+                        .heading()
+                        .color(if selected {
+                            egui::Color32::RED
+                        } else {
+                            egui::Color32::WHITE
+                        }),
+                ),
+            );
+            if response.hovered() {
+                self.options_row = i;
+            }
+            if response.clicked() {
+                self.play_sfx("sfx_menu_select.wav");
                 match *cat {
                     "Control Settings" => {
-                        self.play_sfx("sfx_menu_select.wav");
                         self.options_view = OptionsView::ControlSettings;
                         self.options_row = 0;
                         self.options_capture = None;
                     }
                     "Back" => {
-                        self.play_sfx("sfx_menu_back.wav");
+                        self.in_options_menu = false;
+                        self.options_view = OptionsView::CategorySelect;
+                        self.options_row = 0;
+                        self.options_capture = None;
+                        self.screen = Screen::Title;
+                        self.title_selected = 0;
+                    }
+                    _ => {}
+                }
+            } else if selected && (ui.input(|i| i.key_pressed(egui::Key::Enter)) || ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))) {
+                self.play_sfx("sfx_menu_select.wav");
+                match *cat {
+                    "Control Settings" => {
+                        self.options_view = OptionsView::ControlSettings;
+                        self.options_row = 0;
+                        self.options_capture = None;
+                    }
+                    "Back" => {
                         self.in_options_menu = false;
                         self.options_view = OptionsView::CategorySelect;
                         self.options_row = 0;
@@ -1641,10 +1677,6 @@ impl GameApp {
         }
 
         ui.add_space(120.0);
-        ui.label(egui::RichText::new(
-            "Arrow keys: navigate  Enter / Left Click: select  Esc: back",
-        )
-        .weak());
     }
 
     /// Control settings screen — remap keyboard bindings.
@@ -1755,16 +1787,22 @@ impl GameApp {
             let selected = self.options_row == i;
             let dik = getter(&self.settings);
             let label = self.dik_name(dik).unwrap_or_else(|| format!("{dik:#06x}"));
-            let btn_text = format!("{name: >16}:  [{label}]");
-            let response = if selected {
-                ui.add(
-                    egui::Button::new(btn_text)
-                        .fill(egui::Color32::from_rgb(0x30, 0x60, 0x90)),
-                )
-            } else {
-                ui.add(egui::Button::new(btn_text))
-            };
-
+            let label_text = format!("{name: >16}:  [{label}]");
+            let response = ui.add(
+                egui::SelectableLabel::new(
+                    selected,
+                    egui::RichText::new(&label_text)
+                        .heading()
+                        .color(if selected {
+                            egui::Color32::RED
+                        } else {
+                            egui::Color32::WHITE
+                        }),
+                ),
+            );
+            if response.hovered() {
+                self.options_row = i;
+            }
             let enter_or_click = if selected {
                 ui.input(|i| i.key_pressed(egui::Key::Enter))
                     || ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
@@ -1805,7 +1843,6 @@ impl GameApp {
             || ui.input(|i| i.key_pressed(egui::Key::Escape))
         {
             self.play_sfx("sfx_menu_back.wav");
-            self.in_options_menu = false;
             self.options_view = OptionsView::CategorySelect;
             self.options_row = 0;
             self.options_capture = None;
@@ -1838,60 +1875,99 @@ impl GameApp {
         // Highlight the currently selected menu item
         let player_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 0;
 
-        ui.vertical_centered(|ui| {
-            if player_selected {
-                ui.label(egui::RichText::new(format!("< {} >", player_label)).color(egui::Color32::RED).heading());
-            } else {
-                ui.label(egui::RichText::new(player_label).heading());
-            }
-        });
+        let player_response = ui.add(
+            egui::SelectableLabel::new(
+                player_selected,
+                egui::RichText::new(if player_selected {
+                    format!("< {} >", player_label)
+                } else {
+                    player_label.clone()
+                })
+                .heading()
+                .color(if player_selected {
+                    egui::Color32::RED
+                } else {
+                    egui::Color32::WHITE
+                }),
+            ),
+        );
+        if player_response.hovered() {
+            self.intro_selected = 0;
+        }
+        if player_response.clicked() {
+            self.play_sfx("sfx_menu_select.wav");
+        }
 
         ui.add_space(12.0);
 
         // RESUME SAVED STATUS — grayed out if no active player
         let resume_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 1;
         let resume_active = slot.active || !slot.name.is_empty();
-        ui.vertical_centered(|ui| {
-            if resume_selected {
-                let text = if resume_active {
-                    self.label("savepos", "RESUME SAVED STATUS")
-                } else {
-                    self.label("savepos", "RESUME SAVED STATUS")
-                };
-                ui.label(egui::RichText::new(text).color(if resume_active { egui::Color32::WHITE } else { egui::Color32::GRAY }));
-            } else {
-                let text = if resume_active {
-                    self.label("savepos", "RESUME SAVED STATUS")
-                } else {
-                    self.label("savepos", "RESUME SAVED STATUS")
-                };
-                ui.label(egui::RichText::new(text).color(if resume_active { egui::Color32::WHITE } else { egui::Color32::GRAY }));
-            }
-        });
+        let resume_text = self.label("savepos", "RESUME SAVED STATUS");
+        let resume_response = ui.add(
+            egui::SelectableLabel::new(
+                resume_selected,
+                egui::RichText::new(resume_text)
+                    .heading()
+                    .color(if resume_active {
+                        if resume_selected { egui::Color32::RED } else { egui::Color32::WHITE }
+                    } else {
+                        egui::Color32::GRAY
+                    }),
+            ),
+        );
+        if resume_response.hovered() {
+            self.intro_selected = 1;
+        }
+        if resume_response.clicked() {
+            self.play_sfx("sfx_menu_select.wav");
+        }
 
         ui.add_space(12.0);
 
         // VIEW HIGH SCORES
         let hs_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 2;
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new(self.label("hi_scre", "VIEW HIGH SCORES"))
-                .color(if hs_selected { egui::Color32::RED } else { egui::Color32::WHITE })
-                .heading());
-        });
+        let hs_response = ui.add(
+            egui::SelectableLabel::new(
+                hs_selected,
+                egui::RichText::new(self.label("hi_scre", "VIEW HIGH SCORES"))
+                    .heading()
+                    .color(if hs_selected { egui::Color32::RED } else { egui::Color32::WHITE }),
+            ),
+        );
+        if hs_response.hovered() {
+            self.intro_selected = 2;
+        }
+        if hs_response.clicked() {
+            self.play_sfx("sfx_menu_select.wav");
+        }
 
         ui.add_space(12.0);
 
         // START PLAY IN AREA — capped to areas 1..=3. Left/right scrolls only
         // between the 3 areas when this item is selected.
         let area_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 3;
+        let area_response = ui.add(
+            egui::SelectableLabel::new(
+                area_selected,
+                egui::RichText::new(if area_selected {
+                    format!("< {} >", self.label("strtlev", "START PLAY IN AREA"))
+                } else {
+                    self.label("strtlev", "START PLAY IN AREA")
+                })
+                .heading()
+                .color(if area_selected { egui::Color32::RED } else { egui::Color32::WHITE }),
+            ),
+        );
+        if area_response.hovered() {
+            self.intro_selected = 3;
+        }
+        if area_response.clicked() {
+            self.play_sfx("sfx_menu_select.wav");
+        }
+        // Area number 1..=3. Only 1, 2, 3 are available.
+        let area_num = self.area_cursor + 1;
         ui.vertical_centered(|ui| {
-            if area_selected {
-                ui.label(egui::RichText::new(format!("< {} >", self.label("strtlev", "START PLAY IN AREA"))).color(egui::Color32::RED).heading());
-            } else {
-                ui.label(egui::RichText::new(self.label("strtlev", "START PLAY IN AREA")).heading());
-            }
-            // Area number 1..=3. Only 1, 2, 3 are available.
-            let area_num = self.area_cursor + 1;
             ui.label(egui::RichText::new(format!("{}", area_num))
                 .color(if area_selected { egui::Color32::RED } else { egui::Color32::GRAY })
                 .heading());
@@ -1902,13 +1978,26 @@ impl GameApp {
         // BONUS STAGE — separate menu item, options A..=I. Left/right scrolls
         // only between the 9 bonus stages when this item is selected.
         let bonus_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 4;
+        let bonus_response = ui.add(
+            egui::SelectableLabel::new(
+                bonus_selected,
+                egui::RichText::new(if bonus_selected {
+                    format!("< {} >", self.bonus_stage_label())
+                } else {
+                    self.bonus_stage_label()
+                })
+                .heading()
+                .color(if bonus_selected { egui::Color32::RED } else { egui::Color32::WHITE }),
+            ),
+        );
+        if bonus_response.hovered() {
+            self.intro_selected = 4;
+        }
+        if bonus_response.clicked() {
+            self.play_sfx("sfx_menu_select.wav");
+        }
+        let bonus_letter = BONUS_LETTERS[self.bonus_cursor];
         ui.vertical_centered(|ui| {
-            if bonus_selected {
-                ui.label(egui::RichText::new(format!("< {} >", self.bonus_stage_label())).color(egui::Color32::RED).heading());
-            } else {
-                ui.label(egui::RichText::new(self.bonus_stage_label()).heading());
-            }
-            let bonus_letter = BONUS_LETTERS[self.bonus_cursor];
             ui.label(egui::RichText::new(bonus_letter.to_string())
                 .color(if bonus_selected { egui::Color32::RED } else { egui::Color32::GRAY })
                 .heading());
