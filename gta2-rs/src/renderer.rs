@@ -2076,6 +2076,7 @@ impl Ped {
         self.health = self.health.saturating_sub(damage);
         if self.health == 0 && self.dead_timer == 0 {
             self.dead_timer = PED_BODY_TIME;
+            self.graphic = 221; // Dead body sprite
         }
     }
 }
@@ -4213,8 +4214,8 @@ impl MapRenderer {
                 if ped.dead_timer > 0 {
                     continue;
                 }
-                if (ped.x - px).abs() < PED_HALF_SIZE + 0.5
-                    && (ped.y - py).abs() < PED_HALF_SIZE + 0.5
+                if (ped.x - px).abs() < PED_HALF_SIZE + 0.1
+                    && (ped.y - py).abs() < PED_HALF_SIZE + 0.1
                     && ped.z >= player.z - 0.5
                     && ped.z < player.z + 1.5
                 {
@@ -5235,6 +5236,8 @@ impl MapRenderer {
             PedKind::Cop => (PED_GRAPHIC_COP, 0, false),
         };
         self.ensure_ped_sprites(graphic, remap);
+        // Preload dead body sprite for when peds die
+        self.ensure_ped_sprites(221, remap);
 
         if leader {
             // `SpawnPedChainGroupAt_46DB90`: the leader snaps to the centre
@@ -5859,12 +5862,18 @@ impl MapRenderer {
             let Some(set) = ped_sprites.get_mut(&(ped.graphic, ped.remap)) else {
                 continue;
             };
-            let frames = match ped.state {
-                4 => &mut set.run,
-                7 => &mut set.standing,
-                _ => &mut set.walk,
+            let (frames, frame_idx) = if ped.dead_timer > 0 {
+                // Dead ped: show dead body sprite (frame 0 only)
+                (&mut set.walk, 0)
+            } else {
+                let frames = match ped.state {
+                    4 => &mut set.run,
+                    7 => &mut set.standing,
+                    _ => &mut set.walk,
+                };
+                (frames, ped.anim.frame as usize)
             };
-            let Some(frame) = frames.get_mut(ped.anim.frame as usize) else {
+            let Some(frame) = frames.get_mut(frame_idx) else {
                 continue;
             };
             let width = frame.sprite.width as usize;
