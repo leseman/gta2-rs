@@ -2177,7 +2177,8 @@ impl GameApp {
             // The engine reacts to the rising edge of the jump bit
             // (`Player::field_8A_hand_brake_or_jump_changed`), so only the
             // key-down frame counts.
-            attack: dik_down(ui, self.settings.attack_dik),
+            attack: dik_down(ui, self.settings.attack_dik)
+            || ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary)),
             jump: dik_pressed(ui, self.settings.jump_dik),
             // The weapon buttons cycle through the weapons the player has
             // ammo for (`Player::SelectNextOrPrevWeapon_5649D0`).
