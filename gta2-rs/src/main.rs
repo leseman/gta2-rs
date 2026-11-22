@@ -25,17 +25,26 @@ mod settings;
 mod video;
 
 use audio::AudioTab;
-use controls::ControlTab;
+use controls::{ControlTab, UNSET};
 use settings::{available_languages, game_root, settings_path, Settings, LANGUAGES};
 use video::VideoTab;
 
 use eframe::egui;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tab { Welcome, Video, Audio, Control, Network }
+enum Tab { Welcome, Options, Video, Audio, Control, Network }
 
-const TABS: [(Tab, &str, bool); 5] = [
+/// Which sub-view is currently shown inside the Options tab.
+enum OptionsView {
+    /// Category selection: Control Settings, Back
+    CategorySelect,
+    /// Control mapping: list of bindings with arrow-key navigation
+    ControlSettings,
+}
+
+const TABS: [(Tab, &str, bool); 6] = [
     (Tab::Welcome, "Welcome", true),
+    (Tab::Options, "Options", true),
     (Tab::Video,   "Video",   true),     // implemented (notes §3)
     (Tab::Audio,   "Audio",   true),    // implemented (notes §5)
     (Tab::Control, "Control", true),    // implemented (notes §13)
@@ -53,6 +62,9 @@ struct ManagerApp {
     audio: AudioTab,
     video: VideoTab,
     status: String,
+    options_view: OptionsView,
+    options_row: usize,
+    options_capture: Option<usize>,
 }
 
 impl ManagerApp {
@@ -167,13 +179,221 @@ impl ManagerApp {
             ui.label(egui::RichText::new(format!("game root: {}", self.game_root.display())).weak());
         });
     }
-}
+
+    /// Helper: display name for a binding, showing "unset" for UNSET sentinel.
+    fn key_name_or_unset(dik: u16) -> Option<String> {
+        if dik == UNSET {
+            Some("unset".into())
+        } else {
+            controls::key_name(dik)
+        }
+    }
+
+    /// Options tab: category selection and control settings.
+    fn show_options(&mut self, ctx: &egui::Context) {
+        // Global Escape handler: go back one screen in Options
+        if self.options_view != OptionsView::CategorySelect
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.options_view = OptionsView::CategorySelect;
+            self.options_row = 0;
+            self.options_capture = None;
+        }
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            match self.options_view {
+                OptionsView::CategorySelect => self.show_options_categories(ui),
+                OptionsView::ControlSettings => self.show_control_settings(ctx, ui),
+            }
+        });
+    }
+
+    /// Category selection screen inside Options.
+    fn show_options_categories(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Options");
+        ui.add_space(8.0);
+
+        let categories = ["Control Settings", "Back"];
+        let n = categories.len();
+
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            self.options_row = (self.options_row + n - 1) % n;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            self.options_row = (self.options_row + 1) % n;
+        }
+
+        for (i, cat) in categories.iter().enumerate() {
+            let selected = self.options_row == i;
+            let clicked = if selected {
+                ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    || ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
+            } else {
+                false
+            };
+
+            let btn = egui::Button::new(if selected {
+                format!("▶ {cat}")
+            } else {
+                format!("  {cat}")
+            });
+            let response = ui.add(btn);
+            if response.clicked() || (selected && clicked) {
+                match *cat {
+                    "Control Settings" => {
+                        self.options_view = OptionsView::ControlSettings;
+                        self.options_row = 0;
+                        self.options_capture = None;
+                    }
+                    "Back" => {
+                        self.tab = Tab::Welcome;
+                        self.options_view = OptionsView::CategorySelect;
+                        self.options_row = 0;
+                        self.options_capture = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new(
+            "Arrow keys: navigate  Enter / Left Click: select  Esc: back",
+        )
+        .weak());
+    }
+
+    /// Control settings screen inside Options.
+    fn show_control_settings(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        ui.heading("Control Settings");
+        ui.add_space(6.0);
+
+        let slots = self.settings.control.slots();
+        let n_actions = controls::ACTIONS.len();
+
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            if self.options_row > 0 {
+                self.options_row -= 1;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            if self.options_row < n_actions - 1 {
+                self.options_row += 1;
+            }
+        }
+
+        if let Some(slot) = self.options_capture {
+            ui.colored_label(
+                egui::Color32::from_rgb(0xE5, 0xB0, 0x30),
+                "Press a key… (Esc to cancel)",
+            );
+            ui.add_space(6.0);
+
+            let events: Vec<egui::Event> = ctx.input(|i| i.events.clone());
+            for event in events {
+                match event {
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        ..
+                    } => {
+                        self.options_capture = None;
+                    }
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    } => {
+                        let Some(dik) = controls::egui_key_to_dik(key) else { continue };
+                        if self.settings.control.is_duplicate(slot, dik) {
+                            let other = self
+                                .settings
+                                .control
+                                .slots()
+                                .iter()
+                                .position(|&s| s == dik)
+                                .expect("duplicate implies a holder");
+                            self.status = format!(
+                                "Already bound: {} uses {} — rejected",
+                                controls::ACTIONS[other],
+                                controls::key_name(dik).unwrap_or_default(),
+                            );
+                            continue;
+                        }
+                        self.settings.control.set_slot(slot, dik);
+                        self.options_capture = None;
+                        self.persist();
+                        self.status = format!(
+                            "bound {} to {}",
+                            controls::ACTIONS[slot],
+                            controls::key_name(dik).unwrap_or_default(),
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            ui.add_space(12.0);
+        } else {
+            ui.weak("Arrow keys: navigate  Enter / Left Click: remap  Esc: back");
+            ui.add_space(6.0);
+        }
+
+        for (i, action) in controls::ACTIONS.iter().enumerate() {
+            let selected = self.options_row == i;
+            let label = self.key_name_or_unset(slots[i]).unwrap_or_default();
+            let btn_text = format!("{action: >16}:  [{label}]");
+            let response = if selected {
+                ui.add(
+                    egui::Button::new(btn_text)
+                        .fill(egui::Color32::from_rgb(0x30, 0x60, 0x90)),
+                )
+            } else {
+                ui.add(egui::Button::new(btn_text))
+            };
+
+            let enter_or_click = if selected {
+                ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    || ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
+            } else {
+                response.clicked()
+            };
+            if enter_or_click && self.options_capture.is_none() {
+                self.options_capture = Some(i);
+            }
+        }
+
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(6.0);
+
+        if ui.button("Revert to Defaults").clicked() {
+            self.settings.control.set_all(controls::DEFAULT_PRESET);
+            self.persist();
+            self.status = "Control bindings reset to defaults".into();
+        }
+
+        ui.add_space(6.0);
+
+        if ui.button("Back").clicked()
+            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.options_view = OptionsView::CategorySelect;
+            self.options_row = 0;
+            self.options_capture = None;
+        }
+
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new(&self.status).weak());
+    }
 
 impl eframe::App for ManagerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.show_tab_bar(ctx);
         match self.tab {
             Tab::Welcome => self.show_welcome(ctx),
+            Tab::Options => self.show_options(ctx),
             Tab::Control => {
                 let path = self.settings_path.clone();
                 // reborrow to keep the borrow checker happy inside closures
@@ -356,6 +576,9 @@ fn main() {
         audio: AudioTab::new(),
         video: VideoTab::new(),
         status: String::new(),
+        options_view: OptionsView::CategorySelect,
+        options_row: 0,
+        options_capture: None,
     };
 
     let native = eframe::NativeOptions {
