@@ -2076,7 +2076,6 @@ impl Ped {
         self.health = self.health.saturating_sub(damage);
         if self.health == 0 && self.dead_timer == 0 {
             self.dead_timer = PED_BODY_TIME;
-            self.graphic = 221; // Dead body sprite
         }
     }
 }
@@ -2104,7 +2103,10 @@ fn bullet_hits_wall(map: &GmpMap, bullet: &Bullet, nx: f32, ny: f32) -> bool {
 /// its feet are at `z`.  The bullet hits when its position is inside the
 /// box and at the ped's height.
 fn bullet_hits_ped(bullet: &Bullet, ped: &Ped) -> bool {
-    let half = PED_HALF_SIZE;
+    // Peds are about 1 tile across; bullets move fast between ticks, so use
+    // a generous hitbox (~0.6 tiles) so fast projectiles like rockets can't
+    // pass through a ped without hitting.
+    let half = PED_HALF_SIZE + 0.6;
     (bullet.x - ped.x).abs() < half
         && (bullet.y - ped.y).abs() < half
         && bullet.z >= ped.z
@@ -4208,7 +4210,7 @@ impl MapRenderer {
         if player.attack_edge && player.weapons.current().is_none() {
             let (sin, cos) = player.angle.to_radians().sin_cos();
             // The punch reaches about one tile in front of the player.
-            let (px, py) = (player.x + sin * 1.0, player.y + cos * 1.0);
+            let (px, py) = (player.x, player.y);
             let mut hit_any = false;
             for ped in self.peds.iter_mut() {
                 if ped.dead_timer > 0 {
@@ -5236,8 +5238,6 @@ impl MapRenderer {
             PedKind::Cop => (PED_GRAPHIC_COP, 0, false),
         };
         self.ensure_ped_sprites(graphic, remap);
-        // Preload dead body sprite for when peds die
-        self.ensure_ped_sprites(221, remap);
 
         if leader {
             // `SpawnPedChainGroupAt_46DB90`: the leader snaps to the centre

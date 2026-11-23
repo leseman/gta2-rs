@@ -1,3 +1,6 @@
+pub mod controls;
+pub mod launcher;
+pub mod settings;
 pub mod map;
 pub mod objects;
 pub mod scr;
