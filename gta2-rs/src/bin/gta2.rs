@@ -760,6 +760,8 @@ struct GameApp {
     credits_music_child: Option<Child>,
     /// afplay process for the in-game city ambience (12.wav), if running.
     ambient_music_child: Option<Child>,
+    /// afplay process for the radio-station preview on the audio screen.
+    radio_preview_child: Option<Child>,
     map_renderer: Option<MapRenderer>,
     gmp_map: Option<GmpMap>,
     /// Whether the current area's map has already been loaded (or a load was
@@ -840,6 +842,14 @@ const RADIO_OFF_NAME: &str = "Radio off";
 const RADIO_STATION_COUNT: u32 = RADIO_STATIONS.len() as u32;
 /// Total selectable options: all stations plus "Radio off".
 const RADIO_SELECTION_COUNT: u32 = RADIO_STATION_COUNT + 1;
+
+/// Step the radio selection by `delta`, wrapping through all stations and
+/// "Radio off".
+fn next_radio_station(current: u32, delta: i32) -> u32 {
+    let count = RADIO_SELECTION_COUNT as i32;
+    let current = (current % RADIO_SELECTION_COUNT) as i32;
+    (current + delta).rem_euclid(count) as u32
+}
 
 /// Music track (under `data/GTAudio`) looped on the frontend menus.
 const MENU_MUSIC: &str = "D.wav";
@@ -1411,6 +1421,7 @@ impl GameApp {
             menu_music_child: None,
             credits_music_child: None,
             ambient_music_child: None,
+            radio_preview_child: None,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
@@ -1720,6 +1731,9 @@ impl GameApp {
 
     /// Return to the screen that opened the current one.
     fn menu_back(&mut self) {
+        if self.screen == Screen::AudioSetup {
+            self.stop_radio_preview();
+        }
         self.screen = self.menu_stack.pop().unwrap_or(Screen::Title);
         self.menu_selected = 0;
     }
@@ -2014,12 +2028,17 @@ impl GameApp {
         }
     }
 
-    /// Audio setup: music (the engine's "CD" volume) and sound effects.
+    /// Audio setup: music (the engine's "CD" volume), sound effects and the
+    /// radio station.
     ///
-    /// The values are stored in the engine's `0..=127` range (`[sound]
+    /// The volume values are stored in the engine's `0..=127` range (`[sound]
     /// cd_vol` / `[sound] sfx_vol`, 127 = full).  afplay keeps the gain it was
     /// started with, so a new music volume is applied by stopping the current
-    /// frontend track; the update loop restarts it at the new gain.
+    /// track; the update loop restarts it at the new gain.
+    ///
+    /// While this screen is open the selected radio station plays instead of
+    /// the menu music, so the player can hear what they are choosing.  Back
+    /// stops the preview and the normal menu track resumes.
     fn show_audio_setup(&mut self, ui: &mut egui::Ui) {
         ui.add_space(40.0);
         ui.vertical_centered(|ui| {
@@ -2028,18 +2047,18 @@ impl GameApp {
         ui.add_space(24.0);
 
         // Row navigation, like the other menus (0 = music, 1 = SFX,
-        // 2 = Restore defaults).
+        // 2 = radio station, 3 = Restore defaults).
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            self.audio_row = if self.audio_row == 0 { 2 } else { self.audio_row - 1 };
+            self.audio_row = if self.audio_row == 0 { 3 } else { self.audio_row - 1 };
             self.play_sfx("sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            self.audio_row = (self.audio_row + 1) % 3;
+            self.audio_row = (self.audio_row + 1) % 4;
             self.play_sfx("sfx_menu_down.wav");
         }
 
-        // Left/Right nudge the selected slider.  Consuming the keys keeps the
-        // slider widget from also handling them.
+        // Left/Right nudge the selected slider or step through the stations.
+        // Consuming the keys keeps the widgets from also handling them.
         let step = ui.input_mut(|i| {
             if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
                 -4
@@ -2049,17 +2068,28 @@ impl GameApp {
                 0
             }
         });
-        if step != 0 && self.audio_row < 2 {
-            let volume = if self.audio_row == 0 {
-                &mut self.settings.cd_vol
-            } else {
-                &mut self.settings.sfx_vol
-            };
-            *volume = (*volume).min(127).saturating_add_signed(step).min(127);
-            if self.audio_row == 0 {
-                self.audio_music_dirty = true;
-            } else {
-                self.audio_sfx_dirty = true;
+        if step != 0 {
+            match self.audio_row {
+                0 => {
+                    self.settings.cd_vol = self
+                        .settings
+                        .cd_vol
+                        .min(127)
+                        .saturating_add_signed(step)
+                        .min(127);
+                    self.audio_music_dirty = true;
+                }
+                1 => {
+                    self.settings.sfx_vol = self
+                        .settings
+                        .sfx_vol
+                        .min(127)
+                        .saturating_add_signed(step)
+                        .min(127);
+                    self.audio_sfx_dirty = true;
+                }
+                2 => self.cycle_radio_station(step.signum()),
+                _ => {}
             }
         }
 
@@ -2090,9 +2120,57 @@ impl GameApp {
             self.audio_sfx_dirty = true;
         }
 
+        // Radio station selector, scrolled like the area/bonus selector.
+        ui.add_space(20.0);
+        let radio_color = if self.audio_row == 2 {
+            egui::Color32::RED
+        } else {
+            egui::Color32::WHITE
+        };
+        let mut radio_step = 0;
+        let mut radio_hovered = false;
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("Radio station").heading().color(radio_color));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let left = ui.add(
+                    egui::Button::new(egui::RichText::new("<").heading()).frame(false),
+                );
+                if left.hovered() {
+                    radio_hovered = true;
+                }
+                if left.clicked() {
+                    radio_step = -1;
+                }
+
+                let name = self.settings.radio_station_name();
+                let response =
+                    ui.label(egui::RichText::new(name).heading().color(radio_color));
+                if response.hovered() {
+                    radio_hovered = true;
+                }
+
+                let right = ui.add(
+                    egui::Button::new(egui::RichText::new(">").heading()).frame(false),
+                );
+                if right.hovered() {
+                    radio_hovered = true;
+                }
+                if right.clicked() {
+                    radio_step = 1;
+                }
+            });
+        });
+        if radio_hovered {
+            self.audio_row = 2;
+        }
+        if radio_step != 0 {
+            self.cycle_radio_station(radio_step);
+        }
+
         // Restore defaults: full volume for both sliders (0x7f = 127).
         ui.add_space(28.0);
-        let restore_color = if self.audio_row == 2 {
+        let restore_color = if self.audio_row == 3 {
             egui::Color32::RED
         } else {
             egui::Color32::WHITE
@@ -2108,11 +2186,11 @@ impl GameApp {
                 .frame(false),
             );
             if response.hovered() {
-                self.audio_row = 2;
+                self.audio_row = 3;
             }
             restore = response.clicked();
         });
-        if self.audio_row == 2 {
+        if self.audio_row == 3 {
             // Consume Enter so a focused Back button does not also fire.
             restore |= ui.input_mut(|i| {
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
@@ -3710,6 +3788,7 @@ impl GameApp {
                 self.stop_menu_music();
                 self.stop_credits_music();
                 self.stop_ambient_music();
+                self.stop_radio_preview();
             }
             let language = self.settings.language;
             let gxt_path = self.game_root.join(format!("data/{}.gxt", language));
@@ -3932,6 +4011,46 @@ impl GameApp {
         self.stop_menu_music();
         self.stop_credits_music();
         self.stop_ambient_music();
+        self.stop_radio_preview();
+    }
+
+    /// Play the selected radio station on a loop while the audio screen is
+    /// open.  The station is music, so it uses the CD volume.
+    fn start_radio_preview(&mut self) {
+        let Some((file, _)) = self.settings.radio_station() else {
+            self.stop_radio_preview();
+            return;
+        };
+        let path = self.game_root.join("data/GTAudio").join(file);
+        // The radio replaces the menu music while the audio screen is open.
+        self.stop_menu_music();
+        self.stop_credits_music();
+        self.stop_ambient_music();
+        ensure_looping_music(
+            &mut self.radio_preview_child,
+            &path,
+            manager_volume(self.settings.cd_vol),
+        );
+    }
+
+    /// Stop the radio-station preview.
+    fn stop_radio_preview(&mut self) {
+        stop_music_child(&mut self.radio_preview_child);
+    }
+
+    /// Step the radio selection by `delta` entries (wrapping) and preview the
+    /// newly selected station immediately.
+    fn cycle_radio_station(&mut self, delta: i32) {
+        self.settings.radio_station =
+            next_radio_station(self.settings.radio_station, delta);
+        self.stop_radio_preview();
+        self.start_radio_preview();
+        self.save_settings();
+        self.play_sfx(if delta < 0 {
+            "sfx_menu_up.wav"
+        } else {
+            "sfx_menu_down.wav"
+        });
     }
 
     /// Play a menu sound effect at the configured SFX volume.
@@ -4172,25 +4291,35 @@ impl eframe::App for GameApp {
             MusicTrack::Menu => {
                 self.stop_credits_music();
                 self.stop_ambient_music();
-                // Restarts afplay if it has exited (looping).
-                self.start_menu_music();
+                if self.screen == Screen::AudioSetup {
+                    // Preview the selected radio station instead of the menu
+                    // music while the audio screen is open.
+                    self.start_radio_preview();
+                } else {
+                    self.stop_radio_preview();
+                    // Restarts afplay if it has exited (looping).
+                    self.start_menu_music();
+                }
             }
             MusicTrack::Credits => {
                 // Credits music replaces the menu track; never play both.
                 self.stop_menu_music();
                 self.stop_ambient_music();
+                self.stop_radio_preview();
                 self.start_credits_music();
             }
             MusicTrack::Ambient => {
                 // The city ambience replaces all frontend music.
                 self.stop_menu_music();
                 self.stop_credits_music();
+                self.stop_radio_preview();
                 self.start_ambient_music();
             }
             MusicTrack::None => {
                 self.stop_menu_music();
                 self.stop_credits_music();
                 self.stop_ambient_music();
+                self.stop_radio_preview();
             }
         }
 
@@ -4265,6 +4394,7 @@ impl eframe::App for GameApp {
         self.stop_menu_music();
         self.stop_credits_music();
         self.stop_ambient_music();
+        self.stop_radio_preview();
         self.movie_skip();
     }
 }
@@ -4522,6 +4652,7 @@ mod tests {
             menu_music_child: None,
             credits_music_child: None,
             ambient_music_child: None,
+            radio_preview_child: None,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
@@ -4996,6 +5127,19 @@ do_3d_sound = false
     }
 
     #[test]
+    fn radio_station_scrolls_and_wraps() {
+        assert_eq!(next_radio_station(0, 1), 1);
+        assert_eq!(next_radio_station(0, -1), RADIO_SELECTION_COUNT - 1);
+        assert_eq!(
+            next_radio_station(RADIO_SELECTION_COUNT - 1, 1),
+            0
+        );
+        // "Radio off" is the last entry; stepping forward wraps to Head Radio.
+        assert_eq!(next_radio_station(RADIO_STATION_COUNT, 1), 0);
+        assert_eq!(next_radio_station(RADIO_STATION_COUNT, -1), 10);
+    }
+
+    #[test]
     fn volume_percent_matches_engine_range() {
         assert_eq!(volume_percent(0), 0);
         assert_eq!(volume_percent(64), 50);
@@ -5139,6 +5283,7 @@ text_speed = 3
             menu_music_child: None,
             credits_music_child: None,
             ambient_music_child: None,
+            radio_preview_child: None,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
