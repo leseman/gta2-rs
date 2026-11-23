@@ -1683,20 +1683,24 @@ impl GameApp {
                         self.pause_row = 0;
                     }
                     "Play" => {
-                        self.screen = Screen::Title;
-                        self.title_selected = 0;
+                        self.menu_stack.push(Screen::PauseMenu);
+                        self.screen = Screen::PausePlayMenu;
+                        self.menu_selected = 0;
                         self.pause_row = 0;
                     }
                     "Options" => {
+                        self.menu_stack.push(Screen::PauseMenu);
                         self.options_view = OptionsView::CategorySelect;
                         self.options_row = 0;
                         self.options_capture = None;
-                        self.in_options_menu = true;
+                        self.in_options_menu = false;
+                        self.screen = Screen::OptionsMenu;
                         self.pause_row = 0;
                     }
                     "Quit" => {
-                        self.start_credits();
-                        self.pause_row = 0;
+                        self.menu_stack.push(Screen::PauseMenu);
+                        self.screen = Screen::QuitConfirm;
+                        self.menu_selected = 0;
                     }
                     _ => {}
                 }
@@ -1983,6 +1987,7 @@ impl GameApp {
             self.options_view = OptionsView::CategorySelect;
             self.options_row = 0;
             self.options_capture = None;
+            self.screen = Screen::OptionsMenu;
         }
 
         ui.add_space(40.0);
@@ -2059,7 +2064,12 @@ impl GameApp {
                 match *name {
                     "Start new game" => {
                         self.menu_stack.push(self.screen);
-                        self.screen = Screen::MainMenu;
+                        if is_pause {
+                            self.screen = Screen::NewGameConfirm;
+                        } else {
+                            self.screen = Screen::Intro;
+                            self.intro_selected = 0;
+                        }
                         self.menu_selected = 0;
                     }
                     "Save game" => {
@@ -2090,7 +2100,12 @@ impl GameApp {
                     match *name {
                         "Start new game" => {
                             self.menu_stack.push(self.screen);
-                            self.screen = Screen::MainMenu;
+                            if is_pause {
+                                self.screen = Screen::NewGameConfirm;
+                            } else {
+                                self.screen = Screen::Intro;
+                                self.intro_selected = 0;
+                            }
                             self.menu_selected = 0;
                         }
                         "Save game" => {
@@ -2133,11 +2148,8 @@ impl GameApp {
         // Esc: back to previous screen
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.play_sfx("sfx_menu_back.wav");
-            if self.screen == Screen::OptionsMenu {
-                self.screen = Screen::Pause;
-            } else {
-                self.screen = Screen::PauseMenu;
-            }
+            self.screen = self.menu_stack.pop().unwrap_or(Screen::PauseMenu);
+            self.options_row = 0;
             return;
         }
 
@@ -2207,11 +2219,8 @@ impl GameApp {
                         self.screen = Screen::ControlSettings;
                     }
                     "Back" => {
-                        if self.screen == Screen::OptionsMenu {
-                            self.screen = Screen::Pause;
-                        } else {
-                            self.screen = Screen::PauseMenu;
-                        }
+                        self.screen = self.menu_stack.pop().unwrap_or(Screen::PauseMenu);
+                        self.options_row = 0;
                     }
                     _ => {}
                 }
@@ -2226,11 +2235,8 @@ impl GameApp {
                             self.screen = Screen::ControlSettings;
                         }
                         "Back" => {
-                            if self.screen == Screen::OptionsMenu {
-                                self.screen = Screen::Pause;
-                            } else {
-                                self.screen = Screen::PauseMenu;
-                            }
+                            self.screen = self.menu_stack.pop().unwrap_or(Screen::PauseMenu);
+                            self.options_row = 0;
                         }
                         _ => {}
                     }
@@ -2331,7 +2337,7 @@ impl GameApp {
         }
         if no_response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.play_sfx("sfx_menu_back.wav");
-            self.screen = Screen::PauseMenu;
+            self.screen = self.menu_stack.pop().unwrap_or(Screen::PauseMenu);
             self.menu_selected = 0;
         }
 
@@ -2342,6 +2348,15 @@ impl GameApp {
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
             self.menu_selected = 1;
             self.play_sfx("sfx_menu_down.wav");
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.play_sfx("sfx_menu_select.wav");
+            if self.menu_selected == 0 {
+                std::process::exit(0);
+            } else {
+                self.screen = self.menu_stack.pop().unwrap_or(Screen::PauseMenu);
+                self.menu_selected = 0;
+            }
         }
 
         ui.add_space(120.0);
@@ -2376,7 +2391,8 @@ impl GameApp {
         }
         if yes_response.clicked() {
             self.play_sfx("sfx_menu_select.wav");
-            self.screen = Screen::Playing;
+            self.screen = Screen::Intro;
+            self.intro_selected = 0;
             self.menu_selected = 0;
         }
 
@@ -2395,7 +2411,7 @@ impl GameApp {
         }
         if no_response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.play_sfx("sfx_menu_back.wav");
-            self.screen = Screen::PauseMenu;
+            self.screen = self.menu_stack.pop().unwrap_or(Screen::PauseMenu);
             self.menu_selected = 0;
         }
 
@@ -2406,6 +2422,16 @@ impl GameApp {
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
             self.menu_selected = 1;
             self.play_sfx("sfx_menu_down.wav");
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.play_sfx("sfx_menu_select.wav");
+            if self.menu_selected == 0 {
+                self.screen = Screen::Intro;
+                self.intro_selected = 0;
+            } else {
+                self.screen = self.menu_stack.pop().unwrap_or(Screen::PauseMenu);
+            }
+            self.menu_selected = 0;
         }
 
         ui.add_space(120.0);
@@ -2751,8 +2777,8 @@ impl GameApp {
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.play_sfx("sfx_menu_back.wav");
-            self.screen = Screen::Title;
-            self.title_selected = 0;
+            self.screen = self.menu_stack.pop().unwrap_or(Screen::Title);
+            self.menu_selected = 0;
         }
     }
 
@@ -3891,7 +3917,7 @@ impl eframe::App for GameApp {
                         self.show_pause_menu(ui);
                     }
                     Screen::PauseMenu => self.show_pause_menu(ui),
-                    Screen::MainMenu => self.show_title(ui),
+                    Screen::MainMenu => self.show_play_menu(ui),
                     Screen::PlayMenu => self.show_play_menu(ui),
                     Screen::PausePlayMenu => self.show_pause_play_menu(ui),
                     Screen::OptionsMenu => self.show_options_menu(ui),
