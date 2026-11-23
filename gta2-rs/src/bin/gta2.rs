@@ -512,16 +512,109 @@ enum Screen {
     MainMenu,
     PlayMenu,
     PausePlayMenu,
+    AreaSelect,
     OptionsMenu,
     ControlSettings,
     LoadGame,
+    SaveGame,
     DeleteGame,
     QuitConfirm,
     DeleteConfirm,
     NewGameConfirm,
     LoadConfirm,
+    OverwriteConfirm,
+    SaveDeleteConfirm,
     Credits,
     Results,
+}
+
+/// One line in a frontend menu.
+struct MenuEntry {
+    label: String,
+    enabled: bool,
+}
+
+impl MenuEntry {
+    fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            enabled: true,
+        }
+    }
+
+    fn disabled(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            enabled: false,
+        }
+    }
+}
+
+/// What the player did in a menu this frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MenuNav {
+    None,
+    Select(usize),
+    Back,
+}
+
+/// Which operation the eight-slot save list is performing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SaveListMode {
+    Load,
+    Save,
+    Delete,
+}
+
+/// Number of native save slots.
+const SAVE_SLOT_COUNT: usize = 8;
+
+/// Contents of a native save slot (`game_root/player/save<N>.sav`).
+#[derive(Clone, Copy, Debug, Default)]
+struct SaveInfo {
+    exists: bool,
+    mode: Option<PlayMode>,
+}
+
+/// Read one native save slot.  The file is a tiny text record so saves stay
+/// readable while the full save format is still being designed.
+fn load_save_info(game_root: &Path, slot: usize) -> SaveInfo {
+    let path = game_root.join("player").join(format!("save{slot}.sav"));
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return SaveInfo::default();
+    };
+    for line in text.lines() {
+        let Some(value) = line.strip_prefix("mode=") else {
+            continue;
+        };
+        if let Some(n) = value.strip_prefix("area:") {
+            if let Ok(area) = n.trim().parse::<usize>() {
+                return SaveInfo {
+                    exists: true,
+                    mode: Some(PlayMode::Area(area.min(2))),
+                };
+            }
+        }
+        if let Some(n) = value.strip_prefix("bonus:") {
+            if let Ok(stage) = n.trim().parse::<usize>() {
+                return SaveInfo {
+                    exists: true,
+                    mode: Some(PlayMode::Bonus(stage.min(8))),
+                };
+            }
+        }
+    }
+    SaveInfo::default()
+}
+
+/// Label for a save slot in the load/save/delete lists.
+fn save_slot_label(slot: usize, info: &SaveInfo) -> String {
+    let what = match info.mode {
+        Some(PlayMode::Area(area)) => format!("Area {}", area + 1),
+        Some(PlayMode::Bonus(stage)) => format!("Bonus {}", BONUS_LETTERS[stage.min(8)]),
+        None => "Empty".to_string(),
+    };
+    format!("Slot {}   {}", slot + 1, what)
 }
 
 /// What kind of stage is currently being played.
@@ -698,6 +791,11 @@ struct GameApp {
     menu_stack: Vec<Screen>,
     /// Currently selected item in the active menu
     menu_selected: usize,
+    /// Whether a game is actually running.  Only a real start/load sets this;
+    /// it keeps the frontend from ever dropping into an empty `Playing` screen.
+    game_active: bool,
+    /// Save slot currently being overwritten/loaded/deleted.
+    pending_save_slot: usize,
 }
 
 /// Height of a single credits line, in points.
@@ -775,10 +873,11 @@ fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
         // the player actually leaves the level.
         Screen::Playing | Screen::Pause => MusicTrack::Ambient,
         Screen::PauseMenu | Screen::MainMenu | Screen::OptionsMenu
-        | Screen::ControlSettings | Screen::LoadGame | Screen::DeleteGame
-        | Screen::QuitConfirm | Screen::NewGameConfirm | Screen::LoadConfirm
-        | Screen::DeleteConfirm | Screen::PlayMenu | Screen::PausePlayMenu
-        => MusicTrack::Menu,
+        | Screen::ControlSettings | Screen::LoadGame | Screen::SaveGame
+        | Screen::DeleteGame | Screen::QuitConfirm | Screen::NewGameConfirm
+        | Screen::LoadConfirm | Screen::DeleteConfirm | Screen::PlayMenu
+        | Screen::PausePlayMenu | Screen::AreaSelect | Screen::OverwriteConfirm
+        | Screen::SaveDeleteConfirm => MusicTrack::Menu,
     }
 }
 
@@ -1191,6 +1290,8 @@ impl GameApp {
             status: String::new(),
             menu_stack: Vec::new(),
             menu_selected: 0,
+            game_active: false,
+            pending_save_slot: 0,
             player_slots,
             selected_slot: 0,
             areas,
@@ -1366,6 +1467,8 @@ impl GameApp {
         self.stop_ambient_music();
         self.credits_lines = Self::credits_data();
         self.credits_scroll = 0.0;
+        self.game_active = false;
+        self.menu_stack.clear();
         self.screen = Screen::Credits;
         self.start_credits_music();
     }
@@ -1377,6 +1480,8 @@ impl GameApp {
         self.current_play = PlayMode::Area(self.area_cursor);
         self.current_map = MapSelection::area(self.area_cursor);
         self.begin_run();
+        self.game_active = true;
+        self.menu_stack.clear();
         self.screen = Screen::Playing;
     }
 
@@ -1386,6 +1491,8 @@ impl GameApp {
         self.current_play = PlayMode::Bonus(self.bonus_cursor);
         self.current_map = MapSelection::bonus(self.bonus_cursor);
         self.begin_run();
+        self.game_active = true;
+        self.menu_stack.clear();
         self.screen = Screen::Playing;
     }
 
@@ -1408,8 +1515,11 @@ impl GameApp {
     fn back_to_main_menu(&mut self) {
         self.play_sfx("sfx_menu_back.wav");
         self.stop_ambient_music();
+        self.game_active = false;
+        self.menu_stack.clear();
         self.screen = Screen::Title;
         self.title_selected = 0;
+        self.menu_selected = 0;
     }
 
     /// Switch to the post-game results screen, loading the top high scores
@@ -1506,318 +1616,545 @@ impl GameApp {
         }
     }
 
-    /// Draw the title/intro screen — Play / Options / Quit, matching the
-    /// original GTA2 main menu.
-    /// Draw the title screen — Play / Options / Quit, matching the
-    /// original GTA2 main menu. This is shown at game startup.
-    fn show_title(&mut self, ui: &mut egui::Ui) {
-        // If in Options sub-menu, render that instead of the title menu
-        if self.in_options_menu {
-            match self.options_view {
-                OptionsView::CategorySelect => {
-                    self.show_options_categories(ui);
-                    return;
-                }
-                OptionsView::ControlSettings => {
-                    self.show_control_settings(ui);
-                    return;
-                }
+    // ------------------------------------------------------------------
+    // Shared menu framework
+    //
+    // Every frontend screen is a list of `MenuEntry`s drawn by `draw_menu`.
+    // That keeps the GTA2 look (centred Microgramma labels, red selection,
+    // menu SFX) and gives every screen identical keyboard and mouse input.
+    // ------------------------------------------------------------------
+
+    /// Open a sub-screen, remembering the current one for ESC/Back.
+    fn menu_open(&mut self, screen: Screen) {
+        self.menu_stack.push(self.screen);
+        self.screen = screen;
+        self.menu_selected = 0;
+    }
+
+    /// Return to the screen that opened the current one.
+    fn menu_back(&mut self) {
+        self.screen = self.menu_stack.pop().unwrap_or(Screen::Title);
+        self.menu_selected = 0;
+    }
+
+    /// Draw a vertical menu and return what the player picked.  Handles
+    /// Up/Down (skipping disabled entries), Enter, Escape, mouse hover and
+    /// left click.  Disabled entries are greyed out and cannot be selected.
+    fn draw_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        title: Option<&str>,
+        entries: &[MenuEntry],
+    ) -> MenuNav {
+        ui.add_space(40.0);
+        if let Some(title) = title {
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new(title).heading().strong());
+            });
+            ui.add_space(28.0);
+        }
+
+        let n = entries.len();
+        if n == 0 {
+            return MenuNav::None;
+        }
+        if self.menu_selected >= n {
+            self.menu_selected = n - 1;
+        }
+        // Never leave the cursor parked on a disabled entry.
+        if !entries[self.menu_selected].enabled {
+            if let Some(first) = entries.iter().position(|e| e.enabled) {
+                self.menu_selected = first;
             }
         }
 
-        ui.add_space(60.0);
-
-        // GTA2 logo placeholder
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("GTA2").heading().strong());
-        });
-        ui.add_space(60.0);
-
-        // PLAY / OPTIONS / QUIT vertical list
-        let play_selected = self.menu_selected == 0;
-        let options_selected = self.menu_selected == 1;
-        let quit_selected = self.menu_selected == 2;
-
-        ui.vertical_centered(|ui| {
-            if play_selected {
-                ui.label(egui::RichText::new(self.label("play", "PLAY")).color(egui::Color32::RED).heading());
-            } else {
-                ui.label(egui::RichText::new(self.label("play", "PLAY")).heading());
-            }
-        });
-
-        ui.add_space(14.0);
-
-        ui.vertical_centered(|ui| {
-            if options_selected {
-                ui.label(egui::RichText::new(self.label("options", "OPTIONS")).color(egui::Color32::RED).heading());
-            } else {
-                ui.label(egui::RichText::new(self.label("options", "OPTIONS")).heading());
-            }
-        });
-
-        ui.add_space(14.0);
-
-        ui.vertical_centered(|ui| {
-            if quit_selected {
-                ui.label(egui::RichText::new(self.label("quit", "QUIT")).color(egui::Color32::RED).heading());
-            } else {
-                ui.label(egui::RichText::new(self.label("quit", "QUIT")).heading());
-            }
-        });
-
-        ui.add_space(120.0);
-
-        // Handle keyboard input
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            if self.menu_selected > 0 {
-                self.menu_selected -= 1;
+            let mut idx = self.menu_selected;
+            for _ in 0..n {
+                idx = if idx == 0 { n - 1 } else { idx - 1 };
+                if entries[idx].enabled {
+                    break;
+                }
             }
-            self.play_sfx("sfx_menu_up.wav");
+            if idx != self.menu_selected {
+                self.menu_selected = idx;
+                self.play_sfx("sfx_menu_up.wav");
+            }
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            if self.menu_selected < 2 {
-                self.menu_selected += 1;
+            let mut idx = self.menu_selected;
+            for _ in 0..n {
+                idx = (idx + 1) % n;
+                if entries[idx].enabled {
+                    break;
+                }
             }
-            self.play_sfx("sfx_menu_down.wav");
+            if idx != self.menu_selected {
+                self.menu_selected = idx;
+                self.play_sfx("sfx_menu_down.wav");
+            }
         }
+
+        let mut nav = MenuNav::None;
+        for (i, entry) in entries.iter().enumerate() {
+            let selected = self.menu_selected == i;
+            let color = if !entry.enabled {
+                egui::Color32::from_gray(120)
+            } else if selected {
+                egui::Color32::RED
+            } else {
+                egui::Color32::WHITE
+            };
+            let text = entry.label.clone();
+
+            let mut clicked = false;
+            ui.vertical_centered(|ui| {
+                // A frameless button looks exactly like the original title
+                // screen labels but still reacts to the mouse.
+                let response = ui.add_enabled(
+                    entry.enabled,
+                    egui::Button::new(egui::RichText::new(text).heading().color(color))
+                        .frame(false),
+                );
+                if entry.enabled && response.hovered() {
+                    self.menu_selected = i;
+                }
+                clicked = entry.enabled && response.clicked();
+            });
+            if clicked {
+                self.menu_selected = i;
+                nav = MenuNav::Select(i);
+            }
+            ui.add_space(8.0);
+        }
+
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            self.play_sfx("sfx_menu_select.wav");
-            match self.menu_selected {
-                0 => {
-                    // PLAY → go to Play submenu
-                    self.menu_stack.push(Screen::Title);
-                    self.screen = Screen::MainMenu;
-                    self.menu_selected = 0;
-                }
-                1 => {
-                    // OPTIONS → enter Options menu
-                    self.menu_stack.push(Screen::Title);
-                    self.screen = Screen::OptionsMenu;
-                    self.menu_selected = 0;
-                }
-                2 => {
-                    // QUIT → show quit confirmation
-                    self.menu_stack.push(Screen::Title);
-                    self.screen = Screen::QuitConfirm;
-                    self.menu_selected = 0;
-                }
-                _ => {}
+            if entries.get(self.menu_selected).is_some_and(|e| e.enabled) {
+                nav = MenuNav::Select(self.menu_selected);
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.play_sfx("sfx_menu_back.wav");
-            self.start_credits();
+            nav = MenuNav::Back;
         }
 
+        match nav {
+            MenuNav::Select(_) => self.play_sfx("sfx_menu_select.wav"),
+            MenuNav::Back => self.play_sfx("sfx_menu_back.wav"),
+            MenuNav::None => {}
+        }
+        ui.add_space(40.0);
+        nav
     }
 
-    /// Draw the pause menu — shown when Escape is pressed during gameplay.
-    /// Options: Resume game, Play, Options, Quit.
-    /// Pressing ESC behaves the same as Resume game.
+    /// Yes/No dialog.  Returns `Some(true)` for Yes, `Some(false)` for No or
+    /// ESC, and `None` while it is still open.
+    fn draw_confirm(&mut self, ui: &mut egui::Ui, title: &str, question: &str) -> Option<bool> {
+        ui.add_space(40.0);
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new(title).heading().strong());
+        });
+        ui.add_space(28.0);
+        ui.vertical_centered(|ui| {
+            ui.label(question);
+        });
+        ui.add_space(24.0);
+
+        let entries = [MenuEntry::new("Yes"), MenuEntry::new("No")];
+        match self.draw_menu(ui, None, &entries) {
+            MenuNav::Select(0) => Some(true),
+            MenuNav::Select(_) | MenuNav::Back => Some(false),
+            MenuNav::None => None,
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Startup flow: Play / Options / Quit game
+    // ------------------------------------------------------------------
+
+    /// Startup main menu.  This flow never touches a running game.
+    fn show_title(&mut self, ui: &mut egui::Ui) {
+        let entries = [
+            MenuEntry::new(self.label("play", "Play")),
+            MenuEntry::new(self.label("options", "Options")),
+            MenuEntry::new(self.label("quit", "Quit game")),
+        ];
+        match self.draw_menu(ui, Some("GTA2"), &entries) {
+            MenuNav::Select(0) => {
+                self.menu_stack.clear();
+                self.menu_stack.push(Screen::Title);
+                self.screen = Screen::PlayMenu;
+                self.menu_selected = 0;
+            }
+            MenuNav::Select(1) => {
+                self.menu_stack.clear();
+                self.menu_stack.push(Screen::Title);
+                self.screen = Screen::OptionsMenu;
+                self.menu_selected = 0;
+            }
+            // Startup quit goes straight to the credits roll.
+            MenuNav::Select(2) | MenuNav::Back => {
+                self.game_active = false;
+                self.start_credits();
+            }
+            _ => {}
+        }
+    }
+
+    /// Startup Play submenu: start/load/delete a game.
+    fn show_play_menu(&mut self, ui: &mut egui::Ui) {
+        let entries = [
+            MenuEntry::new("Start new game"),
+            MenuEntry::new("Load game"),
+            MenuEntry::new("Delete game"),
+            MenuEntry::new("Back"),
+        ];
+        match self.draw_menu(ui, Some("PLAY"), &entries) {
+            MenuNav::Select(0) => self.menu_open(Screen::AreaSelect),
+            MenuNav::Select(1) => self.menu_open(Screen::LoadGame),
+            MenuNav::Select(2) => self.menu_open(Screen::DeleteGame),
+            MenuNav::Select(_) | MenuNav::Back => self.menu_back(),
+            MenuNav::None => {}
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // In-game flow: Resume / Play / Map / Stats / Briefs / Options / Quit
+    // ------------------------------------------------------------------
+
+    /// Pause menu, opened with ESC during gameplay.
     fn show_pause_menu(&mut self, ui: &mut egui::Ui) {
-        // If in Options sub-menu, render that instead of the pause menu
-        if self.in_options_menu {
-            match self.options_view {
-                OptionsView::CategorySelect => {
-                    self.show_options_categories(ui);
-                    return;
-                }
-                OptionsView::ControlSettings => {
-                    self.show_control_settings(ui);
-                    return;
-                }
-            }
+        let entries = [
+            MenuEntry::new("Resume game"),
+            MenuEntry::new("Play"),
+            MenuEntry::disabled("Map"),
+            MenuEntry::disabled("Stats"),
+            MenuEntry::disabled("Briefs"),
+            MenuEntry::new("Options"),
+            MenuEntry::new("Quit game"),
+        ];
+        match self.draw_menu(ui, Some("PAUSED"), &entries) {
+            MenuNav::Select(0) => self.resume_game(),
+            MenuNav::Select(1) => self.menu_open(Screen::PausePlayMenu),
+            MenuNav::Select(5) => self.menu_open(Screen::OptionsMenu),
+            MenuNav::Select(6) => self.menu_open(Screen::QuitConfirm),
+            // ESC at the pause root resumes the game.
+            MenuNav::Select(_) | MenuNav::Back => self.resume_game(),
+            MenuNav::None => {}
         }
-
-        ui.add_space(60.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("PAUSED").heading().strong());
-        });
-        ui.add_space(60.0);
-
-        let options = ["Resume game", "Play", "Options", "Quit"];
-        let n = options.len();
-
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            self.pause_row = (self.pause_row + n - 1) % n;
-            self.play_sfx("sfx_menu_up.wav");
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            self.pause_row = (self.pause_row + 1) % n;
-            self.play_sfx("sfx_menu_down.wav");
-        }
-
-        for (i, option) in options.iter().enumerate() {
-            let selected = self.pause_row == i;
-            let response = ui.add(
-                egui::SelectableLabel::new(
-                    selected,
-                    egui::RichText::new(if selected {
-                        format!("< {} >", option)
-                    } else {
-                        option.to_string()
-                    })
-                    .heading()
-                    .color(if selected {
-                        egui::Color32::RED
-                    } else {
-                        egui::Color32::WHITE
-                    }),
-                ),
-            );
-            if response.hovered() {
-                self.pause_row = i;
-            }
-            let enter_or_click = if selected {
-                ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    || ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
-            } else {
-                response.clicked()
-            };
-            if enter_or_click {
-                self.play_sfx("sfx_menu_select.wav");
-                match *option {
-                    "Resume game" => {
-                        self.screen = Screen::Playing;
-                        self.pause_row = 0;
-                    }
-                    "Play" => {
-                        self.menu_stack.push(Screen::PauseMenu);
-                        self.screen = Screen::PausePlayMenu;
-                        self.menu_selected = 0;
-                        self.pause_row = 0;
-                    }
-                    "Options" => {
-                        self.menu_stack.push(Screen::PauseMenu);
-                        self.options_view = OptionsView::CategorySelect;
-                        self.options_row = 0;
-                        self.options_capture = None;
-                        self.in_options_menu = false;
-                        self.screen = Screen::OptionsMenu;
-                        self.pause_row = 0;
-                    }
-                    "Quit" => {
-                        self.menu_stack.push(Screen::PauseMenu);
-                        self.screen = Screen::QuitConfirm;
-                        self.menu_selected = 0;
-                    }
-                    _ => {}
-                }
-            } else if selected && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.play_sfx("sfx_menu_back.wav");
-                self.screen = Screen::Playing;
-                self.pause_row = 0;
-            }
-        }
-
-        ui.add_space(120.0);
-        ui.label(egui::RichText::new(
-            "Arrow keys: navigate  Enter / Left Click: select  Esc: resume game",
-        )
-        .weak());
     }
 
-    /// Options category selection screen (shown inside the title menu).
-    fn show_options_categories(&mut self, ui: &mut egui::Ui) {
-        // Esc: back to title screen
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.play_sfx("sfx_menu_back.wav");
-            self.in_options_menu = false;
-            self.options_view = OptionsView::CategorySelect;
-            self.options_row = 0;
-            self.options_capture = None;
-            if self.screen != Screen::Pause {
-                self.screen = Screen::Title;
-                self.title_selected = 0;
-            }
-            return;
+    /// Return to the running game, or to the title if no game is active.
+    fn resume_game(&mut self) {
+        if self.game_active {
+            self.screen = Screen::Playing;
+            self.menu_selected = 0;
+        } else {
+            self.menu_stack.clear();
+            self.screen = Screen::Title;
+            self.menu_selected = 0;
         }
+    }
 
-        ui.add_space(60.0);
+    /// In-game Play submenu: save/start/load/delete.
+    fn show_pause_play_menu(&mut self, ui: &mut egui::Ui) {
+        let entries = [
+            MenuEntry::new("Save game"),
+            MenuEntry::new("Start new game"),
+            MenuEntry::new("Load game"),
+            MenuEntry::new("Delete game"),
+            MenuEntry::new("Back"),
+        ];
+        match self.draw_menu(ui, Some("PLAY"), &entries) {
+            MenuNav::Select(0) => self.menu_open(Screen::SaveGame),
+            MenuNav::Select(1) => self.menu_open(Screen::NewGameConfirm),
+            MenuNav::Select(2) => self.menu_open(Screen::LoadGame),
+            MenuNav::Select(3) => self.menu_open(Screen::DeleteGame),
+            MenuNav::Select(_) | MenuNav::Back => self.menu_back(),
+            MenuNav::None => {}
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Shared sub-screens
+    // ------------------------------------------------------------------
+
+    /// New-game screen: choose an area (1..3) or a bonus stage (A..I).
+    fn show_area_select(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(40.0);
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("OPTIONS").heading().strong());
+            ui.label(egui::RichText::new("START NEW GAME").heading().strong());
         });
-        ui.add_space(60.0);
+        ui.add_space(24.0);
 
-        let categories = ["Control Settings", "Back"];
-        let n = categories.len();
+        let rows = [
+            format!("Start play in area   < {} >", self.area_cursor + 1),
+            format!("Bonus stage   < {} >", BONUS_LETTERS[self.bonus_cursor.min(8)]),
+            "Back".to_string(),
+        ];
 
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            self.options_row = (self.options_row + n - 1) % n;
+            self.menu_selected = if self.menu_selected == 0 { 2 } else { self.menu_selected - 1 };
             self.play_sfx("sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            self.options_row = (self.options_row + 1) % n;
+            self.menu_selected = (self.menu_selected + 1) % 3;
             self.play_sfx("sfx_menu_down.wav");
         }
-
-        for (i, cat) in categories.iter().enumerate() {
-            let selected = self.options_row == i;
-            let label_text = if selected {
-                format!("< {} >", cat)
-            } else {
-                cat.to_string()
-            };
-            let response = ui.add(
-                egui::SelectableLabel::new(
-                    selected,
-                    egui::RichText::new(&label_text)
-                        .heading()
-                        .color(if selected {
-                            egui::Color32::RED
-                        } else {
-                            egui::Color32::WHITE
-                        }),
-                ),
-            );
-            if response.hovered() {
-                self.options_row = i;
+        if self.menu_selected == 0 {
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                self.area_cursor = (self.area_cursor + 1) % 3;
+                self.play_sfx("sfx_menu_down.wav");
             }
-            if response.clicked() {
-                self.play_sfx("sfx_menu_select.wav");
-                match *cat {
-                    "Control Settings" => {
-                        self.options_view = OptionsView::ControlSettings;
-                        self.options_row = 0;
-                        self.options_capture = None;
-                    }
-                    "Back" => {
-                        self.in_options_menu = false;
-                        self.options_view = OptionsView::CategorySelect;
-                        self.options_row = 0;
-                        self.options_capture = None;
-                        if self.screen != Screen::Pause {
-                            self.screen = Screen::Title;
-                            self.title_selected = 0;
-                        }
-                    }
-                    _ => {}
-                }
-            } else if selected && (ui.input(|i| i.key_pressed(egui::Key::Enter)) || ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))) {
-                self.play_sfx("sfx_menu_select.wav");
-                match *cat {
-                    "Control Settings" => {
-                        self.options_view = OptionsView::ControlSettings;
-                        self.options_row = 0;
-                        self.options_capture = None;
-                    }
-                    "Back" => {
-                        self.in_options_menu = false;
-                        self.options_view = OptionsView::CategorySelect;
-                        self.options_row = 0;
-                        self.options_capture = None;
-                        if self.screen != Screen::Pause {
-                            self.screen = Screen::Title;
-                            self.title_selected = 0;
-                        }
-                    }
-                    _ => {}
-                }
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+                self.area_cursor = (self.area_cursor + 2) % 3;
+                self.play_sfx("sfx_menu_up.wav");
+            }
+        } else if self.menu_selected == 1 {
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                self.bonus_cursor = (self.bonus_cursor + 1) % 9;
+                self.play_sfx("sfx_menu_down.wav");
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+                self.bonus_cursor = (self.bonus_cursor + 8) % 9;
+                self.play_sfx("sfx_menu_up.wav");
             }
         }
 
-        ui.add_space(120.0);
+        let mut activate = None;
+        for (i, label) in rows.iter().enumerate() {
+            let selected = self.menu_selected == i;
+            let color = if selected {
+                egui::Color32::RED
+            } else {
+                egui::Color32::WHITE
+            };
+            let text = label.clone();
+            let mut clicked = false;
+            ui.vertical_centered(|ui| {
+                let response = ui.add(
+                    egui::Button::new(egui::RichText::new(text).heading().color(color))
+                        .frame(false),
+                );
+                if response.hovered() {
+                    self.menu_selected = i;
+                }
+                clicked = response.clicked();
+            });
+            if clicked {
+                activate = Some(i);
+            }
+            ui.add_space(8.0);
+        }
+
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            activate = Some(self.menu_selected);
+        }
+        if let Some(i) = activate {
+            self.play_sfx("sfx_menu_select.wav");
+            match i {
+                0 => self.start_area(self.area_cursor),
+                1 => self.start_bonus(self.bonus_cursor),
+                _ => self.menu_back(),
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.play_sfx("sfx_menu_back.wav");
+            self.menu_back();
+        }
+    }
+
+    /// Options categories.  Only the controller setup is implemented.
+    fn show_options_menu(&mut self, ui: &mut egui::Ui) {
+        let entries = [
+            MenuEntry::new("Controller setup"),
+            MenuEntry::disabled("Audio setup"),
+            MenuEntry::disabled("Display setup"),
+            MenuEntry::disabled("Graphics setup"),
+            MenuEntry::disabled("Language setup"),
+            MenuEntry::disabled("Player setup"),
+            MenuEntry::new("Back"),
+        ];
+        match self.draw_menu(ui, Some("OPTIONS"), &entries) {
+            MenuNav::Select(0) => {
+                self.menu_open(Screen::ControlSettings);
+                self.options_row = 0;
+                self.options_capture = None;
+            }
+            MenuNav::Select(_) | MenuNav::Back => self.menu_back(),
+            MenuNav::None => {}
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Save slots
+    // ------------------------------------------------------------------
+
+    fn show_save_game(&mut self, ui: &mut egui::Ui) {
+        self.show_save_list(ui, SaveListMode::Save);
+    }
+
+    fn show_load_game(&mut self, ui: &mut egui::Ui) {
+        self.show_save_list(ui, SaveListMode::Load);
+    }
+
+    fn show_delete_game(&mut self, ui: &mut egui::Ui) {
+        self.show_save_list(ui, SaveListMode::Delete);
+    }
+
+    /// List the eight save slots.  Empty slots are greyed out for load and
+    /// delete; for save they are selectable and create a new file.
+    fn show_save_list(&mut self, ui: &mut egui::Ui, mode: SaveListMode) {
+        let title = match mode {
+            SaveListMode::Load => "LOAD GAME",
+            SaveListMode::Save => "SAVE GAME",
+            SaveListMode::Delete => "DELETE GAME",
+        };
+
+        let mut entries: Vec<MenuEntry> = Vec::with_capacity(SAVE_SLOT_COUNT + 1);
+        for slot in 0..SAVE_SLOT_COUNT {
+            let info = load_save_info(&self.game_root, slot);
+            entries.push(MenuEntry {
+                label: save_slot_label(slot, &info),
+                enabled: info.exists || matches!(mode, SaveListMode::Save),
+            });
+        }
+        entries.push(MenuEntry::new("Back"));
+
+        match self.draw_menu(ui, Some(title), &entries) {
+            MenuNav::Select(i) if i < SAVE_SLOT_COUNT => {
+                let info = load_save_info(&self.game_root, i);
+                match mode {
+                    SaveListMode::Save => {
+                        self.pending_save_slot = i;
+                        if info.exists {
+                            self.menu_open(Screen::OverwriteConfirm);
+                        } else {
+                            self.write_save_slot(i);
+                            self.menu_back();
+                        }
+                    }
+                    SaveListMode::Load => {
+                        if info.exists {
+                            self.pending_save_slot = i;
+                            if self.game_active {
+                                self.menu_open(Screen::LoadConfirm);
+                            } else {
+                                self.load_save_slot(i);
+                            }
+                        }
+                    }
+                    SaveListMode::Delete => {
+                        if info.exists {
+                            self.pending_save_slot = i;
+                            self.menu_open(Screen::SaveDeleteConfirm);
+                        }
+                    }
+                }
+            }
+            MenuNav::Select(_) | MenuNav::Back => self.menu_back(),
+            MenuNav::None => {}
+        }
+    }
+
+    /// Write the current area/bonus stage into a save slot.
+    fn write_save_slot(&mut self, slot: usize) {
+        let dir = self.game_root.join("player");
+        let _ = std::fs::create_dir_all(&dir);
+        let mode = match self.current_play {
+            PlayMode::Area(area) => format!("area:{area}"),
+            PlayMode::Bonus(stage) => format!("bonus:{stage}"),
+        };
+        let path = dir.join(format!("save{slot}.sav"));
+        let _ = std::fs::write(path, format!("mode={mode}\n"));
+    }
+
+    /// Start the area/bonus stage stored in a save slot.
+    fn load_save_slot(&mut self, slot: usize) {
+        match load_save_info(&self.game_root, slot).mode {
+            Some(PlayMode::Area(area)) => self.start_area(area),
+            Some(PlayMode::Bonus(stage)) => self.start_bonus(stage),
+            None => {}
+        }
+    }
+
+    fn delete_save_slot(&mut self, slot: usize) {
+        let path = self
+            .game_root
+            .join("player")
+            .join(format!("save{slot}.sav"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    // ------------------------------------------------------------------
+    // Confirmation dialogs
+    // ------------------------------------------------------------------
+
+    fn show_quit_confirm(&mut self, ui: &mut egui::Ui) {
+        if let Some(yes) = self.draw_confirm(ui, "QUIT GAME", "Are you sure you want to quit?") {
+            if yes {
+                self.game_active = false;
+                self.start_credits();
+            } else {
+                self.menu_back();
+            }
+        }
+    }
+
+    fn show_new_game_confirm(&mut self, ui: &mut egui::Ui) {
+        if let Some(yes) = self.draw_confirm(
+            ui,
+            "NEW GAME",
+            "Are you sure you want to start a new game?\nProgress will be lost.",
+        ) {
+            if yes {
+                // Replace the dialog instead of stacking it: ESC from the
+                // area list should go back to the Play menu, not re-ask.
+                self.screen = Screen::AreaSelect;
+                self.menu_selected = 0;
+            } else {
+                self.menu_back();
+            }
+        }
+    }
+
+    fn show_load_confirm(&mut self, ui: &mut egui::Ui) {
+        if let Some(yes) = self.draw_confirm(
+            ui,
+            "LOAD GAME",
+            "Are you sure you want to load this game?\nProgress will be lost.",
+        ) {
+            if yes {
+                self.load_save_slot(self.pending_save_slot);
+            } else {
+                self.menu_back();
+            }
+        }
+    }
+
+    fn show_overwrite_confirm(&mut self, ui: &mut egui::Ui) {
+        if let Some(yes) = self.draw_confirm(
+            ui,
+            "SAVE GAME",
+            "Are you sure you want to overwrite this save slot?",
+        ) {
+            if yes {
+                self.write_save_slot(self.pending_save_slot);
+            }
+            self.menu_back();
+        }
+    }
+
+    fn show_save_delete_confirm(&mut self, ui: &mut egui::Ui) {
+        if let Some(yes) = self.draw_confirm(
+            ui,
+            "DELETE GAME",
+            "Are you sure you want to delete this save?",
+        ) {
+            if yes {
+                self.delete_save_slot(self.pending_save_slot);
+            }
+            self.menu_back();
+        }
     }
 
     /// Control settings screen — remap keyboard bindings.
@@ -1987,518 +2324,13 @@ impl GameApp {
             self.options_view = OptionsView::CategorySelect;
             self.options_row = 0;
             self.options_capture = None;
-            self.screen = Screen::OptionsMenu;
+            self.menu_back();
         }
 
         ui.add_space(40.0);
         if !self.status.is_empty() {
             ui.label(egui::RichText::new(&self.status).weak());
         }
-    }
-
-    /// Play menu screen — shown from Pause menu or Title screen.
-    /// Contains: Start new game, Load game, Delete game, Back.
-    fn show_play_menu(&mut self, ui: &mut egui::Ui) {
-        let is_pause = self.screen == Screen::PausePlayMenu;
-
-        ui.add_space(60.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("PLAY").heading().strong());
-        });
-        ui.add_space(60.0);
-
-        let options: &[(&str, bool)] = if is_pause {
-            &[
-                ("Save game", true),
-                ("Start new game", true),
-                ("Load game", true),
-                ("Delete game", true),
-                ("Back", true),
-            ]
-        } else {
-            &[
-                ("Start new game", true),
-                ("Load game", true),
-                ("Delete game", true),
-                ("Back", true),
-            ]
-        };
-
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            if self.menu_selected > 0 {
-                self.menu_selected -= 1;
-                self.play_sfx("sfx_menu_up.wav");
-            }
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            if self.menu_selected < options.len() - 1 {
-                self.menu_selected += 1;
-                self.play_sfx("sfx_menu_down.wav");
-            }
-        }
-
-        for (i, (name, enabled)) in options.iter().enumerate() {
-            let selected = self.menu_selected == i;
-            let enabled = *enabled;
-            let enabled_color = if enabled {
-                if selected { egui::Color32::RED } else { egui::Color32::WHITE }
-            } else {
-                egui::Color32::GRAY
-            };
-
-            let response = ui.add(
-                egui::SelectableLabel::new(
-                    selected && enabled,
-                    egui::RichText::new(if selected {
-                        format!("< {} >", name)
-                    } else { name.to_string() })
-                        .heading()
-                        .color(enabled_color),
-                ),
-            );
-            if response.hovered() && enabled {
-                self.menu_selected = i;
-            }
-            if response.clicked() && enabled {
-                self.play_sfx("sfx_menu_select.wav");
-                match *name {
-                    "Start new game" => {
-                        self.menu_stack.push(self.screen);
-                        if is_pause {
-                            self.screen = Screen::NewGameConfirm;
-                        } else {
-                            self.screen = Screen::Intro;
-                            self.intro_selected = 0;
-                        }
-                        self.menu_selected = 0;
-                    }
-                    "Save game" => {
-                        self.menu_stack.push(Screen::PausePlayMenu);
-                        self.screen = Screen::LoadGame;
-                        self.menu_selected = 0;
-                    }
-                    "Load game" => {
-                        self.menu_stack.push(self.screen);
-                        self.screen = Screen::LoadGame;
-                        self.menu_selected = 0;
-                    }
-                    "Delete game" => {
-                        self.menu_stack.push(self.screen);
-                        self.screen = Screen::DeleteGame;
-                        self.menu_selected = 0;
-                    }
-                    "Back" => {
-                        let prev = self.menu_stack.pop().unwrap_or(Screen::Title);
-                        self.screen = prev;
-                        self.menu_selected = 0;
-                    }
-                    _ => {}
-                }
-            } else if selected && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                if enabled {
-                    self.play_sfx("sfx_menu_select.wav");
-                    match *name {
-                        "Start new game" => {
-                            self.menu_stack.push(self.screen);
-                            if is_pause {
-                                self.screen = Screen::NewGameConfirm;
-                            } else {
-                                self.screen = Screen::Intro;
-                                self.intro_selected = 0;
-                            }
-                            self.menu_selected = 0;
-                        }
-                        "Save game" => {
-                            self.menu_stack.push(Screen::PausePlayMenu);
-                            self.screen = Screen::LoadGame;
-                            self.menu_selected = 0;
-                        }
-                        "Load game" => {
-                            self.menu_stack.push(self.screen);
-                            self.screen = Screen::LoadGame;
-                            self.menu_selected = 0;
-                        }
-                        "Delete game" => {
-                            self.menu_stack.push(self.screen);
-                            self.screen = Screen::DeleteGame;
-                            self.menu_selected = 0;
-                        }
-                        "Back" => {
-                            let prev = self.menu_stack.pop().unwrap_or(Screen::Title);
-                            self.screen = prev;
-                            self.menu_selected = 0;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-
-        ui.add_space(120.0);
-    }
-
-    /// Pause play menu screen — shown from Pause menu.
-    /// Options: Save game, Start new game, Load game, Delete game, Back.
-    fn show_pause_play_menu(&mut self, ui: &mut egui::Ui) {
-        self.show_play_menu(ui);
-    }
-
-    /// Options menu screen — shows categories: Controls, Audio, Video, Graphics, Language, Player
-    fn show_options_menu(&mut self, ui: &mut egui::Ui) {
-        // Esc: back to previous screen
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.play_sfx("sfx_menu_back.wav");
-            self.screen = self.menu_stack.pop().unwrap_or(Screen::PauseMenu);
-            self.options_row = 0;
-            return;
-        }
-
-        ui.add_space(60.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("OPTIONS").heading().strong());
-        });
-        ui.add_space(60.0);
-
-        let options: &[(&str, bool)] = &[
-            ("Controller setup", true),
-            ("Audio setup", false),
-            ("Display setup", false),
-            ("Graphics setup", false),
-            ("Language setup", false),
-            ("Player setup", false),
-            ("Back", true),
-        ];
-
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            if self.options_row > 0 {
-                self.options_row -= 1;
-                self.play_sfx("sfx_menu_up.wav");
-            }
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            if self.options_row < options.len() - 1 {
-                self.options_row += 1;
-                self.play_sfx("sfx_menu_down.wav");
-            }
-        }
-
-        for (i, (name, enabled)) in options.iter().enumerate() {
-            let selected = self.options_row == i;
-            let enabled_color = if *enabled {
-                if selected {
-                    egui::Color32::RED
-                } else {
-                    egui::Color32::WHITE
-                }
-            } else {
-                egui::Color32::GRAY
-            };
-
-            let response = ui.add(
-                egui::SelectableLabel::new(
-                    selected && *enabled,
-                    egui::RichText::new(if selected {
-                        format!("< {} >", name)
-                    } else {
-                        name.to_string()
-                    })
-                    .heading()
-                    .color(enabled_color),
-                ),
-            );
-            if response.hovered() && *enabled {
-                self.options_row = i;
-            }
-            if response.clicked() && *enabled {
-                self.play_sfx("sfx_menu_select.wav");
-                match *name {
-                    "Controller setup" => {
-                        self.options_view = OptionsView::CategorySelect;
-                        self.options_row = 0;
-                        self.options_capture = None;
-                        self.screen = Screen::ControlSettings;
-                    }
-                    "Back" => {
-                        self.screen = self.menu_stack.pop().unwrap_or(Screen::PauseMenu);
-                        self.options_row = 0;
-                    }
-                    _ => {}
-                }
-            } else if selected && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                if *enabled {
-                    self.play_sfx("sfx_menu_select.wav");
-                    match *name {
-                        "Controller setup" => {
-                            self.options_view = OptionsView::CategorySelect;
-                            self.options_row = 0;
-                            self.options_capture = None;
-                            self.screen = Screen::ControlSettings;
-                        }
-                        "Back" => {
-                            self.screen = self.menu_stack.pop().unwrap_or(Screen::PauseMenu);
-                            self.options_row = 0;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-
-        ui.add_space(120.0);
-        ui.label(egui::RichText::new(
-            "Arrow keys: navigate  Enter / Left Click: select  Esc: back",
-        ).weak());
-    }
-
-    /// Load game screen — shows list of saved games
-    fn show_load_game(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(60.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("LOAD GAME").heading().strong());
-        });
-        ui.add_space(60.0);
-
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("No saved games found.").weak());
-        });
-
-        ui.add_space(120.0);
-        if ui.button("Back").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.play_sfx("sfx_menu_back.wav");
-            self.screen = Screen::PauseMenu;
-            self.menu_selected = 0;
-        }
-    }
-
-    /// Delete game screen — shows list of saved games for deletion
-    fn show_delete_game(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(60.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("DELETE GAME").heading().strong());
-        });
-        ui.add_space(60.0);
-
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("No saved games found.").weak());
-        });
-
-        ui.add_space(120.0);
-        if ui.button("Back").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.play_sfx("sfx_menu_back.wav");
-            self.screen = Screen::PauseMenu;
-            self.menu_selected = 0;
-        }
-    }
-
-    /// Quit confirmation screen
-    fn show_quit_confirm(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(60.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("QUIT GAME").heading().strong());
-        });
-        ui.add_space(60.0);
-
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("Are you sure you want to quit?"));
-        });
-        ui.add_space(40.0);
-
-        let yes_selected = self.menu_selected == 0;
-        let no_selected = self.menu_selected == 1;
-
-        let yes_response = ui.add(
-            egui::SelectableLabel::new(
-                yes_selected,
-                egui::RichText::new(if yes_selected { "< YES >" } else { "YES" })
-                    .heading()
-                    .color(if yes_selected { egui::Color32::RED } else { egui::Color32::WHITE }),
-            ),
-        );
-        if yes_response.hovered() {
-            self.menu_selected = 0;
-        }
-        if yes_response.clicked() {
-            self.play_sfx("sfx_menu_select.wav");
-            std::process::exit(0);
-        }
-
-        ui.add_space(20.0);
-
-        let no_response = ui.add(
-            egui::SelectableLabel::new(
-                no_selected,
-                egui::RichText::new(if no_selected { "< NO >" } else { "NO" })
-                    .heading()
-                    .color(if no_selected { egui::Color32::RED } else { egui::Color32::WHITE }),
-            ),
-        );
-        if no_response.hovered() {
-            self.menu_selected = 1;
-        }
-        if no_response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.play_sfx("sfx_menu_back.wav");
-            self.screen = self.menu_stack.pop().unwrap_or(Screen::PauseMenu);
-            self.menu_selected = 0;
-        }
-
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            self.menu_selected = 0;
-            self.play_sfx("sfx_menu_up.wav");
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            self.menu_selected = 1;
-            self.play_sfx("sfx_menu_down.wav");
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            self.play_sfx("sfx_menu_select.wav");
-            if self.menu_selected == 0 {
-                std::process::exit(0);
-            } else {
-                self.screen = self.menu_stack.pop().unwrap_or(Screen::PauseMenu);
-                self.menu_selected = 0;
-            }
-        }
-
-        ui.add_space(120.0);
-    }
-
-    /// New game confirmation screen
-    fn show_new_game_confirm(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(60.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("NEW GAME").heading().strong());
-        });
-        ui.add_space(60.0);
-
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("Are you sure you want to start a new game?\nProgress will be lost."));
-        });
-        ui.add_space(40.0);
-
-        let yes_selected = self.menu_selected == 0;
-        let no_selected = self.menu_selected == 1;
-
-        let yes_response = ui.add(
-            egui::SelectableLabel::new(
-                yes_selected,
-                egui::RichText::new(if yes_selected { "< YES >" } else { "YES" })
-                    .heading()
-                    .color(if yes_selected { egui::Color32::RED } else { egui::Color32::WHITE }),
-            ),
-        );
-        if yes_response.hovered() {
-            self.menu_selected = 0;
-        }
-        if yes_response.clicked() {
-            self.play_sfx("sfx_menu_select.wav");
-            self.screen = Screen::Intro;
-            self.intro_selected = 0;
-            self.menu_selected = 0;
-        }
-
-        ui.add_space(20.0);
-
-        let no_response = ui.add(
-            egui::SelectableLabel::new(
-                no_selected,
-                egui::RichText::new(if no_selected { "< NO >" } else { "NO" })
-                    .heading()
-                    .color(if no_selected { egui::Color32::RED } else { egui::Color32::WHITE }),
-            ),
-        );
-        if no_response.hovered() {
-            self.menu_selected = 1;
-        }
-        if no_response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.play_sfx("sfx_menu_back.wav");
-            self.screen = self.menu_stack.pop().unwrap_or(Screen::PauseMenu);
-            self.menu_selected = 0;
-        }
-
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            self.menu_selected = 0;
-            self.play_sfx("sfx_menu_up.wav");
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            self.menu_selected = 1;
-            self.play_sfx("sfx_menu_down.wav");
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            self.play_sfx("sfx_menu_select.wav");
-            if self.menu_selected == 0 {
-                self.screen = Screen::Intro;
-                self.intro_selected = 0;
-            } else {
-                self.screen = self.menu_stack.pop().unwrap_or(Screen::PauseMenu);
-            }
-            self.menu_selected = 0;
-        }
-
-        ui.add_space(120.0);
-    }
-
-    /// Load game confirmation screen
-    fn show_load_confirm(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(60.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("LOAD GAME").heading().strong());
-        });
-        ui.add_space(60.0);
-
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("Are you sure you want to load this game?"));
-        });
-        ui.add_space(40.0);
-
-        let yes_selected = self.menu_selected == 0;
-        let no_selected = self.menu_selected == 1;
-
-        let yes_response = ui.add(
-            egui::SelectableLabel::new(
-                yes_selected,
-                egui::RichText::new(if yes_selected { "< YES >" } else { "YES" })
-                    .heading()
-                    .color(if yes_selected { egui::Color32::RED } else { egui::Color32::WHITE }),
-            ),
-        );
-        if yes_response.hovered() {
-            self.menu_selected = 0;
-        }
-        if yes_response.clicked() {
-            self.play_sfx("sfx_menu_select.wav");
-            self.screen = Screen::Playing;
-            self.menu_selected = 0;
-        }
-
-        ui.add_space(20.0);
-
-        let no_response = ui.add(
-            egui::SelectableLabel::new(
-                no_selected,
-                egui::RichText::new(if no_selected { "< NO >" } else { "NO" })
-                    .heading()
-                    .color(if no_selected { egui::Color32::RED } else { egui::Color32::WHITE }),
-            ),
-        );
-        if no_response.hovered() {
-            self.menu_selected = 1;
-        }
-        if no_response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.play_sfx("sfx_menu_back.wav");
-            self.screen = Screen::PauseMenu;
-            self.menu_selected = 0;
-        }
-
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            self.menu_selected = 0;
-            self.play_sfx("sfx_menu_up.wav");
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            self.menu_selected = 1;
-            self.play_sfx("sfx_menu_down.wav");
-        }
-
-        ui.add_space(120.0);
     }
 
     /// Draw the intro/main menu — vertical list matching the original GTA2.
@@ -3345,10 +3177,13 @@ impl GameApp {
             }
         }
 
-        // Handle Escape to open pause menu
+        // Handle Escape to open the in-game pause menu.
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.play_sfx("sfx_menu_pause.wav");
-            self.screen = Screen::Pause;
+            self.menu_stack.clear();
+            self.menu_stack.push(Screen::Playing);
+            self.screen = Screen::PauseMenu;
+            self.menu_selected = 0;
         }
 
         // Render the map
@@ -3912,7 +3747,18 @@ impl eframe::App for GameApp {
                     Screen::Intro => self.show_intro(ui),
                     Screen::EditName => self.show_edit_name(ui),
                     Screen::ViewHighScores => self.show_high_scores(ui),
-                    Screen::Playing => self.show_playing(ui),
+                    Screen::Playing => {
+                        if self.game_active {
+                            self.show_playing(ui);
+                        } else {
+                            // Never show a level that was not started: fall
+                            // back to the startup menu instead.
+                            self.menu_stack.clear();
+                            self.screen = Screen::Title;
+                            self.menu_selected = 0;
+                            self.show_title(ui);
+                        }
+                    }
                     Screen::Pause => {
                         self.show_pause_menu(ui);
                     }
@@ -3920,13 +3766,17 @@ impl eframe::App for GameApp {
                     Screen::MainMenu => self.show_play_menu(ui),
                     Screen::PlayMenu => self.show_play_menu(ui),
                     Screen::PausePlayMenu => self.show_pause_play_menu(ui),
+                    Screen::AreaSelect => self.show_area_select(ui),
                     Screen::OptionsMenu => self.show_options_menu(ui),
                     Screen::ControlSettings => self.show_control_settings(ui),
                     Screen::LoadGame => self.show_load_game(ui),
+                    Screen::SaveGame => self.show_save_game(ui),
                     Screen::DeleteGame => self.show_delete_game(ui),
                     Screen::QuitConfirm => self.show_quit_confirm(ui),
                     Screen::NewGameConfirm => self.show_new_game_confirm(ui),
                     Screen::LoadConfirm => self.show_load_confirm(ui),
+                    Screen::OverwriteConfirm => self.show_overwrite_confirm(ui),
+                    Screen::SaveDeleteConfirm => self.show_save_delete_confirm(ui),
                     Screen::DeleteConfirm => self.show_delete_confirm(ui),
                     Screen::Credits => self.show_credits(ui, ctx),
                     Screen::Results => self.show_results(ui),
@@ -4044,8 +3894,8 @@ fn load_font() -> Option<eframe::egui::FontDefinitions> {
 mod tests {
     use super::*;
 
-    const DATA: &str = "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/data";
-    const PLAYER: &str = "/Users/leseman/Documents/GTA2-RE/gta2-manager-rs/GTA2/player";
+    const DATA: &str = "/Users/leseman/Documents/GTA2-RE/data";
+    const PLAYER: &str = "/Users/leseman/Documents/GTA2-RE/player";
 
     #[test]
     fn gxt_parses_english_menu_keys() {
@@ -4118,6 +3968,8 @@ mod tests {
             status: String::new(),
             menu_stack: Vec::new(),
             menu_selected: 0,
+            game_active: false,
+            pending_save_slot: 0,
             player_slots: vec![],
             selected_slot: 0,
             areas: vec![],
@@ -4422,9 +4274,9 @@ mod tests {
     /// unprojected onto the ground and the ped turns towards it.
     #[test]
     fn the_mouse_steers_the_player() {
-        let root = Path::new("/Users/leseman/Documents/GTA2-RE/gta2-manager-rs");
-        let sty_data = std::fs::read(root.join("GTA2/data/wil.sty")).expect("wil.sty");
-        let gmp_data = std::fs::read(root.join("GTA2/data/wil.gmp")).expect("wil.gmp");
+        let root = Path::new("/Users/leseman/Documents/GTA2-RE");
+        let sty_data = std::fs::read(root.join("data/wil.sty")).expect("wil.sty");
+        let gmp_data = std::fs::read(root.join("data/wil.gmp")).expect("wil.gmp");
         let sty = StyFile::parse(&sty_data).expect("wil.sty parses");
         let pal_data = sty.extract_palette_data();
         let gmp = parse_gmp(&gmp_data).expect("wil.gmp parses");
@@ -4717,6 +4569,8 @@ text_speed = 3
             status: String::new(),
             menu_stack: Vec::new(),
             menu_selected: 0,
+            game_active: false,
+            pending_save_slot: 0,
             player_slots: vec![],
             selected_slot: 0,
             areas: vec![],
