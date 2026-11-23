@@ -2284,6 +2284,11 @@ impl GameApp {
                     } => {
                         self.options_capture = None;
                         self.play_sfx("sfx_menu_back.wav");
+                        // Consume the key so the Back handler below does not
+                        // also treat this Escape as "leave the screen".
+                        ui.ctx().input_mut(|i| {
+                            i.consume_key(egui::Modifiers::default(), egui::Key::Escape);
+                        });
                     }
                     egui::Event::Key {
                         key,
