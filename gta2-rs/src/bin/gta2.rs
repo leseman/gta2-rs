@@ -1886,12 +1886,6 @@ impl GameApp {
         });
         ui.add_space(24.0);
 
-        let rows = [
-            format!("Start play in area   < {} >", self.area_cursor + 1),
-            format!("Bonus stage   < {} >", BONUS_LETTERS[self.bonus_cursor.min(8)]),
-            "Back".to_string(),
-        ];
-
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
             self.menu_selected = if self.menu_selected == 0 { 2 } else { self.menu_selected - 1 };
             self.play_sfx("sfx_menu_up.wav");
@@ -1921,29 +1915,103 @@ impl GameApp {
         }
 
         let mut activate = None;
-        for (i, label) in rows.iter().enumerate() {
-            let selected = self.menu_selected == i;
-            let color = if selected {
-                egui::Color32::RED
-            } else {
-                egui::Color32::WHITE
-            };
-            let text = label.clone();
-            let mut clicked = false;
-            ui.vertical_centered(|ui| {
+        let mut step: Option<(usize, isize)> = None;
+
+        let area_color = if self.menu_selected == 0 {
+            egui::Color32::RED
+        } else {
+            egui::Color32::WHITE
+        };
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .add(egui::Button::new(egui::RichText::new("<").heading()).frame(false))
+                    .clicked()
+                {
+                    step = Some((0, -1));
+                }
+                let text = format!("Start play in area {}", self.area_cursor + 1);
                 let response = ui.add(
-                    egui::Button::new(egui::RichText::new(text).heading().color(color))
+                    egui::Button::new(egui::RichText::new(text).heading().color(area_color))
                         .frame(false),
                 );
                 if response.hovered() {
-                    self.menu_selected = i;
+                    self.menu_selected = 0;
                 }
-                clicked = response.clicked();
+                if response.clicked() {
+                    activate = Some(0);
+                }
+                if ui
+                    .add(egui::Button::new(egui::RichText::new(">").heading()).frame(false))
+                    .clicked()
+                {
+                    step = Some((0, 1));
+                }
             });
-            if clicked {
-                activate = Some(i);
+        });
+        ui.add_space(8.0);
+
+        let bonus_color = if self.menu_selected == 1 {
+            egui::Color32::RED
+        } else {
+            egui::Color32::WHITE
+        };
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .add(egui::Button::new(egui::RichText::new("<").heading()).frame(false))
+                    .clicked()
+                {
+                    step = Some((1, -1));
+                }
+                let text = format!("Bonus stage {}", BONUS_LETTERS[self.bonus_cursor.min(8)]);
+                let response = ui.add(
+                    egui::Button::new(egui::RichText::new(text).heading().color(bonus_color))
+                        .frame(false),
+                );
+                if response.hovered() {
+                    self.menu_selected = 1;
+                }
+                if response.clicked() {
+                    activate = Some(1);
+                }
+                if ui
+                    .add(egui::Button::new(egui::RichText::new(">").heading()).frame(false))
+                    .clicked()
+                {
+                    step = Some((1, 1));
+                }
+            });
+        });
+        ui.add_space(8.0);
+
+        let back_color = if self.menu_selected == 2 {
+            egui::Color32::RED
+        } else {
+            egui::Color32::WHITE
+        };
+        let mut back_clicked = false;
+        ui.vertical_centered(|ui| {
+            let response = ui.add(
+                egui::Button::new(egui::RichText::new("Back").heading().color(back_color))
+                    .frame(false),
+            );
+            if response.hovered() {
+                self.menu_selected = 2;
             }
-            ui.add_space(8.0);
+            back_clicked = response.clicked();
+        });
+        if back_clicked {
+            activate = Some(2);
+        }
+
+        if let Some((row, dir)) = step {
+            self.play_sfx("sfx_menu_down.wav");
+            if row == 0 {
+                self.area_cursor = (self.area_cursor as isize + dir).rem_euclid(3) as usize;
+            } else {
+                self.bonus_cursor = (self.bonus_cursor as isize + dir).rem_euclid(9) as usize;
+            }
         }
 
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
