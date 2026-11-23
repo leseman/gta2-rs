@@ -702,6 +702,26 @@ impl PlayerWeapons {
         true
     }
 
+    /// Set a weapon's ammo in rounds, used when restoring a save game.
+    pub fn set_ammo_rounds(&mut self, kind: WeaponType, ammo: u16) {
+        if let Some(weapon) = self.weapons.get_mut(kind.index() as usize) {
+            weapon.ammo = ammo;
+        }
+    }
+
+    /// Select the weapon in the hands by index (-1 = unarmed), used when
+    /// restoring a save game.  An index without ammo becomes unarmed.
+    pub fn set_current_index(&mut self, index: i16) {
+        self.current = if index >= 0
+            && (index as usize) < Self::ped_weapon_count()
+            && self.weapon_at(index).is_some_and(|weapon| weapon.has_ammo())
+        {
+            index
+        } else {
+            -1
+        };
+    }
+
     /// Set the ticks until the weapon in the hands can fire again
     /// (`Weapon::field_2_reload_timer`).
     pub fn set_reload_timer(&mut self, ticks: u8) {

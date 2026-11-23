@@ -6,5 +6,6 @@ pub mod objects;
 pub mod scr;
 pub mod sty;
 pub mod renderer;
+pub mod save;
 pub mod tile_anim;
 pub mod weapons;

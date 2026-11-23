@@ -36,6 +36,7 @@ use gta2_rs::renderer::{MapRenderer, PlayerInput, PlayerSprites};
 use gta2_rs::scr::{ScrCar, ScrFile, ScrObject};
 use gta2_rs::sty::{SpritePalette, StyFile};
 use gta2_rs::controls;
+use gta2_rs::save;
 
 /// Bonus stage letters A..=I (shown underneath START PLAY IN AREA).
 const BONUS_LETTERS: &[char] = &['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
@@ -566,62 +567,52 @@ enum SaveListMode {
     Delete,
 }
 
-/// Number of native save slots.
-const SAVE_SLOT_COUNT: usize = 8;
-
-/// Contents of a native save slot (`game_root/player/save<N>.sav`).
-#[derive(Clone, Copy, Debug, Default)]
-struct SaveInfo {
-    exists: bool,
-    mode: Option<PlayMode>,
-}
-
-/// Read one native save slot.  The file is a tiny text record so saves stay
-/// readable while the full save format is still being designed.
-fn load_save_info(game_root: &Path, slot: usize) -> SaveInfo {
-    let path = game_root.join("player").join(format!("save{slot}.sav"));
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return SaveInfo::default();
-    };
-    for line in text.lines() {
-        let Some(value) = line.strip_prefix("mode=") else {
-            continue;
-        };
-        if let Some(n) = value.strip_prefix("area:") {
-            if let Ok(area) = n.trim().parse::<usize>() {
-                return SaveInfo {
-                    exists: true,
-                    mode: Some(PlayMode::Area(area.min(2))),
-                };
-            }
-        }
-        if let Some(n) = value.strip_prefix("bonus:") {
-            if let Ok(stage) = n.trim().parse::<usize>() {
-                return SaveInfo {
-                    exists: true,
-                    mode: Some(PlayMode::Bonus(stage.min(8))),
-                };
-            }
-        }
-    }
-    SaveInfo::default()
-}
-
-/// Label for a save slot in the load/save/delete lists.
-fn save_slot_label(slot: usize, info: &SaveInfo) -> String {
-    let what = match info.mode {
-        Some(PlayMode::Area(area)) => format!("Area {}", area + 1),
-        Some(PlayMode::Bonus(stage)) => format!("Bonus {}", BONUS_LETTERS[stage.min(8)]),
-        None => "Empty".to_string(),
-    };
-    format!("Slot {}   {}", slot + 1, what)
-}
-
 /// What kind of stage is currently being played.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PlayMode {
     Area(usize),  // 0..=2
     Bonus(usize), // 0..=8
+}
+
+/// Convert the game's play mode into the on-disk representation.
+fn saved_play_mode(play: PlayMode) -> save::SavedPlayMode {
+    match play {
+        PlayMode::Area(area) => save::SavedPlayMode::Area(area.min(2)),
+        PlayMode::Bonus(stage) => save::SavedPlayMode::Bonus(stage.min(8)),
+    }
+}
+
+/// Collect the carried weapons (ammo > 0) and the selected weapon index.
+fn capture_weapons(
+    weapons: &gta2_rs::weapons::PlayerWeapons,
+) -> (Vec<save::SavedWeapon>, i16) {
+    let mut out = Vec::new();
+    for index in 0..gta2_rs::weapons::PlayerWeapons::ped_weapon_count() {
+        let Some(kind) = gta2_rs::weapons::WeaponType::from_index(index as u8) else {
+            continue;
+        };
+        if let Some(weapon) = weapons.weapon(kind) {
+            if weapon.ammo() > 0 {
+                out.push(save::SavedWeapon {
+                    kind: index as u8,
+                    ammo: weapon.ammo(),
+                });
+            }
+        }
+    }
+    (out, weapons.current_index())
+}
+
+/// Rebuild the player's weapon list from a save.
+fn restore_weapons(save: &save::SaveGame) -> gta2_rs::weapons::PlayerWeapons {
+    let mut weapons = gta2_rs::weapons::PlayerWeapons::new();
+    for weapon in &save.weapons {
+        if let Some(kind) = gta2_rs::weapons::WeaponType::from_index(weapon.kind) {
+            weapons.set_ammo_rounds(kind, weapon.ammo);
+        }
+    }
+    weapons.set_current_index(save.current_weapon);
+    weapons
 }
 
 /// Which looping music track the frontend should play, if any.
@@ -796,6 +787,8 @@ struct GameApp {
     game_active: bool,
     /// Save slot currently being overwritten/loaded/deleted.
     pending_save_slot: usize,
+    /// A save whose player state is applied once the map has loaded.
+    pending_load: Option<save::SaveGame>,
 }
 
 /// Height of a single credits line, in points.
@@ -1292,6 +1285,7 @@ impl GameApp {
             menu_selected: 0,
             game_active: false,
             pending_save_slot: 0,
+            pending_load: None,
             player_slots,
             selected_slot: 0,
             areas,
@@ -2078,23 +2072,38 @@ impl GameApp {
             SaveListMode::Delete => "DELETE GAME",
         };
 
-        let mut entries: Vec<MenuEntry> = Vec::with_capacity(SAVE_SLOT_COUNT + 1);
-        for slot in 0..SAVE_SLOT_COUNT {
-            let info = load_save_info(&self.game_root, slot);
+        // (file exists, readable save, title shown in the list)
+        let mut states: Vec<(bool, bool, String)> = Vec::with_capacity(save::SAVE_SLOT_COUNT);
+        let mut entries: Vec<MenuEntry> = Vec::with_capacity(save::SAVE_SLOT_COUNT + 1);
+        for slot in 0..save::SAVE_SLOT_COUNT {
+            let state = match save::read_slot(&self.game_root, slot) {
+                Ok(Some(save)) => (true, true, save.title()),
+                Ok(None) => (false, false, "Empty".to_string()),
+                Err(save::SaveError::UnsupportedFormat(_)) => {
+                    (true, false, "Incompatible save".to_string())
+                }
+                Err(_) => (true, false, "Corrupt save".to_string()),
+            };
+            let enabled = match mode {
+                SaveListMode::Save => true,
+                SaveListMode::Load => state.1,
+                SaveListMode::Delete => state.0,
+            };
             entries.push(MenuEntry {
-                label: save_slot_label(slot, &info),
-                enabled: info.exists || matches!(mode, SaveListMode::Save),
+                label: state.2.clone(),
+                enabled,
             });
+            states.push(state);
         }
         entries.push(MenuEntry::new("Back"));
 
         match self.draw_menu(ui, Some(title), &entries) {
-            MenuNav::Select(i) if i < SAVE_SLOT_COUNT => {
-                let info = load_save_info(&self.game_root, i);
+            MenuNav::Select(i) if i < save::SAVE_SLOT_COUNT => {
+                let (exists, valid, _) = states[i];
                 match mode {
                     SaveListMode::Save => {
                         self.pending_save_slot = i;
-                        if info.exists {
+                        if exists {
                             self.menu_open(Screen::OverwriteConfirm);
                         } else {
                             self.write_save_slot(i);
@@ -2102,7 +2111,7 @@ impl GameApp {
                         }
                     }
                     SaveListMode::Load => {
-                        if info.exists {
+                        if valid {
                             self.pending_save_slot = i;
                             if self.game_active {
                                 self.menu_open(Screen::LoadConfirm);
@@ -2112,7 +2121,7 @@ impl GameApp {
                         }
                     }
                     SaveListMode::Delete => {
-                        if info.exists {
+                        if exists {
                             self.pending_save_slot = i;
                             self.menu_open(Screen::SaveDeleteConfirm);
                         }
@@ -2124,33 +2133,73 @@ impl GameApp {
         }
     }
 
-    /// Write the current area/bonus stage into a save slot.
+    /// Write the current player progress into a save slot.
     fn write_save_slot(&mut self, slot: usize) {
-        let dir = self.game_root.join("player");
-        let _ = std::fs::create_dir_all(&dir);
-        let mode = match self.current_play {
-            PlayMode::Area(area) => format!("area:{area}"),
-            PlayMode::Bonus(stage) => format!("bonus:{stage}"),
+        let (health, armour, score, clock, weapons, current_weapon) =
+            if let Some(renderer) = self.map_renderer.as_ref() {
+                let clock = renderer.clock;
+                if let Some(player) = renderer.player() {
+                    let (weapons, current_weapon) = capture_weapons(&player.weapons);
+                    (
+                        player.health,
+                        player.armour,
+                        player.score,
+                        clock,
+                        weapons,
+                        current_weapon,
+                    )
+                } else {
+                    (100, 0, 0, clock, Vec::new(), -1)
+                }
+            } else {
+                (100, 0, 0, 0.0, Vec::new(), -1)
+            };
+
+        let save = save::SaveGame {
+            format: save::SAVE_FORMAT,
+            game_version: env!("CARGO_PKG_VERSION").to_string(),
+            saved_at_unix: save::now_unix(),
+            saved_at: save::now_display(),
+            play: saved_play_mode(self.current_play),
+            mission: None,
+            health,
+            armour,
+            score,
+            clock,
+            weapons,
+            current_weapon,
         };
-        let path = dir.join(format!("save{slot}.sav"));
-        let _ = std::fs::write(path, format!("mode={mode}\n"));
+
+        if let Err(e) = save::write_slot(&self.game_root, slot, &save) {
+            eprintln!("gta2: could not save slot {}: {e}", slot + 1);
+            self.status = format!("Could not save: {e}");
+        }
     }
 
-    /// Start the area/bonus stage stored in a save slot.
+    /// Start the area/bonus stage stored in a save slot and queue the player
+    /// state to be restored once the map has loaded.
     fn load_save_slot(&mut self, slot: usize) {
-        match load_save_info(&self.game_root, slot).mode {
-            Some(PlayMode::Area(area)) => self.start_area(area),
-            Some(PlayMode::Bonus(stage)) => self.start_bonus(stage),
-            None => {}
+        match save::read_slot(&self.game_root, slot) {
+            Ok(Some(save)) => {
+                self.pending_load = Some(save.clone());
+                match save.play {
+                    save::SavedPlayMode::Area(area) => self.start_area(area),
+                    save::SavedPlayMode::Bonus(stage) => self.start_bonus(stage),
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("gta2: could not load slot {}: {e}", slot + 1);
+                self.status = format!("Could not load: {e}");
+            }
         }
     }
 
     fn delete_save_slot(&mut self, slot: usize) {
-        let path = self
-            .game_root
-            .join("player")
-            .join(format!("save{slot}.sav"));
-        let _ = std::fs::remove_file(path);
+        if let Err(e) = save::delete_slot(&self.game_root, slot) {
+            eprintln!("gta2: could not delete slot {}: {e}", slot + 1);
+            self.status = format!("Could not delete: {e}");
+        }
     }
 
     // ------------------------------------------------------------------
@@ -3140,6 +3189,24 @@ impl GameApp {
             }
         }
 
+        // A loaded save restores progress once the map and the player
+        // entity exist.  Position and car state are deliberately not
+        // restored: the player respawns at the level start on foot.
+        if self.pending_load.is_some() && self.map_renderer.is_some() {
+            if let Some(save) = self.pending_load.take() {
+                if let Some(renderer) = self.map_renderer.as_mut() {
+                    renderer.clock = save.clock.clamp(0.0, 1439.0);
+                    if let Some(player) = renderer.player_mut() {
+                        player.health = save.health.clamp(1, 100);
+                        player.armour = save.armour.min(100);
+                        player.score = save.score;
+                        player.weapons = restore_weapons(&save);
+                        player.set_in_car(false, None);
+                    }
+                }
+            }
+        }
+
         // Movement uses the Manager-configured controls; the camera follows
         // the player. Zoom/height remain on -/= and PageUp/PageDown.
         //
@@ -3971,6 +4038,49 @@ mod tests {
     const PLAYER: &str = "/Users/leseman/Documents/GTA2-RE/player";
 
     #[test]
+    fn weapons_round_trip_through_save() {
+        use gta2_rs::weapons::{PlayerWeapons, WeaponType};
+
+        let mut weapons = PlayerWeapons::new();
+        weapons.add_weapon_with_ammo(WeaponType::Pistol, 2);
+        weapons.add_weapon_with_ammo(WeaponType::Shotgun, 3);
+        weapons.select_next();
+
+        let (saved, current) = capture_weapons(&weapons);
+        let mut save = save::SaveGame {
+            format: save::SAVE_FORMAT,
+            game_version: "test".into(),
+            saved_at_unix: 0,
+            saved_at: String::new(),
+            play: save::SavedPlayMode::Area(0),
+            mission: None,
+            health: 100,
+            armour: 0,
+            score: 0,
+            clock: 0.0,
+            weapons: saved,
+            current_weapon: current,
+        };
+
+        let restored = restore_weapons(&save);
+        assert_eq!(
+            restored.weapon(WeaponType::Pistol).unwrap().ammo(),
+            weapons.weapon(WeaponType::Pistol).unwrap().ammo()
+        );
+        assert_eq!(
+            restored.weapon(WeaponType::Shotgun).unwrap().ammo(),
+            weapons.weapon(WeaponType::Shotgun).unwrap().ammo()
+        );
+        assert_eq!(restored.current_index(), weapons.current_index());
+        assert_eq!(restored.weapon(WeaponType::Smg).unwrap().ammo(), 0);
+
+        // A save with no weapons loads as unarmed.
+        save.weapons.clear();
+        let empty = restore_weapons(&save);
+        assert_eq!(empty.current_index(), -1);
+    }
+
+    #[test]
     fn gxt_parses_english_menu_keys() {
         let gxt = Gxt::load(Path::new(&format!("{DATA}/e.gxt"))).expect("e.gxt loads");
         assert_eq!(gxt.get("play"), Some("PLAY"));
@@ -4043,6 +4153,7 @@ mod tests {
             menu_selected: 0,
             game_active: false,
             pending_save_slot: 0,
+            pending_load: None,
             player_slots: vec![],
             selected_slot: 0,
             areas: vec![],
@@ -4644,6 +4755,7 @@ text_speed = 3
             menu_selected: 0,
             game_active: false,
             pending_save_slot: 0,
+            pending_load: None,
             player_slots: vec![],
             selected_slot: 0,
             areas: vec![],
