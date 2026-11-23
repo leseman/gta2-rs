@@ -516,6 +516,7 @@ enum Screen {
     AreaSelect,
     OptionsMenu,
     ControlSettings,
+    AudioSetup,
     LoadGame,
     SaveGame,
     DeleteGame,
@@ -730,6 +731,11 @@ struct GameApp {
     options_view: OptionsView,
     options_row: usize,
     options_capture: Option<usize>,
+    /// Selected row on the audio setup screen (0 = music, 1 = sound effects).
+    audio_row: usize,
+    /// Volume changed but not applied yet (waiting for the interaction to end).
+    audio_music_dirty: bool,
+    audio_sfx_dirty: bool,
     in_options_menu: bool,
     pause_row: usize, // 0=Resume game, 1=Play, 2=Options, 3=Quit
     intro_selected: usize, // 0=PLAYER, 1=RESUME, 2=HIGH SCORES, 3=START PLAY IN AREA, 4=BONUS STAGE
@@ -849,6 +855,71 @@ fn manager_volume(volume: u32) -> f32 {
     volume.min(127) as f32 / 127.0
 }
 
+/// Percentage shown next to a volume slider (0..=127 -> 0..=100).
+fn volume_percent(volume: u32) -> u32 {
+    (volume.min(127) as f32 * 100.0 / 127.0).round() as u32
+}
+
+/// What a volume slider did this frame.
+struct SliderOutcome {
+    /// The value changed (mouse, keyboard or click-jump).
+    changed: bool,
+    /// The pointer is over the slider.
+    hovered: bool,
+    /// The slider is being dragged.
+    dragged: bool,
+}
+
+/// One horizontal volume slider with its label and percentage, styled like
+/// the rest of the frontend (white/red heading, red track fill).
+fn volume_slider(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    volume: &mut u32,
+) -> SliderOutcome {
+    let color = if selected {
+        egui::Color32::RED
+    } else {
+        egui::Color32::WHITE
+    };
+    let mut changed = false;
+    let mut hovered = false;
+    let mut dragged = false;
+
+    ui.vertical_centered(|ui| {
+        ui.label(egui::RichText::new(label).heading().color(color));
+        ui.add_space(4.0);
+
+        // Red accent for the filled track and the handle.
+        let visuals = ui.visuals_mut();
+        visuals.selection.bg_fill = egui::Color32::RED;
+        visuals.widgets.hovered.bg_fill = egui::Color32::RED;
+        visuals.widgets.active.bg_fill = egui::Color32::from_rgb(255, 96, 96);
+        visuals.widgets.hovered.fg_stroke.color = egui::Color32::WHITE;
+        visuals.widgets.active.fg_stroke.color = egui::Color32::WHITE;
+
+        let mut value = (*volume).min(127);
+        let response = ui.add_sized(
+            egui::vec2(320.0, 18.0),
+            egui::Slider::new(&mut value, 0..=127).show_value(false),
+        );
+        *volume = value;
+        changed = response.changed();
+        hovered = response.hovered();
+        dragged = response.dragged();
+
+        ui.add_space(2.0);
+        ui.label(egui::RichText::new(format!("{}%", volume_percent(value))).weak());
+    });
+
+    SliderOutcome {
+        changed,
+        hovered,
+        dragged,
+    }
+}
+
 /// Y position of the first credits line for a given viewport.  The roll
 /// begins just below the bottom edge and moves upward as `scroll` grows.
 fn credits_first_line_y(scroll: f32, screen_bottom: f32) -> f32 {
@@ -883,7 +954,9 @@ fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
         | Screen::DeleteGame | Screen::QuitConfirm | Screen::NewGameConfirm
         | Screen::LoadConfirm | Screen::DeleteConfirm | Screen::PlayMenu
         | Screen::PausePlayMenu | Screen::AreaSelect | Screen::OverwriteConfirm
-        | Screen::SaveDeleteConfirm | Screen::Briefs => MusicTrack::Menu,
+        | Screen::SaveDeleteConfirm | Screen::Briefs | Screen::AudioSetup => {
+            MusicTrack::Menu
+        }
     }
 }
 
@@ -1289,6 +1362,9 @@ impl GameApp {
             title_selected: 0,
             options_view: OptionsView::CategorySelect,
             options_row: 0,
+            audio_row: 0,
+            audio_music_dirty: false,
+            audio_sfx_dirty: false,
             options_capture: None,
             in_options_menu: false,
             pause_row: 0,
@@ -1935,6 +2011,136 @@ impl GameApp {
         }
     }
 
+    /// Audio setup: music (the engine's "CD" volume) and sound effects.
+    ///
+    /// The values are stored in the engine's `0..=127` range (`[sound]
+    /// cd_vol` / `[sound] sfx_vol`, 127 = full).  afplay keeps the gain it was
+    /// started with, so a new music volume is applied by stopping the current
+    /// frontend track; the update loop restarts it at the new gain.
+    fn show_audio_setup(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(40.0);
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("AUDIO SETUP").heading().strong());
+        });
+        ui.add_space(24.0);
+
+        // Row navigation, like the other menus.
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) && self.audio_row > 0 {
+            self.audio_row -= 1;
+            self.play_sfx("sfx_menu_up.wav");
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) && self.audio_row < 1 {
+            self.audio_row += 1;
+            self.play_sfx("sfx_menu_down.wav");
+        }
+
+        // Left/Right nudge the selected slider.  Consuming the keys keeps the
+        // slider widget from also handling them.
+        let step = ui.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                -4
+            } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                4
+            } else {
+                0
+            }
+        });
+        if step != 0 {
+            let volume = if self.audio_row == 0 {
+                &mut self.settings.cd_vol
+            } else {
+                &mut self.settings.sfx_vol
+            };
+            *volume = (*volume).min(127).saturating_add_signed(step).min(127);
+            if self.audio_row == 0 {
+                self.audio_music_dirty = true;
+            } else {
+                self.audio_sfx_dirty = true;
+            }
+        }
+
+        let music = volume_slider(
+            ui,
+            "Music volume",
+            self.audio_row == 0,
+            &mut self.settings.cd_vol,
+        );
+        if music.hovered {
+            self.audio_row = 0;
+        }
+        ui.add_space(20.0);
+        let sfx = volume_slider(
+            ui,
+            "Sound effects",
+            self.audio_row == 1,
+            &mut self.settings.sfx_vol,
+        );
+        if sfx.hovered {
+            self.audio_row = 1;
+        }
+
+        if music.changed {
+            self.audio_music_dirty = true;
+        }
+        if sfx.changed {
+            self.audio_sfx_dirty = true;
+        }
+
+        // Apply and persist once the interaction ends: dragging or holding an
+        // arrow key would otherwise restart the music on every frame.
+        let adjusting = music.dragged
+            || sfx.dragged
+            || ui.input(|i| {
+                i.key_down(egui::Key::ArrowLeft) || i.key_down(egui::Key::ArrowRight)
+            });
+        if !adjusting {
+            let mut persist = false;
+            if self.audio_music_dirty {
+                self.audio_music_dirty = false;
+                self.restart_music_at_new_volume();
+                persist = true;
+            }
+            if self.audio_sfx_dirty {
+                self.audio_sfx_dirty = false;
+                // Preview the new level with the menu select sound.
+                self.play_sfx("sfx_menu_select.wav");
+                persist = true;
+            }
+            if persist {
+                self.save_settings();
+            }
+        }
+
+        // Back at the bottom, like the other menus.
+        let mut back = false;
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+            if ui
+                .add(egui::Button::new(egui::RichText::new("Back").heading()).frame(false))
+                .clicked()
+            {
+                back = true;
+            }
+            ui.add_space(16.0);
+        });
+        if back || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let mut persist = false;
+            if self.audio_music_dirty {
+                self.audio_music_dirty = false;
+                self.restart_music_at_new_volume();
+                persist = true;
+            }
+            if self.audio_sfx_dirty {
+                self.audio_sfx_dirty = false;
+                persist = true;
+            }
+            if persist {
+                self.save_settings();
+            }
+            self.play_sfx("sfx_menu_back.wav");
+            self.menu_back();
+        }
+    }
+
     // ------------------------------------------------------------------
     // Shared sub-screens
     // ------------------------------------------------------------------
@@ -2096,7 +2302,7 @@ impl GameApp {
     fn show_options_menu(&mut self, ui: &mut egui::Ui) {
         let entries = [
             MenuEntry::new("Controller setup"),
-            MenuEntry::disabled("Audio setup"),
+            MenuEntry::new("Audio setup"),
             MenuEntry::disabled("Display setup"),
             MenuEntry::disabled("Graphics setup"),
             MenuEntry::disabled("Language setup"),
@@ -2108,6 +2314,10 @@ impl GameApp {
                 self.menu_open(Screen::ControlSettings);
                 self.options_row = 0;
                 self.options_capture = None;
+            }
+            MenuNav::Select(1) => {
+                self.menu_open(Screen::AudioSetup);
+                self.audio_row = 0;
             }
             MenuNav::Select(_) | MenuNav::Back => self.menu_back(),
             MenuNav::None => {}
@@ -3672,6 +3882,14 @@ impl GameApp {
         stop_music_child(&mut self.ambient_music_child);
     }
 
+    /// Stop whichever frontend track is playing so the next update restarts
+    /// it at the new CD volume (afplay cannot change a running track's gain).
+    fn restart_music_at_new_volume(&mut self) {
+        self.stop_menu_music();
+        self.stop_credits_music();
+        self.stop_ambient_music();
+    }
+
     /// Play a menu sound effect at the configured SFX volume.
     fn play_sfx(&self, name: &str) {
         play_sfx_volume(&self.game_root, name, self.settings.sfx_vol);
@@ -3689,7 +3907,8 @@ fn ensure_looping_music(slot: &mut Option<Child>, path: &Path, volume: f32) {
     if exited {
         *slot = None;
     }
-    if slot.is_some() || !path.exists() {
+    // A zero gain would only keep a silent afplay process around.
+    if slot.is_some() || !path.exists() || volume <= 0.0 {
         return;
     }
     let gain = format!("{:.3}", volume.clamp(0.0, 1.0));
@@ -3976,6 +4195,7 @@ impl eframe::App for GameApp {
                     Screen::AreaSelect => self.show_area_select(ui),
                     Screen::OptionsMenu => self.show_options_menu(ui),
                     Screen::ControlSettings => self.show_control_settings(ui),
+                    Screen::AudioSetup => self.show_audio_setup(ui),
                     Screen::LoadGame => self.show_load_game(ui),
                     Screen::SaveGame => self.show_save_game(ui),
                     Screen::DeleteGame => self.show_delete_game(ui),
@@ -4212,6 +4432,9 @@ mod tests {
             title_selected: 0,
             options_view: OptionsView::CategorySelect,
             options_row: 0,
+            audio_row: 0,
+            audio_music_dirty: false,
+            audio_sfx_dirty: false,
             options_capture: None,
             in_options_menu: false,
             pause_row: 0,
@@ -4387,6 +4610,7 @@ mod tests {
         assert_eq!(music_track(Screen::Credits, false), MusicTrack::Credits);
         assert_eq!(music_track(Screen::Title, false), MusicTrack::Menu);
         assert_eq!(music_track(Screen::Results, false), MusicTrack::Menu);
+        assert_eq!(music_track(Screen::AudioSetup, false), MusicTrack::Menu);
 
         // Areas and bonus stages run the city ambience, including behind the
         // quit-confirmation overlay; results/menus switch back to D.wav.
@@ -4728,6 +4952,16 @@ do_3d_sound = false
     }
 
     #[test]
+    fn volume_percent_matches_engine_range() {
+        assert_eq!(volume_percent(0), 0);
+        assert_eq!(volume_percent(64), 50);
+        assert_eq!(volume_percent(95), 75);
+        assert_eq!(volume_percent(127), 100);
+        // Out-of-range stored values are clamped for display.
+        assert_eq!(volume_percent(200), 100);
+    }
+
+    #[test]
     fn manager_volume_maps_127_to_full_gain() {
         assert_eq!(manager_volume(0), 0.0);
         assert_eq!(manager_volume(127), 1.0);
@@ -4815,6 +5049,9 @@ text_speed = 3
             title_selected: 0,
             options_view: OptionsView::CategorySelect,
             options_row: 0,
+            audio_row: 0,
+            audio_music_dirty: false,
+            audio_sfx_dirty: false,
             options_capture: None,
             in_options_menu: false,
             pause_row: 0,
