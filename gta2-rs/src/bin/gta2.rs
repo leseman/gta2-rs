@@ -525,8 +525,19 @@ enum Screen {
     LoadConfirm,
     OverwriteConfirm,
     SaveDeleteConfirm,
+    Briefs,
     Credits,
     Results,
+}
+
+/// One mission's briefing dialogue, shown on the Briefs screen.
+///
+/// Missions are not implemented yet, so this list is empty; when mission
+/// dialogue exists it is pushed here and the screen renders it.
+#[allow(dead_code)]
+struct Brief {
+    mission: String,
+    lines: Vec<String>,
 }
 
 /// One line in a frontend menu.
@@ -789,6 +800,8 @@ struct GameApp {
     pending_save_slot: usize,
     /// A save whose player state is applied once the map has loaded.
     pending_load: Option<save::SaveGame>,
+    /// Mission dialogue available to read back (empty until missions exist).
+    briefs: Vec<Brief>,
 }
 
 /// Height of a single credits line, in points.
@@ -870,7 +883,7 @@ fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
         | Screen::DeleteGame | Screen::QuitConfirm | Screen::NewGameConfirm
         | Screen::LoadConfirm | Screen::DeleteConfirm | Screen::PlayMenu
         | Screen::PausePlayMenu | Screen::AreaSelect | Screen::OverwriteConfirm
-        | Screen::SaveDeleteConfirm => MusicTrack::Menu,
+        | Screen::SaveDeleteConfirm | Screen::Briefs => MusicTrack::Menu,
     }
 }
 
@@ -1286,6 +1299,7 @@ impl GameApp {
             game_active: false,
             pending_save_slot: 0,
             pending_load: None,
+            briefs: Vec::new(),
             player_slots,
             selected_slot: 0,
             areas,
@@ -1822,13 +1836,14 @@ impl GameApp {
             MenuEntry::new("Play"),
             MenuEntry::disabled("Map"),
             MenuEntry::disabled("Stats"),
-            MenuEntry::disabled("Briefs"),
+            MenuEntry::new("Briefs"),
             MenuEntry::new("Options"),
             MenuEntry::new("Quit game"),
         ];
         match self.draw_menu(ui, Some("PAUSED"), &entries) {
             MenuNav::Select(0) => self.resume_game(),
             MenuNav::Select(1) => self.menu_open(Screen::PausePlayMenu),
+            MenuNav::Select(4) => self.menu_open(Screen::Briefs),
             MenuNav::Select(5) => self.menu_open(Screen::OptionsMenu),
             MenuNav::Select(6) => self.menu_open(Screen::QuitConfirm),
             // ESC at the pause root resumes the game.
@@ -1865,6 +1880,58 @@ impl GameApp {
             MenuNav::Select(3) => self.menu_open(Screen::DeleteGame),
             MenuNav::Select(_) | MenuNav::Back => self.menu_back(),
             MenuNav::None => {}
+        }
+    }
+
+    /// Briefs screen: mission dialogue the player can read back.
+    ///
+    /// Missions do not exist yet, so the list is empty and the screen shows
+    /// a placeholder.  Mission dialogue will be appended to `self.briefs`.
+    fn show_briefs(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(40.0);
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("BRIEFS").heading().strong());
+        });
+        ui.add_space(24.0);
+
+        if self.briefs.is_empty() {
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("No briefs yet.").weak());
+            });
+        } else {
+            let max_height = (ui.available_height() - 70.0).max(80.0);
+            egui::ScrollArea::vertical()
+                .max_height(max_height)
+                .show(ui, |ui| {
+                    for brief in &self.briefs {
+                        ui.label(egui::RichText::new(&brief.mission).strong());
+                        ui.add_space(4.0);
+                        for line in &brief.lines {
+                            ui.label(line);
+                        }
+                        ui.add_space(12.0);
+                    }
+                });
+        }
+
+        // Back at the bottom, like the other menus.
+        let mut back = false;
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+            if ui
+                .add(egui::Button::new(egui::RichText::new("Back").heading()).frame(false))
+                .clicked()
+            {
+                back = true;
+            }
+            ui.add_space(16.0);
+        });
+        if back
+            || ui.input(|i| {
+                i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)
+            })
+        {
+            self.play_sfx("sfx_menu_back.wav");
+            self.menu_back();
         }
     }
 
@@ -3917,6 +3984,7 @@ impl eframe::App for GameApp {
                     Screen::LoadConfirm => self.show_load_confirm(ui),
                     Screen::OverwriteConfirm => self.show_overwrite_confirm(ui),
                     Screen::SaveDeleteConfirm => self.show_save_delete_confirm(ui),
+                    Screen::Briefs => self.show_briefs(ui),
                     Screen::DeleteConfirm => self.show_delete_confirm(ui),
                     Screen::Credits => self.show_credits(ui, ctx),
                     Screen::Results => self.show_results(ui),
@@ -4154,6 +4222,7 @@ mod tests {
             game_active: false,
             pending_save_slot: 0,
             pending_load: None,
+            briefs: Vec::new(),
             player_slots: vec![],
             selected_slot: 0,
             areas: vec![],
@@ -4756,6 +4825,7 @@ text_speed = 3
             game_active: false,
             pending_save_slot: 0,
             pending_load: None,
+            briefs: Vec::new(),
             player_slots: vec![],
             selected_slot: 0,
             areas: vec![],
