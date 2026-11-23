@@ -855,6 +855,9 @@ fn manager_volume(volume: u32) -> f32 {
     volume.min(127) as f32 / 127.0
 }
 
+/// Installer default for both volume sliders (`0x7f` = full volume).
+const DEFAULT_VOLUME: u32 = 0x7f;
+
 /// Percentage shown next to a volume slider (0..=127 -> 0..=100).
 fn volume_percent(volume: u32) -> u32 {
     (volume.min(127) as f32 * 100.0 / 127.0).round() as u32
@@ -2024,13 +2027,14 @@ impl GameApp {
         });
         ui.add_space(24.0);
 
-        // Row navigation, like the other menus.
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) && self.audio_row > 0 {
-            self.audio_row -= 1;
+        // Row navigation, like the other menus (0 = music, 1 = SFX,
+        // 2 = Restore defaults).
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            self.audio_row = if self.audio_row == 0 { 2 } else { self.audio_row - 1 };
             self.play_sfx("sfx_menu_up.wav");
         }
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) && self.audio_row < 1 {
-            self.audio_row += 1;
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            self.audio_row = (self.audio_row + 1) % 3;
             self.play_sfx("sfx_menu_down.wav");
         }
 
@@ -2045,7 +2049,7 @@ impl GameApp {
                 0
             }
         });
-        if step != 0 {
+        if step != 0 && self.audio_row < 2 {
             let volume = if self.audio_row == 0 {
                 &mut self.settings.cd_vol
             } else {
@@ -2086,28 +2090,68 @@ impl GameApp {
             self.audio_sfx_dirty = true;
         }
 
-        // Apply and persist once the interaction ends: dragging or holding an
-        // arrow key would otherwise restart the music on every frame.
-        let adjusting = music.dragged
-            || sfx.dragged
-            || ui.input(|i| {
-                i.key_down(egui::Key::ArrowLeft) || i.key_down(egui::Key::ArrowRight)
+        // Restore defaults: full volume for both sliders (0x7f = 127).
+        ui.add_space(28.0);
+        let restore_color = if self.audio_row == 2 {
+            egui::Color32::RED
+        } else {
+            egui::Color32::WHITE
+        };
+        let mut restore = false;
+        ui.vertical_centered(|ui| {
+            let response = ui.add(
+                egui::Button::new(
+                    egui::RichText::new("Restore defaults")
+                        .heading()
+                        .color(restore_color),
+                )
+                .frame(false),
+            );
+            if response.hovered() {
+                self.audio_row = 2;
+            }
+            restore = response.clicked();
+        });
+        if self.audio_row == 2 {
+            // Consume Enter so a focused Back button does not also fire.
+            restore |= ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
             });
-        if !adjusting {
-            let mut persist = false;
-            if self.audio_music_dirty {
-                self.audio_music_dirty = false;
-                self.restart_music_at_new_volume();
-                persist = true;
-            }
-            if self.audio_sfx_dirty {
-                self.audio_sfx_dirty = false;
-                // Preview the new level with the menu select sound.
-                self.play_sfx("sfx_menu_select.wav");
-                persist = true;
-            }
-            if persist {
-                self.save_settings();
+        }
+
+        if restore {
+            self.settings.cd_vol = DEFAULT_VOLUME;
+            self.settings.sfx_vol = DEFAULT_VOLUME;
+            self.audio_music_dirty = false;
+            self.audio_sfx_dirty = false;
+            self.restart_music_at_new_volume();
+            self.play_sfx("sfx_menu_select.wav");
+            self.save_settings();
+        } else {
+            // Apply and persist once the interaction ends: dragging or
+            // holding an arrow key would otherwise restart the music on every
+            // frame.
+            let adjusting = music.dragged
+                || sfx.dragged
+                || ui.input(|i| {
+                    i.key_down(egui::Key::ArrowLeft) || i.key_down(egui::Key::ArrowRight)
+                });
+            if !adjusting {
+                let mut persist = false;
+                if self.audio_music_dirty {
+                    self.audio_music_dirty = false;
+                    self.restart_music_at_new_volume();
+                    persist = true;
+                }
+                if self.audio_sfx_dirty {
+                    self.audio_sfx_dirty = false;
+                    // Preview the new level with the menu select sound.
+                    self.play_sfx("sfx_menu_select.wav");
+                    persist = true;
+                }
+                if persist {
+                    self.save_settings();
+                }
             }
         }
 

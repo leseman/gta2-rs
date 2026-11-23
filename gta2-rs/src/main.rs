@@ -5,12 +5,9 @@
 //!     `data/bob_<c>.gxt`, text speed 1..=5 stored inverted (notes §12)
 //!   * Video page (dialog `0x99`, notes §3): Noon/Dusk lighting radios
 //!     (`0x51a`/`0x51d` → `Screen\lighting`)
-//!   * Audio page ("Sound", dialog `0x8f`): CD/SFX volume sliders
-//!     (0x7f = full) + 3D-sound checkbox (notes §5/§5b)
 //!   * Control page (dialog `0x93`): 11 DIK binding slots, key capture,
 //!     Default/Classic presets, save-guard semantics (notes §13)
-//!   * Launch button on every settings page (Welcome / Video / Audio /
-//!     Control): -> wine `gta2.exe` with settings via the wine registry
+//!   * Launch button on every settings page (Welcome / Video / Control): -> wine `gta2.exe` with settings via the wine registry
 //!     (`launcher.rs`); first end-to-end milestone, notes §9.1
 //!
 //! Everything persists to `gta2.toml` (path overridable with `--settings`),
@@ -18,23 +15,22 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod audio;
 mod controls;
 mod launcher;
 mod settings;
 mod video;
 
-use audio::AudioTab;
-use controls::{ControlTab, UNSET};
-use settings::{available_languages, game_root, settings_path, Settings, LANGUAGES};
+use controls::ControlTab;
+use settings::{available_languages, game_root, settings_path, Settings, LANGUAGES, UNSET};
 use video::VideoTab;
 
 use eframe::egui;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tab { Welcome, Options, Video, Audio, Control, Network }
+enum Tab { Welcome, Options, Video, Control, Network }
 
 /// Which sub-view is currently shown inside the Options tab.
+#[derive(Clone, Copy, PartialEq)]
 enum OptionsView {
     /// Category selection: Control Settings, Back
     CategorySelect,
@@ -42,11 +38,10 @@ enum OptionsView {
     ControlSettings,
 }
 
-const TABS: [(Tab, &str, bool); 6] = [
+const TABS: [(Tab, &str, bool); 5] = [
     (Tab::Welcome, "Welcome", true),
     (Tab::Options, "Options", true),
     (Tab::Video,   "Video",   true),     // implemented (notes §3)
-    (Tab::Audio,   "Audio",   true),    // implemented (notes §5)
     (Tab::Control, "Control", true),    // implemented (notes §13)
     (Tab::Network, "Network", false),
 ];
@@ -59,7 +54,6 @@ struct ManagerApp {
     game_bin: std::path::PathBuf,
     available: Vec<&'static settings::Language>,
     control: ControlTab,
-    audio: AudioTab,
     video: VideoTab,
     status: String,
     options_view: OptionsView,
@@ -342,7 +336,7 @@ impl ManagerApp {
 
         for (i, action) in controls::ACTIONS.iter().enumerate() {
             let selected = self.options_row == i;
-            let label = self.key_name_or_unset(slots[i]).unwrap_or_default();
+            let label = Self::key_name_or_unset(slots[i]).unwrap_or_default();
             let btn_text = format!("{action: >16}:  [{label}]");
             let response = if selected {
                 ui.add(
@@ -387,6 +381,7 @@ impl ManagerApp {
         ui.add_space(12.0);
         ui.label(egui::RichText::new(&self.status).weak());
     }
+}
 
 impl eframe::App for ManagerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -404,11 +399,6 @@ impl eframe::App for ManagerApp {
                 let path = self.settings_path.clone();
                 let ManagerApp { settings, video, .. } = self;
                 video.show(ctx, settings, &path, &self.game_root, &self.game_bin);
-            }
-            Tab::Audio => {
-                let path = self.settings_path.clone();
-                let ManagerApp { settings, audio, .. } = self;
-                audio.show(ctx, settings, &path, &self.game_root, &self.game_bin);
             }
             Tab::Network => {
                 egui::CentralPanel::default().show(ctx, |ui| {
@@ -573,7 +563,6 @@ fn main() {
         game_bin,
         available,
         control: ControlTab::new(),
-        audio: AudioTab::new(),
         video: VideoTab::new(),
         status: String::new(),
         options_view: OptionsView::CategorySelect,
