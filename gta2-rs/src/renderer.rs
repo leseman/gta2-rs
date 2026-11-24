@@ -3150,7 +3150,11 @@ impl MapRenderer {
     /// get into the nearest car in front of the ped and to leave it again.
     /// The ped moves into the car when it gets in - so the camera follows
     /// the car - and steps out of it when it leaves.
-    pub fn toggle_car(&mut self) {
+    ///
+    /// Returns `Some(true)` when the player got into a car, `Some(false)`
+    /// when they got out, and `None` when nothing changed (no car nearby or
+    /// no player).
+    pub fn toggle_car(&mut self) -> Option<bool> {
         let in_car = self.player.as_ref().is_some_and(Player::in_car);
         if in_car {
             // Leave the car: step out to the right of it, outside of its
@@ -3174,7 +3178,7 @@ impl MapRenderer {
                 }
                 None => match self.player.as_ref() {
                     Some(player) => (player.x, player.y, player.z, player.angle),
-                    None => return,
+                    None => return None,
                 },
             };
             if let Some(player) = self.player.as_mut() {
@@ -3184,17 +3188,18 @@ impl MapRenderer {
                 player.angle = angle;
                 player.set_in_car(false, None);
             }
+            Some(false)
         } else {
             // Get into the car: the ped sits in it, so it moves to the car
             // and turns the way the car points.
             let Some((px, py, pz)) = self.player.as_ref().map(|p| (p.x, p.y, p.z)) else {
-                return;
+                return None;
             };
             let Some(car_index) = self.car_near(px, py, pz) else {
-                return;
+                return None;
             };
             let Some(car) = self.parked_cars.get(car_index) else {
-                return;
+                return None;
             };
             let (x, y, z, angle) = (car.x, car.y, car.z, car.rotation);
             if let Some(player) = self.player.as_mut() {
@@ -3204,13 +3209,14 @@ impl MapRenderer {
                 player.angle = angle;
                 player.set_in_car(true, Some(car_index));
             }
+            Some(true)
         }
     }
 
     /// The parked cars of the level: (model, x, y, rotation in degrees, the
     /// remap palette, whether the player may enter it, the sprite's width and
     /// height in pixels).
-    pub fn parked_cars_debug(&self) -> Vec<(u16, f32, f32, f32, u8, bool, u16, u16)> {
+    pub fn parked_cars_debug(&self) -> Vec<(u16, f32, f32, f32, f32, u8, bool, u16, u16)> {
         self.parked_cars
             .iter()
             .map(|car| {
@@ -3218,6 +3224,7 @@ impl MapRenderer {
                     car.model,
                     car.x,
                     car.y,
+                    car.z,
                     car.rotation,
                     car.remap,
                     car.enterable,

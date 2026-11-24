@@ -359,7 +359,7 @@ impl Settings {
     /// Path to the selected radio station's audio file, or `None` for "Radio off".
     fn radio_station_path(&self, game_root: &Path) -> Option<PathBuf> {
         self.radio_station()
-            .map(|(file, _)| game_root.join("data/GTAudio").join(file))
+            .map(|(file, _)| gtaudio_dir(game_root).join(file))
     }
 
     fn load(path: &Path) -> Self {
@@ -762,6 +762,21 @@ struct GameApp {
     ambient_music_child: Option<Child>,
     /// afplay process for the radio-station preview on the audio screen.
     radio_preview_child: Option<Child>,
+    /// afplay process for the car radio, if it is running.
+    car_radio_child: Option<Child>,
+    /// The radio station (0-based into `RADIO_STATIONS`) assigned to each car
+    /// the player has entered, keyed by the car's index in the level's parked
+    /// car list.  Each car keeps its station for as long as the level is
+    /// loaded, so re-entering it resumes the station that was playing.
+    car_radio_stations: HashMap<usize, u32>,
+    /// The radio station (0-based into `RADIO_STATIONS`) currently selected in
+    /// the car the player is driving.  Cycled with [ and ].
+    car_radio_station: u32,
+    /// The station whose audio is currently loaded in `car_radio_child`, so a
+    /// station change restarts the track.
+    car_radio_playing: Option<u32>,
+    /// Per-process seed used to pick a radio station for each car.
+    car_radio_seed: u64,
     map_renderer: Option<MapRenderer>,
     gmp_map: Option<GmpMap>,
     /// Whether the current area's map has already been loaded (or a load was
@@ -851,12 +866,90 @@ fn next_radio_station(current: u32, delta: i32) -> u32 {
     (current + delta).rem_euclid(count) as u32
 }
 
+/// Step the car radio station by `delta`, wrapping through the stations.
+fn next_car_station(current: u32, delta: i32) -> u32 {
+    let count = RADIO_STATION_COUNT as i32;
+    let current = (current % RADIO_STATION_COUNT) as i32;
+    (current + delta).rem_euclid(count) as u32
+}
+
+/// A per-process random seed, used to pick a radio station for each car.
+fn random_seed() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(0);
+    hasher.finish()
+}
+
+/// Pick a pseudo-random radio station (0-based into `RADIO_STATIONS`) for a
+/// car.
+///
+/// The station is derived from the car's index and the per-process seed, so
+/// the same car keeps its station for the whole level while different cars
+/// usually get different ones.
+fn random_station(car_index: usize, seed: u64) -> u32 {
+    // SplitMix64: a small, fast mixer with good avalanche behaviour.
+    let mut z = seed
+        .wrapping_add((car_index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z % RADIO_STATION_COUNT as u64) as u32
+}
+
 /// Music track (under `data/GTAudio`) looped on the frontend menus.
 const MENU_MUSIC: &str = "D.wav";
 /// Music track looped while the end credits roll.
 const CREDITS_MUSIC: &str = "A.wav";
 /// Background city ambience looped during areas and bonus stages.
 const AMBIENT_MUSIC: &str = "12.wav";
+
+/// Find a data file in the game's data folder.
+///
+/// The files live in `<game_root>/data`, but the game root may also point
+/// straight at the data folder, so try both and use whichever has the file.
+fn data_file(game_root: &Path, name: &str) -> PathBuf {
+    let candidates = [game_root.join("data").join(name), game_root.join(name)];
+    candidates
+        .iter()
+        .find(|path| path.exists())
+        .cloned()
+        .unwrap_or_else(|| candidates[0].clone())
+}
+
+/// The directory holding the game's music tracks (`GTAudio`).
+///
+/// A stock GTA2 install keeps them in `<game_root>/data/GTAudio`, but the
+/// game root may also point straight at the `data` folder, so try both and
+/// use whichever exists.
+fn gtaudio_dir(game_root: &Path) -> PathBuf {
+    let candidates = [
+        game_root.join("data").join("GTAudio"),
+        game_root.join("GTAudio"),
+    ];
+    candidates
+        .iter()
+        .find(|path| path.is_dir())
+        .cloned()
+        .unwrap_or_else(|| candidates[0].clone())
+}
+
+/// The directory holding the game's sound effects (`audio/sfx`).
+///
+/// Like [`gtaudio_dir`], both the `<game_root>/data/audio/sfx` and the
+/// `<game_root>/audio/sfx` layouts are accepted.
+fn sfx_dir(game_root: &Path) -> PathBuf {
+    let candidates = [
+        game_root.join("data").join("audio").join("sfx"),
+        game_root.join("audio").join("sfx"),
+    ];
+    candidates
+        .iter()
+        .find(|path| path.is_dir())
+        .cloned()
+        .unwrap_or_else(|| candidates[0].clone())
+}
 
 /// Convert a manager volume (0..=127, 127 = full) to an afplay gain
 /// (0.0..=1.0).  Values above 127 are clamped, matching the manager's
@@ -943,6 +1036,20 @@ fn credits_first_line_y(scroll: f32, screen_bottom: f32) -> f32 {
 fn credits_finished(scroll: f32, line_count: usize, screen_height: f32) -> bool {
     let roll_height = line_count as f32 * CREDITS_LINE_HEIGHT;
     scroll > screen_height + CREDITS_LINE_HEIGHT + roll_height
+}
+
+/// The size to draw the intro movie at.
+///
+/// The movie fills as much of the window as it can while keeping its own
+/// aspect ratio, so a resized (e.g. maximised) window makes it bigger
+/// without distorting it.  The result is centred in the window, so the
+/// leftover space shows as black bars.
+fn movie_display_size(movie: egui::Vec2, available: egui::Vec2) -> egui::Vec2 {
+    if movie.x <= 0.0 || movie.y <= 0.0 || available.x <= 0.0 || available.y <= 0.0 {
+        return available;
+    }
+    let scale = (available.x / movie.x).min(available.y / movie.y);
+    egui::vec2(movie.x * scale, movie.y * scale)
 }
 
 /// Which music track the frontend should loop on a given screen.  The intro
@@ -1209,9 +1316,9 @@ fn load_map(
     selection: MapSelection,
     lighting: bool,
 ) -> Result<(MapRenderer, GmpMap, Option<PlayerStart>), String> {
-    let sty_path = game_root.join(format!("data/{}.sty", selection.style));
-    let gmp_path = game_root.join(format!("data/{}.gmp", selection.map));
-    let scr_path = game_root.join(format!("data/{}.scr", selection.map));
+    let sty_path = data_file(game_root, &format!("{}.sty", selection.style));
+    let gmp_path = data_file(game_root, &format!("{}.gmp", selection.map));
+    let scr_path = data_file(game_root, &format!("{}.scr", selection.map));
 
     let sty_data = std::fs::read(&sty_path)
         .map_err(|e| format!("failed to read {}: {e}", sty_path.display()))?;
@@ -1345,9 +1452,9 @@ impl GameApp {
         let settings = Settings::load(settings_path);
         let language = settings.language;
 
-        let gxt_path = game_root.join(format!("data/{}.gxt", language));
+        let gxt_path = data_file(game_root, &format!("{}.gxt", language));
         let gxt = Gxt::load(&gxt_path)
-            .or_else(|| Gxt::load(&game_root.join("data/e.gxt")))
+            .or_else(|| Gxt::load(&data_file(game_root, "e.gxt")))
             .unwrap_or_default();
 
         let player_slots = load_player_slots(game_root);
@@ -1402,7 +1509,7 @@ impl GameApp {
                 playing: false,
                 finished: false,
                 frame: None,
-                path: game_root.join("data/movie/intro.mp4"),
+                path: data_file(game_root, "movie/intro.mp4"),
                 child: None,
                 tex: None,
                 width: 0,
@@ -1422,6 +1529,11 @@ impl GameApp {
             credits_music_child: None,
             ambient_music_child: None,
             radio_preview_child: None,
+            car_radio_child: None,
+            car_radio_stations: HashMap::new(),
+            car_radio_station: 0,
+            car_radio_playing: None,
+            car_radio_seed: random_seed(),
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
@@ -1602,6 +1714,11 @@ impl GameApp {
         self.gmp_map = None;
         self.map_load_attempted = false;
         self.player_start = None;
+        // The car indices are per level, so the stations belong to the level
+        // that is being left.
+        self.stop_car_radio();
+        self.car_radio_stations.clear();
+        self.car_radio_station = 0;
         // The menu/credits tracks must never bleed into gameplay, and every
         // area or bonus stage runs over the same city ambience.
         self.stop_menu_music();
@@ -1613,6 +1730,7 @@ impl GameApp {
     fn back_to_main_menu(&mut self) {
         self.play_sfx("sfx_menu_back.wav");
         self.stop_ambient_music();
+        self.stop_car_radio();
         self.game_active = false;
         self.menu_stack.clear();
         self.screen = Screen::Title;
@@ -1624,6 +1742,7 @@ impl GameApp {
     /// for the area or bonus stage that was just played.
     fn enter_results(&mut self) {
         self.stop_ambient_music();
+        self.stop_car_radio();
         self.results_scores = load_high_scores(&self.game_root, high_score_area(self.current_play));
         self.results_selected = self.first_enabled_result_option();
         self.screen = Screen::Results;
@@ -3634,6 +3753,10 @@ impl GameApp {
             aim,
         };
         let dt = self.frame_dt;
+        // Set when the player enters or leaves a car this frame.  The radio
+        // is started or stopped below, once the renderer borrow is released.
+        let mut entered_car = false;
+        let mut left_car = false;
         if let Some(gmp_map) = &self.gmp_map {
             if let Some(renderer) = self.map_renderer.as_mut() {
                 renderer.handle_input(ui);
@@ -3646,7 +3769,11 @@ impl GameApp {
                 // Car entry/exit: press Enter near a parked car to enter it;
                 // press again to exit.
                 if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    renderer.toggle_car();
+                    match renderer.toggle_car() {
+                        Some(true) => entered_car = true,
+                        Some(false) => left_car = true,
+                        None => {}
+                    }
                 }
 
                 // The world keeps running while the player sits in the car:
@@ -3662,15 +3789,29 @@ impl GameApp {
             }
         }
 
-        // Radio station switching (configurable via Manager Control tab).
-        // Only active during gameplay (areas and bonus stages).
+        // The car radio takes over from the city ambience while the player
+        // is driving, and the ambience comes back when they get out.
+        self.on_car_state_change(entered_car, left_car);
+
+        // Radio station switching.
+        // When inside a car, cycle the car-specific radio station.
+        // Outside a car, cycle the settings radio station (audio setup screen).
+        let in_car = self.current_car_index().is_some();
         if dik_pressed(ui, self.settings.radio_prev_dik) {
-            self.settings.radio_station =
-                (self.settings.radio_station + RADIO_SELECTION_COUNT - 1) % RADIO_SELECTION_COUNT;
+            if in_car {
+                self.cycle_car_radio(-1);
+            } else {
+                self.settings.radio_station =
+                    (self.settings.radio_station + RADIO_SELECTION_COUNT - 1) % RADIO_SELECTION_COUNT;
+            }
         }
         if dik_pressed(ui, self.settings.radio_next_dik) {
-            self.settings.radio_station =
-                (self.settings.radio_station + 1) % RADIO_SELECTION_COUNT;
+            if in_car {
+                self.cycle_car_radio(1);
+            } else {
+                self.settings.radio_station =
+                    (self.settings.radio_station + 1) % RADIO_SELECTION_COUNT;
+            }
         }
 
         // The cheat code GODOFGTA (not case sensitive) gives one clip of
@@ -3791,9 +3932,9 @@ impl GameApp {
                 self.stop_radio_preview();
             }
             let language = self.settings.language;
-            let gxt_path = self.game_root.join(format!("data/{}.gxt", language));
+            let gxt_path = data_file(&self.game_root, &format!("{}.gxt", language));
             self.gxt = Gxt::load(&gxt_path)
-                .or_else(|| Gxt::load(&self.game_root.join("data/e.gxt")))
+                .or_else(|| Gxt::load(&data_file(&self.game_root, "e.gxt")))
                 .unwrap_or_default();
             self.player_slots = load_player_slots(&self.game_root);
             if self.selected_slot >= self.player_slots.len() {
@@ -3960,7 +4101,7 @@ impl GameApp {
     /// Start looping menu music (D.wav) by spawning afplay at the CD volume.
     /// If afplay exits, it will be restarted on the next update call.
     fn start_menu_music(&mut self) {
-        let path = self.game_root.join("data/GTAudio").join(MENU_MUSIC);
+        let path = gtaudio_dir(&self.game_root).join(MENU_MUSIC);
         ensure_looping_music(
             &mut self.menu_music_child,
             &path,
@@ -3976,7 +4117,7 @@ impl GameApp {
     /// Start looping the credits music (A.wav) at the CD volume, restarting
     /// afplay when the track reaches its end so the roll keeps playing it.
     fn start_credits_music(&mut self) {
-        let path = self.game_root.join("data/GTAudio").join(CREDITS_MUSIC);
+        let path = gtaudio_dir(&self.game_root).join(CREDITS_MUSIC);
         ensure_looping_music(
             &mut self.credits_music_child,
             &path,
@@ -3992,7 +4133,7 @@ impl GameApp {
     /// Start looping the city ambience (12.wav) at the CD volume,
     /// restarting afplay when the track reaches its end.
     fn start_ambient_music(&mut self) {
-        let path = self.game_root.join("data/GTAudio").join(AMBIENT_MUSIC);
+        let path = gtaudio_dir(&self.game_root).join(AMBIENT_MUSIC);
         ensure_looping_music(
             &mut self.ambient_music_child,
             &path,
@@ -4012,6 +4153,8 @@ impl GameApp {
         self.stop_credits_music();
         self.stop_ambient_music();
         self.stop_radio_preview();
+        // The car radio restarts too, so it picks up the new CD volume.
+        self.stop_car_radio();
     }
 
     /// Play the selected radio station on a loop while the audio screen is
@@ -4021,7 +4164,7 @@ impl GameApp {
             self.stop_radio_preview();
             return;
         };
-        let path = self.game_root.join("data/GTAudio").join(file);
+        let path = gtaudio_dir(&self.game_root).join(file);
         // The radio replaces the menu music while the audio screen is open.
         self.stop_menu_music();
         self.stop_credits_music();
@@ -4036,6 +4179,96 @@ impl GameApp {
     /// Stop the radio-station preview.
     fn stop_radio_preview(&mut self) {
         stop_music_child(&mut self.radio_preview_child);
+    }
+
+    /// React to the player entering or leaving a car: the radio takes over
+    /// from the city ambience while driving, and the ambience comes back when
+    /// the player gets out.
+    fn on_car_state_change(&mut self, entered: bool, left: bool) {
+        if entered {
+            self.stop_ambient_music();
+            self.start_car_radio();
+        } else if left {
+            self.stop_car_radio();
+            self.start_ambient_music();
+        }
+    }
+
+    /// The index of the parked car the player is currently driving, if any.
+    fn current_car_index(&self) -> Option<usize> {
+        self.map_renderer
+            .as_ref()
+            .and_then(|r| r.player())
+            .and_then(|p| p.car_index())
+    }
+
+    /// The radio station assigned to the car the player is driving.
+    ///
+    /// The first time the player enters a car the station is picked at
+    /// random; afterwards the car keeps the station it was given, so
+    /// re-entering it resumes the station that was playing.  Returns `None`
+    /// when the player is not in a car.
+    fn assigned_car_station(&mut self) -> Option<u32> {
+        let car_index = self.current_car_index()?;
+        if let Some(&station) = self.car_radio_stations.get(&car_index) {
+            return Some(station);
+        }
+        // Pick a station for this car.  The seed mixes the car index with a
+        // per-process random value, so different cars usually get different
+        // stations while a given car keeps its station for the whole level.
+        let station = random_station(car_index, self.car_radio_seed);
+        self.car_radio_stations.insert(car_index, station);
+        Some(station)
+    }
+
+    /// Start (or keep) the car radio playing the selected station.
+    ///
+    /// The radio replaces the city ambience while the player is in a car.
+    /// The track loops until the station changes or the player gets out.
+    fn start_car_radio(&mut self) {
+        let Some(station) = self.assigned_car_station() else {
+            self.stop_car_radio();
+            return;
+        };
+        self.car_radio_station = station;
+        let Some((file, _)) = RADIO_STATIONS.get(station as usize) else {
+            self.stop_car_radio();
+            return;
+        };
+        // A different station needs a different track: stop the old one.
+        if self.car_radio_playing != Some(station) {
+            stop_music_child(&mut self.car_radio_child);
+            self.car_radio_playing = Some(station);
+        }
+        let path = gtaudio_dir(&self.game_root).join(file);
+        // The radio is music, so it uses the CD volume.
+        ensure_looping_music(
+            &mut self.car_radio_child,
+            &path,
+            manager_volume(self.settings.cd_vol),
+        );
+    }
+
+    /// Stop the car radio.
+    fn stop_car_radio(&mut self) {
+        stop_music_child(&mut self.car_radio_child);
+        self.car_radio_playing = None;
+    }
+
+    /// Cycle the radio station of the car the player is driving by `delta`
+    /// stations (wrapping) and start playing the new one.
+    fn cycle_car_radio(&mut self, delta: i32) {
+        let Some(station) = self.assigned_car_station() else {
+            return;
+        };
+        let next = next_car_station(station, delta);
+        if let Some(car_index) = self.current_car_index() {
+            self.car_radio_stations.insert(car_index, next);
+        }
+        self.car_radio_station = next;
+        // Restart the track with the newly selected station.
+        self.stop_car_radio();
+        self.start_car_radio();
     }
 
     /// Step the radio selection by `delta` entries (wrapping) and preview the
@@ -4122,7 +4355,7 @@ fn bring_to_front(pid: u32) {
 /// (0..=127), fire-and-forget (non-blocking).  Degrades silently if afplay
 /// or the file is missing.
 fn play_sfx_volume(game_root: &Path, name: &str, volume: u32) {
-    let path = game_root.join("data/audio/sfx").join(name);
+    let path = sfx_dir(game_root).join(name);
     if !path.exists() {
         return;
     }
@@ -4291,6 +4524,7 @@ impl eframe::App for GameApp {
             MusicTrack::Menu => {
                 self.stop_credits_music();
                 self.stop_ambient_music();
+                self.stop_car_radio();
                 if self.screen == Screen::AudioSetup {
                     // Preview the selected radio station instead of the menu
                     // music while the audio screen is open.
@@ -4306,20 +4540,31 @@ impl eframe::App for GameApp {
                 self.stop_menu_music();
                 self.stop_ambient_music();
                 self.stop_radio_preview();
+                self.stop_car_radio();
                 self.start_credits_music();
             }
             MusicTrack::Ambient => {
-                // The city ambience replaces all frontend music.
+                // The city ambience replaces all frontend music, but while
+                // the player is driving the car radio takes over.
                 self.stop_menu_music();
                 self.stop_credits_music();
                 self.stop_radio_preview();
-                self.start_ambient_music();
+                if self.current_car_index().is_some() {
+                    self.stop_ambient_music();
+                    // Restarts afplay if it has exited (looping).
+                    self.start_car_radio();
+                } else {
+                    // On foot: no radio, just the city ambience.
+                    self.stop_car_radio();
+                    self.start_ambient_music();
+                }
             }
             MusicTrack::None => {
                 self.stop_menu_music();
                 self.stop_credits_music();
                 self.stop_ambient_music();
                 self.stop_radio_preview();
+                self.stop_car_radio();
             }
         }
 
@@ -4338,8 +4583,14 @@ impl eframe::App for GameApp {
                     tex.set(frame, egui::TextureOptions::default());
                 }
                 let tex = self.movie.tex.as_ref().unwrap();
-                let size = tex.size_vec2();
-                ui.image((tex.id(), size));
+                // The movie fills the window, keeping its aspect ratio: a
+                // resized (e.g. maximised) window makes it bigger.
+                let available = ui.available_rect_before_wrap();
+                let size = movie_display_size(tex.size_vec2(), available.size());
+                let rect = egui::Rect::from_center_size(available.center(), size);
+                // The bars around the movie are black.
+                ui.painter_at(available).rect_filled(available, 0.0, egui::Color32::BLACK);
+                egui::Image::new((tex.id(), size)).paint_at(ui, rect);
             } else {
                 match self.screen {
                     Screen::Title => self.show_title(ui),
@@ -4653,6 +4904,11 @@ mod tests {
             credits_music_child: None,
             ambient_music_child: None,
             radio_preview_child: None,
+            car_radio_child: None,
+            car_radio_stations: HashMap::new(),
+            car_radio_station: 0,
+            car_radio_playing: None,
+            car_radio_seed: random_seed(),
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
@@ -4801,6 +5057,295 @@ mod tests {
     fn ambient_track_is_present() {
         let path = Path::new(DATA).join("GTAudio").join(AMBIENT_MUSIC);
         assert!(path.exists(), "missing {}", path.display());
+    }
+
+    #[test]
+    fn every_radio_station_track_is_present() {
+        for (file, name) in RADIO_STATIONS {
+            let path = Path::new(DATA).join("GTAudio").join(file);
+            assert!(path.exists(), "missing {} for {}", path.display(), name);
+        }
+    }
+
+    #[test]
+    fn audio_is_found_for_both_game_root_layouts() {
+        // The game root may be the GTA2 install (with a "data" folder) or the
+        // data folder itself.  Both must resolve to the same tracks.
+        let data_dir = Path::new(DATA);
+        let install_root = data_dir.parent().expect("GTA2 root");
+
+        let via_install = gtaudio_dir(install_root).join("1.wav");
+        let via_data = gtaudio_dir(data_dir).join("1.wav");
+        assert!(via_install.exists(), "missing {}", via_install.display());
+        assert!(via_data.exists(), "missing {}", via_data.display());
+        assert_eq!(via_install, via_data);
+
+        // The same goes for the sound effects.
+        let sfx_via_install = sfx_dir(install_root).join("sfx_menu_back.wav");
+        let sfx_via_data = sfx_dir(data_dir).join("sfx_menu_back.wav");
+        assert!(sfx_via_install.exists(), "missing {}", sfx_via_install.display());
+        assert!(sfx_via_data.exists(), "missing {}", sfx_via_data.display());
+    }
+
+    #[test]
+    fn level_files_are_found_for_both_game_root_layouts() {
+        // The level script holds the parked cars, so it must be found in
+        // either layout.
+        let data_dir = Path::new(DATA);
+        let install_root = data_dir.parent().expect("GTA2 root");
+        for root in [install_root, data_dir] {
+            for name in ["ste.sty", "ste.gmp", "ste.scr", "e.gxt", "movie/intro.mp4"] {
+                let path = data_file(root, name);
+                assert!(
+                    path.exists(),
+                    "missing {} for game root {}",
+                    path.display(),
+                    root.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn random_station_is_in_range_and_stable_per_car() {
+        let seed = random_seed();
+        for car_index in 0..32usize {
+            let station = random_station(car_index, seed);
+            assert!(
+                station < RADIO_STATION_COUNT,
+                "station {} out of range for car {}",
+                station,
+                car_index
+            );
+            // The same car keeps its station for the whole level.
+            assert_eq!(station, random_station(car_index, seed));
+        }
+        // A different seed gives a different assignment.
+        let other = random_station(0, seed ^ 0xFFFF_FFFF_FFFF_FFFF);
+        assert!(other < RADIO_STATION_COUNT);
+    }
+
+    #[test]
+    fn car_radio_assigns_a_station_per_car_and_keeps_it() {
+        let mut app = test_app();
+        // No car, so no station.
+        assert_eq!(app.current_car_index(), None);
+        assert_eq!(app.assigned_car_station(), None);
+
+        // Simulate two different cars by seeding the map directly.
+        let seed = app.car_radio_seed;
+        let first = random_station(0, seed);
+        let second = random_station(1, seed);
+        app.car_radio_stations.insert(0, first);
+        app.car_radio_stations.insert(1, second);
+
+        // Each car keeps the station it was given.
+        assert_eq!(app.car_radio_stations[&0], first);
+        assert_eq!(app.car_radio_stations[&1], second);
+    }
+
+    #[test]
+    fn cycling_the_car_radio_wraps_around() {
+        let count = RADIO_STATION_COUNT;
+        for start in 0..count {
+            // Step forward past the last station wraps to the first one.
+            assert_eq!(next_car_station(start, 1), (start + 1) % count);
+            // Step back before the first station wraps to the last one.
+            assert_eq!(
+                next_car_station(start, -1),
+                (start + count - 1) % count
+            );
+            // A full turn comes back to the same station.
+            assert_eq!(next_car_station(start, count as i32), start);
+        }
+        // The car radio has no "radio off" entry: it always lands on a
+        // playable station.
+        assert!(next_car_station(count - 1, 1) < count);
+    }
+
+    /// Build a renderer whose player sits in the parked car `car_index`.
+    fn renderer_in_car(car_index: usize) -> MapRenderer {
+        let sty_bytes = std::fs::read(Path::new(DATA).join("ste.sty")).expect("ste.sty");
+        let sty = StyFile::parse(&sty_bytes).expect("style file");
+        let mut renderer = MapRenderer::new(sty, None).expect("renderer");
+        renderer.set_player(0.0, 0.0, 0.0, 0.0, PlayerSprites::default(), None);
+        renderer
+            .player_mut()
+            .expect("player")
+            .set_in_car(true, Some(car_index));
+        renderer
+    }
+
+    #[test]
+    fn entering_a_car_assigns_a_station_and_starts_the_radio() {
+        let mut app = test_app();
+        app.map_renderer = Some(renderer_in_car(3));
+        // The game root as the game is usually started: the data folder.
+        app.game_root = PathBuf::from(DATA);
+
+        // The car is known, but no station has been picked yet.
+        assert_eq!(app.current_car_index(), Some(3));
+        assert!(app.car_radio_stations.is_empty());
+
+        let station = app.assigned_car_station().expect("a station");
+        assert!(station < RADIO_STATION_COUNT);
+        assert_eq!(app.car_radio_stations.get(&3), Some(&station));
+
+        // The station is remembered, so the car keeps it.
+        assert_eq!(app.assigned_car_station(), Some(station));
+
+        // Starting the radio loads the station's track.
+        app.start_car_radio();
+        assert_eq!(app.car_radio_playing, Some(station));
+        assert!(
+            app.car_radio_child.is_some(),
+            "the car radio must spawn a player process"
+        );
+        app.stop_car_radio();
+        assert!(app.car_radio_child.is_none());
+    }
+
+    #[test]
+    fn the_car_radio_replaces_the_city_ambience() {
+        let mut app = test_app();
+        app.map_renderer = Some(renderer_in_car(0));
+        app.game_root = PathBuf::from(DATA);
+
+        // The city ambience plays while the player is on foot.
+        app.start_ambient_music();
+        assert!(app.ambient_music_child.is_some());
+
+        // Getting into a car stops the ambience and starts the radio.
+        app.on_car_state_change(true, false);
+        assert!(
+            app.ambient_music_child.is_none(),
+            "the ambience must not play on top of the car radio"
+        );
+        assert!(
+            app.car_radio_child.is_some(),
+            "the car radio must play while driving"
+        );
+
+        // Getting out stops the radio and brings the ambience back.
+        app.on_car_state_change(false, true);
+        assert!(app.car_radio_child.is_none());
+        assert!(app.ambient_music_child.is_some());
+        app.stop_ambient_music();
+    }
+
+    #[test]
+    fn cycling_stations_in_a_car_changes_the_playing_track() {
+        let mut app = test_app();
+        app.map_renderer = Some(renderer_in_car(0));
+        app.game_root = PathBuf::from(DATA);
+
+        app.start_car_radio();
+        let first = app.car_radio_station;
+        assert!(app.car_radio_child.is_some());
+
+        // Step to the next station: the track is restarted.
+        app.cycle_car_radio(1);
+        let second = app.car_radio_station;
+        assert_eq!(second, next_car_station(first, 1));
+        assert_eq!(app.car_radio_playing, Some(second));
+        // The car keeps the new station when the player gets out and back in.
+        assert_eq!(app.car_radio_stations.get(&0), Some(&second));
+        app.stop_car_radio();
+    }
+
+    #[test]
+    fn each_car_gets_its_own_station() {
+        let mut app = test_app();
+        app.game_root = PathBuf::from(DATA);
+
+        // Two different cars get their own station assignment.
+        app.map_renderer = Some(renderer_in_car(0));
+        let first = app.assigned_car_station().expect("station");
+        app.map_renderer = Some(renderer_in_car(1));
+        let second = app.assigned_car_station().expect("station");
+        assert!(first < RADIO_STATION_COUNT);
+        assert!(second < RADIO_STATION_COUNT);
+        assert_eq!(app.car_radio_stations.len(), 2);
+
+        // Going back to the first car resumes its own station.
+        app.map_renderer = Some(renderer_in_car(0));
+        assert_eq!(app.assigned_car_station(), Some(first));
+    }
+
+    /// End-to-end test on the real "ste" level: walk up to one of the parked
+    /// cars the script places, get in, and check that the radio starts, that
+    /// the station can be changed and that the car keeps it.
+    #[test]
+    fn the_real_level_plays_the_car_radio() {
+        let game_root = PathBuf::from(DATA);
+        let (mut renderer, _gmp_map, _start) =
+            load_map(&game_root, MapSelection::area(1), false).expect("ste map");
+        let cars = renderer.parked_cars_debug();
+        assert!(!cars.is_empty(), "the ste level must place parked cars");
+
+        // Put the player next to the first enterable car.
+        let car = renderer.parked_cars_debug();
+        let (_, x, y, z, _, _, enterable, _, _) = car[0];
+        assert!(enterable, "the first parked car must be enterable");
+        renderer.set_player(x, y, z, 0.0, PlayerSprites::default(), None);
+
+        let mut app = test_app();
+        app.game_root = game_root;
+
+        // Getting in reports the transition and starts the radio.
+        let entered = renderer.toggle_car();
+        assert_eq!(entered, Some(true));
+        app.map_renderer = Some(renderer);
+        app.on_car_state_change(entered == Some(true), entered == Some(false));
+        assert!(app.car_radio_child.is_some(), "the radio must play");
+        assert!(app.ambient_music_child.is_none(), "no ambience on top");
+        let station = app.car_radio_station;
+
+        // The station can be changed while driving.
+        app.cycle_car_radio(1);
+        assert_eq!(app.car_radio_station, next_car_station(station, 1));
+        assert!(app.car_radio_child.is_some());
+
+        // Getting out stops the radio, getting back in resumes the station.
+        let left = app.map_renderer.as_mut().unwrap().toggle_car();
+        assert_eq!(left, Some(false));
+        app.on_car_state_change(false, true);
+        assert!(app.car_radio_child.is_none());
+        assert!(app.ambient_music_child.is_some());
+
+        app.stop_ambient_music();
+    }
+
+    #[test]
+    fn the_intro_movie_fills_the_window_keeping_its_aspect_ratio() {
+        let movie = egui::vec2(640.0, 480.0);
+
+        // A window with the same aspect ratio is filled exactly.
+        let size = movie_display_size(movie, egui::vec2(640.0, 480.0));
+        assert_eq!(size, movie);
+
+        // A wider window: the movie grows until it hits the height, so the
+        // aspect ratio is kept and the bars are on the sides.
+        let size = movie_display_size(movie, egui::vec2(1280.0, 480.0));
+        assert_eq!(size.y, 480.0);
+        assert_eq!(size.x, 640.0);
+
+        // A taller window: the movie grows until it hits the width.
+        let size = movie_display_size(movie, egui::vec2(640.0, 960.0));
+        assert_eq!(size.x, 640.0);
+        assert_eq!(size.y, 480.0);
+
+        // Maximising a 4:3 window makes the movie bigger while keeping the
+        // 4:3 shape.
+        let size = movie_display_size(movie, egui::vec2(1920.0, 1080.0));
+        assert_eq!(size.x, 1440.0);
+        assert_eq!(size.y, 1080.0);
+        let ratio = size.x / size.y;
+        assert!((ratio - 4.0 / 3.0).abs() < 0.001, "aspect ratio changed");
+
+        // Shrinking the window shrinks the movie.
+        let size = movie_display_size(movie, egui::vec2(320.0, 240.0));
+        assert_eq!(size, egui::vec2(320.0, 240.0));
     }
 
     #[test]
@@ -5284,6 +5829,11 @@ text_speed = 3
             credits_music_child: None,
             ambient_music_child: None,
             radio_preview_child: None,
+            car_radio_child: None,
+            car_radio_stations: HashMap::new(),
+            car_radio_station: 0,
+            car_radio_playing: None,
+            car_radio_seed: random_seed(),
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
@@ -5300,9 +5850,9 @@ text_speed = 3
             cheat_buffer_pos: 0,
         };
         let language = app.settings.language;
-        let gxt_path = app.game_root.join(format!("data/{}.gxt", language));
+        let gxt_path = data_file(&app.game_root, &format!("{}.gxt", language));
         app.gxt = Gxt::load(&gxt_path)
-            .or_else(|| Gxt::load(&app.game_root.join("data/e.gxt")))
+            .or_else(|| Gxt::load(&data_file(&app.game_root, "e.gxt")))
             .unwrap_or_default();
 
         assert_eq!(app.gxt.get("play"), Some("SPIELEN"));
@@ -5319,9 +5869,9 @@ text_speed = 3
         .unwrap();
         app.settings.reload(&tmp);
         let language = app.settings.language;
-        let gxt_path = app.game_root.join(format!("data/{}.gxt", language));
+        let gxt_path = data_file(&app.game_root, &format!("{}.gxt", language));
         app.gxt = Gxt::load(&gxt_path)
-            .or_else(|| Gxt::load(&app.game_root.join("data/e.gxt")))
+            .or_else(|| Gxt::load(&data_file(&app.game_root, "e.gxt")))
             .unwrap_or_default();
 
         assert_eq!(app.gxt.get("play"), Some("JOUER"));

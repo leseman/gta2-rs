@@ -126,7 +126,14 @@ pub struct StyCarInfo {
     /// `rating % 10` entries in the good/bad/average list the traffic picks
     /// its models from.
     pub rating: u8,
-    /// The remap palettes a traffic car may pick from
+    pub passengers: u8,
+    pub wreck: u8,
+    pub front_wheel_offset: i8,
+    pub rear_wheel_offset: i8,
+    pub front_window_offset: i8,
+    pub rear_window_offset: i8,
+    pub info_flags_2: u8,
+    pub doors: Vec<door_info>,
     /// (`Car::AssignRandomRemap_43A7D0`).
     ///
     /// The last pick is "no remap" - the car keeps its own palette
@@ -134,6 +141,41 @@ pub struct StyCarInfo {
     /// `num_remaps + 1` entries in the engine's own numbering.
     pub remaps: Vec<u8>,
 }
+
+
+/// Door entry for ped entry/exit position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct door_info {
+    /// X position relative to car centre (see special case above).
+    pub rx: i8,
+    /// Y position relative to car centre.
+    pub ry: i8,
+}
+
+
+/// Bitmap fields for car info_flags.
+/// Bit definitions for the car's info_flags byte.
+///
+/// Bit 0: emerg_lights  - Emergency vehicle lights
+/// Bit 1: roof_lights   - Roof-mounted lights (e.g., taxi, roof sign)
+/// Bit 2: forhire_lights - For hire lights (e.g., taxi sign)
+/// Bit 3: roof_decal   - Roof decorative decal
+///
+/// Constraints:
+/// - No car can have more than one of emerg_lights, roof_lights, forhire_lights & roof_decal
+/// - No car can be both cab and trailer (bit 0x10)
+/// - A car with rear emerg lights must have emerg lights as well
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum info_flag {
+    EmergLights = 0x01,
+    RoofLights = 0x02,
+    ForHireLights = 0x04,
+    RoofDecal = 0x08,
+}
+
+/// The `trailer` bit of a car model's `info_flags` (`car_info_flag`).
+/// Bit 0x10 marks a trailer.
+pub const CAR_INFO_FLAG_TRAILER: u8 = 0x10;
 
 /// One entry of the `OBJI` section: an object type and its sprite count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,9 +489,17 @@ impl StyFile {
                 h,
                 num_remaps,
                 num_doors,
+                passengers: 0,
+                wreck: 0,
+                front_wheel_offset: 0,
+                rear_wheel_offset: 0,
+                front_window_offset: 0,
+                rear_window_offset: 0,
+                info_flags_2: 0,
                 info_flags,
-                rating,
                 remaps,
+                doors: vec![],
+                rating,
             });
         }
         Some(info)
@@ -961,5 +1011,83 @@ mod tests {
     fn test_too_short_file() {
         let result = StyFile::parse(b"GBST");
         assert!(result.is_err());
+    }
+}
+
+/// A single delta modification for a sprite.
+/// Offsets are relative to the last position (initially 0), in pixels.
+/// Offsets take account of the 256-pixel-wide page layout.
+struct Delta {
+    /// Byte offset from the start of the sprite data (relative to last delta).
+    pub offset: u16,
+    /// Number of bytes of pixel data to modify.
+    pub length: u8,
+    /// Pixel modification data (RGBA bytes, matching sprite format).
+    pub data: Vec<u8>,
+}
+
+/// Store of deltas for a sprite, grouped by sprite index.
+///
+/// Deltas are applied on top of the base sprite pixels.
+/// Maximum 32 deltas per sprite.
+struct DeltaStore {
+    /// Deltas indexed by sprite index.
+    deltas: Vec<Vec<Delta>>,
+}
+
+impl DeltaStore {
+    /// Create a new empty delta store for the given number of sprites.
+    fn new(num_sprites: usize) -> Self {
+        let mut deltas = Vec::new();
+        for _ in 0..num_sprites {
+            deltas.push(Vec::new());
+        }
+        Self {
+            deltas,
+        }
+    }
+
+    /// Add a delta for the given sprite index.
+    /// Returns false if too many deltas already added (max 32).
+    fn add_delta(&mut self, sprite_index: usize, delta: Delta) -> bool {
+        if sprite_index >= self.deltas.len() {
+            return false;
+        }
+        if self.deltas[sprite_index].len() >= 32 {
+            return false;
+        }
+        self.deltas[sprite_index].push(delta);
+        true
+    }
+
+    /// Apply all deltas for a sprite to its pixel buffer.
+    /// The sprite width must be a multiple of 256 pixels for page alignment.
+    fn apply_deltas(&self, sprite: &mut StySprite) {
+        for (sprite_idx, sprite_deltas) in self.deltas.iter().enumerate() {
+            if sprite_idx != 0 {
+                continue; // Only apply to sprite 0 for now, or adjust as needed
+            }
+            let mut pos: u16 = 0;
+            for delta in sprite_deltas {
+                // offset is relative to last position
+                pos = pos.saturating_add(delta.offset);
+                // Ensure we don't go beyond sprite data
+                let max_pos = (sprite.width * sprite.height * 4) as u16;
+                if pos >= max_pos {
+                    continue;
+                }
+                // Apply delta data
+                let data_len = delta.data.len();
+                let pixel_data = &mut sprite.pixels;
+                let mut pixel_idx = pos as usize;
+                for i in 0..data_len {
+                    if pixel_idx >= pixel_data.len() {
+                        break;
+                    }
+                    pixel_data[pixel_idx] = delta.data[i];
+                    pixel_idx = pixel_idx.wrapping_add(1);
+                }
+            }
+        }
     }
 }
