@@ -2691,6 +2691,8 @@ pub struct MapRenderer {
     pub radio_station_timer: f32,
     /// The current radio station name to display (None when no car radio or timer expired).
     pub radio_station_name: Option<String>,
+    /// Duration of a frame in seconds (used for timer countdown).
+    pub frame_dt: f32,
 }
 
 /// A map object with its decoded sprite.
@@ -2923,6 +2925,7 @@ impl MapRenderer {
             brightness: 1.0,
             radio_station_timer: 0.0,
             radio_station_name: None,
+            frame_dt: 1.0 / 60.0,
         })
     }
 
@@ -3609,6 +3612,9 @@ impl MapRenderer {
     // Draw it at a fixed position above the other HUD elements to avoid layout shifts.
     if let Some(ref name) = self.radio_station_name {
         if self.radio_station_timer > 0.0 {
+            // Decrement the timer each frame to count down.
+            self.radio_station_timer =
+                (self.radio_station_timer - self.frame_dt).max(0.0);
             let center = screen.center();
             painter.text(
                 egui::pos2(center.x, 4.0), // Fixed position above clock
