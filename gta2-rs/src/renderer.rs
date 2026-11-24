@@ -7102,6 +7102,7 @@ mod tests {
             ped_rng: PedRng(0x2545_F491),
             traffic_counter: 0,
             traffic_models: TrafficModels::default(),
+            brightness: 1.0,
         }
     }
 
@@ -9201,6 +9202,7 @@ mod tests {
             ped_rng: PedRng(0x2545_F491),
             traffic_counter: 0,
             traffic_models: TrafficModels::default(),
+            brightness: 1.0,
         }
     }
 
