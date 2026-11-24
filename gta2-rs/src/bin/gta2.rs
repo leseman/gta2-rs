@@ -988,6 +988,13 @@ fn next_car_station(current: u32, delta: i32) -> u32 {
     (current + delta).rem_euclid(count) as u32
 }
 
+/// Step the lighting mode by `delta`, wrapping through the three modes.
+fn next_lighting_mode(current: LightingMode, delta: i32) -> LightingMode {
+    let count = LightingMode::ALL.len() as i32;
+    let index = (current.index() as i32 + delta).rem_euclid(count);
+    LightingMode::ALL[index as usize]
+}
+
 /// A per-process random seed, used to pick a radio station for each car.
 fn random_seed() -> u64 {
     use std::collections::hash_map::RandomState;
@@ -2082,22 +2089,6 @@ impl GameApp {
         nav
     }
 
-    /// Bottom-centred "Back" button used by the settings sub-screens.
-    /// Returns true when it was clicked.
-    fn back_button(ui: &mut egui::Ui) -> bool {
-        let mut back = false;
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-            if ui
-                .add(egui::Button::new(egui::RichText::new("Back").heading()).frame(false))
-                .clicked()
-            {
-                back = true;
-            }
-            ui.add_space(16.0);
-        });
-        back
-    }
-
     /// Yes/No dialog.  Returns `Some(true)` for Yes, `Some(false)` for No or
     /// ESC, and `None` while it is still open.
     fn draw_confirm(&mut self, ui: &mut egui::Ui, title: &str, question: &str) -> Option<bool> {
@@ -2298,13 +2289,13 @@ impl GameApp {
         ui.add_space(24.0);
 
         // Row navigation, like the other menus (0 = music, 1 = SFX,
-        // 2 = radio station, 3 = Restore defaults).
+        // 2 = radio station, 3 = Restore defaults, 4 = Back).
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            self.audio_row = if self.audio_row == 0 { 3 } else { self.audio_row - 1 };
+            self.audio_row = if self.audio_row == 0 { 4 } else { self.audio_row - 1 };
             self.play_sfx("sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            self.audio_row = (self.audio_row + 1) % 4;
+            self.audio_row = (self.audio_row + 1) % 5;
             self.play_sfx("sfx_menu_down.wav");
         }
 
@@ -2484,17 +2475,30 @@ impl GameApp {
             }
         }
 
-        // Back at the bottom, like the other menus.
+        // Back: a normal row, navigable with the arrow keys and selected with
+        // Enter, like every other menu.
+        ui.add_space(20.0);
+        let back_color = if self.audio_row == 4 {
+            egui::Color32::RED
+        } else {
+            egui::Color32::WHITE
+        };
         let mut back = false;
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-            if ui
-                .add(egui::Button::new(egui::RichText::new("Back").heading()).frame(false))
-                .clicked()
-            {
-                back = true;
+        ui.vertical_centered(|ui| {
+            let response = ui.add(
+                egui::Button::new(egui::RichText::new("Back").heading().color(back_color))
+                    .frame(false),
+            );
+            if response.hovered() {
+                self.audio_row = 4;
             }
-            ui.add_space(16.0);
+            back = response.clicked();
         });
+        if self.audio_row == 4 {
+            back |= ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+            });
+        }
         if back || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             let mut persist = false;
             if self.audio_music_dirty {
@@ -2519,53 +2523,136 @@ impl GameApp {
     /// The list is driven by [`LANGUAGES`].  Some rebuild-specific text is
     /// hard-coded in English, so not every string changes with the language.
     fn show_language_setup(&mut self, ui: &mut egui::Ui) {
-        let entries: Vec<MenuEntry> = LANGUAGES
+        let mut entries: Vec<MenuEntry> = LANGUAGES
             .iter()
             .map(|(_, name)| MenuEntry::new(*name))
             .collect();
+        entries.push(MenuEntry::new("Back"));
 
         match self.draw_menu(ui, Some("LANGUAGE SETUP"), &entries) {
             MenuNav::Select(i) if i < LANGUAGES.len() => {
                 self.set_language(LANGUAGES[i].0);
             }
-            MenuNav::Back => {
-                self.menu_back();
-                return;
-            }
-            MenuNav::Select(_) | MenuNav::None => {}
-        }
-
-        // Back button at the bottom, like the other settings screens.
-        if Self::back_button(ui) {
-            self.play_sfx("sfx_menu_back.wav");
-            self.menu_back();
+            MenuNav::Select(_) | MenuNav::Back => self.menu_back(),
+            MenuNav::None => {}
         }
     }
 
     /// Display setup: choose the gameplay lighting.
     ///
-    /// Noon and Dusk are fixed; "Time based" follows the in-game clock (Noon
+    /// The lighting mode is a `< value >` selector (like the radio station
+    /// selector) so more display options can be added here later.  Noon and
+    /// Dusk are fixed; "Time based" follows the in-game clock (Noon
     /// 06:00–17:59, Dusk 18:00–05:59) and can switch mid-level because the
     /// renderer evaluates its lighting flag every frame.
     fn show_display_setup(&mut self, ui: &mut egui::Ui) {
-        let entries: Vec<MenuEntry> = LightingMode::ALL
-            .iter()
-            .map(|mode| MenuEntry::new(mode.label()))
-            .collect();
+        ui.add_space(40.0);
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("DISPLAY SETUP").heading().strong());
+        });
+        ui.add_space(28.0);
 
-        match self.draw_menu(ui, Some("DISPLAY SETUP"), &entries) {
-            MenuNav::Select(i) if i < LightingMode::ALL.len() => {
-                self.set_lighting_mode(LightingMode::ALL[i]);
-            }
-            MenuNav::Back => {
-                self.menu_back();
-                return;
-            }
-            MenuNav::Select(_) | MenuNav::None => {}
+        // Two rows: the lighting selector (0) and Back (1).
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            self.menu_selected = if self.menu_selected == 0 {
+                1
+            } else {
+                self.menu_selected - 1
+            };
+            self.play_sfx("sfx_menu_up.wav");
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            self.menu_selected = (self.menu_selected + 1) % 2;
+            self.play_sfx("sfx_menu_down.wav");
         }
 
-        // Back button at the bottom, like the other settings screens.
-        if Self::back_button(ui) {
+        // Left/Right step through the lighting modes on the selector row.
+        // Consuming the keys keeps the widgets from also handling them.
+        let step = ui.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                -1
+            } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                1
+            } else {
+                0
+            }
+        });
+        if step != 0 && self.menu_selected == 0 {
+            let next = next_lighting_mode(self.settings.lighting_mode, step);
+            self.set_lighting_mode(next);
+        }
+
+        // Lighting selector, scrolled like the radio station selector.
+        let selector_color = if self.menu_selected == 0 {
+            egui::Color32::RED
+        } else {
+            egui::Color32::WHITE
+        };
+        let mut selector_step = 0;
+        let mut selector_hovered = false;
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("Lighting").heading().color(selector_color));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let left =
+                    ui.add(egui::Button::new(egui::RichText::new("<").heading()).frame(false));
+                if left.hovered() {
+                    selector_hovered = true;
+                }
+                if left.clicked() {
+                    selector_step = -1;
+                }
+
+                let name = self.settings.lighting_mode.label();
+                let response =
+                    ui.label(egui::RichText::new(name).heading().color(selector_color));
+                if response.hovered() {
+                    selector_hovered = true;
+                }
+
+                let right =
+                    ui.add(egui::Button::new(egui::RichText::new(">").heading()).frame(false));
+                if right.hovered() {
+                    selector_hovered = true;
+                }
+                if right.clicked() {
+                    selector_step = 1;
+                }
+            });
+        });
+        if selector_hovered {
+            self.menu_selected = 0;
+        }
+        if selector_step != 0 {
+            let next = next_lighting_mode(self.settings.lighting_mode, selector_step);
+            self.set_lighting_mode(next);
+        }
+
+        // Back: a normal row, navigable with the arrow keys and selected with
+        // Enter, like every other menu.
+        ui.add_space(28.0);
+        let back_color = if self.menu_selected == 1 {
+            egui::Color32::RED
+        } else {
+            egui::Color32::WHITE
+        };
+        let mut back = false;
+        ui.vertical_centered(|ui| {
+            let response = ui.add(
+                egui::Button::new(egui::RichText::new("Back").heading().color(back_color))
+                    .frame(false),
+            );
+            if response.hovered() {
+                self.menu_selected = 1;
+            }
+            back = response.clicked();
+        });
+        if self.menu_selected == 1 {
+            back |= ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+            });
+        }
+        if back || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.play_sfx("sfx_menu_back.wav");
             self.menu_back();
         }
@@ -2752,8 +2839,6 @@ impl GameApp {
             }
             MenuNav::Select(2) => {
                 self.menu_open(Screen::DisplaySetup);
-                // Start the cursor on the lighting mode that is active.
-                self.menu_selected = self.settings.lighting_mode.index();
             }
             MenuNav::Select(4) => {
                 self.menu_open(Screen::LanguageSetup);
@@ -3015,17 +3100,27 @@ impl GameApp {
             ("Radio Next", &|s: &Settings| s.radio_next_dik, &|s: &mut Settings, v: u16| s.radio_next_dik = v),
         ];
         let n_actions = actions.len();
+        // Navigable rows: the bindings, then Restore defaults, then Back.
+        let restore_row = n_actions;
+        let back_row = n_actions + 1;
+        let n_rows = n_actions + 2;
+        if self.options_row >= n_rows {
+            self.options_row = 0;
+        }
 
-        // Arrow-key navigation
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            if self.options_row > 0 {
-                self.options_row -= 1;
+        // Arrow-key navigation (wraps, like the other menus).  While a key
+        // capture is armed the arrows are remapped instead.
+        if self.options_capture.is_none() {
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                self.options_row = if self.options_row == 0 {
+                    n_rows - 1
+                } else {
+                    self.options_row - 1
+                };
                 self.play_sfx("sfx_menu_up.wav");
             }
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            if self.options_row < n_actions - 1 {
-                self.options_row += 1;
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                self.options_row = (self.options_row + 1) % n_rows;
                 self.play_sfx("sfx_menu_down.wav");
             }
         }
@@ -3121,24 +3216,48 @@ impl GameApp {
             if response.hovered() {
                 self.options_row = i;
             }
-            let enter_or_click = if selected {
-                ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    || ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
-            } else {
-                response.clicked()
-            };
-            if enter_or_click && self.options_capture.is_none() {
+            // Mouse click on the row, or Enter while it is selected, arms the
+            // key capture.  Checking the row's own response avoids a click on
+            // another widget (Restore/Back) arming a binding by accident.
+            let enter = selected
+                && self.options_capture.is_none()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (response.clicked() || enter) && self.options_capture.is_none() {
                 self.options_capture = Some(i);
                 self.play_sfx("sfx_menu_select.wav");
             }
         }
 
+        // Restore defaults: a normal row, navigable with the arrow keys and
+        // selected with Enter, styled like the other menus (no divider or
+        // framed button).
         ui.add_space(20.0);
-        ui.separator();
-        ui.add_space(10.0);
-
-        // Revert to defaults
-        if ui.button("Revert to Defaults").clicked() {
+        let restore_color = if self.options_row == restore_row {
+            egui::Color32::RED
+        } else {
+            egui::Color32::WHITE
+        };
+        let mut restore = false;
+        ui.vertical_centered(|ui| {
+            let response = ui.add(
+                egui::Button::new(
+                    egui::RichText::new("Restore defaults")
+                        .heading()
+                        .color(restore_color),
+                )
+                .frame(false),
+            );
+            if response.hovered() {
+                self.options_row = restore_row;
+            }
+            restore = response.clicked();
+        });
+        if self.options_row == restore_row {
+            restore |= ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+            });
+        }
+        if restore {
             self.settings.move_forward_dik = 0xC8;
             self.settings.move_backward_dik = 0xD0;
             self.settings.turn_left_dik = 0xCB;
@@ -3154,12 +3273,31 @@ impl GameApp {
             self.status = "Control bindings reset to defaults".into();
         }
 
-        ui.add_space(10.0);
-
-        // Back
-        if ui.button("Back").clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Escape))
-        {
+        // Back: a normal row, navigable with the arrow keys and selected with
+        // Enter.
+        ui.add_space(12.0);
+        let back_color = if self.options_row == back_row {
+            egui::Color32::RED
+        } else {
+            egui::Color32::WHITE
+        };
+        let mut back = false;
+        ui.vertical_centered(|ui| {
+            let response = ui.add(
+                egui::Button::new(egui::RichText::new("Back").heading().color(back_color))
+                    .frame(false),
+            );
+            if response.hovered() {
+                self.options_row = back_row;
+            }
+            back = response.clicked();
+        });
+        if self.options_row == back_row {
+            back |= ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+            });
+        }
+        if back || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.play_sfx("sfx_menu_back.wav");
             self.options_view = OptionsView::CategorySelect;
             self.options_row = 0;
@@ -6068,6 +6206,27 @@ window_height = 480
             assert_eq!(mode.index(), i);
             assert_eq!(LightingMode::from_key(mode.key()), Some(*mode));
         }
+    }
+
+    #[test]
+    fn next_lighting_mode_wraps_through_the_modes() {
+        assert_eq!(next_lighting_mode(LightingMode::Noon, 1), LightingMode::Dusk);
+        assert_eq!(
+            next_lighting_mode(LightingMode::Dusk, 1),
+            LightingMode::TimeBased
+        );
+        assert_eq!(
+            next_lighting_mode(LightingMode::TimeBased, 1),
+            LightingMode::Noon
+        );
+        assert_eq!(
+            next_lighting_mode(LightingMode::Noon, -1),
+            LightingMode::TimeBased
+        );
+        assert_eq!(
+            next_lighting_mode(LightingMode::Dusk, -1),
+            LightingMode::Noon
+        );
     }
 
     #[test]
