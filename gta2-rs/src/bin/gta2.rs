@@ -4342,11 +4342,14 @@ impl GameApp {
         let (show_radio, station_name) = if self.radio_station_display_timer > 0.0 {
             // When in a car, show the car's station; otherwise show the settings station.
             let station_idx = if self.current_car_index().is_some() {
+                // In car: use car_radio_station (0-10)
                 self.car_radio_station
             } else {
+                // Outside car: use settings radio_station
                 self.settings.radio_station
             };
             let idx = (station_idx % RADIO_SELECTION_COUNT) as usize;
+            // For settings, Radio off is at index RADIO_OFF_IDX (11), which has no station name in RADIO_STATIONS
             if idx == RADIO_OFF_IDX as usize {
                 (true, None) // Radio off - don't show name
             } else {
@@ -4788,14 +4791,18 @@ impl GameApp {
             return;
         };
         self.car_radio_station = station;
+        
         let Some((file, _)) = RADIO_STATIONS.get(station as usize) else {
             self.stop_car_radio();
             return;
         };
+        
         // A different station needs a different track: stop the old one.
         if self.car_radio_playing != Some(station) {
             stop_music_child(&mut self.car_radio_child);
             self.car_radio_playing = Some(station);
+            // Set timer to display the new station name when entering a car or changing stations.
+            self.radio_station_display_timer = 3.0;
         }
         let path = gtaudio_dir(&self.game_root).join(file);
         // The radio is music, so it uses the CD volume.
