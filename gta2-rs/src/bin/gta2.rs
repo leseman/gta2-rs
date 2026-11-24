@@ -4283,6 +4283,7 @@ impl GameApp {
             } else {
                 self.settings.radio_station =
                     (self.settings.radio_station + RADIO_SELECTION_COUNT - 1) % RADIO_SELECTION_COUNT;
+                self.radio_station_display_timer = 3.0; // Start displaying the station name
             }
         }
         if dik_pressed(ui, self.settings.radio_next_dik) {
@@ -4291,6 +4292,7 @@ impl GameApp {
             } else {
                 self.settings.radio_station =
                     (self.settings.radio_station + 1) % RADIO_SELECTION_COUNT;
+                self.radio_station_display_timer = 3.0; // Start displaying the station name
             }
         }
 
@@ -4734,6 +4736,8 @@ impl GameApp {
         } else if left {
             self.stop_car_radio();
             self.start_ambient_music();
+            // Clear radio station display when player exits the car.
+            self.radio_station_display_timer = 0.0;
         }
     }
 
