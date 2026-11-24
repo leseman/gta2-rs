@@ -2683,10 +2683,6 @@ impl GameApp {
                 if let Some(renderer) = self.map_renderer.as_mut() {
                     renderer.brightness = 0.5 + (self.settings.gamma as f32 / 30.0) * 0.5;
                 }
-                // Save when not dragging (deferred until release).
-                if !is_dragged {
-                    self.save_settings();
-                }
             }
             hovered = response.hovered();
             dragged = is_dragged;
@@ -2721,7 +2717,7 @@ impl GameApp {
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
             });
         }
-        if restore || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if restore {
             self.settings.lighting_mode = LightingMode::TimeBased;
             self.settings.gamma = 10;
             self.apply_lighting_mode();
@@ -2756,6 +2752,7 @@ impl GameApp {
         }
         if back || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.play_sfx("sfx_menu_back.wav");
+            self.save_settings();
             self.menu_back();
         }
     }
