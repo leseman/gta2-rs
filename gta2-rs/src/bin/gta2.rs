@@ -4836,10 +4836,9 @@ impl GameApp {
         }
         self.car_radio_station = next;
         // Set timer to display the new station name for 3 seconds.
-        self.radio_station_display_timer = 3.0;
         // Restart the track with the newly selected station.
         self.stop_car_radio();
-        self.start_car_radio();
+        self.start_car_radio();  // start_car_radio sets the timer
     }
 
     /// Step the radio selection by `delta` entries (wrapping) and preview the
