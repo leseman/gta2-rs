@@ -4363,7 +4363,7 @@ impl GameApp {
                 if show_radio {
                     renderer.radio_station_timer = self.radio_station_display_timer;
                     renderer.radio_station_name = station_name.map(|s| s.to_string());
-                    // Decrement timer.
+                    // Decrement app's timer for next frame.
                     self.radio_station_display_timer =
                         (self.radio_station_display_timer - self.frame_dt).max(0.0);
                 } else {
