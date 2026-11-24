@@ -2683,6 +2683,10 @@ pub struct MapRenderer {
     /// from the `CARI` `rating` byte; the rebuild keeps them together and
     /// picks by the zone's good/bad ratios.
     traffic_models: TrafficModels,
+    /// Brightness adjustment factor for the final render (0.5..1.5, default 1.0).
+    /// This is applied as a multiplier to the final color after all lighting
+    /// calculations, effectively adjusting overall scene brightness.
+    pub brightness: f32,
 }
 
 /// A map object with its decoded sprite.
@@ -2912,6 +2916,7 @@ impl MapRenderer {
             ped_rng: PedRng(0x2545_F491),
             traffic_counter: 0,
             traffic_models,
+            brightness: 1.0,
         })
     }
 
@@ -5402,17 +5407,20 @@ impl MapRenderer {
     ///
     /// Noon: `texture * shade/255`.
     /// Dusk: `min(1, ambient + (shade/255)^2 * sum(light))`.
+    /// The result is multiplied by `brightness` (default 1.0) for overall
+    /// scene brightness adjustment.
     fn shade_color(&self, shade: u8, pos: [f32; 3]) -> egui::Color32 {
         let shade = shade as f32 / 255.0;
+        let brightness = self.brightness;
         if !self.lighting || self.ambient >= 1.0 {
-            let v = (shade * 255.0).round().clamp(0.0, 255.0) as u8;
+            let v = (shade * brightness * 255.0).round().clamp(0.0, 255.0) as u8;
             return egui::Color32::from_rgb(v, v, v);
         }
         let sum = self.light_sum(pos);
         let mut rgb = [0u8; 3];
         for c in 0..3 {
             let v = self.ambient + shade * shade * sum[c];
-            rgb[c] = (v.min(1.0) * 255.0).round() as u8;
+            rgb[c] = (v.min(1.0) * brightness * 255.0).round().clamp(0.0, 255.0) as u8;
         }
         egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
     }

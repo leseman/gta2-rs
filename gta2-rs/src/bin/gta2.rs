@@ -2647,7 +2647,7 @@ impl GameApp {
             self.set_lighting_mode(next);
         }
 
-        // Row 1: Brightness slider.
+        // Row 1: Brightness slider (horizontal, like the audio sliders).
         // In the original, "gamma" is effectively a brightness control (0=dark, 30=bright).
         // We'll expose it as "Brightness" for clarity, but persist it as "gamma" for compat.
         let brightness_color = if self.menu_selected == 1 {
@@ -2661,7 +2661,6 @@ impl GameApp {
             ui.add_space(4.0);
             let response = ui.add(
                 egui::Slider::new(&mut brightness, 0..=30)
-                    .vertical()
                     .show_value(false)
                     .text(""),
             );
@@ -4128,6 +4127,10 @@ impl GameApp {
                     self.map_renderer = Some(renderer);
                     self.gmp_map = Some(gmp_map);
                     self.player_start = player_start;
+                    // Set initial brightness from settings.
+                    if let Some(renderer) = self.map_renderer.as_mut() {
+                        renderer.brightness = 0.5 + (self.settings.gamma as f32 / 30.0) * 0.5;
+                    }
                 }
                 Err(e) => eprintln!("{e}"),
             }
@@ -4196,6 +4199,9 @@ impl GameApp {
                 // constant.  The renderer reads this flag every frame, so the
                 // pass can switch between Noon and Dusk mid-level.
                 renderer.lighting = lighting_mode.dusk_at(renderer.clock);
+                // Apply brightness: gamma 10 (default) = 1.0, range 0..=30 maps
+                // to brightness 0.5..1.5 (practical adjustment range).
+                renderer.brightness = 0.5 + (self.settings.gamma as f32 / 30.0) * 0.5;
 
                 // Car entry/exit: press Enter near a parked car to enter it;
                 // press again to exit.
@@ -5641,6 +5647,7 @@ mod tests {
         let sty = StyFile::parse(&sty_bytes).expect("style file");
         let mut renderer = MapRenderer::new(sty, None).expect("renderer");
         renderer.set_player(0.0, 0.0, 0.0, 0.0, PlayerSprites::default(), None);
+        renderer.brightness = 1.0; // Default brightness.
         renderer
             .player_mut()
             .expect("player")
@@ -5950,6 +5957,7 @@ mod tests {
         let pal_data = sty.extract_palette_data();
         let gmp = parse_gmp(&gmp_data).expect("wil.gmp parses");
         let mut renderer = MapRenderer::new(sty, pal_data).expect("renderer");
+        renderer.brightness = 1.0; // Default brightness.
         // The scripted spawn, with the camera on the player.
         renderer.set_player(159.5, 139.5, 2.0, 0.0, PlayerSprites::default(), Some(&gmp));
 
