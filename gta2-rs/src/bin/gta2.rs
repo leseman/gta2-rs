@@ -4274,25 +4274,14 @@ impl GameApp {
         self.on_car_state_change(entered_car, left_car);
 
         // Radio station switching.
-        // When inside a car, cycle the car-specific radio station.
-        // Outside a car, cycle the settings radio station (audio setup screen).
+        // Radio stations only work when inside a car.
         let in_car = self.current_car_index().is_some();
-        if dik_pressed(ui, self.settings.radio_prev_dik) {
-            if in_car {
+        if in_car {
+            if dik_pressed(ui, self.settings.radio_prev_dik) {
                 self.cycle_car_radio(-1);
-            } else {
-                self.settings.radio_station =
-                    (self.settings.radio_station + RADIO_SELECTION_COUNT - 1) % RADIO_SELECTION_COUNT;
-                self.radio_station_display_timer = 3.0; // Start displaying the station name
             }
-        }
-        if dik_pressed(ui, self.settings.radio_next_dik) {
-            if in_car {
+            if dik_pressed(ui, self.settings.radio_next_dik) {
                 self.cycle_car_radio(1);
-            } else {
-                self.settings.radio_station =
-                    (self.settings.radio_station + 1) % RADIO_SELECTION_COUNT;
-                self.radio_station_display_timer = 3.0; // Start displaying the station name
             }
         }
 

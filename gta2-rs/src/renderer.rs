@@ -3606,17 +3606,17 @@ impl MapRenderer {
     const BAR_WIDTH: f32 = 120.0;
 
     // Radio station name: displayed at top-center for 3 seconds when changed.
+    // Draw it at a fixed position above the other HUD elements to avoid layout shifts.
     if let Some(ref name) = self.radio_station_name {
         if self.radio_station_timer > 0.0 {
             let center = screen.center();
             painter.text(
-                egui::pos2(center.x, y),
+                egui::pos2(center.x, 4.0), // Fixed position above clock
                 egui::Align2::CENTER_TOP,
                 name,
                 egui::FontId::proportional(26.0),
                 egui::Color32::from_rgb(90, 150, 255), // Same color as armour bar
             );
-            y += 36.0; // Space after the station name
         }
     }
 
