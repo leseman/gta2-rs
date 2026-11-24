@@ -2687,6 +2687,27 @@ impl GameApp {
             hovered = response.hovered();
             dragged = is_dragged;
         });
+
+        // Arrow keys for brightness when row 1 is selected.
+        if !dragged && self.menu_selected == 1 {
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+                self.settings.gamma = self.settings.gamma.saturating_sub(4);
+                self.apply_brightness();
+                self.save_settings();
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                self.settings.gamma = (self.settings.gamma + 4).min(30);
+                self.apply_brightness();
+                self.save_settings();
+            }
+        }
+
+        // Restore defaults for brightness when row 1 is selected.
+        if self.menu_selected == 1 && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.settings.gamma = 10;
+            self.apply_brightness();
+            self.save_settings();
+        }
         if hovered {
             self.menu_selected = 1;
         }
@@ -4405,6 +4426,13 @@ impl GameApp {
         self.settings.lighting_mode = mode;
         self.apply_lighting_mode();
         self.save_settings();
+    }
+
+    /// Apply the current gamma/brightness setting to the renderer.
+    fn apply_brightness(&mut self) {
+        if let Some(renderer) = self.map_renderer.as_mut() {
+            renderer.brightness = 0.5 + (self.settings.gamma as f32 / 30.0) * 0.5;
+        }
     }
 
     /// Check whether the manager signaled a settings reload (SIGUSR1) and, if
