@@ -4340,29 +4340,26 @@ impl GameApp {
         }
 
         // Render the map
-        // Extract radio station info before borrowing renderer (avoid borrow conflict).
-        // Radio station name is only shown when the player is in a car.
+        // Radio station info: shown when timer > 0 and player is in car.
         let in_car = self.current_car_index().is_some();
-        let (show_radio, station_name) = if self.radio_station_display_timer > 0.0 && in_car {
-            // In car: show the car's station name
+        let station_name = if in_car && self.radio_station_display_timer > 0.0 {
             let station_idx = self.car_radio_station;
             let idx = (station_idx % RADIO_SELECTION_COUNT) as usize;
-            // Radio off (index 11) has no entry in RADIO_STATIONS, use the constant name
             if idx == RADIO_OFF_IDX as usize {
-                (true, Some(RADIO_OFF_NAME))
+                Some(RADIO_OFF_NAME)
             } else {
-                (true, RADIO_STATIONS.get(idx).copied().map(|(_, name)| name))
+                RADIO_STATIONS.get(idx).copied().map(|(_, name)| name)
             }
         } else {
-            (false, None)
+            None
         };
 
         if let Some(renderer) = self.map_renderer.as_mut() {
             if let Some(gmp_map) = &self.gmp_map {
                 // Set up radio station display info.
-                if show_radio {
+                if let Some(ref name) = station_name {
                     renderer.radio_station_timer = self.radio_station_display_timer;
-                    renderer.radio_station_name = station_name.map(|s| s.to_string());
+                    renderer.radio_station_name = Some(name.to_string());
                     // Decrement timer for next frame.
                     self.radio_station_display_timer =
                         (self.radio_station_display_timer - self.frame_dt).max(0.0);
