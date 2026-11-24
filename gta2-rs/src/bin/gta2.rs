@@ -997,11 +997,13 @@ fn next_radio_station(current: u32, delta: i32) -> u32 {
     (current + delta).rem_euclid(count) as u32
 }
 
-/// Step the car radio station by `delta`, wrapping through the stations.
+/// Step the car radio station by `delta`, wrapping through the stations and "Radio off".
 fn next_car_station(current: u32, delta: i32) -> u32 {
-    let count = RADIO_STATION_COUNT as i32;
-    let current = (current % RADIO_STATION_COUNT) as i32;
-    (current + delta).rem_euclid(count) as u32
+    // 12 options: 11 stations (0-10) + "Radio off" (11)
+    let count = RADIO_SELECTION_COUNT as u32;
+    // Use wrapping_add to handle negative delta correctly
+    let next = (current as i64 + delta as i64).rem_euclid(count as i64) as u32;
+    next
 }
 
 /// Step the lighting mode by `delta`, wrapping through the three modes.
@@ -4345,7 +4347,12 @@ impl GameApp {
             // In car: show the car's station name
             let station_idx = self.car_radio_station;
             let idx = (station_idx % RADIO_SELECTION_COUNT) as usize;
-            (true, RADIO_STATIONS.get(idx).copied().map(|(_, name)| name))
+            // Radio off (index 11) has no entry in RADIO_STATIONS, use the constant name
+            if idx == RADIO_OFF_IDX as usize {
+                (true, Some(RADIO_OFF_NAME))
+            } else {
+                (true, RADIO_STATIONS.get(idx).copied().map(|(_, name)| name))
+            }
         } else {
             (false, None)
         };
@@ -4776,12 +4783,21 @@ impl GameApp {
     ///
     /// The radio replaces the city ambience while the player is in a car.
     /// The track loops until the station changes or the player gets out.
+    /// "Radio off" (station 11) stops the radio but can still be cycled through.
     fn start_car_radio(&mut self) {
         let Some(station) = self.assigned_car_station() else {
             self.stop_car_radio();
             return;
         };
         self.car_radio_station = station;
+        
+        self.radio_station_display_timer = 3.0; // Start displaying the station name
+        
+        // Radio off (station 11) - stop the radio
+        if station == RADIO_OFF_IDX {
+            self.stop_car_radio();
+            return;
+        }
         
         let Some((file, _)) = RADIO_STATIONS.get(station as usize) else {
             self.stop_car_radio();
@@ -4792,8 +4808,6 @@ impl GameApp {
         if self.car_radio_playing != Some(station) {
             stop_music_child(&mut self.car_radio_child);
             self.car_radio_playing = Some(station);
-            // Set timer to display the new station name when entering a car or changing stations.
-            self.radio_station_display_timer = 3.0;
         }
         let path = gtaudio_dir(&self.game_root).join(file);
         // The radio is music, so it uses the CD volume.
@@ -5710,21 +5724,18 @@ mod tests {
 
     #[test]
     fn cycling_the_car_radio_wraps_around() {
-        let count = RADIO_STATION_COUNT;
+        // 11 stations + "Radio off" = 12 total options
+        let count = RADIO_SELECTION_COUNT;
         for start in 0..count {
-            // Step forward past the last station wraps to the first one.
+            // Step forward past the last option wraps to the first one.
             assert_eq!(next_car_station(start, 1), (start + 1) % count);
-            // Step back before the first station wraps to the last one.
-            assert_eq!(
-                next_car_station(start, -1),
-                (start + count - 1) % count
-            );
+            // Step back before the first option wraps to the last one.
+            assert_eq!(next_car_station(start, -1), (start + count - 1) % count);
             // A full turn comes back to the same station.
             assert_eq!(next_car_station(start, count as i32), start);
         }
-        // The car radio has no "radio off" entry: it always lands on a
-        // playable station.
-        assert!(next_car_station(count - 1, 1) < count);
+        // The car radio now has "Radio off" (index 11): cycling from station 10 goes to Radio off.
+        assert_eq!(next_car_station(RADIO_STATION_COUNT - 1, 1), RADIO_OFF_IDX);
     }
 
     /// Build a renderer whose player sits in the parked car `car_index`.
