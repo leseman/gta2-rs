@@ -2655,25 +2655,45 @@ impl GameApp {
         } else {
             egui::Color32::WHITE
         };
-        let mut brightness = self.settings.gamma;
+        let mut hovered = false;
+        let mut dragged = false;
+
         ui.vertical_centered(|ui| {
             ui.label(egui::RichText::new("Brightness").heading().color(brightness_color));
             ui.add_space(4.0);
+
+            // Red accent for the filled track and the handle.
+            let visuals = ui.visuals_mut();
+            visuals.selection.bg_fill = egui::Color32::RED;
+            visuals.widgets.hovered.bg_fill = egui::Color32::RED;
+            visuals.widgets.active.bg_fill = egui::Color32::from_rgb(255, 96, 96);
+            visuals.widgets.hovered.fg_stroke.color = egui::Color32::WHITE;
+            visuals.widgets.active.fg_stroke.color = egui::Color32::WHITE;
+
+            let mut value = self.settings.gamma.clamp(0, 30);
             let response = ui.add(
-                egui::Slider::new(&mut brightness, 0..=30)
+                egui::Slider::new(&mut value, 0..=30)
                     .show_value(false)
                     .text(""),
             );
+            let is_dragged = response.dragged();
             if response.changed() {
-                self.settings.gamma = brightness.min(30);
-                self.save_settings();
+                self.settings.gamma = value;
+                // Update brightness in renderer for live feedback.
+                if let Some(renderer) = self.map_renderer.as_mut() {
+                    renderer.brightness = 0.5 + (self.settings.gamma as f32 / 30.0) * 0.5;
+                }
+                // Save when not dragging (deferred until release).
+                if !is_dragged {
+                    self.save_settings();
+                }
             }
-            if response.hovered() {
-                self.menu_selected = 1;
-            }
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new(format!("{}/30", brightness)).weak());
+            hovered = response.hovered();
+            dragged = is_dragged;
         });
+        if hovered {
+            self.menu_selected = 1;
+        }
 
         // Row 2: Restore defaults.
         let restore_color = if self.menu_selected == 2 {
