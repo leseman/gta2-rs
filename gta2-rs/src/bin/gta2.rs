@@ -4351,7 +4351,18 @@ impl GameApp {
         // Render the map
         // Extract radio station info before borrowing renderer (avoid borrow conflict).
         let (show_radio, station_name) = if self.radio_station_display_timer > 0.0 {
-            (true, self.get_current_radio_station_name())
+            // When in a car, show the car's station; otherwise show the settings station.
+            let station_idx = if self.current_car_index().is_some() {
+                self.car_radio_station
+            } else {
+                self.settings.radio_station
+            };
+            let idx = (station_idx % RADIO_SELECTION_COUNT) as usize;
+            if idx == RADIO_OFF_IDX as usize {
+                (true, None) // Radio off - don't show name
+            } else {
+                (true, RADIO_STATIONS.get(idx).copied().map(|(_, name)| name))
+            }
         } else {
             (false, None)
         };
