@@ -294,10 +294,83 @@ fn delete_player_slot(game_root: &Path, index: usize) {
     let _ = std::fs::remove_file(&path);
 }
 
+/// How the gameplay lighting is chosen.
+///
+/// The original engine only had a Noon/Dusk switch (`Screen\lighting`), which
+/// the manager wrote as the `[video] lighting` boolean.  The rebuild adds a
+/// third, clock-driven mode: Noon from 06:00 to 17:59, Dusk from 18:00 to
+/// 05:59.  Because the renderer evaluates its lighting flag every frame, the
+/// time-based mode can switch mid-level.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LightingMode {
+    Noon,
+    Dusk,
+    TimeBased,
+}
+
+impl LightingMode {
+    /// The three modes in menu order.
+    const ALL: [LightingMode; 3] = [
+        LightingMode::Noon,
+        LightingMode::Dusk,
+        LightingMode::TimeBased,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            LightingMode::Noon => "Noon",
+            LightingMode::Dusk => "Dusk",
+            LightingMode::TimeBased => "Time based",
+        }
+    }
+
+    /// The value stored under `[video] lighting_mode`.
+    fn key(self) -> &'static str {
+        match self {
+            LightingMode::Noon => "noon",
+            LightingMode::Dusk => "dusk",
+            LightingMode::TimeBased => "time",
+        }
+    }
+
+    fn from_key(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "noon" => Some(LightingMode::Noon),
+            "dusk" => Some(LightingMode::Dusk),
+            "time" | "time_based" | "time-based" => Some(LightingMode::TimeBased),
+            _ => None,
+        }
+    }
+
+    /// Index of this mode in [`LightingMode::ALL`].
+    fn index(self) -> usize {
+        match self {
+            LightingMode::Noon => 0,
+            LightingMode::Dusk => 1,
+            LightingMode::TimeBased => 2,
+        }
+    }
+
+    /// Whether the Dusk lighting pass is active at `clock` (minutes since
+    /// midnight).  Noon runs 06:00–17:59, Dusk 18:00–05:59; the fixed modes
+    /// ignore the clock.
+    fn dusk_at(self, clock: f32) -> bool {
+        match self {
+            LightingMode::Noon => false,
+            LightingMode::Dusk => true,
+            LightingMode::TimeBased => {
+                let clock = clock.rem_euclid(24.0 * 60.0);
+                // Noon is [06:00, 18:00); everything else is Dusk.
+                !(360.0..1080.0).contains(&clock)
+            }
+        }
+    }
+}
+
 /// Persisted settings, read from `gta2.toml`.
 struct Settings {
     language: char,
-    lighting: bool,
+    lighting_mode: LightingMode,
     gamma: u32,
     max_frame_rate: bool,
     start_mode: bool,
@@ -418,9 +491,22 @@ impl Settings {
             .and_then(|v| v.as_str())
             .map(|s| s.chars().next().unwrap_or(DEFAULT_LANGUAGE))
             .unwrap_or(DEFAULT_LANGUAGE);
+        // The manager's original toggle is a Noon/Dusk boolean; the rebuild's
+        // `lighting_mode` key also understands the clock-driven mode.  Fall
+        // back to the boolean when the key is absent.
+        let legacy_dusk = get_bool("lighting", true);
+        let lighting_mode = video
+            .get("lighting_mode")
+            .and_then(|v| v.as_str())
+            .and_then(LightingMode::from_key)
+            .unwrap_or(if legacy_dusk {
+                LightingMode::Dusk
+            } else {
+                LightingMode::Noon
+            });
         Settings {
             language,
-            lighting: get_bool("lighting", true),
+            lighting_mode,
             gamma: get_u32("gamma", 10),
             max_frame_rate: get_bool("max_frame_rate", true),
             start_mode: get_bool("start_mode", true),
@@ -469,7 +555,10 @@ impl Settings {
         wl!("language = \"{}\"", self.language);
         wl!();
         wl!("[video]");
-        wl!("lighting = {}", self.lighting);
+        // Keep the manager's Noon/Dusk boolean in sync (Dusk = true) and add
+        // the richer mode key the rebuild understands.
+        wl!("lighting = {}", self.lighting_mode != LightingMode::Noon);
+        wl!("lighting_mode = \"{}\"", self.lighting_mode.key());
         wl!("gamma = {}", self.gamma);
         wl!("max_frame_rate = {}", self.max_frame_rate);
         wl!("start_mode = {}", self.start_mode);
@@ -518,6 +607,7 @@ enum Screen {
     ControlSettings,
     AudioSetup,
     LanguageSetup,
+    DisplaySetup,
     LoadGame,
     SaveGame,
     DeleteGame,
@@ -1100,7 +1190,7 @@ fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
         | Screen::LoadConfirm | Screen::DeleteConfirm | Screen::PlayMenu
         | Screen::PausePlayMenu | Screen::AreaSelect | Screen::OverwriteConfirm
         | Screen::SaveDeleteConfirm | Screen::Briefs | Screen::AudioSetup
-        | Screen::LanguageSetup => {
+        | Screen::LanguageSetup | Screen::DisplaySetup => {
             MusicTrack::Menu
         }
     }
@@ -1992,6 +2082,22 @@ impl GameApp {
         nav
     }
 
+    /// Bottom-centred "Back" button used by the settings sub-screens.
+    /// Returns true when it was clicked.
+    fn back_button(ui: &mut egui::Ui) -> bool {
+        let mut back = false;
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+            if ui
+                .add(egui::Button::new(egui::RichText::new("Back").heading()).frame(false))
+                .clicked()
+            {
+                back = true;
+            }
+            ui.add_space(16.0);
+        });
+        back
+    }
+
     /// Yes/No dialog.  Returns `Some(true)` for Yes, `Some(false)` for No or
     /// ESC, and `None` while it is still open.
     fn draw_confirm(&mut self, ui: &mut egui::Ui, title: &str, question: &str) -> Option<bool> {
@@ -2430,17 +2536,36 @@ impl GameApp {
         }
 
         // Back button at the bottom, like the other settings screens.
-        let mut back = false;
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-            if ui
-                .add(egui::Button::new(egui::RichText::new("Back").heading()).frame(false))
-                .clicked()
-            {
-                back = true;
+        if Self::back_button(ui) {
+            self.play_sfx("sfx_menu_back.wav");
+            self.menu_back();
+        }
+    }
+
+    /// Display setup: choose the gameplay lighting.
+    ///
+    /// Noon and Dusk are fixed; "Time based" follows the in-game clock (Noon
+    /// 06:00–17:59, Dusk 18:00–05:59) and can switch mid-level because the
+    /// renderer evaluates its lighting flag every frame.
+    fn show_display_setup(&mut self, ui: &mut egui::Ui) {
+        let entries: Vec<MenuEntry> = LightingMode::ALL
+            .iter()
+            .map(|mode| MenuEntry::new(mode.label()))
+            .collect();
+
+        match self.draw_menu(ui, Some("DISPLAY SETUP"), &entries) {
+            MenuNav::Select(i) if i < LightingMode::ALL.len() => {
+                self.set_lighting_mode(LightingMode::ALL[i]);
             }
-            ui.add_space(16.0);
-        });
-        if back {
+            MenuNav::Back => {
+                self.menu_back();
+                return;
+            }
+            MenuNav::Select(_) | MenuNav::None => {}
+        }
+
+        // Back button at the bottom, like the other settings screens.
+        if Self::back_button(ui) {
             self.play_sfx("sfx_menu_back.wav");
             self.menu_back();
         }
@@ -2603,13 +2728,13 @@ impl GameApp {
         }
     }
 
-    /// Options categories.  Controller, audio and language setup are
+    /// Options categories.  Controller, audio, language and display setup are
     /// implemented; the rest are placeholders.
     fn show_options_menu(&mut self, ui: &mut egui::Ui) {
         let entries = [
             MenuEntry::new("Controller setup"),
             MenuEntry::new("Audio setup"),
-            MenuEntry::disabled("Display setup"),
+            MenuEntry::new("Display setup"),
             MenuEntry::disabled("Graphics setup"),
             MenuEntry::new("Language setup"),
             MenuEntry::disabled("Player setup"),
@@ -2624,6 +2749,11 @@ impl GameApp {
             MenuNav::Select(1) => {
                 self.menu_open(Screen::AudioSetup);
                 self.audio_row = 0;
+            }
+            MenuNav::Select(2) => {
+                self.menu_open(Screen::DisplaySetup);
+                // Start the cursor on the lighting mode that is active.
+                self.menu_selected = self.settings.lighting_mode.index();
             }
             MenuNav::Select(4) => {
                 self.menu_open(Screen::LanguageSetup);
@@ -3767,7 +3897,11 @@ impl GameApp {
         // re-read on every frame; starting a game resets it.
         if !self.map_load_attempted {
             self.map_load_attempted = true;
-            match load_map(&self.game_root, self.current_map, self.settings.lighting) {
+            match load_map(
+                &self.game_root,
+                self.current_map,
+                self.settings.lighting_mode.dusk_at(0.0),
+            ) {
                 Ok((renderer, gmp_map, player_start)) => {
                     self.map_renderer = Some(renderer);
                     self.gmp_map = Some(gmp_map);
@@ -3827,6 +3961,7 @@ impl GameApp {
         // is started or stopped below, once the renderer borrow is released.
         let mut entered_car = false;
         let mut left_car = false;
+        let lighting_mode = self.settings.lighting_mode;
         if let Some(gmp_map) = &self.gmp_map {
             if let Some(renderer) = self.map_renderer.as_mut() {
                 renderer.handle_input(ui);
@@ -3835,6 +3970,10 @@ impl GameApp {
                 // so a full day takes 24 minutes.  The clock ticks regardless
                 // of whether the player is on foot or in a car.
                 renderer.tick_clock(dt);
+                // Time-based lighting follows the clock; the fixed modes are
+                // constant.  The renderer reads this flag every frame, so the
+                // pass can switch between Noon and Dusk mid-level.
+                renderer.lighting = lighting_mode.dusk_at(renderer.clock);
 
                 // Car entry/exit: press Enter near a parked car to enter it;
                 // press again to exit.
@@ -4002,6 +4141,27 @@ impl GameApp {
         self.save_settings();
     }
 
+    /// Apply the selected lighting mode to the loaded map, if any.
+    ///
+    /// The renderer's `lighting` flag is read every frame, so this also lets
+    /// the time-based mode switch between Noon and Dusk mid-level.
+    fn apply_lighting_mode(&mut self) {
+        if let Some(renderer) = self.map_renderer.as_mut() {
+            renderer.lighting = self.settings.lighting_mode.dusk_at(renderer.clock);
+        }
+    }
+
+    /// Select `mode` as the gameplay lighting, apply it live and persist it.
+    /// A no-op if it is already selected.
+    fn set_lighting_mode(&mut self, mode: LightingMode) {
+        if self.settings.lighting_mode == mode {
+            return;
+        }
+        self.settings.lighting_mode = mode;
+        self.apply_lighting_mode();
+        self.save_settings();
+    }
+
     /// Check whether the manager signaled a settings reload (SIGUSR1) and, if
     /// so, re-read the settings file and GXT. Returns true if reloaded.
     fn maybe_reload_settings(&mut self) -> bool {
@@ -4009,9 +4169,9 @@ impl GameApp {
             self.reload_signal.store(false, Ordering::Relaxed);
             let old_cd_vol = self.settings.cd_vol;
             self.settings.reload(&self.settings_path);
-            // The Noon/Dusk toggle applies live to the already-loaded map.
+            // The lighting mode applies live to the already-loaded map.
             if let Some(renderer) = self.map_renderer.as_mut() {
-                renderer.lighting = self.settings.lighting;
+                renderer.lighting = self.settings.lighting_mode.dusk_at(renderer.clock);
             }
             // afplay keeps the gain it was started with, so restart any
             // running music when the CD volume changed.
@@ -4707,6 +4867,7 @@ impl eframe::App for GameApp {
                     Screen::ControlSettings => self.show_control_settings(ui),
                     Screen::AudioSetup => self.show_audio_setup(ui),
                     Screen::LanguageSetup => self.show_language_setup(ui),
+                    Screen::DisplaySetup => self.show_display_setup(ui),
                     Screen::LoadGame => self.show_load_game(ui),
                     Screen::SaveGame => self.show_save_game(ui),
                     Screen::DeleteGame => self.show_delete_game(ui),
@@ -5130,6 +5291,7 @@ mod tests {
         assert_eq!(music_track(Screen::Results, false), MusicTrack::Menu);
         assert_eq!(music_track(Screen::AudioSetup, false), MusicTrack::Menu);
         assert_eq!(music_track(Screen::LanguageSetup, false), MusicTrack::Menu);
+        assert_eq!(music_track(Screen::DisplaySetup, false), MusicTrack::Menu);
 
         // Areas and bonus stages run the city ambience, including behind the
         // quit-confirmation overlay; results/menus switch back to D.wav.
@@ -5701,7 +5863,7 @@ window_height = 768
         std::fs::write(&tmp, toml).unwrap();
         let s = Settings::load(&tmp);
         assert_eq!(s.language, 'f');
-        assert!(s.lighting);
+        assert_eq!(s.lighting_mode, LightingMode::Dusk);
         assert_eq!(s.gamma, 14);
         assert!(s.max_frame_rate);
         assert!(!s.start_mode);
@@ -5795,7 +5957,8 @@ do_3d_sound = false
     fn settings_load_defaults_to_english_when_missing() {
         let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
         assert_eq!(s.language, 'e');
-        assert!(s.lighting);
+        // The original manager defaulted the lighting toggle to Dusk (1).
+        assert_eq!(s.lighting_mode, LightingMode::Dusk);
         assert_eq!(s.gamma, 10);
     }
 
@@ -5819,7 +5982,7 @@ window_height = 480
         let tmp = std::env::temp_dir().join("gta2_test_reload.toml");
         std::fs::write(&tmp, toml).unwrap();
         let mut s = Settings::load(&tmp);
-        assert!(!s.lighting);
+        assert_eq!(s.lighting_mode, LightingMode::Noon);
         assert_eq!(s.gamma, 20);
 
         let toml2 = r#"
@@ -5839,12 +6002,85 @@ window_height = 480
 "#;
         std::fs::write(&tmp, toml2).unwrap();
         s.reload(&tmp);
-        assert!(s.lighting);
+        assert_eq!(s.lighting_mode, LightingMode::Dusk);
         assert_eq!(s.gamma, 5);
         assert!(s.max_frame_rate);
         assert!(!s.start_mode);
         assert_eq!(s.full_width, 1280);
         assert_eq!(s.full_height, 720);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn lighting_mode_reads_the_mode_key_and_falls_back_to_the_boolean() {
+        let tmp = std::env::temp_dir().join("gta2_test_lighting_mode.toml");
+
+        // The explicit mode key wins over the manager's boolean.
+        std::fs::write(&tmp, "[video]\nlighting = false\nlighting_mode = \"time\"\n").unwrap();
+        assert_eq!(Settings::load(&tmp).lighting_mode, LightingMode::TimeBased);
+        std::fs::write(&tmp, "[video]\nlighting = true\nlighting_mode = \"noon\"\n").unwrap();
+        assert_eq!(Settings::load(&tmp).lighting_mode, LightingMode::Noon);
+
+        // Without the key, the Noon/Dusk boolean is used.
+        std::fs::write(&tmp, "[video]\nlighting = false\n").unwrap();
+        assert_eq!(Settings::load(&tmp).lighting_mode, LightingMode::Noon);
+        std::fs::write(&tmp, "[video]\nlighting = true\n").unwrap();
+        assert_eq!(Settings::load(&tmp).lighting_mode, LightingMode::Dusk);
+
+        // An unknown mode falls back to the boolean too.
+        std::fs::write(&tmp, "[video]\nlighting = true\nlighting_mode = \"??\"\n").unwrap();
+        assert_eq!(Settings::load(&tmp).lighting_mode, LightingMode::Dusk);
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn time_based_lighting_switches_at_six_and_eighteen() {
+        let noon = LightingMode::Noon;
+        let dusk = LightingMode::Dusk;
+        let time = LightingMode::TimeBased;
+
+        // Fixed modes ignore the clock.
+        assert!(!noon.dusk_at(0.0));
+        assert!(!noon.dusk_at(720.0));
+        assert!(dusk.dusk_at(0.0));
+        assert!(dusk.dusk_at(720.0));
+
+        // Time based: Dusk 18:00–05:59, Noon 06:00–17:59.
+        assert!(time.dusk_at(0.0), "midnight is dusk");
+        assert!(time.dusk_at(5.0 * 60.0 + 59.0), "05:59 is dusk");
+        assert!(!time.dusk_at(6.0 * 60.0), "06:00 is noon");
+        assert!(!time.dusk_at(12.0 * 60.0), "midday is noon");
+        assert!(!time.dusk_at(17.0 * 60.0 + 59.0), "17:59 is noon");
+        assert!(time.dusk_at(18.0 * 60.0), "18:00 is dusk");
+        assert!(time.dusk_at(23.0 * 60.0 + 59.0), "23:59 is dusk");
+        // The clock wraps around a full day.
+        assert!(time.dusk_at(24.0 * 60.0), "the next midnight is dusk again");
+    }
+
+    #[test]
+    fn lighting_modes_are_in_menu_order() {
+        assert_eq!(LightingMode::ALL.len(), 3);
+        assert_eq!(LightingMode::ALL[0].label(), "Noon");
+        assert_eq!(LightingMode::ALL[1].label(), "Dusk");
+        assert_eq!(LightingMode::ALL[2].label(), "Time based");
+        for (i, mode) in LightingMode::ALL.iter().enumerate() {
+            assert_eq!(mode.index(), i);
+            assert_eq!(LightingMode::from_key(mode.key()), Some(*mode));
+        }
+    }
+
+    #[test]
+    fn lighting_mode_round_trips_through_save() {
+        let tmp = std::env::temp_dir().join("gta2_test_lighting_save.toml");
+        let mut s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+        s.lighting_mode = LightingMode::TimeBased;
+        s.save(&tmp).unwrap();
+        let text = std::fs::read_to_string(&tmp).unwrap();
+        // Both the manager's boolean and the rebuild's mode key are written.
+        assert!(text.contains("lighting_mode = \"time\""));
+        assert!(text.contains("lighting = true"));
+        assert_eq!(Settings::load(&tmp).lighting_mode, LightingMode::TimeBased);
         let _ = std::fs::remove_file(&tmp);
     }
 
