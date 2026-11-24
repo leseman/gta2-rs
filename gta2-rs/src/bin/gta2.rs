@@ -310,10 +310,13 @@ enum LightingMode {
 
 impl LightingMode {
     /// The three modes in menu order.
+    ///
+    /// TimeBased is first so it defaults to that mode when no saved
+    /// lighting_mode exists (vs. the original manager's Dusk default).
     const ALL: [LightingMode; 3] = [
-        LightingMode::Noon,
-        LightingMode::Dusk,
         LightingMode::TimeBased,
+        LightingMode::Dusk,
+        LightingMode::Noon,
     ];
 
     fn label(self) -> &'static str {
@@ -345,9 +348,9 @@ impl LightingMode {
     /// Index of this mode in [`LightingMode::ALL`].
     fn index(self) -> usize {
         match self {
-            LightingMode::Noon => 0,
+            LightingMode::TimeBased => 0,
             LightingMode::Dusk => 1,
-            LightingMode::TimeBased => 2,
+            LightingMode::Noon => 2,
         }
     }
 
@@ -492,18 +495,27 @@ impl Settings {
             .map(|s| s.chars().next().unwrap_or(DEFAULT_LANGUAGE))
             .unwrap_or(DEFAULT_LANGUAGE);
         // The manager's original toggle is a Noon/Dusk boolean; the rebuild's
-        // `lighting_mode` key also understands the clock-driven mode.  Fall
-        // back to the boolean when the key is absent.
-        let legacy_dusk = get_bool("lighting", true);
-        let lighting_mode = video
+        // `lighting_mode` key also understands the clock-driven mode.  When
+        // `lighting_mode` is absent, fall back to the boolean.  The rebuild
+        // defaults to TimeBased when neither key exists (vs. the original
+        // manager's Dusk default).
+        let lighting_mode = if let Some(mode) = video
             .get("lighting_mode")
             .and_then(|v| v.as_str())
             .and_then(LightingMode::from_key)
-            .unwrap_or(if legacy_dusk {
+        {
+            mode
+        } else if video.contains_key("lighting") {
+            // Fall back to the legacy boolean if the key exists.
+            if get_bool("lighting", false) {
                 LightingMode::Dusk
             } else {
                 LightingMode::Noon
-            });
+            }
+        } else {
+            // Fresh install: default to TimeBased mode.
+            LightingMode::TimeBased
+        };
         Settings {
             language,
             lighting_mode,
@@ -2538,13 +2550,16 @@ impl GameApp {
         }
     }
 
-    /// Display setup: choose the gameplay lighting.
+    /// Display setup: choose the gameplay lighting and brightness.
     ///
     /// The lighting mode is a `< value >` selector (like the radio station
     /// selector) so more display options can be added here later.  Noon and
     /// Dusk are fixed; "Time based" follows the in-game clock (Noon
     /// 06:00–17:59, Dusk 18:00–05:59) and can switch mid-level because the
     /// renderer evaluates its lighting flag every frame.
+    ///
+    /// Brightness is a gamma-like correction applied to the lighting pass,
+    /// allowing finer control than the binary Noon/Dusk switch.
     fn show_display_setup(&mut self, ui: &mut egui::Ui) {
         ui.add_space(40.0);
         ui.vertical_centered(|ui| {
@@ -2552,38 +2567,42 @@ impl GameApp {
         });
         ui.add_space(28.0);
 
-        // Two rows: the lighting selector (0) and Back (1).
+        // Four rows: Lighting selector (0), Brightness (1), Restore defaults (2), Back (3).
+        let n_rows = 4;
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
             self.menu_selected = if self.menu_selected == 0 {
-                1
+                n_rows - 1
             } else {
                 self.menu_selected - 1
             };
             self.play_sfx("sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            self.menu_selected = (self.menu_selected + 1) % 2;
+            self.menu_selected = (self.menu_selected + 1) % n_rows;
             self.play_sfx("sfx_menu_down.wav");
         }
 
-        // Left/Right step through the lighting modes on the selector row.
-        // Consuming the keys keeps the widgets from also handling them.
-        let step = ui.input_mut(|i| {
-            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
-                -1
-            } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
-                1
-            } else {
-                0
+        // Lighting selector (row 0).
+        if self.menu_selected == 0 {
+            // Left/Right step through the lighting modes.
+            let step = ui.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                    -1
+                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                    1
+                } else {
+                    0
+                }
+            });
+            if step != 0 {
+                let next = next_lighting_mode(self.settings.lighting_mode, step);
+                self.set_lighting_mode(next);
             }
-        });
-        if step != 0 && self.menu_selected == 0 {
-            let next = next_lighting_mode(self.settings.lighting_mode, step);
-            self.set_lighting_mode(next);
         }
 
-        // Lighting selector, scrolled like the radio station selector.
-        let selector_color = if self.menu_selected == 0 {
+        // Row 0: Lighting selector (like radio stations).
+        let row = self.menu_selected;
+        let lighting_color = if row == 0 {
             egui::Color32::RED
         } else {
             egui::Color32::WHITE
@@ -2591,7 +2610,7 @@ impl GameApp {
         let mut selector_step = 0;
         let mut selector_hovered = false;
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("Lighting").heading().color(selector_color));
+            ui.label(egui::RichText::new("Lighting").heading().color(lighting_color));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let left =
@@ -2605,7 +2624,7 @@ impl GameApp {
 
                 let name = self.settings.lighting_mode.label();
                 let response =
-                    ui.label(egui::RichText::new(name).heading().color(selector_color));
+                    ui.label(egui::RichText::new(name).heading().color(lighting_color));
                 if response.hovered() {
                     selector_hovered = true;
                 }
@@ -2628,10 +2647,74 @@ impl GameApp {
             self.set_lighting_mode(next);
         }
 
-        // Back: a normal row, navigable with the arrow keys and selected with
-        // Enter, like every other menu.
+        // Row 1: Brightness slider.
+        // In the original, "gamma" is effectively a brightness control (0=dark, 30=bright).
+        // We'll expose it as "Brightness" for clarity, but persist it as "gamma" for compat.
+        let brightness_color = if self.menu_selected == 1 {
+            egui::Color32::RED
+        } else {
+            egui::Color32::WHITE
+        };
+        let mut brightness = self.settings.gamma;
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("Brightness").heading().color(brightness_color));
+            ui.add_space(4.0);
+            let response = ui.add(
+                egui::Slider::new(&mut brightness, 0..=30)
+                    .vertical()
+                    .show_value(false)
+                    .text(""),
+            );
+            if response.changed() {
+                self.settings.gamma = brightness.min(30);
+                self.save_settings();
+            }
+            if response.hovered() {
+                self.menu_selected = 1;
+            }
+            ui.add_space(2.0);
+            ui.label(egui::RichText::new(format!("{}/30", brightness)).weak());
+        });
+
+        // Row 2: Restore defaults.
+        let restore_color = if self.menu_selected == 2 {
+            egui::Color32::RED
+        } else {
+            egui::Color32::WHITE
+        };
+        let mut restore = false;
+        ui.vertical_centered(|ui| {
+            let response = ui.add(
+                egui::Button::new(
+                    egui::RichText::new("Restore defaults")
+                        .heading()
+                        .color(restore_color),
+                )
+                .frame(false),
+            );
+            if response.hovered() {
+                self.menu_selected = 2;
+            }
+            restore = response.clicked();
+        });
+        if self.menu_selected == 2 {
+            restore |= ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+            });
+        }
+        if restore || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.settings.lighting_mode = LightingMode::TimeBased;
+            self.settings.gamma = 10;
+            self.apply_lighting_mode();
+            self.save_settings();
+            self.play_sfx("sfx_menu_select.wav");
+            self.status = "Display settings restored to defaults".into();
+            self.menu_selected = 0; // Reset cursor
+        }
+
+        // Row 3: Back.
         ui.add_space(28.0);
-        let back_color = if self.menu_selected == 1 {
+        let back_color = if self.menu_selected == 3 {
             egui::Color32::RED
         } else {
             egui::Color32::WHITE
@@ -2643,11 +2726,11 @@ impl GameApp {
                     .frame(false),
             );
             if response.hovered() {
-                self.menu_selected = 1;
+                self.menu_selected = 3;
             }
             back = response.clicked();
         });
-        if self.menu_selected == 1 {
+        if self.menu_selected == 3 {
             back |= ui.input_mut(|i| {
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
             });
@@ -2839,6 +2922,7 @@ impl GameApp {
             }
             MenuNav::Select(2) => {
                 self.menu_open(Screen::DisplaySetup);
+                self.menu_selected = 0; // Start on Lighting selector.
             }
             MenuNav::Select(4) => {
                 self.menu_open(Screen::LanguageSetup);
@@ -6095,8 +6179,9 @@ do_3d_sound = false
     fn settings_load_defaults_to_english_when_missing() {
         let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
         assert_eq!(s.language, 'e');
-        // The original manager defaulted the lighting toggle to Dusk (1).
-        assert_eq!(s.lighting_mode, LightingMode::Dusk);
+        // The rebuild defaults to TimeBased when no lighting settings exist,
+        // vs. the original manager's Dusk default.
+        assert_eq!(s.lighting_mode, LightingMode::TimeBased);
         assert_eq!(s.gamma, 10);
     }
 
@@ -6199,9 +6284,9 @@ window_height = 480
     #[test]
     fn lighting_modes_are_in_menu_order() {
         assert_eq!(LightingMode::ALL.len(), 3);
-        assert_eq!(LightingMode::ALL[0].label(), "Noon");
+        assert_eq!(LightingMode::ALL[0].label(), "Time based");
         assert_eq!(LightingMode::ALL[1].label(), "Dusk");
-        assert_eq!(LightingMode::ALL[2].label(), "Time based");
+        assert_eq!(LightingMode::ALL[2].label(), "Noon");
         for (i, mode) in LightingMode::ALL.iter().enumerate() {
             assert_eq!(mode.index(), i);
             assert_eq!(LightingMode::from_key(mode.key()), Some(*mode));
@@ -6210,23 +6295,14 @@ window_height = 480
 
     #[test]
     fn next_lighting_mode_wraps_through_the_modes() {
-        assert_eq!(next_lighting_mode(LightingMode::Noon, 1), LightingMode::Dusk);
-        assert_eq!(
-            next_lighting_mode(LightingMode::Dusk, 1),
-            LightingMode::TimeBased
-        );
-        assert_eq!(
-            next_lighting_mode(LightingMode::TimeBased, 1),
-            LightingMode::Noon
-        );
-        assert_eq!(
-            next_lighting_mode(LightingMode::Noon, -1),
-            LightingMode::TimeBased
-        );
-        assert_eq!(
-            next_lighting_mode(LightingMode::Dusk, -1),
-            LightingMode::Noon
-        );
+        // Menu order: TimeBased (0) -> Dusk (1) -> Noon (2) -> TimeBased (0)
+        assert_eq!(next_lighting_mode(LightingMode::TimeBased, 1), LightingMode::Dusk);
+        assert_eq!(next_lighting_mode(LightingMode::Dusk, 1), LightingMode::Noon);
+        assert_eq!(next_lighting_mode(LightingMode::Noon, 1), LightingMode::TimeBased);
+        // And in reverse.
+        assert_eq!(next_lighting_mode(LightingMode::TimeBased, -1), LightingMode::Noon);
+        assert_eq!(next_lighting_mode(LightingMode::Noon, -1), LightingMode::Dusk);
+        assert_eq!(next_lighting_mode(LightingMode::Dusk, -1), LightingMode::TimeBased);
     }
 
     #[test]
