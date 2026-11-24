@@ -4360,13 +4360,13 @@ impl GameApp {
                 if let Some(ref name) = station_name {
                     renderer.radio_station_timer = self.radio_station_display_timer;
                     renderer.radio_station_name = Some(name.to_string());
-                    // The timer is decremented in draw_hud.
+                    // Decrement app's timer for next frame.
+                    self.radio_station_display_timer =
+                        (self.radio_station_display_timer - self.frame_dt).max(0.0);
                 } else {
                     renderer.radio_station_timer = 0.0;
                     renderer.radio_station_name = None;
                 }
-                // Set frame_dt for renderer's timer calculations.
-                renderer.frame_dt = self.frame_dt;
 
                 egui::CentralPanel::default().show(ui.ctx(), |ui| {
                     renderer.render(ui, gmp_map);
