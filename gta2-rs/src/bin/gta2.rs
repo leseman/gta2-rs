@@ -880,6 +880,8 @@ struct GameApp {
     car_radio_playing: Option<u32>,
     /// Per-process seed used to pick a radio station for each car.
     car_radio_seed: u64,
+    /// Timer for displaying the radio station name (in seconds, 3.0 = show for 3 seconds).
+    radio_station_display_timer: f32,
     map_renderer: Option<MapRenderer>,
     gmp_map: Option<GmpMap>,
     /// Whether the current area's map has already been loaded (or a load was
@@ -956,6 +958,8 @@ const RADIO_STATIONS: &[(&str, &str)] = &[
 ];
 /// Display name for the radio-off selection.
 const RADIO_OFF_NAME: &str = "Radio off";
+/// Index of "Radio off" in the radio selection (last option).
+const RADIO_OFF_IDX: u32 = RADIO_STATION_COUNT;
 /// Number of radio stations (excludes "Radio off").
 const RADIO_STATION_COUNT: u32 = RADIO_STATIONS.len() as u32;
 /// Total selectable options: all stations plus "Radio off".
@@ -1669,6 +1673,7 @@ impl GameApp {
             car_radio_station: 0,
             car_radio_playing: None,
             car_radio_seed: random_seed(),
+            radio_station_display_timer: 0.0,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
@@ -4342,8 +4347,27 @@ impl GameApp {
         }
 
         // Render the map
+        // Extract radio station info before borrowing renderer (avoid borrow conflict).
+        let (show_radio, station_name) = if self.radio_station_display_timer > 0.0 {
+            (true, self.get_current_radio_station_name())
+        } else {
+            (false, None)
+        };
+
         if let Some(renderer) = self.map_renderer.as_mut() {
             if let Some(gmp_map) = &self.gmp_map {
+                // Set up radio station display info.
+                if show_radio {
+                    renderer.radio_station_timer = self.radio_station_display_timer;
+                    renderer.radio_station_name = station_name.map(|s| s.to_string());
+                    // Decrement timer.
+                    self.radio_station_display_timer =
+                        (self.radio_station_display_timer - self.frame_dt).max(0.0);
+                } else {
+                    renderer.radio_station_timer = 0.0;
+                    renderer.radio_station_name = None;
+                }
+
                 egui::CentralPanel::default().show(ui.ctx(), |ui| {
                     renderer.render(ui, gmp_map);
                     renderer.draw_hud(ui);
@@ -4740,6 +4764,16 @@ impl GameApp {
         Some(station)
     }
 
+    /// The display name of the currently playing radio station, or None if
+    /// "Radio off" is selected or no station is playing.
+    fn get_current_radio_station_name(&self) -> Option<&'static str> {
+        let idx = (self.settings.radio_station % RADIO_SELECTION_COUNT) as usize;
+        if idx == RADIO_OFF_IDX as usize {
+            return None;
+        }
+        RADIO_STATIONS.get(idx).copied().map(|(_, name)| name)
+    }
+
     /// Start (or keep) the car radio playing the selected station.
     ///
     /// The radio replaces the city ambience while the player is in a car.
@@ -4785,6 +4819,8 @@ impl GameApp {
             self.car_radio_stations.insert(car_index, next);
         }
         self.car_radio_station = next;
+        // Set timer to display the new station name for 3 seconds.
+        self.radio_station_display_timer = 3.0;
         // Restart the track with the newly selected station.
         self.stop_car_radio();
         self.start_car_radio();
@@ -4797,6 +4833,8 @@ impl GameApp {
             next_radio_station(self.settings.radio_station, delta);
         self.stop_radio_preview();
         self.start_radio_preview();
+        // Set timer to display the new station name for 3 seconds.
+        self.radio_station_display_timer = 3.0;
         self.save_settings();
         self.play_sfx(if delta < 0 {
             "sfx_menu_up.wav"
@@ -5430,6 +5468,7 @@ mod tests {
             car_radio_station: 0,
             car_radio_playing: None,
             car_radio_seed: random_seed(),
+            radio_station_display_timer: 0.0,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
@@ -6446,6 +6485,7 @@ text_speed = 3
             car_radio_station: 0,
             car_radio_playing: None,
             car_radio_seed: random_seed(),
+            radio_station_display_timer: 0.0,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,

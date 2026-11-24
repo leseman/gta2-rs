@@ -2687,6 +2687,10 @@ pub struct MapRenderer {
     /// This is applied as a multiplier to the final color after all lighting
     /// calculations, effectively adjusting overall scene brightness.
     pub brightness: f32,
+    /// Time remaining to display the radio station name (0 = hidden).
+    pub radio_station_timer: f32,
+    /// The current radio station name to display (None when no car radio or timer expired).
+    pub radio_station_name: Option<String>,
 }
 
 /// A map object with its decoded sprite.
@@ -2917,6 +2921,8 @@ impl MapRenderer {
             traffic_counter: 0,
             traffic_models,
             brightness: 1.0,
+            radio_station_timer: 0.0,
+            radio_station_name: None,
         })
     }
 
@@ -3598,6 +3604,21 @@ impl MapRenderer {
 
     // The width of the column with the clock, the bars and the money.
     const BAR_WIDTH: f32 = 120.0;
+
+    // Radio station name: displayed at top-center for 3 seconds when changed.
+    if let Some(ref name) = self.radio_station_name {
+        if self.radio_station_timer > 0.0 {
+            let center = screen.center();
+            painter.text(
+                egui::pos2(center.x, y),
+                egui::Align2::CENTER_TOP,
+                name,
+                egui::FontId::proportional(26.0),
+                egui::Color32::from_rgb(90, 150, 255), // Same color as armour bar
+            );
+            y += 36.0; // Space after the station name
+        }
+    }
 
     // The clock of the day: one real second is one in-game minute.
     let minutes = self.clock as u32 % (24 * 60);
@@ -7103,6 +7124,8 @@ mod tests {
             traffic_counter: 0,
             traffic_models: TrafficModels::default(),
             brightness: 1.0,
+            radio_station_timer: 0.0,
+            radio_station_name: None,
         }
     }
 
@@ -9203,6 +9226,8 @@ mod tests {
             traffic_counter: 0,
             traffic_models: TrafficModels::default(),
             brightness: 1.0,
+            radio_station_timer: 0.0,
+            radio_station_name: None,
         }
     }
 
