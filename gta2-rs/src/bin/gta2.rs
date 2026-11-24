@@ -416,8 +416,8 @@ impl Settings {
         let language = option
             .get("language")
             .and_then(|v| v.as_str())
-            .map(|s| s.chars().next().unwrap_or('e'))
-            .unwrap_or('e');
+            .map(|s| s.chars().next().unwrap_or(DEFAULT_LANGUAGE))
+            .unwrap_or(DEFAULT_LANGUAGE);
         Settings {
             language,
             lighting: get_bool("lighting", true),
@@ -517,6 +517,7 @@ enum Screen {
     OptionsMenu,
     ControlSettings,
     AudioSetup,
+    LanguageSetup,
     LoadGame,
     SaveGame,
     DeleteGame,
@@ -858,6 +859,30 @@ const RADIO_STATION_COUNT: u32 = RADIO_STATIONS.len() as u32;
 /// Total selectable options: all stations plus "Radio off".
 const RADIO_SELECTION_COUNT: u32 = RADIO_STATION_COUNT + 1;
 
+/// Languages offered in the language setup screen: `(GXT code, display name)`.
+///
+/// Each entry names the `<code>.gxt` file in `data/` used for translated
+/// strings.  Some rebuild-specific text is hard-coded in English rather than
+/// coming from the GXT, so not everything changes with the language.
+const LANGUAGES: &[(char, &str)] = &[
+    ('e', "English"),
+    ('f', "French"),
+    ('g', "German"),
+    ('i', "Italian"),
+    ('s', "Spanish"),
+];
+
+/// The language used when the settings file does not name one.
+const DEFAULT_LANGUAGE: char = 'e';
+
+/// Index of `language` in [`LANGUAGES`], or 0 (English) if it is unknown.
+fn language_index(language: char) -> usize {
+    LANGUAGES
+        .iter()
+        .position(|(code, _)| *code == language)
+        .unwrap_or(0)
+}
+
 /// Step the radio selection by `delta`, wrapping through all stations and
 /// "Radio off".
 fn next_radio_station(current: u32, delta: i32) -> u32 {
@@ -1074,7 +1099,8 @@ fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
         | Screen::DeleteGame | Screen::QuitConfirm | Screen::NewGameConfirm
         | Screen::LoadConfirm | Screen::DeleteConfirm | Screen::PlayMenu
         | Screen::PausePlayMenu | Screen::AreaSelect | Screen::OverwriteConfirm
-        | Screen::SaveDeleteConfirm | Screen::Briefs | Screen::AudioSetup => {
+        | Screen::SaveDeleteConfirm | Screen::Briefs | Screen::AudioSetup
+        | Screen::LanguageSetup => {
             MusicTrack::Menu
         }
     }
@@ -2382,6 +2408,44 @@ impl GameApp {
         }
     }
 
+    /// Language setup: pick the language used for GXT-translated text.
+    ///
+    /// The list is driven by [`LANGUAGES`].  Some rebuild-specific text is
+    /// hard-coded in English, so not every string changes with the language.
+    fn show_language_setup(&mut self, ui: &mut egui::Ui) {
+        let entries: Vec<MenuEntry> = LANGUAGES
+            .iter()
+            .map(|(_, name)| MenuEntry::new(*name))
+            .collect();
+
+        match self.draw_menu(ui, Some("LANGUAGE SETUP"), &entries) {
+            MenuNav::Select(i) if i < LANGUAGES.len() => {
+                self.set_language(LANGUAGES[i].0);
+            }
+            MenuNav::Back => {
+                self.menu_back();
+                return;
+            }
+            MenuNav::Select(_) | MenuNav::None => {}
+        }
+
+        // Back button at the bottom, like the other settings screens.
+        let mut back = false;
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+            if ui
+                .add(egui::Button::new(egui::RichText::new("Back").heading()).frame(false))
+                .clicked()
+            {
+                back = true;
+            }
+            ui.add_space(16.0);
+        });
+        if back {
+            self.play_sfx("sfx_menu_back.wav");
+            self.menu_back();
+        }
+    }
+
     // ------------------------------------------------------------------
     // Shared sub-screens
     // ------------------------------------------------------------------
@@ -2539,14 +2603,15 @@ impl GameApp {
         }
     }
 
-    /// Options categories.  Only the controller setup is implemented.
+    /// Options categories.  Controller, audio and language setup are
+    /// implemented; the rest are placeholders.
     fn show_options_menu(&mut self, ui: &mut egui::Ui) {
         let entries = [
             MenuEntry::new("Controller setup"),
             MenuEntry::new("Audio setup"),
             MenuEntry::disabled("Display setup"),
             MenuEntry::disabled("Graphics setup"),
-            MenuEntry::disabled("Language setup"),
+            MenuEntry::new("Language setup"),
             MenuEntry::disabled("Player setup"),
             MenuEntry::new("Back"),
         ];
@@ -2559,6 +2624,11 @@ impl GameApp {
             MenuNav::Select(1) => {
                 self.menu_open(Screen::AudioSetup);
                 self.audio_row = 0;
+            }
+            MenuNav::Select(4) => {
+                self.menu_open(Screen::LanguageSetup);
+                // Start the cursor on the language that is currently active.
+                self.menu_selected = language_index(self.settings.language);
             }
             MenuNav::Select(_) | MenuNav::Back => self.menu_back(),
             MenuNav::None => {}
@@ -3912,6 +3982,26 @@ impl GameApp {
         let _ = std::process::Command::new(&manager_bin).spawn();
     }
 
+    /// Reload the GXT translation table for the currently selected language.
+    /// Falls back to English if the selected language's file is missing.
+    fn reload_gxt(&mut self) {
+        let gxt_path = data_file(&self.game_root, &format!("{}.gxt", self.settings.language));
+        self.gxt = Gxt::load(&gxt_path)
+            .or_else(|| Gxt::load(&data_file(&self.game_root, "e.gxt")))
+            .unwrap_or_default();
+    }
+
+    /// Select `code` as the active language: reload its GXT strings and persist
+    /// the choice.  A no-op if it is already selected.
+    fn set_language(&mut self, code: char) {
+        if self.settings.language == code {
+            return;
+        }
+        self.settings.language = code;
+        self.reload_gxt();
+        self.save_settings();
+    }
+
     /// Check whether the manager signaled a settings reload (SIGUSR1) and, if
     /// so, re-read the settings file and GXT. Returns true if reloaded.
     fn maybe_reload_settings(&mut self) -> bool {
@@ -3931,11 +4021,7 @@ impl GameApp {
                 self.stop_ambient_music();
                 self.stop_radio_preview();
             }
-            let language = self.settings.language;
-            let gxt_path = data_file(&self.game_root, &format!("{}.gxt", language));
-            self.gxt = Gxt::load(&gxt_path)
-                .or_else(|| Gxt::load(&data_file(&self.game_root, "e.gxt")))
-                .unwrap_or_default();
+            self.reload_gxt();
             self.player_slots = load_player_slots(&self.game_root);
             if self.selected_slot >= self.player_slots.len() {
                 self.selected_slot = self.player_slots.len().saturating_sub(1);
@@ -4620,6 +4706,7 @@ impl eframe::App for GameApp {
                     Screen::OptionsMenu => self.show_options_menu(ui),
                     Screen::ControlSettings => self.show_control_settings(ui),
                     Screen::AudioSetup => self.show_audio_setup(ui),
+                    Screen::LanguageSetup => self.show_language_setup(ui),
                     Screen::LoadGame => self.show_load_game(ui),
                     Screen::SaveGame => self.show_save_game(ui),
                     Screen::DeleteGame => self.show_delete_game(ui),
@@ -5042,6 +5129,7 @@ mod tests {
         assert_eq!(music_track(Screen::Title, false), MusicTrack::Menu);
         assert_eq!(music_track(Screen::Results, false), MusicTrack::Menu);
         assert_eq!(music_track(Screen::AudioSetup, false), MusicTrack::Menu);
+        assert_eq!(music_track(Screen::LanguageSetup, false), MusicTrack::Menu);
 
         // Areas and bonus stages run the city ambience, including behind the
         // quit-confirmation overlay; results/menus switch back to D.wav.
@@ -5858,25 +5946,65 @@ text_speed = 3
         assert_eq!(app.gxt.get("play"), Some("SPIELEN"));
         assert_eq!(app.gxt.get("quit"), Some("BEENDEN"));
 
-        std::fs::write(
-            &tmp,
-            r#"
-[option]
-language = "f"
-text_speed = 3
-"#,
-        )
-        .unwrap();
-        app.settings.reload(&tmp);
-        let language = app.settings.language;
-        let gxt_path = data_file(&app.game_root, &format!("{}.gxt", language));
-        app.gxt = Gxt::load(&gxt_path)
-            .or_else(|| Gxt::load(&data_file(&app.game_root, "e.gxt")))
-            .unwrap_or_default();
-
+        // Switching language through the same path the language setup screen
+        // uses reloads the GXT and persists the choice.
+        app.set_language('f');
         assert_eq!(app.gxt.get("play"), Some("JOUER"));
         assert_eq!(app.gxt.get("quit"), Some("QUITTER"));
+        assert_eq!(Settings::load(&tmp).language, 'f');
+
+        // Re-selecting the active language is a harmless no-op.
+        app.set_language('f');
+        assert_eq!(app.gxt.get("play"), Some("JOUER"));
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn language_setup_offers_the_gxt_languages() {
+        // English is the default and every GXT language is offered.
+        assert_eq!(DEFAULT_LANGUAGE, 'e');
+        let codes: Vec<char> = LANGUAGES.iter().map(|(code, _)| *code).collect();
+        let names: Vec<&str> = LANGUAGES.iter().map(|(_, name)| *name).collect();
+        assert_eq!(codes, vec!['e', 'f', 'g', 'i', 's']);
+        assert_eq!(
+            names,
+            vec!["English", "French", "German", "Italian", "Spanish"]
+        );
+        let settings = Settings::load(Path::new("/nonexistent/gta2.toml"));
+        assert_eq!(settings.language, DEFAULT_LANGUAGE);
+    }
+
+    #[test]
+    fn every_offered_language_has_a_loadable_gxt() {
+        // Each language in the menu must map to a real, parseable GXT file
+        // that carries the standard menu strings.
+        for (code, name) in LANGUAGES {
+            let path = Path::new(DATA).join(format!("{}.gxt", code));
+            assert!(path.exists(), "missing {} for {}", path.display(), name);
+            let gxt = Gxt::load(&path)
+                .unwrap_or_else(|| panic!("{} ({}) did not parse", path.display(), name));
+            assert!(
+                gxt.get("play").is_some(),
+                "{} has no 'play' translation",
+                name
+            );
+            assert!(
+                gxt.get("quit").is_some(),
+                "{} has no 'quit' translation",
+                name
+            );
+        }
+    }
+
+    #[test]
+    fn language_index_finds_the_active_language() {
+        assert_eq!(language_index('e'), 0);
+        assert_eq!(language_index('f'), 1);
+        assert_eq!(language_index('g'), 2);
+        assert_eq!(language_index('i'), 3);
+        assert_eq!(language_index('s'), 4);
+        // Unknown languages fall back to English.
+        assert_eq!(language_index('x'), 0);
     }
 
     #[test]
