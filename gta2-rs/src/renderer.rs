@@ -2691,6 +2691,8 @@ pub struct MapRenderer {
     pub radio_station_timer: f32,
     /// The current radio station name to display (None when no car radio or timer expired).
     pub radio_station_name: Option<String>,
+    /// Duration of a frame in seconds (used for timer countdown).
+    pub frame_dt: f32,
 }
 
 /// A map object with its decoded sprite.
@@ -2923,6 +2925,7 @@ impl MapRenderer {
             brightness: 1.0,
             radio_station_timer: 0.0,
             radio_station_name: None,
+            frame_dt: 1.0 / 60.0,
         })
     }
 

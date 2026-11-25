@@ -942,15 +942,60 @@ impl GmpMap {
             }
         };
 
-        if self.face_wall_at(src_x, src_y, feet_level, src_face)
-            || self.face_wall_at(dst_x, dst_y, feet_level, dst_face)
-        {
-            return true;
+        /// Check if this is a step-up move: the ped lands on a level above,
+        /// so feet-level walls are below the new position and don't block.
+        let is_step = self.is_step_up(
+            fx, fy, tx, ty, feet_level, above_level, crossing,
+        );
+
+        // Determine the movement direction for slope detection
+        let rise = match crossing {
+            Crossing::Vertical => {
+                if tx > fx {
+                    SlopeDirection::East
+                } else {
+                    SlopeDirection::West
+                }
+            }
+            Crossing::Horizontal => {
+                if ty > fy {
+                    SlopeDirection::South
+                } else {
+                    SlopeDirection::North
+                }
+            }
+        };
+
+        // For a step-up, only check walls at the above level (the target's
+        // level). The feet-level walls are below the ped's new position.
+        if !is_step {
+            // Also check for "top step" of a slope: when moving in the slope's
+            // direction at gradient level 0, the entry wall of the destination
+            // should be ignored (it's "inside" the destination block from the
+            // ped's perspective).
+            let some_block = self.block_at(src_x, src_y, feet_level);
+            let at_top_step = some_block.map_or(false, |block| {
+                let Some(slope) = slope_gradient(block.slope_type) else { return false; };
+                slope.higher >= 1.0 && slope.direction == rise
+            });
+
+            if at_top_step {
+                // Ignore the destination's feet-level wall (entry point is inside)
+                if self.face_wall_at(src_x, src_y, feet_level, src_face) {
+                    return true;
+                }
+            } else {
+                if self.face_wall_at(src_x, src_y, feet_level, src_face)
+                    || self.face_wall_at(dst_x, dst_y, feet_level, dst_face)
+                {
+                    return true;
+                }
+            }
         }
 
-        if above_level != feet_level
-            && (self.face_wall_at(src_x, src_y, above_level, src_face)
-                || self.face_wall_at(dst_x, dst_y, above_level, dst_face))
+        // Check walls above the destination
+        if self.face_wall_at(src_x, src_y, above_level, src_face)
+            || self.face_wall_at(dst_x, dst_y, above_level, dst_face)
         {
             return true;
         }
