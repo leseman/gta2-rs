@@ -882,6 +882,11 @@ struct GameApp {
     car_radio_seed: u64,
     /// Timer for displaying the radio station name (in seconds, 3.0 = show for 3 seconds).
     radio_station_display_timer: f32,
+    /// The station whose name the timer above is currently showing.  Used to
+    /// restart the timer only when the station actually changes:
+    /// `start_car_radio` is called every frame while driving (to keep the
+    /// track looping) and must not restart the display every frame.
+    car_radio_display_station: Option<u32>,
     map_renderer: Option<MapRenderer>,
     gmp_map: Option<GmpMap>,
     /// Whether the current area's map has already been loaded (or a load was
@@ -1676,6 +1681,7 @@ impl GameApp {
             car_radio_playing: None,
             car_radio_seed: random_seed(),
             radio_station_display_timer: 0.0,
+            car_radio_display_station: None,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
@@ -1861,6 +1867,8 @@ impl GameApp {
         self.stop_car_radio();
         self.car_radio_stations.clear();
         self.car_radio_station = 0;
+        self.car_radio_display_station = None;
+        self.radio_station_display_timer = 0.0;
         // The menu/credits tracks must never bleed into gameplay, and every
         // area or bonus stage runs over the same city ambience.
         self.stop_menu_music();
@@ -1873,6 +1881,8 @@ impl GameApp {
         self.play_sfx("sfx_menu_back.wav");
         self.stop_ambient_music();
         self.stop_car_radio();
+        self.radio_station_display_timer = 0.0;
+        self.car_radio_display_station = None;
         self.game_active = false;
         self.menu_stack.clear();
         self.screen = Screen::Title;
@@ -4504,7 +4514,7 @@ impl GameApp {
         let (width, height) = probe_movie_size(&path);
         let fps = probe_movie_fps(&path);
         let ffmpeg = find_ffmpeg();
-        let child = Command::new(ffmpeg)
+        let child = match Command::new(ffmpeg)
             .args([
                 "-hide_banner",
                 "-loglevel",
@@ -4520,7 +4530,18 @@ impl GameApp {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .expect("failed to spawn ffmpeg for intro movie");
+        {
+            Ok(child) => child,
+            Err(e) => {
+                // ffmpeg is optional: without it the intro movie is skipped
+                // and the game continues to the title screen.
+                eprintln!(
+                    "gta2: skipping intro movie (cannot run {ffmpeg}: {e})"
+                );
+                self.movie.started = true;
+                return false;
+            }
+        };
         self.movie.started = true;
         self.movie.playing = true;
         self.movie.finished = false;
@@ -4734,8 +4755,11 @@ impl GameApp {
         } else if left {
             self.stop_car_radio();
             self.start_ambient_music();
-            // Clear radio station display when player exits the car.
+            // Clear radio station display when player exits the car.  Clearing
+            // the remembered station makes re-entering the same car show the
+            // name again.
             self.radio_station_display_timer = 0.0;
+            self.car_radio_display_station = None;
         }
     }
 
@@ -4787,9 +4811,16 @@ impl GameApp {
             return;
         };
         self.car_radio_station = station;
-        
-        self.radio_station_display_timer = 3.0; // Start displaying the station name
-        
+
+        // The music manager calls this every frame while the player is
+        // driving, so only restart the 3-second name display when the
+        // station actually changes.  Resetting it on every call would keep
+        // the name on screen forever.
+        if self.car_radio_display_station != Some(station) {
+            self.car_radio_display_station = Some(station);
+            self.radio_station_display_timer = 3.0;
+        }
+
         // Radio off (station 11) - stop the radio
         if station == RADIO_OFF_IDX {
             self.stop_car_radio();
@@ -4832,10 +4863,11 @@ impl GameApp {
             self.car_radio_stations.insert(car_index, next);
         }
         self.car_radio_station = next;
-        // Set timer to display the new station name for 3 seconds.
-        // Restart the track with the newly selected station.
+        // Restart the track with the newly selected station.  Because the
+        // station differs from `car_radio_display_station`, start_car_radio
+        // also restarts the 3-second name display.
         self.stop_car_radio();
-        self.start_car_radio();  // start_car_radio sets the timer
+        self.start_car_radio();
     }
 
     /// Step the radio selection by `delta` entries (wrapping) and preview the
@@ -5318,8 +5350,11 @@ fn load_font() -> Option<eframe::egui::FontDefinitions> {
 mod tests {
     use super::*;
 
-    const DATA: &str = "/Users/leseman/Documents/GTA2-RE/data";
-    const PLAYER: &str = "/Users/leseman/Documents/GTA2-RE/player";
+    // The game data lives next to the `gta2-rs` crate.  Deriving the path
+    // from the crate directory keeps the tests runnable on any machine
+    // instead of hard-coding one developer's home directory.
+    const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../data");
+    const PLAYER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../player");
 
     #[test]
     fn weapons_round_trip_through_save() {
@@ -5481,6 +5516,7 @@ mod tests {
             car_radio_playing: None,
             car_radio_seed: random_seed(),
             radio_station_display_timer: 0.0,
+            car_radio_display_station: None,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
@@ -5810,9 +5846,12 @@ mod tests {
         let mut app = test_app();
         app.map_renderer = Some(renderer_in_car(0));
         app.game_root = PathBuf::from(DATA);
+        // Start from a known playable station so the next one is playable too.
+        app.car_radio_stations.insert(0, 0);
 
         app.start_car_radio();
         let first = app.car_radio_station;
+        assert_eq!(first, 0);
         assert!(app.car_radio_child.is_some());
 
         // Step to the next station: the track is restarted.
@@ -5823,6 +5862,49 @@ mod tests {
         // The car keeps the new station when the player gets out and back in.
         assert_eq!(app.car_radio_stations.get(&0), Some(&second));
         app.stop_car_radio();
+    }
+
+    #[test]
+    fn the_radio_station_name_timer_expires_while_driving() {
+        let mut app = test_app();
+        app.map_renderer = Some(renderer_in_car(0));
+        // No GTAudio directory: start_car_radio must not spawn afplay here.
+        app.game_root = PathBuf::from("/nonexistent/gta2");
+
+        // Entering the car starts the 3-second name display.
+        app.on_car_state_change(true, false);
+        assert!((app.radio_station_display_timer - 3.0).abs() < f32::EPSILON);
+
+        // The music manager calls start_car_radio every frame while driving
+        // (to keep the track looping); those calls must not restart the
+        // display timer.  Mirror show_playing's countdown for four seconds.
+        app.frame_dt = 1.0 / 60.0;
+        for _ in 0..240 {
+            app.start_car_radio();
+            if app.radio_station_display_timer > 0.0 {
+                app.radio_station_display_timer =
+                    (app.radio_station_display_timer - app.frame_dt).max(0.0);
+            }
+        }
+        assert_eq!(
+            app.radio_station_display_timer, 0.0,
+            "the station name must disappear after 3 seconds"
+        );
+    }
+
+    #[test]
+    fn changing_the_car_radio_restarts_the_name_timer() {
+        let mut app = test_app();
+        app.map_renderer = Some(renderer_in_car(0));
+        app.game_root = PathBuf::from("/nonexistent/gta2");
+
+        app.on_car_state_change(true, false);
+        app.radio_station_display_timer = 0.1; // Nearly expired.
+        app.cycle_car_radio(1);
+        assert!(
+            (app.radio_station_display_timer - 3.0).abs() < f32::EPSILON,
+            "changing stations must show the new name for 3 seconds"
+        );
     }
 
     #[test]
@@ -6043,7 +6125,7 @@ mod tests {
     /// unprojected onto the ground and the ped turns towards it.
     #[test]
     fn the_mouse_steers_the_player() {
-        let root = Path::new("/Users/leseman/Documents/GTA2-RE");
+        let root = Path::new(DATA).parent().expect("game root");
         let sty_data = std::fs::read(root.join("data/wil.sty")).expect("wil.sty");
         let gmp_data = std::fs::read(root.join("data/wil.gmp")).expect("wil.gmp");
         let sty = StyFile::parse(&sty_data).expect("wil.sty parses");
@@ -6495,6 +6577,7 @@ text_speed = 3
             car_radio_playing: None,
             car_radio_seed: random_seed(),
             radio_station_display_timer: 0.0,
+            car_radio_display_station: None,
             map_renderer: None,
             gmp_map: None,
             map_load_attempted: false,
