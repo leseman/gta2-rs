@@ -1,0 +1,815 @@
+//! Weapons in flight: bullets, thrown objects and explosions.
+//!
+//! `Bullet`, `Throw`, `ThrownObject` and `Explosion` are the engine's
+//! projectile and explosion records; this module owns their update and
+//! render steps.
+
+use super::mesh::{draw_beam, draw_flat_sprite, sprite_layer};
+use super::peds::{Ped, PED_HALF_SIZE};
+use super::*;
+
+/// Does the bullet hit a wall between its position and the new one?
+///
+/// The bullet crosses the face of the tile it enters, so the test is the
+/// bullet bit (bit 11) of that face: a wall the peds cannot pass but the
+/// bullets can (a fence) lets them through.
+pub(super) fn bullet_hits_wall(map: &GmpMap, bullet: &Bullet, nx: f32, ny: f32) -> bool {
+    shot_hits_wall(map, bullet.x, bullet.y, nx, ny, bullet.level)
+}
+
+/// Does the bullet hit a ped at its current position?
+///
+/// `Ped::HandlePedHitByObject_45D000` tests the bullet against the ped's
+/// collision box: the ped is 0.2 tiles wide (`gDummyW` = `kFpPoint2`), and
+/// its feet are at `z`.  The bullet hits when its position is inside the
+/// box and at the ped's height.
+pub(super) fn bullet_hits_ped(bullet: &Bullet, ped: &Ped) -> bool {
+    // Peds are about 1 tile across; bullets move fast between ticks, so use
+    // a generous hitbox (~0.6 tiles) so fast projectiles like rockets can't
+    // pass through a ped without hitting.
+    let half = PED_HALF_SIZE + 0.6;
+    (bullet.x - ped.x).abs() < half
+        && (bullet.y - ped.y).abs() < half
+        && bullet.z >= ped.z
+        && bullet.z < ped.z + 1.0
+}
+
+/// Does a shot from (x0, y0) to (x1, y1) cross a wall that stops bullets?
+///
+/// `Map_0x370::SpriteHitsBlockFacesInArea_4E1A30` scans the sprite's
+/// bounding box, so both faces of every tile boundary the shot crosses are
+/// tested: a wall may be drawn on either of the two blocks that share it.
+pub(super) fn shot_hits_wall(map: &GmpMap, x0: f32, y0: f32, x1: f32, y1: f32, level: i32) -> bool {
+    let (x0, y0) = (x0.floor() as i32, y0.floor() as i32);
+    let (x1, y1) = (x1.floor() as i32, y1.floor() as i32);
+    // The bullet left the map.
+    if !(0..256).contains(&x1) || !(0..256).contains(&y1) {
+        return true;
+    }
+    if x0 == x1 && y0 == y1 {
+        return false;
+    }
+    let mut hit = false;
+    if x1 != x0 {
+        let (left, right) = if x1 > x0 { (x0, x1) } else { (x1, x0) };
+        for y in [y0, y1] {
+            hit |= map.face_blocks_bullet_at(left, y, level, FaceSide::Right)
+                || map.face_blocks_bullet_at(right, y, level, FaceSide::Left);
+        }
+    }
+    if y1 != y0 {
+        let (top, bottom) = if y1 > y0 { (y0, y1) } else { (y1, y0) };
+        for x in [x0, x1] {
+            hit |= map.face_blocks_bullet_at(x, top, level, FaceSide::Bottom)
+                || map.face_blocks_bullet_at(x, bottom, level, FaceSide::Top);
+        }
+    }
+    hit
+}
+
+/// Does the bullet hit an object that uses the bullet walls?
+///
+/// `Object::GetMovementRegionSize_5222B0` gives the objects with the
+/// `uses_bullet_walls` flag a region of two tiles, so the bullets collide
+/// with them.
+pub(super) fn bullet_hits_object(
+    renderer: &MapRenderer,
+    bullet: &Bullet,
+    nx: f32,
+    ny: f32,
+) -> bool {
+    let (x0, y0) = (bullet.x.floor() as i32, bullet.y.floor() as i32);
+    let (x1, y1) = (nx.floor() as i32, ny.floor() as i32);
+    if x0 == x1 && y0 == y1 {
+        return false;
+    }
+    renderer.script_objects.iter().any(|object| {
+        let Some(definition) = crate::objects::code_object(object.model) else {
+            return false;
+        };
+        if !definition.template.bullet_walls {
+            return false;
+        }
+        let (ox, oy) = (object.x.floor() as i32, object.y.floor() as i32);
+        (ox == x1 && oy == y1) || (ox == x0 && oy == y0)
+    })
+}
+
+/// A bullet in flight.
+///
+/// `Ped::HandlePedHitByObject_45D000` gives non-player peds 25 damage per
+/// bullet hit (50 for the pistol, which has damage_amplifier 2).  The
+/// rebuild uses the same values, keyed by the bullet's object model.
+pub(super) fn bullet_ped_damage(model: u16) -> u32 {
+    match model {
+        crate::weapons::bullet::PISTOL => 50,
+        _ => 25,
+    }
+}
+
+/// A bullet in flight.
+///
+/// The engine makes the bullets physics objects (`Weapon::spawn_bullet_5DCF60`);
+/// they move with their speed until they hit something.
+pub(super) struct Bullet {
+    /// The position in tiles.
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) z: f32,
+    /// The direction in degrees (the engine's `Ang16` / 4, 0 = south).
+    pub(super) angle: f32,
+    /// The speed in tiles per tick (the object's `field_24_speed`).
+    pub(super) speed: f32,
+    /// The block level the bullet flies at.
+    pub(super) level: i32,
+    /// The ticks the bullet still flies
+    /// (`ObjectDefinition::field_65_next_definition_timer`).
+    pub(super) lifetime: i32,
+    /// The object model of the bullet (`objects::`).
+    pub(super) model: u16,
+    /// The spot the bullet was fired from - the rocket launcher draws its
+    /// beam from there to the rocket.
+    pub(super) origin_x: f32,
+    pub(super) origin_y: f32,
+    /// The graphic.
+    pub(super) sprite: StySprite,
+    /// The uploaded texture.
+    pub(super) texture: Option<egui::TextureHandle>,
+}
+
+/// A throw that leaves the player's hand (`Weapon::throwable_5DDFC0`).
+pub(super) struct Throw {
+    /// The object model of the projectile.
+    pub(super) model: u16,
+    /// The speed in tiles per tick.
+    pub(super) speed: f32,
+    /// The fuse of the grenade: the timer steps until it explodes.
+    pub(super) fuse: i32,
+    /// Is it the grenade?  The molotov burns where it lands.
+    pub(super) grenade: bool,
+}
+
+/// A thrown object: the molotov or the grenade.
+///
+/// The engine makes them moving objects (`Weapon::throwable_5DDFC0`): they
+/// fly with the speed of the throw, fall with the gravity, spin through
+/// their sprites and - the grenade - explode when its fuse is over.
+pub(super) struct ThrownObject {
+    /// The position in tiles.
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) z: f32,
+    /// The horizontal speed in tiles per tick.
+    pub(super) vx: f32,
+    pub(super) vy: f32,
+    /// The vertical speed in tiles per tick.
+    pub(super) vz: f32,
+    /// The direction of the throw in degrees.
+    pub(super) angle: f32,
+    /// The object model (`objects::`).
+    pub(super) model: u16,
+    /// The graphics of the object - the spinning grenade has four.
+    pub(super) sprites: Vec<StySprite>,
+    /// The uploaded textures.
+    pub(super) textures: Vec<Option<egui::TextureHandle>>,
+    /// The frame of the animation.
+    pub(super) frame: usize,
+    /// The ticks the frame is shown.
+    pub(super) frame_counter: u8,
+    /// The ticks a frame is shown (`field_64_next_frame_max`).
+    pub(super) frame_max: u8,
+    /// The fuse of the grenade: the timer steps until it explodes.
+    pub(super) fuse: i32,
+    /// Is it the grenade?  The molotov burns where it lands.
+    pub(super) grenade: bool,
+    /// The spot the object was thrown from - a throw does not go further
+    /// than four blocks (`weapons::MAX_THROW_DISTANCE`).
+    pub(super) origin_x: f32,
+    pub(super) origin_y: f32,
+}
+
+/// An explosion (`Explosion` in the engine).
+///
+/// The explosion of the engine is a particle system; the rebuild draws the
+/// fireball of the explosion sprites and the fire of a molotov.
+pub(super) struct Explosion {
+    /// The position in tiles.
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) z: f32,
+    /// The frame of the animation.
+    pub(super) frame: usize,
+    /// The ticks until the next frame.
+    pub(super) timer: u32,
+    /// Is it the fire of a molotov (instead of the fireball)?
+    ///
+    /// The fire of a molotov burns for a while (`Explosion::EmitFireTrail_5`),
+    /// the fireball only lives as long as its frames.
+    pub(super) fire: bool,
+    /// The ticks the effect lives.
+    pub(super) life: i32,
+    /// The graphics of the frames.
+    pub(super) sprites: Vec<StySprite>,
+    /// The uploaded textures.
+    pub(super) textures: Vec<Option<egui::TextureHandle>>,
+}
+
+/// The HUD icon of a weapon.
+pub(super) struct WeaponIcon {
+    /// The decoded graphic.
+    pub(super) sprite: StySprite,
+    /// The uploaded texture.
+    pub(super) texture: Option<egui::TextureHandle>,
+}
+
+impl MapRenderer {
+    /// The HUD icon of a weapon.
+    ///
+    /// `Hud_PlayerStats::DrawAmmo_5D6060` draws the *user* sprite
+    /// `weapon + 85` - the pistol is the user sprite 85 - so the icons come
+    /// from the user sprites of the style file of the level.
+    pub fn weapon_icon(
+        &mut self,
+        kind: crate::weapons::WeaponType,
+        ctx: &egui::Context,
+    ) -> Option<egui::TextureHandle> {
+        let index = kind.index() as usize;
+        if index >= self.weapon_icons.len() {
+            return None;
+        }
+        if self.weapon_icons[index].is_none() {
+            let bases = self.sty_file.sprite_graphic_bases()?;
+            let user_base = bases[4] as usize;
+            let sprite = self.sty_file.parse_sprite(
+                &self.pal_data,
+                user_base + kind.hud_sprite(),
+                crate::sty::SpritePalette::Own,
+            )?;
+            self.weapon_icons[index] = Some(WeaponIcon {
+                sprite,
+                texture: None,
+            });
+        }
+        let icon = self.weapon_icons[index].as_mut()?;
+        if icon.texture.is_none() {
+            let width = icon.sprite.width as usize;
+            let height = icon.sprite.height as usize;
+            if width == 0 || height == 0 {
+                return None;
+            }
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([width, height], &icon.sprite.pixels);
+            icon.texture =
+                Some(ctx.load_texture("weapon_icon", image, egui::TextureOptions::NEAREST));
+        }
+        icon.texture.clone()
+    }
+
+    /// Spawn a bullet (`Weapon::spawn_bullet_5DCF60`).
+    ///
+    /// The bullets of the player, the pistol bullet and the invisible
+    /// bullet, are clones of the machine gun bullet and use its sprites
+    /// (`ObjectDefinitions::CloneRemappedDefinitions_533C90`); the shotgun
+    /// pellets have no sprite of their own and get the tracer as well.
+    pub fn spawn_bullet(&mut self, shot: &crate::weapons::Shot, x: f32, y: f32, z: f32) {
+        let sprite_model = crate::objects::bullet_sprite_model(shot.model);
+        let Some(definition) = crate::objects::code_object(sprite_model) else {
+            return;
+        };
+        let Some(bases) = self.sty_file.sprite_graphic_bases() else {
+            return;
+        };
+        let index = bases[2] as usize + definition.base_sprite as usize;
+        let Some(sprite) =
+            self.sty_file
+                .parse_sprite(&self.pal_data, index, crate::sty::SpritePalette::Own)
+        else {
+            return;
+        };
+        self.bullets.push(Bullet {
+            x,
+            y,
+            z,
+            angle: shot.angle,
+            speed: definition.template.speed,
+            level: crate::map::collision_level(z),
+            lifetime: definition.template.lifetime as i32,
+            model: shot.model,
+            origin_x: x,
+            origin_y: y,
+            sprite,
+            texture: None,
+        });
+    }
+
+    /// One of the sprites of the explosions.
+    ///
+    /// The object 112 holds the sprites of the explosions: the fireball
+    /// starts at sprite 20 (`Explosion::UpdateExplosion_18_19_20_32_33`),
+    /// the fire of a molotov at sprite 96 (`Explosion::EmitFireTrail_5`).
+    pub(super) fn explosion_sprite(&self, offset: usize) -> Option<StySprite> {
+        let definition = crate::objects::code_object(112)?;
+        let bases = self.sty_file.sprite_graphic_bases()?;
+        let index = bases[2] as usize + definition.base_sprite as usize + offset;
+        self.sty_file
+            .parse_sprite(&self.pal_data, index, crate::sty::SpritePalette::Own)
+    }
+
+    /// Throw an object (`Weapon::throwable_5DDFC0`).
+    ///
+    /// The projectile leaves the ped half a tile above its feet
+    /// (`kFP16Half_706DA8`) and flies with the speed of the throw.
+    pub(super) fn spawn_thrown(&mut self, throw: &Throw, x: f32, y: f32, z: f32, angle: f32) {
+        let sprites = self.code_object_sprites(throw.model);
+        if sprites.is_empty() {
+            return;
+        }
+        let definition = crate::objects::code_object(throw.model);
+        let frame_max = definition.map(|d| d.template.frame_max).unwrap_or(0);
+        let (sin, cos) = angle.to_radians().sin_cos();
+        self.thrown.push(ThrownObject {
+            x,
+            y,
+            z,
+            vx: sin * throw.speed,
+            vy: cos * throw.speed,
+            vz: 0.0,
+            angle,
+            model: throw.model,
+            textures: (0..sprites.len()).map(|_| None).collect(),
+            sprites,
+            frame: 0,
+            frame_counter: 0,
+            frame_max,
+            fuse: throw.fuse,
+            grenade: throw.grenade,
+            origin_x: x,
+            origin_y: y,
+        });
+    }
+
+    /// An explosion (`Object_5C::CreateExplosion_52A3D0`).
+    ///
+    /// The fireball is the particle of the explosion `small_18`: its sprite
+    /// is the sprite 20 of the object 112 plus its frame, and it grows from
+    /// a single pixel to the big fireball (`Particle_4C::PoolUpdate`).
+    pub(super) fn spawn_explosion(&mut self, x: f32, y: f32, z: f32) {
+        let sprites: Vec<StySprite> = (0..16)
+            .filter_map(|frame| self.explosion_sprite(20 + frame))
+            .collect();
+        if sprites.is_empty() {
+            return;
+        }
+        self.explosions.push(Explosion {
+            x,
+            y,
+            z,
+            frame: 0,
+            timer: 0,
+            fire: false,
+            life: 16,
+            textures: (0..sprites.len()).map(|_| None).collect(),
+            sprites,
+        });
+    }
+
+    /// The fire of a molotov (`Explosion::EmitFireTrail_5`).
+    ///
+    /// The molotov burns where it lands: the engine emits the small flame
+    /// sprites 96 to 99 of the object 112 over and over again.
+    pub(super) fn spawn_fire(&mut self, x: f32, y: f32, z: f32) {
+        let sprites: Vec<StySprite> = (0..4)
+            .filter_map(|frame| self.explosion_sprite(96 + frame))
+            .collect();
+        if sprites.is_empty() {
+            return;
+        }
+        self.explosions.push(Explosion {
+            x,
+            y,
+            z,
+            frame: 0,
+            timer: 0,
+            fire: true,
+            // The fire burns for three seconds.
+            life: 90,
+            textures: (0..sprites.len()).map(|_| None).collect(),
+            sprites,
+        });
+    }
+
+    /// Move the thrown objects and let the grenades explode.
+    pub(super) fn update_thrown(&mut self, gmp_map: &GmpMap) {
+        let mut landed = Vec::new();
+        for (index, object) in self.thrown.iter_mut().enumerate() {
+            object.x += object.vx;
+            object.y += object.vy;
+            // The gravity (`-kFpOne512th_706F64`).
+            object.vz -= 1.0 / 512.0;
+            object.z += object.vz;
+
+            // The animation of the object: the frame changes every
+            // `next_frame_max` ticks (`Object::UpdateAnimation_5257D0`).
+            object.frame_counter += 1;
+            if object.frame_counter > object.frame_max {
+                object.frame_counter = 0;
+                object.frame = (object.frame + 1) % object.sprites.len().max(1);
+            }
+            // The fuse of the grenade (`Weapon::throwable_5DDFC0`) counts
+            // down each tick; the molotov has no fuse - it burns where it
+            // lands.
+            if object.grenade {
+                object.fuse -= 1;
+            }
+
+            // The ground and the walls stop the projectile.
+            let ground = gmp_map.ground_z(object.x, object.y);
+            let hit_wall = shot_hits_wall(
+                gmp_map,
+                object.x - object.vx,
+                object.y - object.vy,
+                object.x,
+                object.y,
+                crate::map::collision_level(object.z),
+            );
+            // The grenade explodes when its fuse is over; the molotov burns
+            // where it lands; the wall or the ground end the throw.
+            let exploded = object.grenade && object.fuse <= 0;
+            // A throw does not go further than four blocks
+            // (`weapons::MAX_THROW_DISTANCE`).
+            let too_far = {
+                let dx = object.x - object.origin_x;
+                let dy = object.y - object.origin_y;
+                dx * dx + dy * dy
+                    > crate::weapons::MAX_THROW_DISTANCE * crate::weapons::MAX_THROW_DISTANCE
+            };
+            if exploded || too_far || hit_wall || ground.is_some_and(|g| object.z <= g) {
+                landed.push((index, ground));
+            }
+        }
+        for (index, ground) in landed.iter().rev() {
+            let object = self.thrown.remove(*index);
+            let z = ground.unwrap_or(object.z);
+            if object.grenade {
+                // The grenade explodes (`Object_5C::CreateExplosion_52A3D0`).
+                self.spawn_explosion(object.x, object.y, z);
+            } else {
+                // The molotov burns where it lands
+                // (`Explosion::EmitFireTrail_5`).
+                self.spawn_fire(object.x, object.y, z);
+            }
+        }
+    }
+
+    /// Advance the explosions.
+    ///
+    /// The particle of the explosion changes its frame
+    /// (`Particle_4C::PoolUpdate`): the first frames and the last ones are
+    /// shown every other tick, the ones in the middle every tick.  The
+    /// fireball rises a tile every 64 frames.
+    pub(super) fn update_explosions(&mut self) {
+        for explosion in &mut self.explosions {
+            if explosion.timer > 0 {
+                explosion.timer -= 1;
+                continue;
+            }
+            explosion.frame += 1;
+            if explosion.fire {
+                // The fire of a molotov burns the frames of the flames
+                // over and over again.
+                explosion.frame %= explosion.sprites.len().max(1);
+                explosion.timer = 2;
+            } else {
+                // The timer of the engine: the frames in the middle of the
+                // animation are shown every tick, the others every other
+                // one.
+                explosion.timer = if explosion.frame < 6 || explosion.frame > 10 {
+                    1
+                } else {
+                    0
+                };
+                // The fireball rises a tile every 64 frames
+                // (`kFpPoint1_6FD2E8`).
+                explosion.z += 1.0 / 64.0;
+            }
+            explosion.life -= 1;
+        }
+        self.explosions.retain(|explosion| explosion.life > 0);
+    }
+
+    /// Move the bullets and remove the ones that hit a wall or a ped.
+    ///
+    /// The engine's bullets are physics objects: they move with the speed
+    /// of their definition until they hit something.  A wall stops a bullet
+    /// when its face has the bullet bit (bit 11) - a fence does not.
+    ///
+    /// A bullet that hits a ped damages it (`Ped::TakeDamage_45CE50`) and
+    /// is removed.  The pistol does 50 damage, other bullets 25
+    /// (`bullet_ped_damage`).
+    pub(super) fn update_bullets(&mut self, gmp_map: &GmpMap) {
+        let mut dead = Vec::new();
+        // The places where the rockets hit something.
+        let mut impacts = Vec::new();
+        for (index, bullet) in self.bullets.iter().enumerate() {
+            let (sin, cos) = bullet.angle.to_radians().sin_cos();
+            let nx = bullet.x + sin * bullet.speed;
+            let ny = bullet.y + cos * bullet.speed;
+            let hit_wall = bullet_hits_wall(gmp_map, bullet, nx, ny);
+            let hit_object = bullet_hits_object(self, bullet, nx, ny);
+            // `Ped::HandlePedHitByObject_45D000`: a bullet that hits a ped
+            // damages it and is removed.
+            let hit_ped = self
+                .peds
+                .iter_mut()
+                .find(|ped| bullet_hits_ped(bullet, ped))
+                .is_some();
+            if hit_ped {
+                if let Some(ped) = self
+                    .peds
+                    .iter_mut()
+                    .find(|ped| bullet_hits_ped(bullet, ped))
+                {
+                    ped.take_damage(bullet_ped_damage(bullet.model));
+                }
+                dead.push(index);
+                if bullet.model == crate::weapons::bullet::ROCKET {
+                    impacts.push((bullet.x, bullet.y, bullet.z));
+                }
+            } else if hit_wall || hit_object {
+                dead.push(index);
+                if bullet.model == crate::weapons::bullet::ROCKET {
+                    impacts.push((bullet.x, bullet.y, bullet.z));
+                }
+            }
+        }
+        // The rocket explodes where it hits (`Object::HandleImpactNoSprite_528BA0`:
+        // the rocket and the molotov create an explosion, the explosion of
+        // the rocket is the small one - `explosion_type::small_18`).
+        for (x, y, z) in impacts {
+            self.spawn_explosion(x, y, z);
+        }
+        for index in dead.iter().rev() {
+            self.bullets.remove(*index);
+        }
+        for bullet in &mut self.bullets {
+            let (sin, cos) = bullet.angle.to_radians().sin_cos();
+            bullet.x += sin * bullet.speed;
+            bullet.y += cos * bullet.speed;
+            // The engine turns the object into its next definition when the
+            // timer is over; the bullets have no next definition, so they
+            // disappear.
+            bullet.lifetime -= 1;
+            if bullet.lifetime <= 0 {
+                bullet.speed = 0.0;
+            }
+        }
+        self.bullets.retain(|bullet| bullet.lifetime > 0);
+    }
+
+    /// How many bullets are in flight.
+    pub fn bullet_count(&self) -> usize {
+        self.bullets.len()
+    }
+
+    /// How many objects the player threw (the molotov, the grenade).
+    pub fn thrown_count(&self) -> usize {
+        self.thrown.len()
+    }
+
+    /// How many explosions happened.
+    pub fn explosion_count(&self) -> usize {
+        self.explosions.len()
+    }
+
+    /// The state of the bullets in flight, for the debug tools: the
+    /// position, the object model and the spot the bullet was fired from.
+    pub fn bullets_debug(&self) -> Vec<(f32, f32, f32, u16, f32, f32)> {
+        self.bullets
+            .iter()
+            .map(|bullet| {
+                (
+                    bullet.x,
+                    bullet.y,
+                    bullet.z,
+                    bullet.model,
+                    bullet.origin_x,
+                    bullet.origin_y,
+                )
+            })
+            .collect()
+    }
+
+    /// The state of the thrown objects, for the debug tools: position, the
+    /// grenade flag and the fuse.
+    pub fn thrown_debug(&self) -> Vec<(f32, f32, f32, bool, i32)> {
+        self.thrown
+            .iter()
+            .map(|object| (object.x, object.y, object.z, object.grenade, object.fuse))
+            .collect()
+    }
+
+    /// Draw the thrown objects and the explosions of block layer `layer`.
+    pub(super) fn render_thrown(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: egui::Rect,
+        gmp_map: &GmpMap,
+        layer: i32,
+    ) {
+        if self.thrown.is_empty() && self.explosions.is_empty() {
+            return;
+        }
+        let camera = self.camera;
+        let screen_scale = self.screen_scale(screen.width());
+
+        for object in &mut self.thrown {
+            if sprite_layer(gmp_map, object.x, object.y, object.z) != layer {
+                continue;
+            }
+            let Some(sprite) = object.sprites.get(object.frame) else {
+                continue;
+            };
+            let width = sprite.width as usize;
+            let height = sprite.height as usize;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            let texture = object.textures.get_mut(object.frame).and_then(|slot| {
+                if slot.is_none() {
+                    let image =
+                        egui::ColorImage::from_rgba_unmultiplied([width, height], &sprite.pixels);
+                    *slot = Some(ui.ctx().load_texture(
+                        "thrown_object",
+                        image,
+                        egui::TextureOptions::NEAREST,
+                    ));
+                }
+                slot.as_ref().map(|t| t.id())
+            });
+            let Some(texture) = texture else {
+                continue;
+            };
+            let z = (object.z * 64.0).round() / 64.0;
+            draw_flat_sprite(
+                ui,
+                screen,
+                &camera,
+                screen_scale,
+                texture,
+                sprite,
+                object.x,
+                object.y,
+                z,
+                object.angle,
+                1.0,
+            );
+        }
+
+        for explosion in &mut self.explosions {
+            if sprite_layer(gmp_map, explosion.x, explosion.y, explosion.z) != layer {
+                continue;
+            }
+            let Some(sprite) = explosion.sprites.get(explosion.frame) else {
+                continue;
+            };
+            let width = sprite.width as usize;
+            let height = sprite.height as usize;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            let texture = explosion
+                .textures
+                .get_mut(explosion.frame)
+                .and_then(|slot| {
+                    if slot.is_none() {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [width, height],
+                            &sprite.pixels,
+                        );
+                        *slot = Some(ui.ctx().load_texture(
+                            "explosion",
+                            image,
+                            egui::TextureOptions::NEAREST,
+                        ));
+                    }
+                    slot.as_ref().map(|t| t.id())
+                });
+            let Some(texture) = texture else {
+                continue;
+            };
+            let z = (explosion.z * 64.0).round() / 64.0;
+            if explosion.fire {
+                // The fire of a molotov is a few flames next to each other
+                // (`Explosion::EmitFireTrail_5` emits the flame sprites in
+                // all directions).
+                for (dx, dy) in [
+                    (0.0, 0.0),
+                    (-0.15, -0.1),
+                    (0.15, -0.1),
+                    (-0.1, 0.15),
+                    (0.12, 0.12),
+                ] {
+                    draw_flat_sprite(
+                        ui,
+                        screen,
+                        &camera,
+                        screen_scale,
+                        texture,
+                        sprite,
+                        explosion.x + dx,
+                        explosion.y + dy,
+                        z,
+                        0.0,
+                        2.0,
+                    );
+                }
+            } else {
+                // The small explosion of the engine is not scaled
+                // (`Particle_4C::PoolUpdate`, the state 18).
+                draw_flat_sprite(
+                    ui,
+                    screen,
+                    &camera,
+                    screen_scale,
+                    texture,
+                    sprite,
+                    explosion.x,
+                    explosion.y,
+                    z,
+                    0.0,
+                    1.0,
+                );
+            }
+        }
+    }
+
+    /// Draw the bullets of block layer `layer`.
+    ///
+    /// The bullets are objects in the engine, so they are drawn like the
+    /// other objects: a flat sprite at their position, rotated by the
+    /// direction of the shot.
+    pub(super) fn render_bullets(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: egui::Rect,
+        gmp_map: &GmpMap,
+        layer: i32,
+    ) {
+        if self.bullets.is_empty() {
+            return;
+        }
+        let camera = self.camera;
+        let screen_scale = self.screen_scale(screen.width());
+        for bullet in &mut self.bullets {
+            if sprite_layer(gmp_map, bullet.x, bullet.y, bullet.z) != layer {
+                continue;
+            }
+            // The rocket launcher draws a beam from the launcher to the
+            // rocket, so that the shot is visible.
+            if bullet.model == crate::weapons::bullet::ROCKET {
+                draw_beam(
+                    ui,
+                    screen,
+                    &camera,
+                    screen_scale,
+                    (bullet.origin_x, bullet.origin_y, bullet.z),
+                    (bullet.x, bullet.y, bullet.z),
+                    egui::Color32::from_rgb(255, 190, 60),
+                );
+            }
+            let width = bullet.sprite.width as usize;
+            let height = bullet.sprite.height as usize;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            if bullet.texture.is_none() {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [width, height],
+                    &bullet.sprite.pixels,
+                );
+                bullet.texture = Some(ui.ctx().load_texture(
+                    "bullet",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+            let Some(texture) = bullet.texture.as_ref().map(|t| t.id()) else {
+                continue;
+            };
+            let z = (bullet.z * 64.0).round() / 64.0;
+            draw_flat_sprite(
+                ui,
+                screen,
+                &camera,
+                screen_scale,
+                texture,
+                &bullet.sprite,
+                bullet.x,
+                bullet.y,
+                z,
+                bullet.angle,
+                1.0,
+            );
+        }
+    }
+}

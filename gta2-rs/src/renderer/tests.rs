@@ -3,6 +3,24 @@
 //! Split out of `renderer.rs` so the module itself stays focused on the
 //! implementation; the behaviour under test is unchanged.
 
+use super::combat::{bullet_hits_ped, bullet_hits_wall, bullet_ped_damage, Bullet};
+use super::lighting::{FaceShading, LightGrid};
+use super::mesh::{
+    atlas_uv, engine_angle, face_uvs, quad_triangle_indices, sprite_layer, sprite_world_corners,
+    triangle_uv, FaceKind, ATLAS_COLS, ATLAS_HEIGHT, ATLAS_WIDTH, TILE_PX, TILE_UV_HI, TILE_UV_LO,
+};
+use super::peds::{
+    angle_between, ped_blocks_move_index, ped_ground, set_ped_repulsion, Ped, PedKind, PedRng,
+    PedSpriteSet, ELVIS_FOLLOWERS, ELVIS_FOLLOW_OFFSET, PED_BODY_TIME, PED_GRAPHIC_CHARACTER,
+    PED_GRAPHIC_CIVILIAN, PED_GRAPHIC_COP, PED_OFFSCREEN_DESPAWN, PED_REPULSION_SPEED,
+    PED_REPULSION_TIME,
+};
+use super::player::{
+    jump_scale, FrameAnim, JumpAnim, PlayerAnim, PlayerDraw, GAME_TICK, JUMP_SCALE_PEAK,
+    PLAYER_SPEED_ACCEL, PLAYER_STRAFE_SPEED, PLAYER_STRAFE_STEP, PLAYER_WALK_SPEED, RUN_FRAMES,
+    STANDING_FRAMES, WALK_FRAMES,
+};
+use super::traffic::{ParkedCarSprite, TrafficModels, BLOCK_ARROW_LEFT};
 use super::*;
 use crate::map::SlopeGradient;
 
@@ -67,54 +85,230 @@ fn quad_triangles_cover_the_whole_quad() {
 #[test]
 fn face_uvs_match_engine_tables() {
     let cases = [
-        (FaceKind::Left, 0u16, [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]),
-        (FaceKind::Left, 1u16, [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)]),
-        (FaceKind::Left, 2u16, [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)]),
-        (FaceKind::Left, 3u16, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
-        (FaceKind::Left, 4u16, [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]),
-        (FaceKind::Left, 5u16, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
-        (FaceKind::Left, 6u16, [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]),
-        (FaceKind::Left, 7u16, [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),
-        (FaceKind::Right, 0u16, [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)]),
-        (FaceKind::Right, 1u16, [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),
-        (FaceKind::Right, 2u16, [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]),
-        (FaceKind::Right, 3u16, [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)]),
-        (FaceKind::Right, 4u16, [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]),
-        (FaceKind::Right, 5u16, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
-        (FaceKind::Right, 6u16, [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]),
-        (FaceKind::Right, 7u16, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
-        (FaceKind::Top, 0u16, [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)]),
-        (FaceKind::Top, 1u16, [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]),
-        (FaceKind::Top, 2u16, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
-        (FaceKind::Top, 3u16, [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)]),
-        (FaceKind::Top, 4u16, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
-        (FaceKind::Top, 5u16, [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]),
-        (FaceKind::Top, 6u16, [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),
-        (FaceKind::Top, 7u16, [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]),
-        (FaceKind::Bottom, 0u16, [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),
-        (FaceKind::Bottom, 1u16, [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)]),
-        (FaceKind::Bottom, 2u16, [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)]),
-        (FaceKind::Bottom, 3u16, [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]),
-        (FaceKind::Bottom, 4u16, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
-        (FaceKind::Bottom, 5u16, [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]),
-        (FaceKind::Bottom, 6u16, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
-        (FaceKind::Bottom, 7u16, [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]),
-        (FaceKind::Lid, 0u16, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
-        (FaceKind::Lid, 1u16, [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]),
-        (FaceKind::Lid, 2u16, [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),
-        (FaceKind::Lid, 3u16, [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]),
-        (FaceKind::Lid, 4u16, [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)]),
-        (FaceKind::Lid, 5u16, [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]),
-        (FaceKind::Lid, 6u16, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
-        (FaceKind::Lid, 7u16, [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)]),
+        (
+            FaceKind::Left,
+            0u16,
+            [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
+        ),
+        (
+            FaceKind::Left,
+            1u16,
+            [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)],
+        ),
+        (
+            FaceKind::Left,
+            2u16,
+            [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
+        ),
+        (
+            FaceKind::Left,
+            3u16,
+            [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)],
+        ),
+        (
+            FaceKind::Left,
+            4u16,
+            [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)],
+        ),
+        (
+            FaceKind::Left,
+            5u16,
+            [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+        ),
+        (
+            FaceKind::Left,
+            6u16,
+            [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)],
+        ),
+        (
+            FaceKind::Left,
+            7u16,
+            [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+        ),
+        (
+            FaceKind::Right,
+            0u16,
+            [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
+        ),
+        (
+            FaceKind::Right,
+            1u16,
+            [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+        ),
+        (
+            FaceKind::Right,
+            2u16,
+            [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)],
+        ),
+        (
+            FaceKind::Right,
+            3u16,
+            [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)],
+        ),
+        (
+            FaceKind::Right,
+            4u16,
+            [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)],
+        ),
+        (
+            FaceKind::Right,
+            5u16,
+            [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)],
+        ),
+        (
+            FaceKind::Right,
+            6u16,
+            [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
+        ),
+        (
+            FaceKind::Right,
+            7u16,
+            [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+        ),
+        (
+            FaceKind::Top,
+            0u16,
+            [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)],
+        ),
+        (
+            FaceKind::Top,
+            1u16,
+            [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
+        ),
+        (
+            FaceKind::Top,
+            2u16,
+            [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)],
+        ),
+        (
+            FaceKind::Top,
+            3u16,
+            [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
+        ),
+        (
+            FaceKind::Top,
+            4u16,
+            [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+        ),
+        (
+            FaceKind::Top,
+            5u16,
+            [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)],
+        ),
+        (
+            FaceKind::Top,
+            6u16,
+            [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+        ),
+        (
+            FaceKind::Top,
+            7u16,
+            [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)],
+        ),
+        (
+            FaceKind::Bottom,
+            0u16,
+            [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+        ),
+        (
+            FaceKind::Bottom,
+            1u16,
+            [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
+        ),
+        (
+            FaceKind::Bottom,
+            2u16,
+            [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)],
+        ),
+        (
+            FaceKind::Bottom,
+            3u16,
+            [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)],
+        ),
+        (
+            FaceKind::Bottom,
+            4u16,
+            [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)],
+        ),
+        (
+            FaceKind::Bottom,
+            5u16,
+            [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)],
+        ),
+        (
+            FaceKind::Bottom,
+            6u16,
+            [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+        ),
+        (
+            FaceKind::Bottom,
+            7u16,
+            [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
+        ),
+        (
+            FaceKind::Lid,
+            0u16,
+            [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+        ),
+        (
+            FaceKind::Lid,
+            1u16,
+            [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (1.0, 1.0)],
+        ),
+        (
+            FaceKind::Lid,
+            2u16,
+            [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+        ),
+        (
+            FaceKind::Lid,
+            3u16,
+            [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)],
+        ),
+        (
+            FaceKind::Lid,
+            4u16,
+            [(1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (1.0, 0.0)],
+        ),
+        (
+            FaceKind::Lid,
+            5u16,
+            [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
+        ),
+        (
+            FaceKind::Lid,
+            6u16,
+            [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)],
+        ),
+        (
+            FaceKind::Lid,
+            7u16,
+            [(1.0, 1.0), (1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
+        ),
         // Diagonal tables: index 0 has no flip/rotation bits.
-        (FaceKind::DiagonalLeft, 0u16, [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),
-        (FaceKind::DiagonalRight, 0u16, [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
-        (FaceKind::DiagonalLid, 0u16, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+        (
+            FaceKind::DiagonalLeft,
+            0u16,
+            [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
+        ),
+        (
+            FaceKind::DiagonalRight,
+            0u16,
+            [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)],
+        ),
+        (
+            FaceKind::DiagonalLid,
+            0u16,
+            [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+        ),
     ];
     for (kind, index, expected) in cases {
         let face = index << 13;
-        assert_eq!(face_uvs(face, kind), expected, "kind={kind:?} index={index}");
+        assert_eq!(
+            face_uvs(face, kind),
+            expected,
+            "kind={kind:?} index={index}"
+        );
     }
 }
 
@@ -239,7 +433,9 @@ fn test_renderer() -> MapRenderer {
         map_objects: Vec::new(),
         script_objects: Vec::new(),
         parked_cars: Vec::new(),
-        weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT).map(|_| None).collect(),
+        weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
+            .map(|_| None)
+            .collect(),
         bullets: Vec::new(),
         thrown: Vec::new(),
         explosions: Vec::new(),
@@ -277,10 +473,7 @@ fn mesh_build_is_deterministic() {
         slope_type: 0,
     });
     let renderer = test_renderer();
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(0.0, 0.0),
-        egui::vec2(800.0, 600.0),
-    );
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
     let a = renderer.build_mesh(&map, rect, egui::TextureId::default());
     let b = renderer.build_mesh(&map, rect, egui::TextureId::default());
     assert_eq!(a.vertices, b.vertices);
@@ -302,10 +495,7 @@ fn mesh_keeps_engine_face_order() {
         slope_type: 0,
     });
     let renderer = test_renderer();
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(0.0, 0.0),
-        egui::vec2(800.0, 600.0),
-    );
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
     let mesh = renderer.build_mesh(&map, rect, egui::TextureId::default());
     assert_eq!(mesh.vertices.len(), faces.len() * 4);
     for (quad, &face) in faces.iter().enumerate() {
@@ -479,8 +669,16 @@ fn non_flat_opposite_faces_stay_on_both_edges() {
     let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
 
     assert_eq!(mesh.vertices.len(), 2 * 4);
-    let min_x = mesh.vertices.iter().map(|v| v.pos.x).fold(f32::MAX, f32::min);
-    let max_x = mesh.vertices.iter().map(|v| v.pos.x).fold(f32::MIN, f32::max);
+    let min_x = mesh
+        .vertices
+        .iter()
+        .map(|v| v.pos.x)
+        .fold(f32::MAX, f32::min);
+    let max_x = mesh
+        .vertices
+        .iter()
+        .map(|v| v.pos.x)
+        .fold(f32::MIN, f32::max);
     assert!(min_x < 410.0, "west wall missing: min_x={min_x}");
     assert!(max_x > 450.0, "east wall missing: max_x={max_x}");
 }
@@ -616,30 +814,15 @@ fn triangle_uv_matches_engine_transform() {
 
     assert_eq!(transform(0), canonical);
     // Flip mirrors u.
-    assert_eq!(
-        transform(0x2000),
-        [(0.5, 0.0), (0.0, 1.0), (1.0, 1.0)]
-    );
+    assert_eq!(transform(0x2000), [(0.5, 0.0), (0.0, 1.0), (1.0, 1.0)]);
     // Quarter turn: (u, v) -> (v, 1 - u).
-    assert_eq!(
-        transform(0x4000),
-        [(0.0, 0.5), (1.0, 0.0), (1.0, 1.0)]
-    );
+    assert_eq!(transform(0x4000), [(0.0, 0.5), (1.0, 0.0), (1.0, 1.0)]);
     // Half turn.
-    assert_eq!(
-        transform(0x8000),
-        [(0.5, 1.0), (0.0, 0.0), (1.0, 0.0)]
-    );
+    assert_eq!(transform(0x8000), [(0.5, 1.0), (0.0, 0.0), (1.0, 0.0)]);
     // Three quarters: (u, v) -> (1 - v, u).
-    assert_eq!(
-        transform(0xC000),
-        [(1.0, 0.5), (0.0, 1.0), (0.0, 0.0)]
-    );
+    assert_eq!(transform(0xC000), [(1.0, 0.5), (0.0, 1.0), (0.0, 0.0)]);
     // Flip first, then rotate.
-    assert_eq!(
-        transform(0x6000),
-        [(0.0, 0.5), (1.0, 1.0), (1.0, 0.0)]
-    );
+    assert_eq!(transform(0x6000), [(0.0, 0.5), (1.0, 1.0), (1.0, 0.0)]);
 }
 
 /// `atan2_fixed_405320` measures angles from +y, clockwise through +x.
@@ -919,7 +1102,6 @@ fn shade_color_uses_ambient_and_point_light() {
     assert_eq!(noon, egui::Color32::from_rgb(128, 128, 128));
 }
 
-
 #[test]
 fn sprite_corner_rotation_matches_engine() {
     let w = 2.0;
@@ -1084,7 +1266,10 @@ fn jump_animation_advances_on_the_30hz_logic_tick() {
     renderer.tick_accum = 0.0;
     renderer.update_player(PlayerInput::default(), &map, 0.01);
     assert!(
-        matches!(renderer.player.as_ref().unwrap().anim, PlayerAnim::Jumping(_)),
+        matches!(
+            renderer.player.as_ref().unwrap().anim,
+            PlayerAnim::Jumping(_)
+        ),
         "the animation must not advance between logic ticks"
     );
 
@@ -1658,7 +1843,10 @@ fn the_attack_button_makes_the_ped_punch() {
     );
     let player = renderer.player.as_ref().unwrap();
     assert!(
-        matches!(player.draw, PlayerDraw::Punch { frame: 0 } | PlayerDraw::PunchMove { frame: 0 }),
+        matches!(
+            player.draw,
+            PlayerDraw::Punch { frame: 0 } | PlayerDraw::PunchMove { frame: 0 }
+        ),
         "the ped must punch: {:?}",
         player.draw
     );
@@ -2236,10 +2424,7 @@ fn player_stops_at_a_walled_block() {
     }
 
     let p = renderer.player_position().expect("player");
-    assert!(
-        p[0] < 11.0,
-        "wall at x=11 should stop the ped, got {p:?}"
-    );
+    assert!(p[0] < 11.0, "wall at x=11 should stop the ped, got {p:?}");
     assert!((p[2] - 1.0).abs() < 1e-4, "z must not change: {p:?}");
 }
 
@@ -2342,7 +2527,9 @@ fn bare_renderer() -> MapRenderer {
         map_objects: Vec::new(),
         script_objects: Vec::new(),
         parked_cars: Vec::new(),
-        weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT).map(|_| None).collect(),
+        weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
+            .map(|_| None)
+            .collect(),
         bullets: Vec::new(),
         thrown: Vec::new(),
         explosions: Vec::new(),
@@ -2611,7 +2798,10 @@ fn the_fall_animation_runs_through_its_frames() {
         });
     }
     // The first frames of the fall animation, one every two ticks.
-    assert_eq!(&frames[..6], &[Some(0), Some(0), Some(1), Some(1), Some(2), Some(2)]);
+    assert_eq!(
+        &frames[..6],
+        &[Some(0), Some(0), Some(1), Some(1), Some(2), Some(2)]
+    );
     // The animation never runs past the last frame.
     assert!(frames.iter().flatten().all(|f| *f <= 16), "{frames:?}");
 }
@@ -2783,12 +2973,7 @@ fn partial_block_faces_are_inset_and_cropped() {
     }
 
     // The inset south wall still shows the whole tile.
-    let bottom_uvs = [
-        (0.0, 1.0),
-        (0.0, 0.0),
-        (1.0, 0.0),
-        (1.0, 1.0),
-    ];
+    let bottom_uvs = [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)];
     for i in 0..4 {
         let expected = atlas_uv(tile, bottom_uvs[i].0, bottom_uvs[i].1);
         assert!(
@@ -2809,12 +2994,7 @@ fn partial_block_faces_are_inset_and_cropped() {
 
     // The west wall spans y 0..3/8, so its horizontal texture axis is
     // cropped to 3/8 too.
-    let left_uvs = [
-        (0.0, 1.0),
-        (3.0 / 8.0, 1.0),
-        (3.0 / 8.0, 0.0),
-        (0.0, 0.0),
-    ];
+    let left_uvs = [(0.0, 1.0), (3.0 / 8.0, 1.0), (3.0 / 8.0, 0.0), (0.0, 0.0)];
     for i in 0..4 {
         let expected = atlas_uv(tile, left_uvs[i].0, left_uvs[i].1);
         assert!(
@@ -3024,7 +3204,10 @@ fn the_world_keeps_running_while_the_player_is_in_a_car() {
     renderer.peds[0].timer = 400;
 
     // The player sits in a car.
-    renderer.player_mut().expect("player").set_in_car(true, Some(0));
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
 
     let start = (renderer.peds[0].x, renderer.peds[0].y);
     for _ in 0..10 {
@@ -3275,14 +3458,7 @@ fn there_is_only_one_mugger_at_a_time() {
 #[test]
 fn an_elvis_chain_spawns_a_leader_and_followers() {
     let mut renderer = test_renderer();
-    renderer.spawn_elvis_chain(
-        132.8,
-        126.4,
-        1.0,
-        0.0,
-        PED_GRAPHIC_CHARACTER,
-        12,
-    );
+    renderer.spawn_elvis_chain(132.8, 126.4, 1.0, 0.0, PED_GRAPHIC_CHARACTER, 12);
 
     let chain: Vec<&Ped> = renderer
         .peds
@@ -3302,8 +3478,7 @@ fn an_elvis_chain_spawns_a_leader_and_followers() {
     assert_eq!(leader.angle, 0.0, "the leader keeps the spawn angle");
     assert_eq!(leader.remap, 12, "elvises use the elvis remap");
     assert_eq!(
-        leader.graphic,
-        PED_GRAPHIC_CHARACTER,
+        leader.graphic, PED_GRAPHIC_CHARACTER,
         "elvises use the character graphic set"
     );
 
@@ -3363,7 +3538,8 @@ fn there_is_only_one_elvis_leader_at_a_time() {
         .filter(|ped| ped.kind == PedKind::Elvis)
         .count();
     assert_eq!(
-        elvis_count, 1 + ELVIS_FOLLOWERS,
+        elvis_count,
+        1 + ELVIS_FOLLOWERS,
         "one chain with a leader and {} followers",
         ELVIS_FOLLOWERS
     );
@@ -3395,7 +3571,13 @@ fn the_ped_sprite_sets_decode() {
         );
         for frame in &set.walk {
             assert!(
-                frame.sprite.pixels.iter().skip(3).step_by(4).any(|&a| a == 255),
+                frame
+                    .sprite
+                    .pixels
+                    .iter()
+                    .skip(3)
+                    .step_by(4)
+                    .any(|&a| a == 255),
                 "the walk frame should have opaque pixels"
             );
         }
@@ -3457,8 +3639,11 @@ fn the_player_cannot_walk_into_a_ped() {
     // Place a ped directly in front of the player (to the east).
     renderer.peds.push(test_ped(122.5, 120.5, 1.0, 0.0));
 
-    let ped_positions: Vec<(f32, f32, f32)> =
-        renderer.peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
+    let ped_positions: Vec<(f32, f32, f32)> = renderer
+        .peds
+        .iter()
+        .map(|ped| (ped.x, ped.y, ped.z))
+        .collect();
     let blocked = ped_blocks_move_index(&ped_positions, None, 122.5, 120.5, 1.0).is_some();
     assert!(blocked, "the player's destination overlaps the ped");
 }
@@ -3475,8 +3660,11 @@ fn a_ped_cannot_walk_into_another_ped() {
     renderer.peds.push(test_ped(120.5, 120.5, 1.0, 0.0));
     renderer.peds.push(test_ped(122.5, 120.5, 1.0, 0.0));
 
-    let ped_positions: Vec<(f32, f32, f32)> =
-        renderer.peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
+    let ped_positions: Vec<(f32, f32, f32)> = renderer
+        .peds
+        .iter()
+        .map(|ped| (ped.x, ped.y, ped.z))
+        .collect();
     // Ped 0 trying to move onto ped 1's position is blocked.
     let blocked = ped_blocks_move_index(&ped_positions, Some(0), 122.5, 120.5, 1.0).is_some();
     assert!(blocked, "ped 0 should not walk into ped 1");
@@ -3717,7 +3905,8 @@ fn the_player_can_jump_over_a_ped() {
 ///
 /// The jump ignores the parked cars, so the player flies over them.
 #[test]
-fn the_player_can_jump_over_a_parked_car() {        let mut map = walkable_flat_map();
+fn the_player_can_jump_over_a_parked_car() {
+    let mut map = walkable_flat_map();
     map.zone_infos = vec![ZoneInfo {
         ped_density: 0,
         ..ZoneInfo::default()
@@ -3905,7 +4094,7 @@ fn traffic_cars_spawn_and_drive() {
     for y in 0..256 {
         for x in 0..256 {
             base[y][x] = 1; // has a column
-            // Road at y=121 (where the spawner checks), pavement elsewhere
+                            // Road at y=121 (where the spawner checks), pavement elsewhere
             let block_ids = if y == 121 {
                 vec![1, 2] // pavement at z=0, road at z=1
             } else {
@@ -3953,9 +4142,16 @@ fn traffic_cars_spawn_and_drive() {
 
     // First tick: should try to spawn
     renderer.tick_traffic(&map);
-    assert_eq!(renderer.parked_cars.len(), 1, "one traffic car should spawn");
+    assert_eq!(
+        renderer.parked_cars.len(),
+        1,
+        "one traffic car should spawn"
+    );
     let car_idx = renderer.parked_cars.len() - 1;
-    assert!(renderer.parked_cars[car_idx].traffic.is_some(), "spawned car should have traffic state");
+    assert!(
+        renderer.parked_cars[car_idx].traffic.is_some(),
+        "spawned car should have traffic state"
+    );
 
     // Tick a few times: car should drive west (decrease x) because road has left arrows
     let initial_x = renderer.parked_cars[car_idx].x;
@@ -3963,5 +4159,10 @@ fn traffic_cars_spawn_and_drive() {
         renderer.tick_traffic(&map);
     }
     let final_x = renderer.parked_cars[car_idx].x;
-    assert!(final_x < initial_x, "car should have driven west: {} -> {}", initial_x, final_x);
+    assert!(
+        final_x < initial_x,
+        "car should have driven west: {} -> {}",
+        initial_x,
+        final_x
+    );
 }

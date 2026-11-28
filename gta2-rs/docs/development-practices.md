@@ -15,8 +15,16 @@ src/
 │   ├── gta2.rs          # Game binary: frontend, session state, platform glue
 │   └── gta2/tests.rs    # Binary unit tests (63)
 ├── lib.rs               # Library module list
-├── renderer.rs          # Map renderer: mesh, player, peds, traffic, combat, HUD
-├── renderer/tests.rs    # Renderer unit tests (89)
+├── renderer.rs          # MapRenderer: the struct, the public API, the world tick
+├── renderer/
+│   ├── mesh.rs          # Tile geometry, sprite decoding, the block mesh
+│   ├── player.rs        # Player character: movement, animation, physics helpers
+│   ├── peds.rs          # Pedestrian population
+│   ├── traffic.rs       # Traffic cars
+│   ├── combat.rs        # Bullets, thrown objects, explosions
+│   ├── lighting.rs      # Face shading and the light grid
+│   ├── hud.rs           # Heads-up display
+│   └── tests.rs         # Renderer unit tests (89)
 ├── map.rs               # Map/collision logic
 ├── objects.rs           # Game objects
 ├── radio.rs             # Radio stations as continuous broadcasts (transmitters)
@@ -45,6 +53,40 @@ mod tests;
 
 For a non-root module (`src/renderer.rs`) the `foo.rs` + `foo/` convention
 applies and plain `mod tests;` finds `src/renderer/tests.rs`.
+
+### Visibility Across Submodules
+
+The `renderer` module and its `renderer/*` submodules are one unit.  Items
+that cross a submodule boundary are marked `pub(super)` (which means
+`pub(in crate::renderer)` - visible to `renderer` and all of its
+descendants, invisible to the rest of the crate):
+
+```rust
+// in renderer/peds.rs
+pub(super) struct Ped { ... }
+pub(super) fn ped_blocks_move_index(...) -> Option<usize> { ... }
+
+// in renderer/player.rs
+use super::peds::{Ped, ped_blocks_move_index};
+```
+
+The parent module (`renderer.rs`) uses `pub(in crate::renderer)` for the
+same thing, because `pub(super)` there would mean the whole crate.
+
+Shared imports are re-exported from the parent so that a submodule's
+`use super::*;` picks them up:
+
+```rust
+// in renderer.rs
+pub(in crate::renderer) use crate::map::{GmpMap, ZoneInfo, ...};
+```
+
+Types that were public before the split are re-exported so the library's
+public API keeps the same paths (`gta2_rs::renderer::Player`):
+
+```rust
+pub use self::player::{FallState, Player, PlayerSprites};
+```
 
 ### When to Create New Files
 - **New domain concept**: Radio stations -> `radio.rs`; traffic lights ->
@@ -133,6 +175,9 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 - Derive `Debug`, `Clone` where appropriate
 - Avoid `Box<dyn FnOnce()>` in derive(Debug) structs
 - Use `Option<u32>` not `u32` with sentinel values
+- Run `cargo fmt --all` before committing (`rustfmt` is installed; the tree
+  is kept formatted) and `cargo check --workspace --all-targets` to make sure
+  the warning counts did not change
 
 ### Testing
 - Run `cargo test` after every change
@@ -148,10 +193,13 @@ keep `cargo test` at 268 passing.
 
 - [x] **Phase A** - Extract the inline `mod tests` blocks into sibling files
       (`src/renderer/tests.rs`, `src/bin/gta2/tests.rs`)
-- [ ] **Phase B** - Split `src/renderer.rs` into `src/renderer/`:
-      `mesh.rs`, `player.rs`, `peds.rs`, `traffic.rs`, `combat.rs`, `hud.rs`,
-      `lighting.rs`.  Each file holds its own `impl MapRenderer` block; private
-      items crossing a module boundary need `pub(super)`.  No behaviour change.
+- [x] **Phase B** - Split `src/renderer.rs` into `src/renderer/`:
+      `mesh.rs`, `player.rs`, `peds.rs`, `traffic.rs`, `combat.rs`,
+      `lighting.rs`, `hud.rs`.  Each file holds its own `impl MapRenderer`
+      block; private items crossing a module boundary are `pub(super)`.
+      No behaviour change - verified by rustfmt-ing both the old and the
+      new sources and comparing the token stream of all 241 moved items,
+      methods and impl blocks (including their effective visibility).
 - [ ] **Phase C** - Move the game app out of the binary into the library:
       `src/game/{app,state,menu,gameplay,cheats,audio}.rs`, leaving
       `src/bin/gta2.rs` as a ~120 line entry point

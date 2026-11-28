@@ -125,9 +125,12 @@ full game installation next to the repository.
 - **`src/bin/gta2.rs`** — Game binary with integrated settings UI
   (frontend, session state and platform glue in one file for now)
 - **`src/radio.rs`** — Radio stations as continuous broadcasts (transmitters)
-- **`src/renderer.rs`** — Map renderer: tile mesh, player, pedestrians, traffic,
-  combat and HUD (the largest module; planned to be split into
-  `src/renderer/{mesh,player,peds,traffic,combat,hud,lighting}.rs`)
+- **`src/renderer.rs` + `src/renderer/`** — The map renderer, split by
+  subsystem: `mesh` (tile geometry and the block mesh), `player` (movement and
+  animation), `peds` (pedestrians), `traffic` (traffic cars), `combat`
+  (bullets, thrown objects, explosions), `lighting` (face shading and the
+  light grid) and `hud` (the heads-up display).  The parent module holds
+  `MapRenderer` itself and its public API.
 - **Unit tests** live in sibling `tests.rs` files next to the module they
   cover (`src/renderer/tests.rs`, `src/bin/gta2/tests.rs`), not inline in the
   implementation file
