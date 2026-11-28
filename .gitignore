@@ -8,4 +8,9 @@ saves/
 # Old/experimental sources kept for reference but not part of the build.
 gta2-rs/src/old/
 # Map-editor output, regenerated from the source maps.
+data/*.000
+data/*.001
 data/*.002
+data/*.003
+data/*.004
+data/*.auto
