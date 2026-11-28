@@ -450,8 +450,12 @@ fn renderer_in_car(car_index: usize) -> MapRenderer {
 /// The track is cut on a worker thread, so the player process only
 /// exists a moment after the radio was tuned in.  Returns whether the
 /// radio is playing.
+///
+/// The deadline is generous: `afplay` has to start a real process, and
+/// when the whole test suite runs at once the machine is busy enough for
+/// that to take more than a couple of seconds.
 fn wait_for_car_radio(app: &mut GameApp) -> bool {
-    for _ in 0..300 {
+    for _ in 0..500 {
         app.car_radio.update();
         if app.car_radio.playing().is_some() {
             return true;
@@ -730,14 +734,33 @@ fn the_real_level_plays_the_car_radio() {
     let entered = renderer.toggle_car();
     assert_eq!(entered, Some(true));
     app.map_renderer = Some(renderer);
+    // Pin the station of the car to the last one before "Radio off", so the
+    // cycle below always lands on "Radio off".  The station a car is given
+    // is picked at random, so without this the test took that branch only
+    // about one time in eleven - and failed when it did, because the radio
+    // is silent on "Radio off" by design.
+    let car_index = app.current_car_index().expect("the player is in a car");
+    app.car_radio_stations
+        .insert(car_index, RADIO_STATION_COUNT - 1);
     app.on_car_state_change(entered == Some(true), entered == Some(false));
     assert!(wait_for_car_radio(&mut app), "the radio must play");
     assert!(app.ambient_music_child.is_none(), "no ambience on top");
     let station = app.car_radio_station;
+    assert_eq!(station, RADIO_STATION_COUNT - 1);
 
-    // The station can be changed while driving.
+    // The station can be changed while driving.  "Radio off" is one of the
+    // choices the cycle goes through, and the radio is silent on it - that
+    // is what it is for.
     app.cycle_car_radio(1);
     assert_eq!(app.car_radio_station, next_car_station(station, 1));
+    assert_eq!(app.car_radio_station, RADIO_OFF_IDX);
+    assert!(
+        app.car_radio.playing().is_none(),
+        "radio off must be silent"
+    );
+    // Cycle on to a station that plays.
+    app.cycle_car_radio(1);
+    assert_eq!(app.car_radio_station, next_car_station(station, 2));
     assert!(wait_for_car_radio(&mut app));
 
     // Getting out stops the radio, getting back in resumes the station.
