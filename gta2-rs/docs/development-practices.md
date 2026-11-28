@@ -11,30 +11,46 @@
 ### Current Module Structure
 ```
 src/
-├── bin/gta2.rs          # Main entry point (keep minimal)
-├── game/                # Gameplay modules
-│   ├── mod.rs           # Re-exports
-│   ├── state.rs         # Screen, PlayMode, LightingMode, Settings, GXT, HighScore, etc.
-│   ├── audio.rs         # Radio stations, music, ambience, SFX
-│   ├── cheats.rs        # GODOFGTA cheat handling
-│   └── (future: gameplay.rs, menu.rs, app.rs)
-├── renderer.rs          # Rendering engine (~10k lines)
+├── bin/
+│   ├── gta2.rs          # Game binary: frontend, session state, platform glue
+│   └── gta2/tests.rs    # Binary unit tests (63)
+├── lib.rs               # Library module list
+├── renderer.rs          # Map renderer: mesh, player, peds, traffic, combat, HUD
+├── renderer/tests.rs    # Renderer unit tests (89)
 ├── map.rs               # Map/collision logic
 ├── objects.rs           # Game objects
 ├── radio.rs             # Radio stations as continuous broadcasts (transmitters)
 ├── weapons.rs           # Weapon system
 ├── sty.rs               # Style/sprites
-├── scr.rs               # Script VM
-├── settings.rs          # Settings persistence
+├── scr.rs               # Level script (.scr) PARSER - no VM yet
 ├── save.rs              # Save/load
-├── controls.rs          # Input handling
+├── settings.rs          # Settings persistence      (retired Manager)
+├── controls.rs          # Input binding tables      (retired Manager)
+├── launcher.rs          # Launch/signalling helper  (retired Manager)
+├── video.rs             # Video playback            (retired Manager)
 ├── tile_anim.rs         # Tile animations
-└── video.rs             # Video/movie playback
+└── main.rs              # Retired GTA2 Manager (not built: autobins = false)
 ```
 
+Unit tests live in a sibling `tests.rs` next to the module they cover, not
+inline in the implementation file.  For a crate root (`src/bin/gta2.rs`) the
+path must be explicit, because `mod tests;` would otherwise resolve to
+`src/bin/tests.rs`:
+
+```rust
+#[cfg(test)]
+#[path = "gta2/tests.rs"]
+mod tests;
+```
+
+For a non-root module (`src/renderer.rs`) the `foo.rs` + `foo/` convention
+applies and plain `mod tests;` finds `src/renderer/tests.rs`.
+
 ### When to Create New Files
-- **New domain concept**: Radio stations → `radio.rs`, Cheats → `cheats.rs`
-- **Shared types used by multiple modules**: Screen enum, Settings → `state.rs`
+- **New domain concept**: Radio stations -> `radio.rs`; traffic lights ->
+  `traffic.rs` (the light controller belongs with the traffic AI and the zone
+  lookup it depends on - only split it out once it passes ~600 lines)
+- **Shared types used by multiple modules**: Screen enum, Settings -> `state.rs`
 - **Cohesive functionality**: All radio/music logic belongs together
 
 ### When to Add to Existing Files
@@ -103,10 +119,12 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 4. **Update imports** in main file
 
 ### Example: Radio Station Fix
-1. Created `game/audio.rs` with station constants and helpers
-2. Created `game/cheats.rs` with GODOFGTA logic
-3. Created `game/state.rs` with shared enums/structs
-4. Kept `GameApp` in main file for now (too complex to extract safely yet)
+1. The station list and the transmitter/playback engine live in `radio.rs`
+   (engine side) and `bin/gta2.rs` (game side glue: key handling, menu
+   preview, in-car start/stop)
+2. The GODOFGTA cheat buffer still lives in `bin/gta2.rs` (~60 lines) - it is
+   small enough not to deserve a module of its own yet
+3. `GameApp` is still in the binary - too complex to extract safely yet
 
 ## Code Quality
 
@@ -118,23 +136,39 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 
 ### Testing
 - Run `cargo test` after every change
-- 194 tests should pass (2 pre-existing map failures OK)
+- **268 tests should pass** (205 library + 63 binary) - all of them, there are
+  no known failures
 - Add tests for new modules when possible
 
 ## Notes for Future Work
 
 ### Planned Refactoring
-- [ ] Extract `GameApp` into `game/app.rs`
-- [ ] Extract menu rendering into `game/menu.rs`
-- [ ] Extract gameplay logic into `game/gameplay.rs`
-- [ ] Thin `bin/gta2.rs` to ~100 lines entry point
+The source tree is being split up in phases; each phase is one commit and must
+keep `cargo test` at 268 passing.
+
+- [x] **Phase A** - Extract the inline `mod tests` blocks into sibling files
+      (`src/renderer/tests.rs`, `src/bin/gta2/tests.rs`)
+- [ ] **Phase B** - Split `src/renderer.rs` into `src/renderer/`:
+      `mesh.rs`, `player.rs`, `peds.rs`, `traffic.rs`, `combat.rs`, `hud.rs`,
+      `lighting.rs`.  Each file holds its own `impl MapRenderer` block; private
+      items crossing a module boundary need `pub(super)`.  No behaviour change.
+- [ ] **Phase C** - Move the game app out of the binary into the library:
+      `src/game/{app,state,menu,gameplay,cheats,audio}.rs`, leaving
+      `src/bin/gta2.rs` as a ~120 line entry point
+- [ ] **Phase D** - Retire the Manager leftovers (`src/main.rs`,
+      `src/settings.rs`, `src/controls.rs`, `src/video.rs`, `src/launcher.rs`
+      - ~2,315 lines the game cannot reach)
+- [ ] **Phase E** - New work, not a split: the mission script VM
+      (`src/script_vm.rs`) and the traffic lights (inside `src/traffic.rs`)
 
 ### Known Issues
-- 2 pre-existing map collision test failures (unrelated to recent changes)
 - `TextureHandle` doesn't implement `Debug` (affects `Movie` struct)
 - Some `unused` warnings in extracted modules (clean up later)
+- `gta2-rs/src/bin/gta2.rs` imports `gta2_rs::controls` but never uses it
+  (the game has its own `egui_key_to_dik`); the Manager's `controls` module is
+  otherwise unreachable from the game
 
 ---
 
-*Last updated: 2026-11-24*
+*Last updated: 2026-11-28*
 *Related: Radio station display bug fix, game module extraction*

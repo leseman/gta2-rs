@@ -123,7 +123,14 @@ full game installation next to the repository.
 
 - **`gta2-rs` crate** — Core library with renderer, map parser, physics, etc.
 - **`src/bin/gta2.rs`** — Game binary with integrated settings UI
+  (frontend, session state and platform glue in one file for now)
 - **`src/radio.rs`** — Radio stations as continuous broadcasts (transmitters)
+- **`src/renderer.rs`** — Map renderer: tile mesh, player, pedestrians, traffic,
+  combat and HUD (the largest module; planned to be split into
+  `src/renderer/{mesh,player,peds,traffic,combat,hud,lighting}.rs`)
+- **Unit tests** live in sibling `tests.rs` files next to the module they
+  cover (`src/renderer/tests.rs`, `src/bin/gta2/tests.rs`), not inline in the
+  implementation file
 - **`docs/game-re.md`** — GTA2 game engine reverse-engineering notes (active)
 - **`docs/manager-re.md`** — GTA2 Manager reverse-engineering notes (archived)
 - **`docs/development-practices.md`** — Project conventions and workflow
@@ -353,9 +360,10 @@ Direct3D / software reachable). Network tab remains placeholder.
 ## Development
 
 ```sh
-cargo test      # 31 tests: registry defaults, dup rule, key-name tables,
-                #            presets (incl. Controller), game-root probe
-                #            order, sound values, video lighting/gamma/
-                #            frame-rate/deferred-flag defaults
+cargo test                    # 268 tests: registry defaults, dup rule, key-name
+                              # tables, presets (incl. Controller), game-root probe
+                              # order, sound values, video lighting/gamma/
+                              # frame-rate/deferred-flag defaults, map collision,
+                              # renderer, radio transmitters and the game binary
 cargo run -- --dump
 ```
