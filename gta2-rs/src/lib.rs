@@ -3,6 +3,7 @@ pub mod launcher;
 pub mod settings;
 pub mod map;
 pub mod objects;
+pub mod radio;
 pub mod scr;
 pub mod sty;
 pub mod renderer;

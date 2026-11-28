@@ -8,7 +8,7 @@ Rust rebuild of GTA2 (1999) — gameplay, rendering, and engine-faithful mechani
 GTA2-RE/
 ├── gta2-rs/                 # Source code (Cargo project)
 │   ├── src/                 # All Rust source
-│   ├── tests/               # 246 tests (all pass)
+│   ├── tests/               # 253 tests (all pass)
 │   ├── examples/
 │   ├── Cargo.toml
 │   ├── Cargo.lock
@@ -18,7 +18,10 @@ GTA2-RE/
 ├── player/                  # Player saves
 ├── gta2                     # Built game binary (run this)
 ├── gta2.toml                # Settings (persists to game root)
-└── notes/                   # Documentation
+└── gta2-rs/docs/            # Documentation
+    ├── game-re.md           # GTA2 game engine RE notes (active)
+    ├── manager-re.md        # GTA2 Manager RE notes (archived)
+    └── development-practices.md # Project conventions
 ```
 
 ## Run the Game
@@ -52,7 +55,7 @@ cd gta2-rs
 cargo build --release --bin gta2    # builds to target/release/gta2
 ```
 
-All 246 tests pass:
+All 253 tests pass:
 ```sh
 cargo test
 ```
@@ -98,7 +101,7 @@ Settings are **auto-saved** immediately when changed in the in-game settings men
 
 ```sh
 cd gta2-rs
-cargo test                    # all 246 tests
+cargo test                    # all 253 tests
 cargo test --lib              # library unit tests
 cargo test --bin gta2         # binary integration tests
 cargo test --test renderer_smoke # smoke tests with real game data
@@ -108,12 +111,15 @@ cargo test --test renderer_smoke # smoke tests with real game data
 
 - **`gta2-rs` crate** — Core library with renderer, map parser, physics, etc.
 - **`src/bin/gta2.rs`** — Game binary with integrated settings UI
+- **`src/radio.rs`** — Radio stations as continuous broadcasts (transmitters)
 - **`tests/renderer_smoke.rs`** — Smoke tests against real game data
-- **`notes/gta2-re.md`** — Reverse-engineering notes for original engine
+- **`docs/game-re.md`** — GTA2 game engine reverse-engineering notes (active)
+- **`docs/manager-re.md`** — GTA2 Manager reverse-engineering notes (archived)
+- **`docs/development-practices.md`** — Project conventions and workflow
 
 ## Development Notes
 
-See [`notes/gta2-re.md`](notes/gta2-re.md) for detailed reverse-engineering notes on the original GTA2 engine mechanics.
+See [`docs/game-re.md`](docs/game-re.md) for detailed reverse-engineering notes on the original GTA2 engine mechanics.
 
 ### Key Features Implemented
 - Engine-faithful collision (0.2×0.2 tile ped boxes, CARI-based car extents)
@@ -124,6 +130,9 @@ See [`notes/gta2-re.md`](notes/gta2-re.md) for detailed reverse-engineering note
 - Traffic car spawning with road arrow scanning
 - Parked car parsing, rendering, collision, entry/exit
 - Traffic cars drive on road arrows, despawn off-screen
+- Radio stations as continuous broadcasts: every station is a transmitter
+  that starts in the middle of a track, keeps its position in real time
+  (also while the player is out of the car) and loops when the track ends
 
 ## Legacy Manager (Removed)
 

@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use gta2_rs::map::*;
+use gta2_rs::radio::RadioPlayer;
 use gta2_rs::renderer::{MapRenderer, PlayerInput, PlayerSprites};
 use gta2_rs::scr::{ScrCar, ScrFile, ScrObject};
 use gta2_rs::sty::{SpritePalette, StyFile};
@@ -865,8 +866,10 @@ struct GameApp {
     ambient_music_child: Option<Child>,
     /// afplay process for the radio-station preview on the audio screen.
     radio_preview_child: Option<Child>,
-    /// afplay process for the car radio, if it is running.
-    car_radio_child: Option<Child>,
+    /// The car radio.  Every station has a transmitter that keeps its
+    /// playback position up to date in real time, so tuning in picks the
+    /// track up where the station has got to.
+    car_radio: RadioPlayer,
     /// The radio station (0-based into `RADIO_STATIONS`) assigned to each car
     /// the player has entered, keyed by the car's index in the level's parked
     /// car list.  Each car keeps its station for as long as the level is
@@ -875,9 +878,6 @@ struct GameApp {
     /// The radio station (0-based into `RADIO_STATIONS`) currently selected in
     /// the car the player is driving.  Cycled with [ and ].
     car_radio_station: u32,
-    /// The station whose audio is currently loaded in `car_radio_child`, so a
-    /// station change restarts the track.
-    car_radio_playing: Option<u32>,
     /// Per-process seed used to pick a radio station for each car.
     car_radio_seed: u64,
     /// Timer for displaying the radio station name (in seconds, 3.0 = show for 3 seconds).
@@ -1675,10 +1675,9 @@ impl GameApp {
             credits_music_child: None,
             ambient_music_child: None,
             radio_preview_child: None,
-            car_radio_child: None,
+            car_radio: RadioPlayer::new(random_seed()),
             car_radio_stations: HashMap::new(),
             car_radio_station: 0,
-            car_radio_playing: None,
             car_radio_seed: random_seed(),
             radio_station_display_timer: 0.0,
             car_radio_display_station: None,
@@ -4803,8 +4802,11 @@ impl GameApp {
     /// Start (or keep) the car radio playing the selected station.
     ///
     /// The radio replaces the city ambience while the player is in a car.
-    /// The track loops until the station changes or the player gets out.
-    /// "Radio off" (station 11) stops the radio but can still be cycled through.
+    /// Every station has a transmitter that keeps its playback position up
+    /// to date in real time, so the track starts in the middle of the song
+    /// and resumes where it was left when the player comes back to it.
+    /// "Radio off" (station 11) stops the radio but can still be cycled
+    /// through.
     fn start_car_radio(&mut self) {
         let Some(station) = self.assigned_car_station() else {
             self.stop_car_radio();
@@ -4832,24 +4834,24 @@ impl GameApp {
             return;
         };
         
-        // A different station needs a different track: stop the old one.
-        if self.car_radio_playing != Some(station) {
-            stop_music_child(&mut self.car_radio_child);
-            self.car_radio_playing = Some(station);
-        }
         let path = gtaudio_dir(&self.game_root).join(file);
         // The radio is music, so it uses the CD volume.
-        ensure_looping_music(
-            &mut self.car_radio_child,
+        // `update` collects the segments that are ready, starts the track
+        // over when it reached its end, and advances the transmitters.
+        self.car_radio.update();
+        self.car_radio.tune(
+            station,
             &path,
             manager_volume(self.settings.cd_vol),
         );
     }
 
     /// Stop the car radio.
+    ///
+    /// The stations keep their broadcast positions, so the player hears the
+    /// station where it has got to when they get back in.
     fn stop_car_radio(&mut self) {
-        stop_music_child(&mut self.car_radio_child);
-        self.car_radio_playing = None;
+        self.car_radio.stop();
     }
 
     /// Cycle the radio station of the car the player is driving by `delta`
@@ -4977,16 +4979,7 @@ fn play_sfx_volume(game_root: &Path, name: &str, volume: u32) {
 /// Locate the ffmpeg binary on this machine (Homebrew prefix first, then the
 /// usual Unix locations, then PATH).
 fn find_ffmpeg() -> &'static str {
-    for p in [
-        "/opt/homebrew/bin/ffmpeg",
-        "/usr/local/bin/ffmpeg",
-        "/usr/bin/ffmpeg",
-    ] {
-        if std::path::Path::new(p).exists() {
-            return p;
-        }
-    }
-    "ffmpeg"
+    gta2_rs::radio::find_ffmpeg()
 }
 
 /// Locate the ffprobe binary.
@@ -5517,10 +5510,9 @@ mod tests {
             credits_music_child: None,
             ambient_music_child: None,
             radio_preview_child: None,
-            car_radio_child: None,
+            car_radio: RadioPlayer::new(random_seed()),
             car_radio_stations: HashMap::new(),
             car_radio_station: 0,
-            car_radio_playing: None,
             car_radio_seed: random_seed(),
             radio_station_display_timer: 0.0,
             car_radio_display_station: None,
@@ -5791,6 +5783,22 @@ mod tests {
         renderer
     }
 
+    /// Wait for the car radio's background cut to start the player.
+    ///
+    /// The track is cut on a worker thread, so the player process only
+    /// exists a moment after the radio was tuned in.  Returns whether the
+    /// radio is playing.
+    fn wait_for_car_radio(app: &mut GameApp) -> bool {
+        for _ in 0..300 {
+            app.car_radio.update();
+            if app.car_radio.playing().is_some() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
     #[test]
     fn entering_a_car_assigns_a_station_and_starts_the_radio() {
         let mut app = test_app();
@@ -5811,13 +5819,13 @@ mod tests {
 
         // Starting the radio loads the station's track.
         app.start_car_radio();
-        assert_eq!(app.car_radio_playing, Some(station));
+        assert_eq!(app.car_radio.tuned(), Some(station));
         assert!(
-            app.car_radio_child.is_some(),
+            wait_for_car_radio(&mut app),
             "the car radio must spawn a player process"
         );
         app.stop_car_radio();
-        assert!(app.car_radio_child.is_none());
+        assert!(app.car_radio.playing().is_none());
     }
 
     #[test]
@@ -5837,13 +5845,13 @@ mod tests {
             "the ambience must not play on top of the car radio"
         );
         assert!(
-            app.car_radio_child.is_some(),
+            wait_for_car_radio(&mut app),
             "the car radio must play while driving"
         );
 
         // Getting out stops the radio and brings the ambience back.
         app.on_car_state_change(false, true);
-        assert!(app.car_radio_child.is_none());
+        assert!(app.car_radio.playing().is_none());
         assert!(app.ambient_music_child.is_some());
         app.stop_ambient_music();
     }
@@ -5859,7 +5867,7 @@ mod tests {
         app.start_car_radio();
         assert!(app.menu_music_child.is_some());
         assert!(app.ambient_music_child.is_some());
-        assert!(app.car_radio_child.is_some());
+        assert!(wait_for_car_radio(&mut app));
 
         // The red close button ends the event loop and eframe calls the
         // `on_exit` hook; no screen transition runs, so the hook itself must
@@ -5868,7 +5876,7 @@ mod tests {
 
         assert!(app.menu_music_child.is_none(), "menu music must stop");
         assert!(app.ambient_music_child.is_none(), "ambience must stop");
-        assert!(app.car_radio_child.is_none(), "car radio must stop");
+        assert!(app.car_radio.playing().is_none(), "car radio must stop");
         assert!(app.credits_music_child.is_none());
         assert!(app.radio_preview_child.is_none());
         assert!(app.movie.child.is_none());
@@ -5886,15 +5894,16 @@ mod tests {
         app.start_car_radio();
         let first = app.car_radio_station;
         assert_eq!(first, 0);
-        assert!(app.car_radio_child.is_some());
+        assert!(wait_for_car_radio(&mut app));
 
         // Step to the next station: the track is restarted.
         app.cycle_car_radio(1);
         let second = app.car_radio_station;
         assert_eq!(second, next_car_station(first, 1));
-        assert_eq!(app.car_radio_playing, Some(second));
+        assert_eq!(app.car_radio.tuned(), Some(second));
         // The car keeps the new station when the player gets out and back in.
         assert_eq!(app.car_radio_stations.get(&0), Some(&second));
+        assert!(wait_for_car_radio(&mut app));
         app.stop_car_radio();
     }
 
@@ -5941,9 +5950,83 @@ mod tests {
         );
     }
 
+    /// The radio stations are broadcasts: they start in the middle of a
+    /// track and keep their position while nobody is listening.
     #[test]
-    fn each_car_gets_its_own_station() {
+    fn the_car_radio_starts_in_the_middle_of_the_track() {
         let mut app = test_app();
+        app.map_renderer = Some(renderer_in_car(0));
+        app.game_root = PathBuf::from(DATA);
+        app.car_radio_stations.insert(0, 0);
+
+        let track = gtaudio_dir(&app.game_root).join("1.wav");
+        let duration = gta2_rs::radio::wav_duration(&track).expect("a duration");
+
+        app.start_car_radio();
+        let position = app.car_radio.position(0, &track);
+        assert!(
+            position > duration / 3.0 && position < duration * 2.0 / 3.0,
+            "the station must start in the middle of the track, got {position} of {duration}"
+        );
+        app.stop_car_radio();
+    }
+
+    /// Getting out of the car silences the radio, but the station keeps
+    /// broadcasting: its position carries on.
+    #[test]
+    fn the_station_keeps_playing_while_the_player_is_out_of_the_car() {
+        let mut app = test_app();
+        app.map_renderer = Some(renderer_in_car(0));
+        app.game_root = PathBuf::from(DATA);
+        app.car_radio_stations.insert(0, 0);
+        let track = gtaudio_dir(&app.game_root).join("1.wav");
+
+        app.start_car_radio();
+        let before = app.car_radio.position(0, &track);
+
+        // The player gets out: the radio is silent, the station is not.
+        app.on_car_state_change(false, true);
+        assert!(app.car_radio.playing().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        app.car_radio.update();
+        let after = app.car_radio.position(0, &track);
+        assert!(
+            after > before,
+            "the station must keep its position up to date, got {after} after {before}"
+        );
+        app.stop_ambient_music();
+    }
+
+    /// Switching to another station and back continues the first station
+    /// where it had got to.
+    #[test]
+    fn switching_back_to_a_station_continues_where_it_stopped() {
+        let mut app = test_app();
+        app.map_renderer = Some(renderer_in_car(0));
+        app.game_root = PathBuf::from(DATA);
+        app.car_radio_stations.insert(0, 0);
+        let track = gtaudio_dir(&app.game_root).join("1.wav");
+
+        app.start_car_radio();
+        assert!(wait_for_car_radio(&mut app));
+        let first = app.car_radio.position(0, &track);
+
+        // Another station ...
+        app.cycle_car_radio(1);
+        assert!(wait_for_car_radio(&mut app));
+        // ... and back again: the first station carries on where it was.
+        app.cycle_car_radio(-1);
+        assert!(wait_for_car_radio(&mut app));
+        let again = app.car_radio.position(0, &track);
+        assert!(
+            again >= first,
+            "the station must carry on where it was, got {again} after {first}"
+        );
+        app.stop_car_radio();
+    }
+
+    #[test]
+    fn each_car_gets_its_own_station() {        let mut app = test_app();
         app.game_root = PathBuf::from(DATA);
 
         // Two different cars get their own station assignment.
@@ -5985,20 +6068,20 @@ mod tests {
         assert_eq!(entered, Some(true));
         app.map_renderer = Some(renderer);
         app.on_car_state_change(entered == Some(true), entered == Some(false));
-        assert!(app.car_radio_child.is_some(), "the radio must play");
+        assert!(wait_for_car_radio(&mut app), "the radio must play");
         assert!(app.ambient_music_child.is_none(), "no ambience on top");
         let station = app.car_radio_station;
 
         // The station can be changed while driving.
         app.cycle_car_radio(1);
         assert_eq!(app.car_radio_station, next_car_station(station, 1));
-        assert!(app.car_radio_child.is_some());
+        assert!(wait_for_car_radio(&mut app));
 
         // Getting out stops the radio, getting back in resumes the station.
         let left = app.map_renderer.as_mut().unwrap().toggle_car();
         assert_eq!(left, Some(false));
         app.on_car_state_change(false, true);
-        assert!(app.car_radio_child.is_none());
+        assert!(app.car_radio.playing().is_none());
         assert!(app.ambient_music_child.is_some());
 
         app.stop_ambient_music();
@@ -6605,10 +6688,9 @@ text_speed = 3
             credits_music_child: None,
             ambient_music_child: None,
             radio_preview_child: None,
-            car_radio_child: None,
+            car_radio: RadioPlayer::new(random_seed()),
             car_radio_stations: HashMap::new(),
             car_radio_station: 0,
-            car_radio_playing: None,
             car_radio_seed: random_seed(),
             radio_station_display_timer: 0.0,
             car_radio_display_station: None,
