@@ -112,18 +112,25 @@ Settings are **auto-saved** immediately when changed in the in-game settings men
 ```sh
 cd /Users/leseman/Documents/GTA2-RE
 cargo test                    # all 268 tests
-cargo test --lib              # library unit tests (205)
-cargo test --bin gta2         # binary tests (63)
+cargo test --lib              # library unit tests (268: 205 engine + 63 game)
 ```
 
-The binary tests run against the real game data in `data/`, so they need the
+The game tests run against the real game data in `data/`, so they need the
 full game installation next to the repository.
 
 ## Architecture
 
 - **`gta2-rs` crate** — Core library with renderer, map parser, physics, etc.
-- **`src/bin/gta2.rs`** — Game binary with integrated settings UI
-  (frontend, session state and platform glue in one file for now)
+- **`src/bin/gta2.rs`** — Thin entry point (101 lines): command line, game-root
+  probing, font loading and `eframe::run_native`.  The game itself lives in
+  the library.
+- **`src/game.rs` + `src/game/`** — The game, split by subsystem: `app` (the
+  `GameApp` state, its construction and the `eframe::App` implementation),
+  `state` (settings, player slots, high scores and the other plain types),
+  `menu` (the front end: title, player, options, credits, results), `gameplay`
+  (starting an area and drawing the running game), `cheats` (the typed cheat
+  codes) and `audio` (music, radio and the intro movie).  The parent module
+  holds the shared imports and re-exports.
 - **`src/radio.rs`** — Radio stations as continuous broadcasts (transmitters)
 - **`src/renderer.rs` + `src/renderer/`** — The map renderer, split by
   subsystem: `mesh` (tile geometry and the block mesh), `player` (movement and
@@ -132,7 +139,7 @@ full game installation next to the repository.
   light grid) and `hud` (the heads-up display).  The parent module holds
   `MapRenderer` itself and its public API.
 - **Unit tests** live in sibling `tests.rs` files next to the module they
-  cover (`src/renderer/tests.rs`, `src/bin/gta2/tests.rs`), not inline in the
+  cover (`src/renderer/tests.rs`, `src/game/tests.rs`), not inline in the
   implementation file
 - **`docs/game-re.md`** — GTA2 game engine reverse-engineering notes (active)
 - **`docs/manager-re.md`** — GTA2 Manager reverse-engineering notes (archived)

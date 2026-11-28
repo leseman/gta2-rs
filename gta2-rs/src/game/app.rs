@@ -1,0 +1,845 @@
+//! The game app: the state that the front end and the running game
+//! share, the construction of it and the `eframe::App` implementation.
+//!
+//! The app owns the settings, the menus, the level that is loaded and the
+//! music; the screens themselves live in the sibling modules.
+
+use super::*;
+
+pub struct GameApp {
+    pub(super) gxt: Gxt,
+    pub(super) settings: Settings,
+    pub(super) settings_path: PathBuf,
+    pub(super) game_root: PathBuf,
+    pub(super) screen: Screen,
+    pub(super) title_selected: usize, // 0=PLAY, 1=OPTIONS, 2=QUIT
+    pub(super) options_view: OptionsView,
+    pub(super) options_row: usize,
+    pub(super) options_capture: Option<usize>,
+    /// Selected row on the audio setup screen (0 = music, 1 = sound effects).
+    pub(super) audio_row: usize,
+    /// Volume changed but not applied yet (waiting for the interaction to end).
+    pub(super) audio_music_dirty: bool,
+    pub(super) audio_sfx_dirty: bool,
+    pub(super) in_options_menu: bool,
+    pub(super) pause_row: usize, // 0=Resume game, 1=Play, 2=Options, 3=Quit
+    pub(super) intro_selected: usize, // 0=PLAYER, 1=RESUME, 2=HIGH SCORES, 3=START PLAY IN AREA, 4=BONUS STAGE
+    pub(super) player_slots: Vec<PlayerSlot>,
+    pub(super) selected_slot: usize,
+    pub(super) areas: Vec<String>,
+    pub(super) area_cursor: usize, // 0..=2 -> START PLAY IN AREA (area 1..3)
+    pub(super) current_map: MapSelection, // style/map pair currently loaded
+    pub(super) current_play: PlayMode, // area or bonus stage currently being played
+    pub(super) bonus_cursor: usize, // 0..=8 -> BONUS STAGE (letter A..I)
+    pub(super) edit_name: String,
+    pub(super) movie: Movie,
+    pub(super) delete_confirm_slot: usize, // player slot pending deletion
+    pub(super) delete_confirm_back: Screen, // screen to return to (Intro)
+    pub(super) delete_confirm_choice: usize, // 0 = "YEAH!" (delete), 1 = "NO WAY!" (cancel)
+    pub(super) started_at: Instant,
+    pub(super) reload_signal: Arc<AtomicBool>,
+    pub(super) high_scores: Vec<HighScore>,
+    pub(super) selected_high_score_area: usize,
+    pub(super) menu_music_child: Option<Child>,
+    /// afplay process for the credits music (A.wav), if it is running.
+    pub(super) credits_music_child: Option<Child>,
+    /// afplay process for the in-game city ambience (12.wav), if running.
+    pub(super) ambient_music_child: Option<Child>,
+    /// afplay process for the radio-station preview on the audio screen.
+    pub(super) radio_preview_child: Option<Child>,
+    /// The car radio.  Every station has a transmitter that keeps its
+    /// playback position up to date in real time, so tuning in picks the
+    /// track up where the station has got to.
+    pub(super) car_radio: RadioPlayer,
+    /// The radio station (0-based into `RADIO_STATIONS`) assigned to each car
+    /// the player has entered, keyed by the car's index in the level's parked
+    /// car list.  Each car keeps its station for as long as the level is
+    /// loaded, so re-entering it resumes the station that was playing.
+    pub(super) car_radio_stations: HashMap<usize, u32>,
+    /// The radio station (0-based into `RADIO_STATIONS`) currently selected in
+    /// the car the player is driving.  Cycled with [ and ].
+    pub(super) car_radio_station: u32,
+    /// Per-process seed used to pick a radio station for each car.
+    pub(super) car_radio_seed: u64,
+    /// Timer for displaying the radio station name (in seconds, 3.0 = show for 3 seconds).
+    pub(super) radio_station_display_timer: f32,
+    /// The station whose name the timer above is currently showing.  Used to
+    /// restart the timer only when the station actually changes:
+    /// `start_car_radio` is called every frame while driving (to keep the
+    /// track looping) and must not restart the display every frame.
+    pub(super) car_radio_display_station: Option<u32>,
+    pub(super) map_renderer: Option<MapRenderer>,
+    pub(super) gmp_map: Option<GmpMap>,
+    /// Whether the current area's map has already been loaded (or a load was
+    /// attempted), so a missing/broken map does not get re-read every frame.
+    pub(super) map_load_attempted: bool,
+    /// Scripted player spawn for the loaded level (`PLAYER_PED`), if any.
+    pub(super) player_start: Option<PlayerStart>,
+    /// Credits roll state.
+    pub(super) credits_lines: Vec<(u8, String)>, // (category, text)
+    /// Distance the roll has scrolled upward, in points.
+    pub(super) credits_scroll: f32,
+    /// High scores for the area/bonus stage shown on the results screen.
+    pub(super) results_scores: Vec<HighScore>,
+    /// Currently highlighted results-screen option.
+    pub(super) results_selected: usize,
+    /// Statistics from the run that was just quit (shown under "LAST").
+    pub(super) stats_last: GameStats,
+    /// Best statistics for this area/stage (shown under "BEST").
+    pub(super) stats_best: GameStats,
+    /// Score for the current run (bonus stage results).
+    pub(super) current_score: u32,
+    /// Wall-clock time of the previous frame.
+    pub(super) last_frame: Instant,
+    /// Seconds elapsed since the previous frame.
+    ///
+    /// The game logic must advance with real time, not with egui's
+    /// `stable_dt`: that value falls back to 1/60 s whenever the last
+    /// frame was more than 1/15 s old, so a game that only repaints a few
+    /// times per second would run in slow motion.
+    pub(super) frame_dt: f32,
+    /// Position in the cheat code being typed (`GODOFGTA`), 0 when none is
+    /// being typed.
+    pub(super) cheat_buffer_pos: usize,
+    /// Status message shown at bottom of options screen.
+    pub(super) status: String,
+    /// Menu navigation stack - ESC pops back one level
+    pub(super) menu_stack: Vec<Screen>,
+    /// Currently selected item in the active menu
+    pub(super) menu_selected: usize,
+    /// Whether a game is actually running.  Only a real start/load sets this;
+    /// it keeps the frontend from ever dropping into an empty `Playing` screen.
+    pub(super) game_active: bool,
+    /// Save slot currently being overwritten/loaded/deleted.
+    pub(super) pending_save_slot: usize,
+    /// A save whose player state is applied once the map has loaded.
+    pub(super) pending_load: Option<save::SaveGame>,
+    /// Mission dialogue available to read back (empty until missions exist).
+    pub(super) briefs: Vec<Brief>,
+}
+
+/// egui key → DirectInput scancode (mirrors manager `controls::egui_key_to_dik`).
+pub(super) fn egui_key_to_dik(key: egui::Key) -> Option<u16> {
+    use egui::Key as K;
+    Some(match key {
+        K::Escape => 0x01,
+        K::Num1 => 0x02,
+        K::Num2 => 0x03,
+        K::Num3 => 0x04,
+        K::Num4 => 0x05,
+        K::Num5 => 0x06,
+        K::Num6 => 0x07,
+        K::Num7 => 0x08,
+        K::Num8 => 0x09,
+        K::Num9 => 0x0A,
+        K::Num0 => 0x0B,
+        K::Minus => 0x0C,
+        K::Equals => 0x0D,
+        K::Backspace => 0x0E,
+        K::Tab => 0x0F,
+        K::Q => 0x10,
+        K::W => 0x11,
+        K::E => 0x12,
+        K::R => 0x13,
+        K::T => 0x14,
+        K::Y => 0x15,
+        K::U => 0x16,
+        K::I => 0x17,
+        K::O => 0x18,
+        K::P => 0x19,
+        K::OpenBracket => 0x1A,
+        K::CloseBracket => 0x1B,
+        K::Enter => 0x1C,
+        K::A => 0x1E,
+        K::S => 0x1F,
+        K::D => 0x20,
+        K::F => 0x21,
+        K::G => 0x22,
+        K::H => 0x23,
+        K::J => 0x24,
+        K::K => 0x25,
+        K::L => 0x26,
+        K::M => 0x32,
+        K::Semicolon => 0x27,
+        K::Quote => 0x28,
+        K::Backtick => 0x29,
+        K::Backslash => 0x2B,
+        K::Z => 0x2C,
+        K::X => 0x2D,
+        K::C => 0x2E,
+        K::V => 0x2F,
+        K::B => 0x30,
+        K::N => 0x31,
+        K::Comma => 0x33,
+        K::Period => 0x34,
+        K::Slash => 0x35,
+        K::Space => 0x39,
+        K::Home => 0xC7,
+        K::ArrowUp => 0xC8,
+        K::PageUp => 0xC9,
+        K::ArrowLeft => 0xCB,
+        K::ArrowRight => 0xCD,
+        K::End => 0xCF,
+        K::ArrowDown => 0xD0,
+        K::PageDown => 0xD1,
+        K::Insert => 0xD2,
+        K::Delete => 0xD3,
+        _ => return None,
+    })
+}
+
+/// True if a key mapped to `dik` was pressed this frame (non-repeat).
+pub(super) fn dik_pressed(ui: &egui::Ui, dik: u16) -> bool {
+    ui.input(|i| {
+        i.events.iter().any(|e| match e {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                ..
+            } => egui_key_to_dik(*key) == Some(dik),
+            _ => false,
+        })
+    })
+}
+
+/// True while a key mapped to `dik` is held down - or was pressed in this
+/// frame.
+///
+/// A quick tap can be pressed *and* released between two frames, and then
+/// egui's `keys_down` is empty again.  The original game polls the
+/// keyboard, so such a tap still moves the ped; the press event is
+/// therefore checked as well.
+pub(super) fn dik_down(ui: &egui::Ui, dik: u16) -> bool {
+    ui.input(|i| {
+        // The modifier keys are not reported as key presses by egui, but
+        // their state is part of the modifiers.
+        match dik {
+            0x001D => i.modifiers.ctrl,  // DIK_LCONTROL
+            0x002A => i.modifiers.shift, // DIK_LSHIFT
+            0x0038 => i.modifiers.alt,   // DIK_LALT
+            _ => {
+                i.keys_down
+                    .iter()
+                    .any(|&key| egui_key_to_dik(key) == Some(dik))
+                    || i.events.iter().any(|e| match e {
+                        egui::Event::Key {
+                            key, pressed: true, ..
+                        } => egui_key_to_dik(*key) == Some(dik),
+                        _ => false,
+                    })
+            }
+        }
+    })
+}
+
+/// The direction the player sprite should face: the mouse pointer on the
+/// ground plane.
+///
+/// The map is drawn in a `CentralPanel`, and egui reports the pointer in
+/// window coordinates - the same space the panel's rectangle is in, so the
+/// pointer can be unprojected directly.
+pub(super) fn mouse_aim(ui: &egui::Ui, renderer: &MapRenderer) -> Option<f32> {
+    let pointer = ui.input(|i| i.pointer.hover_pos())?;
+    let screen = renderer.screen_rect();
+    if screen.is_negative() || screen.width() <= 0.0 {
+        return None;
+    }
+    renderer.aim_angle(screen, pointer)
+}
+
+/// True when the user made a fresh input: a key press (not an auto-repeat),
+/// a mouse button press, or the start of a touch.  Used to let any button
+/// end the credits roll early.
+pub(super) fn skip_pressed(input: &egui::InputState) -> bool {
+    input.events.iter().any(|event| match event {
+        egui::Event::Key {
+            pressed: true,
+            repeat: false,
+            ..
+        } => true,
+        egui::Event::PointerButton { pressed: true, .. } => true,
+        egui::Event::Touch {
+            phase: egui::TouchPhase::Start,
+            ..
+        } => true,
+        _ => false,
+    })
+}
+
+impl GameApp {
+    /// Credits line categories (matching the original GTA2 engine):
+    /// 0 = normal (white), 2 = dev names (blue), 3 = department (green),
+    /// 4 = game name (yellow).
+    pub(super) const CREDIT_NORMAL: u8 = 0;
+
+    pub(super) const CREDIT_DEV: u8 = 2;
+
+    pub(super) const CREDIT_DEPT: u8 = 3;
+
+    pub(super) const CREDIT_GAME: u8 = 4;
+
+    pub fn new(settings_path: &Path, game_root: &Path) -> Self {
+        let settings = Settings::load(settings_path);
+        let language = settings.language;
+
+        let gxt_path = data_file(game_root, &format!("{}.gxt", language));
+        let gxt = Gxt::load(&gxt_path)
+            .or_else(|| Gxt::load(&data_file(game_root, "e.gxt")))
+            .unwrap_or_default();
+
+        let player_slots = load_player_slots(game_root);
+
+        let areas: Vec<String> = vec![
+            "1".to_string(),
+            "2".to_string(),
+            "3".to_string(),
+            "A".to_string(),
+            "B".to_string(),
+            "C".to_string(),
+            "D".to_string(),
+            "E".to_string(),
+            "F".to_string(),
+            "G".to_string(),
+            "H".to_string(),
+            "I".to_string(),
+        ];
+
+        let reload_signal = Arc::new(AtomicBool::new(false));
+        flag::register(
+            signal_hook::consts::signal::SIGUSR1,
+            Arc::clone(&reload_signal),
+        )
+        .expect("failed to register SIGUSR1 handler");
+
+        let selected_high_score_area = 0;
+        let high_scores = load_high_scores(game_root, selected_high_score_area);
+
+        GameApp {
+            gxt,
+            settings,
+            settings_path: settings_path.to_path_buf(),
+            game_root: game_root.to_path_buf(),
+            screen: Screen::Title,
+            title_selected: 0,
+            options_view: OptionsView::CategorySelect,
+            options_row: 0,
+            audio_row: 0,
+            audio_music_dirty: false,
+            audio_sfx_dirty: false,
+            options_capture: None,
+            in_options_menu: false,
+            pause_row: 0,
+            intro_selected: 0,
+            status: String::new(),
+            menu_stack: Vec::new(),
+            menu_selected: 0,
+            game_active: false,
+            pending_save_slot: 0,
+            pending_load: None,
+            briefs: Vec::new(),
+            player_slots,
+            selected_slot: 0,
+            areas,
+            area_cursor: 0,
+            current_map: MapSelection::area(0),
+            current_play: PlayMode::Area(0),
+            bonus_cursor: 0,
+            edit_name: String::new(),
+            movie: Movie {
+                started: false,
+                playing: false,
+                finished: false,
+                frame: None,
+                path: data_file(game_root, "movie/intro.mp4"),
+                child: None,
+                tex: None,
+                width: 0,
+                height: 0,
+                fps: 0.0,
+                audio_child: None,
+                audio_tmp: None,
+            },
+            delete_confirm_slot: 0,
+            delete_confirm_back: Screen::Intro,
+            delete_confirm_choice: 0,
+            started_at: Instant::now(),
+            reload_signal,
+            high_scores,
+            selected_high_score_area,
+            menu_music_child: None,
+            credits_music_child: None,
+            ambient_music_child: None,
+            radio_preview_child: None,
+            car_radio: RadioPlayer::new(random_seed()),
+            car_radio_stations: HashMap::new(),
+            car_radio_station: 0,
+            car_radio_seed: random_seed(),
+            radio_station_display_timer: 0.0,
+            car_radio_display_station: None,
+            map_renderer: None,
+            gmp_map: None,
+            map_load_attempted: false,
+            player_start: None,
+            credits_lines: Vec::new(),
+            credits_scroll: 0.0,
+            results_scores: Vec::new(),
+            results_selected: 0,
+            stats_last: GameStats::default(),
+            stats_best: GameStats::default(),
+            current_score: 0,
+            last_frame: Instant::now(),
+            frame_dt: 1.0 / 60.0,
+            cheat_buffer_pos: 0,
+        }
+    }
+
+    pub(super) fn label(&self, key: &str, fallback: &str) -> String {
+        self.gxt.get(key).unwrap_or(fallback).to_string()
+    }
+
+    /// Display name for a DIK scancode.
+    pub(super) fn dik_name(&self, dik: u16) -> Option<String> {
+        let k = dik & 0x7FFF;
+        if k == 0 || k > 0xD3 {
+            return None;
+        }
+        const TABLE: [&str; 0x3B] = [
+            "",
+            "Esc",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "0",
+            "-",
+            "=",
+            "Backspace",
+            "Tab",
+            "Q",
+            "W",
+            "E",
+            "R",
+            "T",
+            "Y",
+            "U",
+            "I",
+            "O",
+            "P",
+            "[",
+            "]",
+            "Enter",
+            "L Ctrl",
+            "A",
+            "S",
+            "D",
+            "F",
+            "G",
+            "H",
+            "J",
+            "K",
+            "L",
+            ";",
+            "'",
+            "`",
+            "L Shift",
+            "\\",
+            "Z",
+            "X",
+            "C",
+            "V",
+            "B",
+            "N",
+            "M",
+            ",",
+            ".",
+            "/",
+            "R Shift",
+            "Num *",
+            "L Alt",
+            "Space",
+            "Caps Lock",
+        ];
+        if k <= 0x3A {
+            let n = TABLE[k as usize];
+            return if n.is_empty() { None } else { Some(n.into()) };
+        }
+        if (0x3B..=0x45).contains(&k) {
+            return None;
+        }
+        const SW1: [&str; 14] = [
+            "Scroll Lock",
+            "Num 7",
+            "Num 8",
+            "Num 9",
+            "Num -",
+            "Num 4",
+            "Num 5",
+            "Num 6",
+            "Num +",
+            "Num 1",
+            "Num 2",
+            "Num 3",
+            "Num 0",
+            "Num .",
+        ];
+        if (0x46..=0x53).contains(&k) {
+            return Some(SW1[(k - 0x46) as usize].into());
+        }
+        if k == 0xC7 {
+            return Some("Home".into());
+        }
+        if k == 0xC8 {
+            return Some("Arrow Up".into());
+        }
+        if k == 0xC9 {
+            return Some("Page Up".into());
+        }
+        if k == 0xCB {
+            return Some("Arrow Left".into());
+        }
+        if k == 0xCD {
+            return Some("Arrow Right".into());
+        }
+        if k == 0xCF {
+            return Some("End".into());
+        }
+        if k == 0xD0 {
+            return Some("Arrow Down".into());
+        }
+        if k == 0xD1 {
+            return Some("Page Down".into());
+        }
+        if k == 0xD2 {
+            return Some("Insert".into());
+        }
+        if k == 0xD3 {
+            return Some("Delete".into());
+        }
+        None
+    }
+
+    /// Persist control bindings (and other settings) to gta2.toml.
+    pub(super) fn save_settings(&mut self) {
+        match self.settings.save(&self.settings_path) {
+            Ok(()) => {}
+            Err(e) => {
+                self.status = format!("save FAILED: {e}");
+            }
+        }
+    }
+
+    pub(super) fn screen_mode_label(&self) -> &'static str {
+        if self.settings.start_mode {
+            "Window"
+        } else {
+            "Full Screen"
+        }
+    }
+
+    /// Bring the Rust Manager to the front, or spawn it if it is not running.
+    pub(super) fn open_manager(&self) {
+        let exe = match std::env::current_exe() {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+        let manager_dir = exe.parent().unwrap_or(std::path::Path::new("."));
+        let pid_file = manager_dir.join("gta2-manager.pid");
+
+        if let Ok(contents) = std::fs::read_to_string(&pid_file) {
+            if let Ok(pid) = contents.trim().parse::<u32>() {
+                if is_process_alive(pid) {
+                    bring_to_front(pid);
+                    return;
+                }
+            }
+        }
+
+        let manager_bin = manager_dir.join("gta2-manager-rs");
+        let _ = std::process::Command::new(&manager_bin).spawn();
+    }
+
+    /// Reload the GXT translation table for the currently selected language.
+    /// Falls back to English if the selected language's file is missing.
+    pub(super) fn reload_gxt(&mut self) {
+        let gxt_path = data_file(&self.game_root, &format!("{}.gxt", self.settings.language));
+        self.gxt = Gxt::load(&gxt_path)
+            .or_else(|| Gxt::load(&data_file(&self.game_root, "e.gxt")))
+            .unwrap_or_default();
+    }
+
+    /// Select `code` as the active language: reload its GXT strings and persist
+    /// the choice.  A no-op if it is already selected.
+    pub(super) fn set_language(&mut self, code: char) {
+        if self.settings.language == code {
+            return;
+        }
+        self.settings.language = code;
+        self.reload_gxt();
+        self.save_settings();
+    }
+
+    /// Apply the selected lighting mode to the loaded map, if any.
+    ///
+    /// The renderer's `lighting` flag is read every frame, so this also lets
+    /// the time-based mode switch between Noon and Dusk mid-level.
+    pub(super) fn apply_lighting_mode(&mut self) {
+        if let Some(renderer) = self.map_renderer.as_mut() {
+            renderer.lighting = self.settings.lighting_mode.dusk_at(renderer.clock);
+        }
+    }
+
+    /// Select `mode` as the gameplay lighting, apply it live and persist it.
+    /// A no-op if it is already selected.
+    pub(super) fn set_lighting_mode(&mut self, mode: LightingMode) {
+        if self.settings.lighting_mode == mode {
+            return;
+        }
+        self.settings.lighting_mode = mode;
+        self.apply_lighting_mode();
+        self.save_settings();
+    }
+
+    /// Apply the current gamma/brightness setting to the renderer.
+    pub(super) fn apply_brightness(&mut self) {
+        if let Some(renderer) = self.map_renderer.as_mut() {
+            renderer.brightness = 0.5 + (self.settings.gamma as f32 / 30.0) * 0.5;
+        }
+    }
+
+    /// Check whether the manager signaled a settings reload (SIGUSR1) and, if
+    /// so, re-read the settings file and GXT. Returns true if reloaded.
+    pub(super) fn maybe_reload_settings(&mut self) -> bool {
+        if self.reload_signal.load(Ordering::Relaxed) {
+            self.reload_signal.store(false, Ordering::Relaxed);
+            let old_cd_vol = self.settings.cd_vol;
+            self.settings.reload(&self.settings_path);
+            // The lighting mode applies live to the already-loaded map.
+            if let Some(renderer) = self.map_renderer.as_mut() {
+                renderer.lighting = self.settings.lighting_mode.dusk_at(renderer.clock);
+            }
+            // afplay keeps the gain it was started with, so restart any
+            // running music when the CD volume changed.
+            if self.settings.cd_vol != old_cd_vol {
+                self.stop_menu_music();
+                self.stop_credits_music();
+                self.stop_ambient_music();
+                self.stop_radio_preview();
+            }
+            self.reload_gxt();
+            self.player_slots = load_player_slots(&self.game_root);
+            if self.selected_slot >= self.player_slots.len() {
+                self.selected_slot = self.player_slots.len().saturating_sub(1);
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl eframe::App for GameApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The game logic advances with real time.  egui's `stable_dt` cannot
+        // be used for that: it falls back to 1/60 s whenever the previous
+        // frame is more than 1/15 s old, so a game that repaints only a few
+        // times per second would run in slow motion.
+        self.frame_dt = self.last_frame.elapsed().as_secs_f32().min(0.1);
+        self.last_frame = Instant::now();
+
+        if self.screen == Screen::Playing {
+            // The original renders every frame (`max_frame_rate` in the
+            // video settings), so the game must repaint continuously:
+            // without it the simulation only advances when the user moves
+            // the mouse or presses a key.
+            ctx.request_repaint();
+        }
+        if self.screen == Screen::Credits {
+            // The credits roll is an animation, so it needs frames too.
+            ctx.request_repaint();
+        }
+        if self.movie.playing {
+            // The movie frame only changes when ffmpeg produces a new frame;
+            // make sure the context repaints so the new frame gets displayed.
+            ctx.request_repaint();
+        }
+
+        self.maybe_reload_settings();
+
+        // Intro movie: skip with ESC/ENTER, start when on the title screen.
+        let mut skip_movie = false;
+        if self.movie.playing {
+            let skip =
+                ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter));
+            if skip {
+                // Consume the key press so the screen handlers in this same
+                // frame don't react to it (Enter would re-trigger PLAY, Escape
+                // would re-trigger the quit handler).
+                ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::default(), egui::Key::Escape);
+                    i.consume_key(egui::Modifiers::default(), egui::Key::Enter);
+                });
+                self.movie_skip();
+                skip_movie = true;
+                self.screen = Screen::Title;
+                self.title_selected = 0;
+            }
+        }
+        if !skip_movie
+            && !self.movie.started
+            && self.screen == Screen::Title
+            && self.settings.do_play_movie
+        {
+            // Stop menu music before the movie starts (movie has its own audio).
+            self.stop_menu_music();
+            self.movie_start();
+        }
+        if self.movie.playing && !skip_movie && self.movie_update() {
+            // Movie finished — fall through to the title screen and start music.
+            self.screen = Screen::Title;
+            self.title_selected = 0;
+        }
+
+        // Music: loop D.wav on menu screens and A.wav while the credits roll.
+        // Both stop when the game starts or while a movie plays.  QuitConfirm
+        // is a game overlay, not a menu screen, so the menu music stops.
+        match music_track(self.screen, self.movie.playing) {
+            MusicTrack::Menu => {
+                self.stop_credits_music();
+                self.stop_ambient_music();
+                self.stop_car_radio();
+                if self.screen == Screen::AudioSetup {
+                    // Preview the selected radio station instead of the menu
+                    // music while the audio screen is open.
+                    self.start_radio_preview();
+                } else {
+                    self.stop_radio_preview();
+                    // Restarts afplay if it has exited (looping).
+                    self.start_menu_music();
+                }
+            }
+            MusicTrack::Credits => {
+                // Credits music replaces the menu track; never play both.
+                self.stop_menu_music();
+                self.stop_ambient_music();
+                self.stop_radio_preview();
+                self.stop_car_radio();
+                self.start_credits_music();
+            }
+            MusicTrack::Ambient => {
+                // The city ambience replaces all frontend music, but while
+                // the player is driving the car radio takes over.
+                self.stop_menu_music();
+                self.stop_credits_music();
+                self.stop_radio_preview();
+                if self.current_car_index().is_some() {
+                    self.stop_ambient_music();
+                    // Restarts afplay if it has exited (looping).
+                    self.start_car_radio();
+                } else {
+                    // On foot: no radio, just the city ambience.
+                    self.stop_car_radio();
+                    self.start_ambient_music();
+                }
+            }
+            MusicTrack::None => {
+                self.stop_menu_music();
+                self.stop_credits_music();
+                self.stop_ambient_music();
+                self.stop_radio_preview();
+                self.stop_car_radio();
+            }
+        }
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if self.movie.playing && self.movie.frame.is_some() {
+                let frame = self.movie.frame.clone().unwrap();
+                if self.movie.tex.is_none() {
+                    let tex = ui.ctx().load_texture(
+                        "gta2_intro_movie",
+                        frame.clone(),
+                        egui::TextureOptions::default(),
+                    );
+                    self.movie.tex = Some(tex);
+                }
+                if let Some(tex) = self.movie.tex.as_mut() {
+                    tex.set(frame, egui::TextureOptions::default());
+                }
+                let tex = self.movie.tex.as_ref().unwrap();
+                // The movie fills the window, keeping its aspect ratio: a
+                // resized (e.g. maximised) window makes it bigger.
+                let available = ui.available_rect_before_wrap();
+                let size = movie_display_size(tex.size_vec2(), available.size());
+                let rect = egui::Rect::from_center_size(available.center(), size);
+                // The bars around the movie are black.
+                ui.painter_at(available)
+                    .rect_filled(available, 0.0, egui::Color32::BLACK);
+                egui::Image::new((tex.id(), size)).paint_at(ui, rect);
+            } else {
+                match self.screen {
+                    Screen::Title => self.show_title(ui),
+                    Screen::Intro => self.show_intro(ui),
+                    Screen::EditName => self.show_edit_name(ui),
+                    Screen::ViewHighScores => self.show_high_scores(ui),
+                    Screen::Playing => {
+                        if self.game_active {
+                            self.show_playing(ui);
+                        } else {
+                            // Never show a level that was not started: fall
+                            // back to the startup menu instead.
+                            self.menu_stack.clear();
+                            self.screen = Screen::Title;
+                            self.menu_selected = 0;
+                            self.show_title(ui);
+                        }
+                    }
+                    Screen::Pause => {
+                        self.show_pause_menu(ui);
+                    }
+                    Screen::PauseMenu => self.show_pause_menu(ui),
+                    Screen::MainMenu => self.show_play_menu(ui),
+                    Screen::PlayMenu => self.show_play_menu(ui),
+                    Screen::PausePlayMenu => self.show_pause_play_menu(ui),
+                    Screen::AreaSelect => self.show_area_select(ui),
+                    Screen::OptionsMenu => self.show_options_menu(ui),
+                    Screen::ControlSettings => self.show_control_settings(ui),
+                    Screen::AudioSetup => self.show_audio_setup(ui),
+                    Screen::LanguageSetup => self.show_language_setup(ui),
+                    Screen::DisplaySetup => self.show_display_setup(ui),
+                    Screen::LoadGame => self.show_load_game(ui),
+                    Screen::SaveGame => self.show_save_game(ui),
+                    Screen::DeleteGame => self.show_delete_game(ui),
+                    Screen::QuitConfirm => self.show_quit_confirm(ui),
+                    Screen::NewGameConfirm => self.show_new_game_confirm(ui),
+                    Screen::LoadConfirm => self.show_load_confirm(ui),
+                    Screen::OverwriteConfirm => self.show_overwrite_confirm(ui),
+                    Screen::SaveDeleteConfirm => self.show_save_delete_confirm(ui),
+                    Screen::Briefs => self.show_briefs(ui),
+                    Screen::DeleteConfirm => self.show_delete_confirm(ui),
+                    Screen::Credits => self.show_credits(ui, ctx),
+                    Screen::Results => self.show_results(ui),
+                }
+            }
+        });
+    }
+
+    /// Called once on shutdown (including when the user closes the window
+    /// via the OS close button). Stop all audio so nothing keeps playing
+    /// after the game has exited.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Never leave afplay/ffmpeg running after the window closes.  The
+        // car radio matters most here: it is a looping afplay process that
+        // otherwise keeps playing after the red close button was pressed.
+        self.stop_menu_music();
+        self.stop_credits_music();
+        self.stop_ambient_music();
+        self.stop_radio_preview();
+        self.stop_car_radio();
+        self.movie_skip();
+    }
+}

@@ -340,7 +340,7 @@ scale already reproduces.
   `JumpAnim`, `PlayerDraw`, `Player::start_jump` / `tick_anim` /
   `current_frame`, `PlayerInput::jump`, and the 30 Hz tick accumulator
   in `update_player`.
-* `src/bin/gta2.rs`: reads `[control] "6"` (`Settings::jump_dik`,
+* `src/game/gameplay.rs`: reads `[control] "6"` (`Settings::jump_dik`,
   default `DIK_SPACE` 0x39) and feeds it to `PlayerInput::jump` as a
   key-down edge (`dik_pressed`).
 
@@ -499,8 +499,8 @@ smoothly) as soon as the mouse was moved.
 
 Two things in the rebuild's frame loop fought each other:
 
-1. `GameApp::update` asked egui for a repaint only every 200 ms while the
-   game was running:
+1. `GameApp::update` (`src/game/app.rs`) asked egui for a repaint only every
+   200 ms while the game was running:
 
    ```rust
    if self.screen == Screen::Playing {
@@ -824,7 +824,7 @@ The manager is updated from `Game::UpdateGame_4B9410`, i.e. once per
   the map; the 30 Hz tick of `update_player` advances them; every tile
   lookup (the four side faces, the lid and the triangular faces) goes
   through the remap.
-* `src/bin/gta2.rs`: `load_map` hands the map's animations to the
+* `src/game/gameplay.rs`: `load_map` hands the map's animations to the
   renderer.
 
 ### 19.4 Result
@@ -893,7 +893,7 @@ jump carries the ped along the facing as well, and the sprite turns
 smoothly into the direction of the pointer.  Tests: the unprojection for
 all four directions and the turn convergence in `src/renderer.rs`, and
 the whole chain (a real egui pointer event -> the aim -> the ped's
-angle) in `src/bin/gta2.rs`.
+angle) in `src/game/app.rs`.
 
 ## 21. Map objects (the `MOBJ` chunk) **[implemented in gta2-manager-rs]**
 
@@ -1076,7 +1076,7 @@ art; the rebuild leaves the damage out for now.
   logic tick) and `falls_ahead` (the trigger).  The feet height now
   follows the ground only when the drop is within a step - a bigger drop
   is the fall's job, and a jump flies over the gap below it.
-* `src/bin/gta2.rs`: the fall frames (the local ped sprites 239..255) are
+* `src/game/gameplay.rs`: the fall frames (the local ped sprites 239..255) are
   decoded with the player's remap.
 
 Tests: the fall trigger, the physics, the landing and the animation
@@ -1129,7 +1129,7 @@ walk cycle, and using them makes the ped look like it is fighting.
 * `src/renderer.rs`: `PlayerAnim::Standing`/`Walking`/`Running` with the
   frame counter and timer, the state selection from the velocity and the
   three frame delays.
-* `src/bin/gta2.rs`: the four standing, six walking and six running frames
+* `src/game/gameplay.rs`: the four standing, six walking and six running frames
   are decoded with the player's remap.
 
 Tests: the state selection (walk while the speed ramps up, run at full
@@ -1288,7 +1288,7 @@ that are held down at the end of the frame.  A quick tap can be pressed
 *and* released between two frames, and then the key is not in the list
 any more - the ped would not move at all.  The original game polls the
 keyboard, so such a tap still moves it.  The rebuild therefore also
-looks at the key press events of the frame (`src/bin/gta2.rs`:
+looks at the key press events of the frame (`src/game/app.rs`:
 `dik_down`).
 
 Tests: the left and right buttons make exactly one step to the side (in
@@ -1373,7 +1373,7 @@ the delay of 2 ticks, so a frame is shown for three ticks.
   `Char::CheckCollisionsAndUpdateAnim_54DD70` (the punch starts on the
   attack, plays out to the frame 6 and then the ped stands or walks
   again) and `PlayerInput::attack`.
-* `src/bin/gta2.rs`: the 16 punch frames are decoded with the player's
+* `src/game/gameplay.rs`: the 16 punch frames are decoded with the player's
   remap, and the attack button (`[control] "4"`, left control by
   default) is read.
 
@@ -1392,7 +1392,7 @@ The attack button is left control by default, and egui does not report
 the modifier keys as key presses - their state is part of the event's
 modifiers instead (`src/controls.rs` says the same about capturing
 them).  The game therefore reads left control, left shift and left alt
-from the modifiers (`dik_down` in `src/bin/gta2.rs`).
+from the modifiers (`dik_down` in `src/game/app.rs`).
 
 ## 27. The level script and the level's objects **[implemented in gta2-manager-rs]**
 
@@ -1489,7 +1489,7 @@ away from the original game.
   sprite range.
 * `src/renderer.rs`: `set_script_objects` places the objects (a height of
   255.0 snaps to the ground) and draws them like the map objects.
-* `src/bin/gta2.rs`: the level's script is read and its objects placed.
+* `src/game/gameplay.rs`: the level's script is read and its objects placed.
 
 Tests: the script of `wil` and `ste` places the objects the engine's
 script places, the objects sit on the map, the renderer places them, and

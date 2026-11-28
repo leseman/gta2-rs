@@ -1,0 +1,746 @@
+//! The music, the radio and the intro movie.
+//!
+//! The radio stations are broadcasts: every station has a transmitter that
+//! keeps its playback position up to date, so tuning in picks the track up
+//! where the station has got to.
+
+use super::*;
+
+/// Which looping music track the frontend should play, if any.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum MusicTrack {
+    None,
+    Menu,
+    Credits,
+    Ambient,
+}
+
+/// In-game radio stations (GTAudio 1.wav–11.wav). Switchable with [ and ].
+/// Includes a "Radio off" option (no music). Playback is not active yet
+/// (requires car radio implementation); these are definitions and selection.
+pub(super) const RADIO_STATIONS: &[(&str, &str)] = &[
+    ("1.wav", "Head Radio"),
+    ("2.wav", "Rockstar Radio"),
+    ("3.wav", "KREZ"),
+    ("4.wav", "Lo-Fi FM"),
+    ("5.wav", "Futuro FM"),
+    ("6.wav", "Funami FM"),
+    ("7.wav", "Lithium FM"),
+    ("8.wav", "King 130.7"),
+    ("9.wav", "Osmosis FM"),
+    ("10.wav", "Heavenly Radio"),
+    ("11.wav", "KGBH"),
+];
+
+/// Display name for the radio-off selection.
+pub(super) const RADIO_OFF_NAME: &str = "Radio off";
+
+/// Index of "Radio off" in the radio selection (last option).
+pub(super) const RADIO_OFF_IDX: u32 = RADIO_STATION_COUNT;
+
+/// Number of radio stations (excludes "Radio off").
+pub(super) const RADIO_STATION_COUNT: u32 = RADIO_STATIONS.len() as u32;
+
+/// Total selectable options: all stations plus "Radio off".
+pub(super) const RADIO_SELECTION_COUNT: u32 = RADIO_STATION_COUNT + 1;
+
+/// Step the radio selection by `delta`, wrapping through all stations and
+/// "Radio off".
+pub(super) fn next_radio_station(current: u32, delta: i32) -> u32 {
+    let count = RADIO_SELECTION_COUNT as i32;
+    let current = (current % RADIO_SELECTION_COUNT) as i32;
+    (current + delta).rem_euclid(count) as u32
+}
+
+/// Step the car radio station by `delta`, wrapping through the stations and "Radio off".
+pub(super) fn next_car_station(current: u32, delta: i32) -> u32 {
+    // 12 options: 11 stations (0-10) + "Radio off" (11)
+    let count = RADIO_SELECTION_COUNT as u32;
+    // Use wrapping_add to handle negative delta correctly
+    let next = (current as i64 + delta as i64).rem_euclid(count as i64) as u32;
+    next
+}
+
+/// A per-process random seed, used to pick a radio station for each car.
+pub(super) fn random_seed() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(0);
+    hasher.finish()
+}
+
+/// Pick a pseudo-random radio station (0-based into `RADIO_STATIONS`) for a
+/// car.
+///
+/// The station is derived from the car's index and the per-process seed, so
+/// the same car keeps its station for the whole level while different cars
+/// usually get different ones.
+pub(super) fn random_station(car_index: usize, seed: u64) -> u32 {
+    // SplitMix64: a small, fast mixer with good avalanche behaviour.
+    let mut z = seed.wrapping_add((car_index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z % RADIO_STATION_COUNT as u64) as u32
+}
+
+/// Music track (under `data/GTAudio`) looped on the frontend menus.
+pub(super) const MENU_MUSIC: &str = "D.wav";
+
+/// Music track looped while the end credits roll.
+pub(super) const CREDITS_MUSIC: &str = "A.wav";
+
+/// Background city ambience looped during areas and bonus stages.
+pub(super) const AMBIENT_MUSIC: &str = "12.wav";
+
+/// Find a data file in the game's data folder.
+///
+/// The files live in `<game_root>/data`, but the game root may also point
+/// straight at the data folder, so try both and use whichever has the file.
+pub(super) fn data_file(game_root: &Path, name: &str) -> PathBuf {
+    let candidates = [game_root.join("data").join(name), game_root.join(name)];
+    candidates
+        .iter()
+        .find(|path| path.exists())
+        .cloned()
+        .unwrap_or_else(|| candidates[0].clone())
+}
+
+/// The directory holding the game's music tracks (`GTAudio`).
+///
+/// A stock GTA2 install keeps them in `<game_root>/data/GTAudio`, but the
+/// game root may also point straight at the `data` folder, so try both and
+/// use whichever exists.
+pub(super) fn gtaudio_dir(game_root: &Path) -> PathBuf {
+    let candidates = [
+        game_root.join("data").join("GTAudio"),
+        game_root.join("GTAudio"),
+    ];
+    candidates
+        .iter()
+        .find(|path| path.is_dir())
+        .cloned()
+        .unwrap_or_else(|| candidates[0].clone())
+}
+
+/// The directory holding the game's sound effects (`audio/sfx`).
+///
+/// Like [`gtaudio_dir`], both the `<game_root>/data/audio/sfx` and the
+/// `<game_root>/audio/sfx` layouts are accepted.
+pub(super) fn sfx_dir(game_root: &Path) -> PathBuf {
+    let candidates = [
+        game_root.join("data").join("audio").join("sfx"),
+        game_root.join("audio").join("sfx"),
+    ];
+    candidates
+        .iter()
+        .find(|path| path.is_dir())
+        .cloned()
+        .unwrap_or_else(|| candidates[0].clone())
+}
+
+/// Convert a manager volume (0..=127, 127 = full) to an afplay gain
+/// (0.0..=1.0).  Values above 127 are clamped, matching the manager's
+/// slider range.
+pub(super) fn manager_volume(volume: u32) -> f32 {
+    volume.min(127) as f32 / 127.0
+}
+
+/// Installer default for both volume sliders (`0x7f` = full volume).
+pub(super) const DEFAULT_VOLUME: u32 = 0x7f;
+
+/// Which music track the frontend should loop on a given screen.  The intro
+/// movie has its own audio, so no frontend music plays while it runs.
+pub(super) fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
+    if movie_playing {
+        return MusicTrack::None;
+    }
+    match screen {
+        Screen::Credits => MusicTrack::Credits,
+        Screen::Title
+        | Screen::Intro
+        | Screen::EditName
+        | Screen::ViewHighScores
+        | Screen::DeleteConfirm
+        | Screen::Results => MusicTrack::Menu,
+        // The city ambience plays during gameplay and the pause menu until
+        // the player actually leaves the level.
+        Screen::Playing | Screen::Pause => MusicTrack::Ambient,
+        Screen::PauseMenu
+        | Screen::MainMenu
+        | Screen::OptionsMenu
+        | Screen::ControlSettings
+        | Screen::LoadGame
+        | Screen::SaveGame
+        | Screen::DeleteGame
+        | Screen::QuitConfirm
+        | Screen::NewGameConfirm
+        | Screen::LoadConfirm
+        | Screen::DeleteConfirm
+        | Screen::PlayMenu
+        | Screen::PausePlayMenu
+        | Screen::AreaSelect
+        | Screen::OverwriteConfirm
+        | Screen::SaveDeleteConfirm
+        | Screen::Briefs
+        | Screen::AudioSetup
+        | Screen::LanguageSetup
+        | Screen::DisplaySetup => MusicTrack::Menu,
+    }
+}
+
+/// Keep `slot` playing `path` on repeat at `volume` (afplay gain, 0..=1):
+/// if afplay has exited, clear the slot and start it again.  Does nothing
+/// while the track is still playing or when the file is missing.
+pub(super) fn ensure_looping_music(slot: &mut Option<Child>, path: &Path, volume: f32) {
+    let exited = slot
+        .as_mut()
+        .map(|child| child.try_wait().map(|s| s.is_some()).unwrap_or(false))
+        .unwrap_or(false);
+    if exited {
+        *slot = None;
+    }
+    // A zero gain would only keep a silent afplay process around.
+    if slot.is_some() || !path.exists() || volume <= 0.0 {
+        return;
+    }
+    let gain = format!("{:.3}", volume.clamp(0.0, 1.0));
+    match std::process::Command::new("afplay")
+        .args(["-v", &gain])
+        .arg(path)
+        .spawn()
+    {
+        Ok(child) => *slot = Some(child),
+        Err(e) => eprintln!("gta2: could not start afplay for {}: {e}", path.display()),
+    }
+}
+
+/// Kill a music afplay process, if any, and reap it.
+pub(super) fn stop_music_child(slot: &mut Option<Child>) {
+    if let Some(mut child) = slot.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Returns true if a process with the given PID is currently alive.
+pub(super) fn is_process_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Bring a macOS process to the front via AppleScript / System Events.
+pub(super) fn bring_to_front(pid: u32) {
+    let script = format!(
+        "tell application \"System Events\" to set frontmost of (every process whose unix id is {}) to true",
+        pid
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let result = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .status();
+        let _ = tx.send(result);
+    });
+    let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
+    drop(handle);
+}
+
+/// Play a short sound effect (WAV) via afplay at the given manager volume
+/// (0..=127), fire-and-forget (non-blocking).  Degrades silently if afplay
+/// or the file is missing.
+pub(super) fn play_sfx_volume(game_root: &Path, name: &str, volume: u32) {
+    let path = sfx_dir(game_root).join(name);
+    if !path.exists() {
+        return;
+    }
+    let gain = format!("{:.3}", manager_volume(volume));
+    if let Err(e) = std::process::Command::new("afplay")
+        .args(["-v", &gain])
+        .arg(&path)
+        .spawn()
+    {
+        eprintln!("gta2: could not play {}: {e}", path.display());
+    }
+}
+
+/// Locate the ffmpeg binary on this machine (Homebrew prefix first, then the
+/// usual Unix locations, then PATH).
+pub(super) fn find_ffmpeg() -> &'static str {
+    crate::radio::find_ffmpeg()
+}
+
+/// Locate the ffprobe binary.
+pub(super) fn find_ffprobe() -> &'static str {
+    for p in [
+        "/opt/homebrew/bin/ffprobe",
+        "/usr/local/bin/ffprobe",
+        "/usr/bin/ffprobe",
+    ] {
+        if std::path::Path::new(p).exists() {
+            return p;
+        }
+    }
+    "ffprobe"
+}
+
+/// Probe the average frame rate of the intro movie via ffprobe (e.g. "15000/1001").
+pub(super) fn probe_movie_fps(path: &Path) -> f32 {
+    let out = std::process::Command::new(find_ffprobe())
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=avg_frame_rate",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            &path.to_string_lossy(),
+        ])
+        .output();
+    if let Ok(o) = out {
+        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if let Some((num, den)) = s.split_once('/') {
+            let n: f32 = num.parse().unwrap_or(15000.0);
+            let d: f32 = den.parse().unwrap_or(1.0);
+            if d > 0.0 {
+                return n / d;
+            }
+        }
+        if let Ok(n) = s.parse::<f32>() {
+            if n > 0.0 {
+                return n;
+            }
+        }
+    }
+    0.0
+}
+
+/// Probe the video width/height of the intro movie via ffprobe.
+pub(super) fn probe_movie_size(path: &Path) -> (u32, u32) {
+    let out = std::process::Command::new(find_ffprobe())
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            &path.to_string_lossy(),
+        ])
+        .output();
+    if let Ok(o) = out {
+        let s = String::from_utf8_lossy(&o.stdout);
+        let dims: Vec<&str> = s.split_whitespace().collect();
+        if dims.len() >= 2 {
+            let w = dims[0].parse::<u32>().unwrap_or(320);
+            let h = dims[1].parse::<u32>().unwrap_or(240);
+            return (w, h);
+        }
+    }
+    (320, 240)
+}
+
+impl GameApp {
+    /// Start the intro movie. Spawns ffmpeg to decode the intro movie (MP4)
+    /// into raw RGBA frames piped to stdout. Returns true if playback started.
+    pub(super) fn movie_start(&mut self) -> bool {
+        if self.movie.started {
+            return false;
+        }
+        let path = self.movie.path.clone();
+        if !path.exists() {
+            eprintln!("gta2: intro movie not found: {}", path.display());
+            self.movie.started = true;
+            return false;
+        }
+        let (width, height) = probe_movie_size(&path);
+        let fps = probe_movie_fps(&path);
+        let ffmpeg = find_ffmpeg();
+        let child = match Command::new(ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                &path.to_string_lossy(),
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgba",
+                "pipe:1",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(e) => {
+                // ffmpeg is optional: without it the intro movie is skipped
+                // and the game continues to the title screen.
+                eprintln!("gta2: skipping intro movie (cannot run {ffmpeg}: {e})");
+                self.movie.started = true;
+                return false;
+            }
+        };
+        self.movie.started = true;
+        self.movie.playing = true;
+        self.movie.finished = false;
+        self.movie.frame = None;
+        self.movie.child = Some(child);
+        self.movie.tex = None;
+        self.movie.width = width;
+        self.movie.height = height;
+        self.movie.fps = fps;
+        Self::start_movie_audio(self);
+        true
+    }
+
+    /// Extract the intro movie audio to a temp WAV and play it with afplay.
+    /// Degrades gracefully (video still plays) if extraction or afplay fails.
+    pub(super) fn start_movie_audio(&mut self) {
+        let path = self.movie.path.clone();
+        if !path.exists() {
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!("gta2_intro_audio_{}.wav", std::process::id()));
+        let extract = Command::new(find_ffmpeg())
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                &path.to_string_lossy(),
+                "-vn",
+                "-acodec",
+                "pcm_s16le",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                &tmp.to_string_lossy(),
+            ])
+            .status();
+        if extract.map(|s| s.success()).unwrap_or(false) {
+            let gain = format!("{:.3}", manager_volume(self.settings.cd_vol));
+            if let Ok(child) = Command::new("afplay").args(["-v", &gain]).arg(&tmp).spawn() {
+                self.movie.audio_child = Some(child);
+                self.movie.audio_tmp = Some(tmp);
+                return;
+            }
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// Pull the next frame from the ffmpeg child process. On success stores it
+    /// in `movie.frame`. Returns true when the movie finished (EOF/error).
+    pub(super) fn movie_update(&mut self) -> bool {
+        let child = match self.movie.child.as_mut() {
+            Some(c) => c,
+            None => {
+                self.movie.playing = false;
+                return true;
+            }
+        };
+        let stdout = match child.stdout.as_mut() {
+            Some(s) => s,
+            None => {
+                self.movie.playing = false;
+                return true;
+            }
+        };
+        let mut buf = vec![0u8; (self.movie.width * self.movie.height * 4) as usize];
+        let frame_interval = if self.movie.fps > 0.0 {
+            1.0 / self.movie.fps
+        } else {
+            0.0666 // ~15 fps fallback
+        };
+        let start = Instant::now();
+        let read_ok = stdout.read_exact(&mut buf).is_ok();
+        let elapsed = start.elapsed().as_secs_f32();
+        if !read_ok {
+            // EOF or error — stop playback.
+            let child = self.movie.child.take();
+            if let Some(mut c) = child {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            Self::stop_movie_audio(self);
+            self.movie.playing = false;
+            self.movie.frame = None;
+            self.movie.tex = None;
+            return true;
+        }
+        // Pace frames to real time so the movie plays at its intended speed
+        // (rawvideo output from ffmpeg has no timestamps, so it emits as fast
+        // as the decoder allows — throttle here).
+        if elapsed < frame_interval {
+            std::thread::sleep(std::time::Duration::from_secs_f32(frame_interval - elapsed));
+        }
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [self.movie.width as usize, self.movie.height as usize],
+            &buf,
+        );
+        self.movie.frame = Some(image);
+        false
+    }
+
+    /// Skip the intro movie (ESC/ENTER) — stop playback, go to title screen.
+    pub(super) fn movie_skip(&mut self) {
+        if let Some(mut child) = self.movie.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        Self::stop_movie_audio(self);
+        self.movie.playing = false;
+        self.movie.frame = None;
+        self.movie.tex = None;
+    }
+
+    /// Stop the afplay audio process and remove the temp WAV file.
+    pub(super) fn stop_movie_audio(&mut self) {
+        if let Some(mut child) = self.movie.audio_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(tmp) = self.movie.audio_tmp.take() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    /// Start looping menu music (D.wav) by spawning afplay at the CD volume.
+    /// If afplay exits, it will be restarted on the next update call.
+    pub(super) fn start_menu_music(&mut self) {
+        let path = gtaudio_dir(&self.game_root).join(MENU_MUSIC);
+        ensure_looping_music(
+            &mut self.menu_music_child,
+            &path,
+            manager_volume(self.settings.cd_vol),
+        );
+    }
+
+    /// Stop the menu music afplay process.
+    pub(super) fn stop_menu_music(&mut self) {
+        stop_music_child(&mut self.menu_music_child);
+    }
+
+    /// Start looping the credits music (A.wav) at the CD volume, restarting
+    /// afplay when the track reaches its end so the roll keeps playing it.
+    pub(super) fn start_credits_music(&mut self) {
+        let path = gtaudio_dir(&self.game_root).join(CREDITS_MUSIC);
+        ensure_looping_music(
+            &mut self.credits_music_child,
+            &path,
+            manager_volume(self.settings.cd_vol),
+        );
+    }
+
+    /// Stop the credits music afplay process.
+    pub(super) fn stop_credits_music(&mut self) {
+        stop_music_child(&mut self.credits_music_child);
+    }
+
+    /// Start looping the city ambience (12.wav) at the CD volume,
+    /// restarting afplay when the track reaches its end.
+    pub(super) fn start_ambient_music(&mut self) {
+        let path = gtaudio_dir(&self.game_root).join(AMBIENT_MUSIC);
+        ensure_looping_music(
+            &mut self.ambient_music_child,
+            &path,
+            manager_volume(self.settings.cd_vol),
+        );
+    }
+
+    /// Stop the city ambience afplay process.
+    pub(super) fn stop_ambient_music(&mut self) {
+        stop_music_child(&mut self.ambient_music_child);
+    }
+
+    /// Stop whichever frontend track is playing so the next update restarts
+    /// it at the new CD volume (afplay cannot change a running track's gain).
+    pub(super) fn restart_music_at_new_volume(&mut self) {
+        self.stop_menu_music();
+        self.stop_credits_music();
+        self.stop_ambient_music();
+        self.stop_radio_preview();
+        // The car radio restarts too, so it picks up the new CD volume.
+        self.stop_car_radio();
+    }
+
+    /// Play the selected radio station on a loop while the audio screen is
+    /// open.  The station is music, so it uses the CD volume.
+    pub(super) fn start_radio_preview(&mut self) {
+        let Some((file, _)) = self.settings.radio_station() else {
+            self.stop_radio_preview();
+            return;
+        };
+        let path = gtaudio_dir(&self.game_root).join(file);
+        // The radio replaces the menu music while the audio screen is open.
+        self.stop_menu_music();
+        self.stop_credits_music();
+        self.stop_ambient_music();
+        ensure_looping_music(
+            &mut self.radio_preview_child,
+            &path,
+            manager_volume(self.settings.cd_vol),
+        );
+    }
+
+    /// Stop the radio-station preview.
+    pub(super) fn stop_radio_preview(&mut self) {
+        stop_music_child(&mut self.radio_preview_child);
+    }
+
+    /// React to the player entering or leaving a car: the radio takes over
+    /// from the city ambience while driving, and the ambience comes back when
+    /// the player gets out.
+    pub(super) fn on_car_state_change(&mut self, entered: bool, left: bool) {
+        if entered {
+            self.stop_ambient_music();
+            self.start_car_radio();
+        } else if left {
+            self.stop_car_radio();
+            self.start_ambient_music();
+            // Clear radio station display when player exits the car.  Clearing
+            // the remembered station makes re-entering the same car show the
+            // name again.
+            self.radio_station_display_timer = 0.0;
+            self.car_radio_display_station = None;
+        }
+    }
+
+    /// The index of the parked car the player is currently driving, if any.
+    pub(super) fn current_car_index(&self) -> Option<usize> {
+        self.map_renderer
+            .as_ref()
+            .and_then(|r| r.player())
+            .and_then(|p| p.car_index())
+    }
+
+    /// The radio station assigned to the car the player is driving.
+    ///
+    /// The first time the player enters a car the station is picked at
+    /// random; afterwards the car keeps the station it was given, so
+    /// re-entering it resumes the station that was playing.  Returns `None`
+    /// when the player is not in a car.
+    pub(super) fn assigned_car_station(&mut self) -> Option<u32> {
+        let car_index = self.current_car_index()?;
+        if let Some(&station) = self.car_radio_stations.get(&car_index) {
+            return Some(station);
+        }
+        // Pick a station for this car.  The seed mixes the car index with a
+        // per-process random value, so different cars usually get different
+        // stations while a given car keeps its station for the whole level.
+        let station = random_station(car_index, self.car_radio_seed);
+        self.car_radio_stations.insert(car_index, station);
+        Some(station)
+    }
+
+    /// The display name of the currently playing radio station, or None if
+    /// "Radio off" is selected or no station is playing.
+    pub(super) fn get_current_radio_station_name(&self) -> Option<&'static str> {
+        let idx = (self.settings.radio_station % RADIO_SELECTION_COUNT) as usize;
+        if idx == RADIO_OFF_IDX as usize {
+            return None;
+        }
+        RADIO_STATIONS.get(idx).copied().map(|(_, name)| name)
+    }
+
+    /// Start (or keep) the car radio playing the selected station.
+    ///
+    /// The radio replaces the city ambience while the player is in a car.
+    /// Every station has a transmitter that keeps its playback position up
+    /// to date in real time, so the track starts in the middle of the song
+    /// and resumes where it was left when the player comes back to it.
+    /// "Radio off" (station 11) stops the radio but can still be cycled
+    /// through.
+    pub(super) fn start_car_radio(&mut self) {
+        let Some(station) = self.assigned_car_station() else {
+            self.stop_car_radio();
+            return;
+        };
+        self.car_radio_station = station;
+
+        // The music manager calls this every frame while the player is
+        // driving, so only restart the 3-second name display when the
+        // station actually changes.  Resetting it on every call would keep
+        // the name on screen forever.
+        if self.car_radio_display_station != Some(station) {
+            self.car_radio_display_station = Some(station);
+            self.radio_station_display_timer = 3.0;
+        }
+
+        // Radio off (station 11) - stop the radio
+        if station == RADIO_OFF_IDX {
+            self.stop_car_radio();
+            return;
+        }
+
+        let Some((file, _)) = RADIO_STATIONS.get(station as usize) else {
+            self.stop_car_radio();
+            return;
+        };
+
+        let path = gtaudio_dir(&self.game_root).join(file);
+        // The radio is music, so it uses the CD volume.
+        // `update` collects the segments that are ready, starts the track
+        // over when it reached its end, and advances the transmitters.
+        self.car_radio.update();
+        self.car_radio
+            .tune(station, &path, manager_volume(self.settings.cd_vol));
+    }
+
+    /// Stop the car radio.
+    ///
+    /// The stations keep their broadcast positions, so the player hears the
+    /// station where it has got to when they get back in.
+    pub(super) fn stop_car_radio(&mut self) {
+        self.car_radio.stop();
+    }
+
+    /// Cycle the radio station of the car the player is driving by `delta`
+    /// stations (wrapping) and start playing the new one.
+    pub(super) fn cycle_car_radio(&mut self, delta: i32) {
+        let Some(station) = self.assigned_car_station() else {
+            return;
+        };
+        let next = next_car_station(station, delta);
+        if let Some(car_index) = self.current_car_index() {
+            self.car_radio_stations.insert(car_index, next);
+        }
+        self.car_radio_station = next;
+        // Restart the track with the newly selected station.  Because the
+        // station differs from `car_radio_display_station`, start_car_radio
+        // also restarts the 3-second name display.
+        self.stop_car_radio();
+        self.start_car_radio();
+    }
+
+    /// Step the radio selection by `delta` entries (wrapping) and preview the
+    /// newly selected station immediately.
+    pub(super) fn cycle_radio_station(&mut self, delta: i32) {
+        self.settings.radio_station = next_radio_station(self.settings.radio_station, delta);
+        self.stop_radio_preview();
+        self.start_radio_preview();
+        // Set timer to display the new station name for 3 seconds.
+        self.radio_station_display_timer = 3.0;
+        self.save_settings();
+        self.play_sfx(if delta < 0 {
+            "sfx_menu_up.wav"
+        } else {
+            "sfx_menu_down.wav"
+        });
+    }
+
+    /// Play a menu sound effect at the configured SFX volume.
+    pub(super) fn play_sfx(&self, name: &str) {
+        play_sfx_volume(&self.game_root, name, self.settings.sfx_vol);
+    }
+}

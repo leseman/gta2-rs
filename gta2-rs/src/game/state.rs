@@ -1,0 +1,751 @@
+//! The game's data: the settings, the player slots, the high scores,
+//! the map selection and the other plain types the screens work with.
+//!
+//! Nothing in here draws anything - it is the state the menus read and
+//! write.
+
+use super::*;
+
+/// A loaded GXT file: key -> translated string.
+pub(super) struct Gxt {
+    pub(super) strings: HashMap<String, String>,
+}
+
+/// Read a null-terminated UTF-16LE string starting at `at`.
+/// Also fixes German GXT encoding issues where C1 control characters
+/// (U+0080-U+009F) are used instead of proper umlauts (ä, ö, ü, ß).
+pub(super) fn read_ustring(data: &[u8], mut at: usize) -> String {
+    let mut chars: Vec<u16> = Vec::new();
+    while at + 2 <= data.len() {
+        let c = u16::from_le_bytes([data[at], data[at + 1]]);
+        at += 2;
+        if c == 0 {
+            break;
+        }
+        chars.push(fix_german_char(c) as u16);
+    }
+    String::from_utf16(&chars).unwrap_or_else(|_| String::new())
+}
+
+/// Fix German GXT encoding issues: C1 control characters used instead of umlauts.
+/// The original German GTA2 GXT files store characters like ü as U+0095
+/// instead of U+00FC due to encoding issues in the original data files.
+pub(super) fn fix_german_char(c: u16) -> char {
+    match c {
+        0x0083 => 'ä', // a-umlaut
+        0x0084 => 'ä', // a-umlaut (alt)
+        0x0091 => 'ö', // o-umlaut
+        0x0094 => 'ö', // o-umlaut (alt)
+        0x0095 => 'ü', // u-umlaut
+        0x0096 => 'ü', // u-umlaut (alt)
+        0x0097 => 'Ü', // U-umlaut
+        0x009A => 'ß', // sharp s
+        _ => char::from_u32(c as u32).unwrap_or('\u{FFFD}'),
+    }
+}
+
+/// Write a UTF-16LE string into `buf`, null-terminated, max `max_chars` chars.
+pub(super) fn write_ustring(s: &str, max_chars: usize) -> Vec<u8> {
+    let mut buf = Vec::with_capacity((max_chars + 1) * 2);
+    for c in s.chars().take(max_chars) {
+        let mut utf16_buf = [0u16; 1];
+        c.encode_utf16(&mut utf16_buf);
+        for &u in &utf16_buf {
+            buf.extend_from_slice(&u.to_le_bytes());
+        }
+    }
+    buf.extend_from_slice(&[0u8, 0u8]);
+    buf.resize((max_chars + 1) * 2, 0);
+    buf
+}
+
+/// A single player save slot.
+pub(super) struct PlayerSlot {
+    pub(super) index: usize,
+    pub(super) name: String,
+    pub(super) active: bool,
+}
+
+/// Load all 8 player slots from `game_root/player/plyslot<N>.dat`.
+pub(super) fn load_player_slots(game_root: &Path) -> Vec<PlayerSlot> {
+    let player_dir = game_root.join("player");
+    let mut slots = Vec::with_capacity(8);
+    for i in 0..8 {
+        let path = player_dir.join(format!("plyslot{}.dat", i));
+        let (name, active) = if let Ok(data) = std::fs::read(&path) {
+            if data.len() >= 14 {
+                let name = read_ustring(&data, 0);
+                let active = !name.is_empty();
+                (name, active)
+            } else {
+                (String::new(), false)
+            }
+        } else {
+            (String::new(), false)
+        };
+        slots.push(PlayerSlot {
+            index: i,
+            name,
+            active,
+        });
+    }
+    slots
+}
+
+/// Save a player slot to `game_root/player/plyslot<N>.dat`.
+pub(super) fn save_player_slot(game_root: &Path, slot: &PlayerSlot) {
+    let player_dir = game_root.join("player");
+    let _ = std::fs::create_dir_all(&player_dir);
+    let path = player_dir.join(format!("plyslot{}.dat", slot.index));
+
+    let mut data = vec![0u8; 126];
+    let name_bytes = write_ustring(&slot.name, 8);
+    data[0..name_bytes.len()].copy_from_slice(&name_bytes);
+    data[18] = 1;
+    data[19] = 0;
+    let _ = std::fs::write(&path, data);
+}
+
+/// Delete a player slot (clear the DAT file).
+pub(super) fn delete_player_slot(game_root: &Path, index: usize) {
+    let path = game_root
+        .join("player")
+        .join(format!("plyslot{}.dat", index));
+    let _ = std::fs::remove_file(&path);
+}
+
+/// How the gameplay lighting is chosen.
+///
+/// The original engine only had a Noon/Dusk switch (`Screen\lighting`), which
+/// the manager wrote as the `[video] lighting` boolean.  The rebuild adds a
+/// third, clock-driven mode: Noon from 06:00 to 17:59, Dusk from 18:00 to
+/// 05:59.  Because the renderer evaluates its lighting flag every frame, the
+/// time-based mode can switch mid-level.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum LightingMode {
+    Noon,
+    Dusk,
+    TimeBased,
+}
+
+/// Persisted settings, read from `gta2.toml`.
+pub(super) struct Settings {
+    pub(super) language: char,
+    pub(super) lighting_mode: LightingMode,
+    pub(super) gamma: u32,
+    pub(super) max_frame_rate: bool,
+    pub(super) start_mode: bool,
+    pub(super) do_play_movie: bool,
+    pub(super) full_width: u32,
+    pub(super) full_height: u32,
+    pub(super) window_width: u32,
+    pub(super) window_height: u32,
+    /// `[sound] cd_vol` — CD music volume (0..=127, larger = louder).
+    pub(super) cd_vol: u32,
+    /// `[sound] sfx_vol` — sound-effect volume (0..=127, larger = louder).
+    pub(super) sfx_vol: u32,
+    /// Selected radio option: 0-based into `RADIO_STATIONS`, or
+    /// `RADIO_STATION_COUNT` for "Radio off". Persisted; switchable via controls.
+    pub(super) radio_station: u32,
+    /// `[control] "12"` / `"13"` — DirectInput scancodes for radio prev/next
+    /// (configured in the Manager Control tab). Defaults: [ and ].
+    pub(super) radio_prev_dik: u16,
+    pub(super) radio_next_dik: u16,
+    /// `[control] "0".."3"` — movement bindings (forward, backward, strafe
+    /// left, strafe right), configured in the Manager Control tab.
+    ///
+    /// The original's "Turn Left"/"Turn Right" are the strafe keys in the
+    /// rebuild: the mouse steers the ped, the two buttons step it sideways
+    /// (rebuild extension, see the notes §25).
+    pub(super) move_forward_dik: u16,
+    pub(super) move_backward_dik: u16,
+    pub(super) turn_left_dik: u16,
+    pub(super) turn_right_dik: u16,
+    /// `[control] "4"` — DirectInput scancode for the attack button
+    /// (configured in the Manager Control tab). Defaults: left control.
+    pub(super) attack_dik: u16,
+    /// `[control] "6"` — DirectInput scancode for the jump button
+    /// (configured in the Manager Control tab). Defaults: space.
+    pub(super) jump_dik: u16,
+    /// `[control] "7"` — DirectInput scancode for the "previous weapon"
+    /// button (configured in the Manager Control tab). Defaults: Z.
+    pub(super) prev_weapon_dik: u16,
+    /// `[control] "8"` — DirectInput scancode for the "next weapon" button
+    /// (configured in the Manager Control tab). Defaults: X.
+    pub(super) next_weapon_dik: u16,
+}
+
+/// Which screen of the placeholder game is currently shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Screen {
+    Title,
+    Intro,
+    EditName,
+    ViewHighScores,
+    Playing,
+    Pause,
+    PauseMenu,
+    MainMenu,
+    PlayMenu,
+    PausePlayMenu,
+    AreaSelect,
+    OptionsMenu,
+    ControlSettings,
+    AudioSetup,
+    LanguageSetup,
+    DisplaySetup,
+    LoadGame,
+    SaveGame,
+    DeleteGame,
+    QuitConfirm,
+    DeleteConfirm,
+    NewGameConfirm,
+    LoadConfirm,
+    OverwriteConfirm,
+    SaveDeleteConfirm,
+    Briefs,
+    Credits,
+    Results,
+}
+
+/// One mission's briefing dialogue, shown on the Briefs screen.
+///
+/// Missions are not implemented yet, so this list is empty; when mission
+/// dialogue exists it is pushed here and the screen renders it.
+#[allow(dead_code)]
+pub(super) struct Brief {
+    pub(super) mission: String,
+    pub(super) lines: Vec<String>,
+}
+
+/// What kind of stage is currently being played.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum PlayMode {
+    Area(usize),  // 0..=2
+    Bonus(usize), // 0..=8
+}
+
+/// Convert the game's play mode into the on-disk representation.
+pub(super) fn saved_play_mode(play: PlayMode) -> save::SavedPlayMode {
+    match play {
+        PlayMode::Area(area) => save::SavedPlayMode::Area(area.min(2)),
+        PlayMode::Bonus(stage) => save::SavedPlayMode::Bonus(stage.min(8)),
+    }
+}
+
+/// Collect the carried weapons (ammo > 0) and the selected weapon index.
+pub(super) fn capture_weapons(
+    weapons: &crate::weapons::PlayerWeapons,
+) -> (Vec<save::SavedWeapon>, i16) {
+    let mut out = Vec::new();
+    for index in 0..crate::weapons::PlayerWeapons::ped_weapon_count() {
+        let Some(kind) = crate::weapons::WeaponType::from_index(index as u8) else {
+            continue;
+        };
+        if let Some(weapon) = weapons.weapon(kind) {
+            if weapon.ammo() > 0 {
+                out.push(save::SavedWeapon {
+                    kind: index as u8,
+                    ammo: weapon.ammo(),
+                });
+            }
+        }
+    }
+    (out, weapons.current_index())
+}
+
+/// Rebuild the player's weapon list from a save.
+pub(super) fn restore_weapons(save: &save::SaveGame) -> crate::weapons::PlayerWeapons {
+    let mut weapons = crate::weapons::PlayerWeapons::new();
+    for weapon in &save.weapons {
+        if let Some(kind) = crate::weapons::WeaponType::from_index(weapon.kind) {
+            weapons.set_ammo_rounds(kind, weapon.ammo);
+        }
+    }
+    weapons.set_current_index(save.current_weapon);
+    weapons
+}
+
+/// Per-run statistics shown on the results screen.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) struct GameStats {
+    pub(super) vehicles_hijacked: u32,
+    pub(super) auto_damage_cost: u32,
+    pub(super) civilians_run_down: u32,
+    pub(super) civilians_murdered: u32,
+    pub(super) lawmen_killed: u32,
+    pub(super) gang_members_killed: u32,
+    pub(super) fugitive_factor: u32,
+}
+
+/// High score entry.
+pub(super) struct HighScore {
+    pub(super) name: String,
+    pub(super) score: u32,
+}
+
+/// Intro movie playback state — frames are decoded from the intro movie
+/// (MP4 via ffmpeg -> rawvideo rgba) into egui `ColorImage`s.
+pub(super) struct Movie {
+    pub(super) started: bool,
+    pub(super) playing: bool,
+    pub(super) finished: bool,
+    pub(super) frame: Option<egui::ColorImage>,
+    pub(super) path: PathBuf,
+    pub(super) child: Option<Child>,
+    pub(super) tex: Option<egui::TextureHandle>,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) fps: f32,
+    pub(super) audio_child: Option<Child>,
+    pub(super) audio_tmp: Option<PathBuf>,
+}
+
+/// Load high scores for a given area from `game_root/player/hiscores.hsc`.
+/// Each record: 24 bytes fixed — 16 bytes UTF-16LE name + 4 bytes padding + u16 LE score at offset 20 + 2 bytes padding.
+/// Records are grouped in blocks of 10 per area (area_index = record_index // 10).
+/// Returns up to top 5 scores sorted by score descending.
+pub(super) fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> {
+    let path = game_root.join("player").join("hiscores.hsc");
+    let data = match std::fs::read(&path) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!(
+                "gta2: could not read high scores file: {} ({})",
+                path.display(),
+                e
+            );
+            return Vec::new();
+        }
+    };
+
+    let mut scores: Vec<(String, u32)> = Vec::new();
+    let mut offset = 0;
+    while offset + 24 <= data.len() {
+        let record_index = offset / 24;
+        let record_area = record_index / 10;
+        if record_area != area {
+            offset += 24;
+            continue;
+        }
+
+        let name_bytes = &data[offset..offset + 16];
+        let name = read_ustring(name_bytes, 0);
+        let score = u16::from_le_bytes([data[offset + 20], data[offset + 21]]) as u32;
+        if !name.is_empty() {
+            scores.push((name, score));
+        }
+        offset += 24;
+    }
+
+    // Sort by score descending
+    scores.sort_by(|a, b| b.1.cmp(&a.1));
+    scores
+        .into_iter()
+        .take(5) // Limit to top 5 per area
+        .map(|(name, score)| HighScore { name, score })
+        .collect()
+}
+
+/// Height of a single credits line, in points.
+pub(super) const CREDITS_LINE_HEIGHT: f32 = 22.0;
+
+/// Scroll speed of the credits roll, in points per second.
+pub(super) const CREDITS_SCROLL_SPEED: f32 = 40.0;
+
+/// Which style/map pair to load when a game starts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct MapSelection {
+    /// Style file stem (`wil`, `ste`, `bil`) → `data/<style>.sty`.
+    pub(super) style: &'static str,
+    /// Map file stem → `data/<map>.gmp`.
+    pub(super) map: &'static str,
+}
+
+/// High-score table index for a play mode.  The table has 12 blocks:
+/// areas 1-3 are 0-2, bonus stages A-I are 3-11.
+pub(super) fn high_score_area(play: PlayMode) -> usize {
+    match play {
+        PlayMode::Area(area) => area.min(2),
+        PlayMode::Bonus(stage) => 3 + stage.min(8),
+    }
+}
+
+/// Area to load for "REPLAY PREVIOUS AREA": area 1 repeats itself, areas 2
+/// and 3 step back one area.
+pub(super) fn previous_area(area: usize) -> usize {
+    area.saturating_sub(1).min(2)
+}
+
+impl Gxt {
+    /// Load a GXT file from `path`. Returns None if the file is missing or
+    /// not a recognizable GXT container.
+    pub(super) fn load(path: &Path) -> Option<Self> {
+        let data = std::fs::read(path).ok()?;
+        if data.len() < 12 || &data[0..3] != b"GBL" {
+            return None;
+        }
+
+        let tkey_pos = data.windows(4).position(|w| w == b"TKEY")?;
+        let tsize = u32::from_le_bytes(data[tkey_pos + 4..tkey_pos + 8].try_into().ok()?) as usize;
+        let mut off = tkey_pos + 8;
+        let mut records: Vec<(u32, String)> = Vec::with_capacity(tsize / 12);
+        for _ in 0..tsize / 12 {
+            if off + 12 > data.len() {
+                break;
+            }
+            let doff = u32::from_le_bytes(data[off..off + 4].try_into().ok()?);
+            let key = String::from_utf8_lossy(&data[off + 4..off + 12])
+                .trim_end_matches('\0')
+                .to_string();
+            records.push((doff, key));
+            off += 12;
+        }
+
+        let tdat_pos = data.windows(4).position(|w| w == b"TDAT")?;
+        let base = (tdat_pos + 8) as u32;
+
+        let mut strings = HashMap::with_capacity(records.len());
+        for (doff, key) in records {
+            let s = read_ustring(&data, (base + doff) as usize);
+            if !s.is_empty() {
+                strings.insert(key, s);
+            }
+        }
+
+        Some(Self { strings })
+    }
+
+    pub(super) fn get(&self, key: &str) -> Option<&str> {
+        self.strings.get(key).map(|s| s.as_str())
+    }
+}
+
+impl Default for Gxt {
+    fn default() -> Self {
+        Self {
+            strings: HashMap::new(),
+        }
+    }
+}
+
+impl PlayerSlot {
+    /// Display label for the slot: stored name from DAT file if present,
+    /// otherwise "PLAYER" for slot 0, "Player N" for others.
+    pub(super) fn label(&self, gxt: &Gxt) -> String {
+        if !self.name.is_empty() {
+            self.name.clone()
+        } else if self.index == 0 {
+            gxt.get("charctr").unwrap_or("PLAYER").to_string()
+        } else {
+            format!("Player {}", self.index)
+        }
+    }
+}
+
+impl LightingMode {
+    /// The three modes in menu order.
+    ///
+    /// TimeBased is first so it defaults to that mode when no saved
+    /// lighting_mode exists (vs. the original manager's Dusk default).
+    pub(super) const ALL: [LightingMode; 3] = [
+        LightingMode::TimeBased,
+        LightingMode::Dusk,
+        LightingMode::Noon,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            LightingMode::Noon => "Noon",
+            LightingMode::Dusk => "Dusk",
+            LightingMode::TimeBased => "Time based",
+        }
+    }
+
+    /// The value stored under `[video] lighting_mode`.
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            LightingMode::Noon => "noon",
+            LightingMode::Dusk => "dusk",
+            LightingMode::TimeBased => "time",
+        }
+    }
+
+    pub(super) fn from_key(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "noon" => Some(LightingMode::Noon),
+            "dusk" => Some(LightingMode::Dusk),
+            "time" | "time_based" | "time-based" => Some(LightingMode::TimeBased),
+            _ => None,
+        }
+    }
+
+    /// Index of this mode in [`LightingMode::ALL`].
+    pub(super) fn index(self) -> usize {
+        match self {
+            LightingMode::TimeBased => 0,
+            LightingMode::Dusk => 1,
+            LightingMode::Noon => 2,
+        }
+    }
+
+    /// Whether the Dusk lighting pass is active at `clock` (minutes since
+    /// midnight).  Noon runs 06:00–17:59, Dusk 18:00–05:59; the fixed modes
+    /// ignore the clock.
+    pub(super) fn dusk_at(self, clock: f32) -> bool {
+        match self {
+            LightingMode::Noon => false,
+            LightingMode::Dusk => true,
+            LightingMode::TimeBased => {
+                let clock = clock.rem_euclid(24.0 * 60.0);
+                // Noon is [06:00, 18:00); everything else is Dusk.
+                !(360.0..1080.0).contains(&clock)
+            }
+        }
+    }
+}
+
+impl Settings {
+    /// `(filename, display_name)` for the selected radio station, or `None`
+    /// when "Radio off" is selected.
+    pub(super) fn radio_station(&self) -> Option<(&'static str, &'static str)> {
+        let idx = (self.radio_station % RADIO_SELECTION_COUNT) as usize;
+        RADIO_STATIONS.get(idx).copied()
+    }
+
+    /// Display name for the current radio selection (station name or "Radio off").
+    pub(super) fn radio_station_name(&self) -> &'static str {
+        self.radio_station()
+            .map(|(_, name)| name)
+            .unwrap_or(RADIO_OFF_NAME)
+    }
+
+    /// Path to the selected radio station's audio file, or `None` for "Radio off".
+    pub(super) fn radio_station_path(&self, game_root: &Path) -> Option<PathBuf> {
+        self.radio_station()
+            .map(|(file, _)| gtaudio_dir(game_root).join(file))
+    }
+
+    pub(super) fn load(path: &Path) -> Self {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let doc: toml::Value = text
+            .parse()
+            .unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new()));
+        let table = doc.as_table().cloned().unwrap_or_default();
+        let option = table
+            .get("option")
+            .and_then(|v| v.as_table())
+            .cloned()
+            .unwrap_or_default();
+        let video = table
+            .get("video")
+            .and_then(|v| v.as_table())
+            .cloned()
+            .unwrap_or_default();
+        let sound = table
+            .get("sound")
+            .and_then(|v| v.as_table())
+            .cloned()
+            .unwrap_or_default();
+        let control = table
+            .get("control")
+            .and_then(|v| v.as_table())
+            .cloned()
+            .unwrap_or_default();
+        let get_u32 = |k: &str, d: u32| {
+            video
+                .get(k)
+                .and_then(|v| v.as_integer())
+                .map(|n| n as u32)
+                .unwrap_or(d)
+        };
+        let get_bool = |k: &str, d: bool| video.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
+        // Manager sound volumes: 0..=127 with 127 = full (installer default).
+        let get_vol = |k: &str| {
+            sound
+                .get(k)
+                .and_then(|v| v.as_integer())
+                .map(|n| n.max(0) as u32)
+                .unwrap_or(127)
+        };
+        let get_dik = |k: &str, d: u16| {
+            control
+                .get(k)
+                .and_then(|v| v.as_integer())
+                .map(|n| (n.max(0) as u16))
+                .unwrap_or(d)
+        };
+        let language = option
+            .get("language")
+            .and_then(|v| v.as_str())
+            .map(|s| s.chars().next().unwrap_or(DEFAULT_LANGUAGE))
+            .unwrap_or(DEFAULT_LANGUAGE);
+        // The manager's original toggle is a Noon/Dusk boolean; the rebuild's
+        // `lighting_mode` key also understands the clock-driven mode.  When
+        // `lighting_mode` is absent, fall back to the boolean.  The rebuild
+        // defaults to TimeBased when neither key exists (vs. the original
+        // manager's Dusk default).
+        let lighting_mode = if let Some(mode) = video
+            .get("lighting_mode")
+            .and_then(|v| v.as_str())
+            .and_then(LightingMode::from_key)
+        {
+            mode
+        } else if video.contains_key("lighting") {
+            // Fall back to the legacy boolean if the key exists.
+            if get_bool("lighting", false) {
+                LightingMode::Dusk
+            } else {
+                LightingMode::Noon
+            }
+        } else {
+            // Fresh install: default to TimeBased mode.
+            LightingMode::TimeBased
+        };
+        Settings {
+            language,
+            lighting_mode,
+            gamma: get_u32("gamma", 10),
+            max_frame_rate: get_bool("max_frame_rate", true),
+            start_mode: get_bool("start_mode", true),
+            do_play_movie: get_bool("do_play_movie", true),
+            full_width: get_u32("full_width", 640),
+            full_height: get_u32("full_height", 480),
+            window_width: get_u32("window_width", 640),
+            window_height: get_u32("window_height", 480),
+            cd_vol: get_vol("cd_vol"),
+            sfx_vol: get_vol("sfx_vol"),
+            // Default to station 0 (Head Radio) if not set in TOML.
+            radio_station: sound
+                .get("radio_station")
+                .and_then(|v| v.as_integer())
+                .map(|n| (n.max(0) as u32) % RADIO_SELECTION_COUNT)
+                .unwrap_or(0),
+            radio_prev_dik: get_dik("12", 0x001A), // DIK_LBRACKET '['
+            radio_next_dik: get_dik("13", 0x001B), // DIK_RBRACKET ']'
+            // GNU binding slots 0..3 (DIK arrows by default).
+            move_forward_dik: get_dik("0", 0x00C8),  // DIK_UP
+            move_backward_dik: get_dik("1", 0x00D0), // DIK_DOWN
+            turn_left_dik: get_dik("2", 0x00CB),     // DIK_LEFT
+            turn_right_dik: get_dik("3", 0x00CD),    // DIK_RIGHT
+            // GNU binding slot 6 (the jump button), space by default.
+            attack_dik: get_dik("4", 0x001D), // DIK_LCONTROL
+            jump_dik: get_dik("6", 0x0039),   // DIK_SPACE
+            // GNU binding slots 7 and 8 (the weapon buttons).
+            prev_weapon_dik: get_dik("7", 0x002C), // DIK_Z
+            next_weapon_dik: get_dik("8", 0x002D), // DIK_X
+        }
+    }
+
+    pub(super) fn reload(&mut self, path: &Path) {
+        *self = Self::load(path);
+    }
+
+    /// Persist all settings to gta2.toml.
+    pub(super) fn save(&self, path: &Path) -> Result<(), std::io::Error> {
+        use std::fmt::Write;
+        let mut out = String::new();
+        let mut result = Ok(());
+        macro_rules! wl {
+            ($($arg:tt)*) => { if result.is_ok() { result = writeln!(out, $($arg)*).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e)); } }
+        }
+        wl!("[option]");
+        wl!("language = \"{}\"", self.language);
+        wl!();
+        wl!("[video]");
+        // Keep the manager's Noon/Dusk boolean in sync (Dusk = true) and add
+        // the richer mode key the rebuild understands.
+        wl!("lighting = {}", self.lighting_mode != LightingMode::Noon);
+        wl!("lighting_mode = \"{}\"", self.lighting_mode.key());
+        wl!("gamma = {}", self.gamma);
+        wl!("max_frame_rate = {}", self.max_frame_rate);
+        wl!("start_mode = {}", self.start_mode);
+        wl!("do_play_movie = {}", self.do_play_movie);
+        wl!("full_width = {}", self.full_width);
+        wl!("full_height = {}", self.full_height);
+        wl!("window_width = {}", self.window_width);
+        wl!("window_height = {}", self.window_height);
+        wl!();
+        wl!("[sound]");
+        wl!("cd_vol = {}", self.cd_vol);
+        wl!("sfx_vol = {}", self.sfx_vol);
+        wl!("radio_station = {}", self.radio_station);
+        wl!();
+        wl!("[control]");
+        wl!("\"0\" = {}", self.move_forward_dik);
+        wl!("\"1\" = {}", self.move_backward_dik);
+        wl!("\"2\" = {}", self.turn_left_dik);
+        wl!("\"3\" = {}", self.turn_right_dik);
+        wl!("\"4\" = {}", self.attack_dik);
+        wl!("\"6\" = {}", self.jump_dik);
+        wl!("\"7\" = {}", self.prev_weapon_dik);
+        wl!("\"8\" = {}", self.next_weapon_dik);
+        wl!("\"12\" = {}", self.radio_prev_dik);
+        wl!("\"13\" = {}", self.radio_next_dik);
+        result?;
+        std::fs::write(path, out)
+    }
+}
+
+impl MapSelection {
+    /// A normal playable area: 0 = area 1 (wil), 1 = area 2 (ste), 2 = area 3 (bil).
+    pub(super) const fn area(area: usize) -> Self {
+        match area {
+            1 => Self {
+                style: "ste",
+                map: "ste",
+            },
+            2 => Self {
+                style: "bil",
+                map: "bil",
+            },
+            _ => Self {
+                style: "wil",
+                map: "wil",
+            },
+        }
+    }
+
+    /// A bonus stage, indexed A..=I as 0..=8.  Each mission map uses the
+    /// style of the area it belongs to.
+    pub(super) const fn bonus(stage: usize) -> Self {
+        match stage {
+            0 => Self {
+                style: "wil",
+                map: "lorne2e",
+            }, // A
+            1 => Self {
+                style: "wil",
+                map: "lorne2m",
+            }, // B
+            2 => Self {
+                style: "wil",
+                map: "lorne2h",
+            }, // C
+            3 => Self {
+                style: "ste",
+                map: "mike1e",
+            }, // D
+            4 => Self {
+                style: "ste",
+                map: "mike1m",
+            }, // E
+            5 => Self {
+                style: "ste",
+                map: "mike1h",
+            }, // F
+            6 => Self {
+                style: "bil",
+                map: "mike2e",
+            }, // G
+            7 => Self {
+                style: "bil",
+                map: "mike2m",
+            }, // H
+            _ => Self {
+                style: "bil",
+                map: "mike2h",
+            }, // I
+        }
+    }
+}

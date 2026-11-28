@@ -1,4 +1,5 @@
 pub mod controls;
+pub mod game;
 pub mod launcher;
 pub mod map;
 pub mod objects;

@@ -12,9 +12,17 @@
 ```
 src/
 ├── bin/
-│   ├── gta2.rs          # Game binary: frontend, session state, platform glue
-│   └── gta2/tests.rs    # Binary unit tests (63)
+│   └── gta2.rs          # Thin entry point: args, game root, font, run_native
 ├── lib.rs               # Library module list
+├── game.rs              # The game: the shared imports and the re-exports
+├── game/
+│   ├── app.rs           # GameApp: the state, its construction, the eframe::App impl
+│   ├── state.rs         # Settings, player slots, high scores and the plain types
+│   ├── menu.rs          # The front end: title, player, options, credits, results
+│   ├── gameplay.rs      # Starting an area and drawing the running game
+│   ├── cheats.rs        # The typed cheat codes
+│   ├── audio.rs         # Music, the radio and the intro movie
+│   └── tests.rs         # Game unit tests (63)
 ├── renderer.rs          # MapRenderer: the struct, the public API, the world tick
 ├── renderer/
 │   ├── mesh.rs          # Tile geometry, sprite decoding, the block mesh
@@ -51,8 +59,9 @@ path must be explicit, because `mod tests;` would otherwise resolve to
 mod tests;
 ```
 
-For a non-root module (`src/renderer.rs`) the `foo.rs` + `foo/` convention
-applies and plain `mod tests;` finds `src/renderer/tests.rs`.
+For a non-root module (`src/renderer.rs`, `src/game.rs`) the `foo.rs` + `foo/`
+convention applies and plain `mod tests;` finds `src/renderer/tests.rs` and
+`src/game/tests.rs`.
 
 ### Visibility Across Submodules
 
@@ -73,6 +82,11 @@ use super::peds::{Ped, ped_blocks_move_index};
 The parent module (`renderer.rs`) uses `pub(in crate::renderer)` for the
 same thing, because `pub(super)` there would mean the whole crate.
 
+The `game` module and its `game/*` submodules work the same way, with
+`pub(in crate::game)` in the parent.  The game's `GameApp` is the exception:
+it is `pub`, because `src/bin/gta2.rs` constructs it, but its fields stay
+`pub(super)` so that the binary only needs the constructor.
+
 Shared imports are re-exported from the parent so that a submodule's
 `use super::*;` picks them up:
 
@@ -86,6 +100,17 @@ public API keeps the same paths (`gta2_rs::renderer::Player`):
 
 ```rust
 pub use self::player::{FallState, Player, PlayerSprites};
+```
+
+The same pattern re-exports the game's own items between its submodules, so
+that `menu.rs` can call a function that lives in `audio.rs`:
+
+```rust
+// in game.rs
+pub(in crate::game) use self::app::*;
+pub(in crate::game) use self::audio::*;
+...
+pub use self::app::GameApp;
 ```
 
 ### When to Create New Files
@@ -162,11 +187,11 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 
 ### Example: Radio Station Fix
 1. The station list and the transmitter/playback engine live in `radio.rs`
-   (engine side) and `bin/gta2.rs` (game side glue: key handling, menu
+   (engine side) and `game/audio.rs` (game side glue: key handling, menu
    preview, in-car start/stop)
-2. The GODOFGTA cheat buffer still lives in `bin/gta2.rs` (~60 lines) - it is
-   small enough not to deserve a module of its own yet
-3. `GameApp` is still in the binary - too complex to extract safely yet
+2. The GODOFGTA cheat buffer lives in `game/cheats.rs`
+3. `GameApp` lives in `game/app.rs`; the screens that draw it live in
+   `game/menu.rs` and `game/gameplay.rs`
 
 ## Code Quality
 
@@ -181,8 +206,8 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 
 ### Testing
 - Run `cargo test` after every change
-- **268 tests should pass** (205 library + 63 binary) - all of them, there are
-  no known failures
+- **268 tests should pass** (all in the library: 205 engine + 63 game) - all of
+  them, there are no known failures
 - Add tests for new modules when possible
 
 ## Notes for Future Work
@@ -200,23 +225,33 @@ keep `cargo test` at 268 passing.
       No behaviour change - verified by rustfmt-ing both the old and the
       new sources and comparing the token stream of all 241 moved items,
       methods and impl blocks (including their effective visibility).
-- [ ] **Phase C** - Move the game app out of the binary into the library:
+- [x] **Phase C** - Move the game app out of the binary into the library:
       `src/game/{app,state,menu,gameplay,cheats,audio}.rs`, leaving
-      `src/bin/gta2.rs` as a ~120 line entry point
+      `src/bin/gta2.rs` as a 101 line entry point (args, game-root probing,
+      font loading, `eframe::run_native`).  The 63 game tests moved with the
+      code into `src/game/tests.rs`.  No behaviour change - verified the same
+      way: 221 moved items, methods and impl blocks have identical token
+      streams; the only intended differences are `GameApp` and
+      `GameApp::new` becoming `pub` (the binary needs them) and the one
+      `impl GameApp` block becoming four.
 - [ ] **Phase D** - Retire the Manager leftovers (`src/main.rs`,
       `src/settings.rs`, `src/controls.rs`, `src/video.rs`, `src/launcher.rs`
-      - ~2,315 lines the game cannot reach)
+      - ~2,315 lines the game cannot reach).  This also removes the name
+      clash between the Manager's `settings::Settings` and the game's
+      `game::state::Settings`.
 - [ ] **Phase E** - New work, not a split: the mission script VM
       (`src/script_vm.rs`) and the traffic lights (inside `src/traffic.rs`)
 
 ### Known Issues
 - `TextureHandle` doesn't implement `Debug` (affects `Movie` struct)
 - Some `unused` warnings in extracted modules (clean up later)
-- `gta2-rs/src/bin/gta2.rs` imports `gta2_rs::controls` but never uses it
-  (the game has its own `egui_key_to_dik`); the Manager's `controls` module is
-  otherwise unreachable from the game
+- `gta2-rs/src/bin/gta2.rs` no longer contains any game logic; the Manager's
+  `controls` module is unreachable from the game (the game has its own
+  `egui_key_to_dik`)
+- The game's `settings::Settings` and the Manager's `settings::Settings` have
+  the same name in two different modules; Phase D removes the Manager's
 
 ---
 
 *Last updated: 2026-11-28*
-*Related: Radio station display bug fix, game module extraction*
+*Related: Radio station display bug fix, game module extraction (Phase C)*

@@ -1,6 +1,6 @@
 //! Tests for the game binary.
 //!
-//! Split out of `bin/gta2.rs` so the binary itself stays focused on the
+//! Split out of the game module so the game itself stays focused on the
 //! implementation; the behaviour under test is unchanged.
 
 use super::*;
@@ -13,7 +13,7 @@ const PLAYER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../player");
 
 #[test]
 fn weapons_round_trip_through_save() {
-    use gta2_rs::weapons::{PlayerWeapons, WeaponType};
+    use crate::weapons::{PlayerWeapons, WeaponType};
 
     let mut weapons = PlayerWeapons::new();
     weapons.add_weapon_with_ammo(WeaponType::Pistol, 2);
@@ -626,7 +626,7 @@ fn the_car_radio_starts_in_the_middle_of_the_track() {
     app.car_radio_stations.insert(0, 0);
 
     let track = gtaudio_dir(&app.game_root).join("1.wav");
-    let duration = gta2_rs::radio::wav_duration(&track).expect("a duration");
+    let duration = crate::radio::wav_duration(&track).expect("a duration");
 
     app.start_car_radio();
     let position = app.car_radio.position(0, &track);
