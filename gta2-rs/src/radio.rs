@@ -107,8 +107,7 @@ pub fn wav_duration(path: &Path) -> Option<f32> {
                 if file.read_exact(&mut fmt).is_err() {
                     break;
                 }
-                byte_rate =
-                    Some(u32::from_le_bytes([fmt[8], fmt[9], fmt[10], fmt[11]]) as f32);
+                byte_rate = Some(u32::from_le_bytes([fmt[8], fmt[9], fmt[10], fmt[11]]) as f32);
                 if size > 16 && file.seek(SeekFrom::Current((size - 16) as i64)).is_err() {
                     break;
                 }
@@ -177,7 +176,9 @@ impl Emitter {
     /// The position wraps around at the end of the track: a station that
     /// plays forever simply starts its track over.
     fn advance(&mut self, now: Instant) -> f32 {
-        let elapsed = now.saturating_duration_since(self.last_update).as_secs_f32();
+        let elapsed = now
+            .saturating_duration_since(self.last_update)
+            .as_secs_f32();
         self.last_update = now;
         if self.duration > 0.0 && elapsed > 0.0 {
             self.position = (self.position + elapsed) % self.duration;
@@ -508,10 +509,7 @@ fn segment_worker(
 }
 
 /// Cut the track from `offset` to its end and start playing the segment.
-fn build_segment(
-    request: &SegmentRequest,
-    epoch: &Arc<AtomicU64>,
-) -> Result<Playing, String> {
+fn build_segment(request: &SegmentRequest, epoch: &Arc<AtomicU64>) -> Result<Playing, String> {
     let duration = wav_duration(&request.track).unwrap_or(0.0);
     // The cut must leave some audio to play.
     let offset = if duration > 1.0 {
@@ -573,10 +571,7 @@ fn build_segment(
 /// Play the whole track when it could not be cut.
 ///
 /// The radio still works, it just does not resume in the middle of a track.
-fn fallback_to_whole_track(
-    request: &SegmentRequest,
-    reason: String,
-) -> Result<Playing, String> {
+fn fallback_to_whole_track(request: &SegmentRequest, reason: String) -> Result<Playing, String> {
     eprintln!(
         "gta2: radio station {}: {reason}; playing the track from the start",
         request.station
@@ -584,10 +579,7 @@ fn fallback_to_whole_track(
     spawn_player(&request.track, request.volume).map(|player| Playing {
         station: request.station,
         track: request.track.clone(),
-        segment: Segment {
-            player,
-            file: None,
-        },
+        segment: Segment { player, file: None },
         started: Instant::now(),
     })
 }
@@ -676,7 +668,10 @@ mod tests {
 
     #[test]
     fn wav_duration_reads_the_real_radio_track() {
-        let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/GTAudio/2.wav"));
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../data/GTAudio/2.wav"
+        ));
         if !path.exists() {
             return; // The game data is not there.
         }
@@ -765,7 +760,10 @@ mod tests {
     /// of the track, not the whole track.
     #[test]
     fn the_segment_starts_where_the_transmitter_is() {
-        let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/GTAudio/2.wav"));
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../data/GTAudio/2.wav"
+        ));
         if !path.exists() {
             return; // The game data is not there.
         }

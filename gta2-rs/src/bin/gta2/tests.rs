@@ -284,7 +284,10 @@ fn credits_roll_starts_below_screen_and_only_finishes_after_scrolling() {
     assert!(!credits_finished(0.0, 35, 480.0));
 
     // The first line starts just below the bottom edge of the viewport.
-    assert_eq!(credits_first_line_y(0.0, 480.0), 480.0 + CREDITS_LINE_HEIGHT);
+    assert_eq!(
+        credits_first_line_y(0.0, 480.0),
+        480.0 + CREDITS_LINE_HEIGHT
+    );
 
     // After roughly one line height it is visible on screen.
     let y = credits_first_line_y(CREDITS_LINE_HEIGHT, 480.0);
@@ -347,7 +350,11 @@ fn audio_is_found_for_both_game_root_layouts() {
     // The same goes for the sound effects.
     let sfx_via_install = sfx_dir(install_root).join("sfx_menu_back.wav");
     let sfx_via_data = sfx_dir(data_dir).join("sfx_menu_back.wav");
-    assert!(sfx_via_install.exists(), "missing {}", sfx_via_install.display());
+    assert!(
+        sfx_via_install.exists(),
+        "missing {}",
+        sfx_via_install.display()
+    );
     assert!(sfx_via_data.exists(), "missing {}", sfx_via_data.display());
 }
 
@@ -681,7 +688,8 @@ fn switching_back_to_a_station_continues_where_it_stopped() {
 }
 
 #[test]
-fn each_car_gets_its_own_station() {        let mut app = test_app();
+fn each_car_gets_its_own_station() {
+    let mut app = test_app();
     app.game_root = PathBuf::from(DATA);
 
     // Two different cars get their own station assignment.
@@ -822,9 +830,7 @@ fn credits_data_has_colored_categories_and_text() {
     assert!(lines
         .iter()
         .any(|(c, t)| *c == GameApp::CREDIT_DEV && t == "Mike Dailly"));
-    assert!(lines
-        .iter()
-        .any(|(c, _)| *c == GameApp::CREDIT_DEPT));
+    assert!(lines.iter().any(|(c, _)| *c == GameApp::CREDIT_DEPT));
     assert!(lines.iter().any(|(_, t)| t.contains("1999")));
 }
 
@@ -905,7 +911,7 @@ fn the_mouse_steers_the_player() {
     let gmp = parse_gmp(&gmp_data).expect("wil.gmp parses");
     let mut renderer = MapRenderer::new(sty, pal_data).expect("renderer");
     renderer.brightness = 1.0; // Default brightness.
-    // The scripted spawn, with the camera on the player.
+                               // The scripted spawn, with the camera on the player.
     renderer.set_player(159.5, 139.5, 2.0, 0.0, PlayerSprites::default(), Some(&gmp));
 
     let ctx = egui::Context::default();
@@ -967,7 +973,8 @@ fn the_mouse_steers_the_player() {
 }
 
 #[test]
-fn bonus_selection_maps_to_expected_map_assets() {        // A..=I -> (style, map).
+fn bonus_selection_maps_to_expected_map_assets() {
+    // A..=I -> (style, map).
     let expected = [
         ("wil", "lorne2e"), // A
         ("wil", "lorne2m"), // B
@@ -994,11 +1001,7 @@ fn all_area_and_bonus_maps_load() {
     for sel in selections {
         let (renderer, map, start) = load_map(game_root, sel, true)
             .unwrap_or_else(|e| panic!("{} / {}: {e}", sel.style, sel.map));
-        assert!(
-            !renderer.tiles.is_empty(),
-            "{}: no tiles parsed",
-            sel.style
-        );
+        assert!(!renderer.tiles.is_empty(), "{}: no tiles parsed", sel.style);
         assert!(
             map.columns.iter().any(|c| c.is_some()),
             "{}: no map columns",
@@ -1102,10 +1105,7 @@ fn settings_load_reads_movement_bindings() {
 fn radio_station_scrolls_and_wraps() {
     assert_eq!(next_radio_station(0, 1), 1);
     assert_eq!(next_radio_station(0, -1), RADIO_SELECTION_COUNT - 1);
-    assert_eq!(
-        next_radio_station(RADIO_SELECTION_COUNT - 1, 1),
-        0
-    );
+    assert_eq!(next_radio_station(RADIO_SELECTION_COUNT - 1, 1), 0);
     // "Radio off" is the last entry; stepping forward wraps to Head Radio.
     assert_eq!(next_radio_station(RADIO_STATION_COUNT, 1), 0);
     assert_eq!(next_radio_station(RADIO_STATION_COUNT, -1), 10);
@@ -1194,7 +1194,11 @@ fn lighting_mode_reads_the_mode_key_and_falls_back_to_the_boolean() {
     let tmp = std::env::temp_dir().join("gta2_test_lighting_mode.toml");
 
     // The explicit mode key wins over the manager's boolean.
-    std::fs::write(&tmp, "[video]\nlighting = false\nlighting_mode = \"time\"\n").unwrap();
+    std::fs::write(
+        &tmp,
+        "[video]\nlighting = false\nlighting_mode = \"time\"\n",
+    )
+    .unwrap();
     assert_eq!(Settings::load(&tmp).lighting_mode, LightingMode::TimeBased);
     std::fs::write(&tmp, "[video]\nlighting = true\nlighting_mode = \"noon\"\n").unwrap();
     assert_eq!(Settings::load(&tmp).lighting_mode, LightingMode::Noon);
@@ -1251,13 +1255,31 @@ fn lighting_modes_are_in_menu_order() {
 #[test]
 fn next_lighting_mode_wraps_through_the_modes() {
     // Menu order: TimeBased (0) -> Dusk (1) -> Noon (2) -> TimeBased (0)
-    assert_eq!(next_lighting_mode(LightingMode::TimeBased, 1), LightingMode::Dusk);
-    assert_eq!(next_lighting_mode(LightingMode::Dusk, 1), LightingMode::Noon);
-    assert_eq!(next_lighting_mode(LightingMode::Noon, 1), LightingMode::TimeBased);
+    assert_eq!(
+        next_lighting_mode(LightingMode::TimeBased, 1),
+        LightingMode::Dusk
+    );
+    assert_eq!(
+        next_lighting_mode(LightingMode::Dusk, 1),
+        LightingMode::Noon
+    );
+    assert_eq!(
+        next_lighting_mode(LightingMode::Noon, 1),
+        LightingMode::TimeBased
+    );
     // And in reverse.
-    assert_eq!(next_lighting_mode(LightingMode::TimeBased, -1), LightingMode::Noon);
-    assert_eq!(next_lighting_mode(LightingMode::Noon, -1), LightingMode::Dusk);
-    assert_eq!(next_lighting_mode(LightingMode::Dusk, -1), LightingMode::TimeBased);
+    assert_eq!(
+        next_lighting_mode(LightingMode::TimeBased, -1),
+        LightingMode::Noon
+    );
+    assert_eq!(
+        next_lighting_mode(LightingMode::Noon, -1),
+        LightingMode::Dusk
+    );
+    assert_eq!(
+        next_lighting_mode(LightingMode::Dusk, -1),
+        LightingMode::TimeBased
+    );
 }
 
 #[test]
@@ -1454,13 +1476,29 @@ fn player_slot_load_from_dat() {
 #[test]
 fn player_slot_label() {
     let gxt = Gxt::load(Path::new(&format!("{DATA}/e.gxt"))).expect("e.gxt loads");
-    let slot0 = PlayerSlot { index: 0, name: "PLAYER".into(), active: true };
+    let slot0 = PlayerSlot {
+        index: 0,
+        name: "PLAYER".into(),
+        active: true,
+    };
     assert_eq!(slot0.label(&gxt), "PLAYER");
-    let slot1 = PlayerSlot { index: 1, name: "".into(), active: false };
+    let slot1 = PlayerSlot {
+        index: 1,
+        name: "".into(),
+        active: false,
+    };
     assert_eq!(slot1.label(&gxt), "Player 1");
-    let slot3 = PlayerSlot { index: 3, name: "BOB".into(), active: true };
+    let slot3 = PlayerSlot {
+        index: 3,
+        name: "BOB".into(),
+        active: true,
+    };
     assert_eq!(slot3.label(&gxt), "BOB");
-    let slot0_empty = PlayerSlot { index: 0, name: "".into(), active: true };
+    let slot0_empty = PlayerSlot {
+        index: 0,
+        name: "".into(),
+        active: true,
+    };
     assert_eq!(slot0_empty.label(&gxt), "PLAYER");
 }
 
@@ -1470,7 +1508,11 @@ fn player_slot_save_and_delete() {
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
 
-    let slot = PlayerSlot { index: 5, name: "TESTER".into(), active: true };
+    let slot = PlayerSlot {
+        index: 5,
+        name: "TESTER".into(),
+        active: true,
+    };
     save_player_slot(&tmp_dir, &slot);
 
     let path = tmp_dir.join("player").join("plyslot5.dat");

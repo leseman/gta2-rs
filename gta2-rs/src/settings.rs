@@ -34,13 +34,48 @@ pub struct Language {
 /// The seven languages of the original Welcome page, in layout/display order.
 /// (order follows FUN_00404329 index + FUN_0040423f char mapping)
 pub const LANGUAGES: [Language; 7] = [
-    Language { index: 1, code: 'e', label: "English",  bob_file: "data/bob_e.gxt" },
-    Language { index: 2, code: 'f', label: "French",   bob_file: "data/bob_f.gxt" },
-    Language { index: 3, code: 'g', label: "German",   bob_file: "data/bob_g.gxt" },
-    Language { index: 4, code: 's', label: "Spanish",  bob_file: "data/bob_s.gxt" },
-    Language { index: 5, code: 'j', label: "Japanese", bob_file: "data/bob_j.gxt" },
-    Language { index: 6, code: 'i', label: "Italian",  bob_file: "data/bob_i.gxt" },
-    Language { index: 7, code: 'r', label: "<dummy>",  bob_file: "data/bob_r.gxt" },
+    Language {
+        index: 1,
+        code: 'e',
+        label: "English",
+        bob_file: "data/bob_e.gxt",
+    },
+    Language {
+        index: 2,
+        code: 'f',
+        label: "French",
+        bob_file: "data/bob_f.gxt",
+    },
+    Language {
+        index: 3,
+        code: 'g',
+        label: "German",
+        bob_file: "data/bob_g.gxt",
+    },
+    Language {
+        index: 4,
+        code: 's',
+        label: "Spanish",
+        bob_file: "data/bob_s.gxt",
+    },
+    Language {
+        index: 5,
+        code: 'j',
+        label: "Japanese",
+        bob_file: "data/bob_j.gxt",
+    },
+    Language {
+        index: 6,
+        code: 'i',
+        label: "Italian",
+        bob_file: "data/bob_i.gxt",
+    },
+    Language {
+        index: 7,
+        code: 'r',
+        label: "<dummy>",
+        bob_file: "data/bob_r.gxt",
+    },
 ];
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -53,12 +88,19 @@ pub struct OptionSection {
     pub text_speed: u32,
 }
 
-fn default_language() -> String { "e".into() }
-fn default_text_speed() -> u32 { 3 }
+fn default_language() -> String {
+    "e".into()
+}
+fn default_text_speed() -> u32 {
+    3
+}
 
 impl Default for OptionSection {
     fn default() -> Self {
-        OptionSection { language: default_language(), text_speed: default_text_speed() }
+        OptionSection {
+            language: default_language(),
+            text_speed: default_text_speed(),
+        }
     }
 }
 
@@ -74,44 +116,99 @@ impl Default for OptionSection {
 /// touches it — so we keep it out of the mutable set but persist it byte-identical.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ControlSection {
-    #[serde(rename = "0",  default = "d0")]  pub s0:  u16,
-    #[serde(rename = "1",  default = "d1")]  pub s1:  u16,
-    #[serde(rename = "2",  default = "d2")]  pub s2:  u16,
-    #[serde(rename = "3",  default = "d3")]  pub s3:  u16,
-    #[serde(rename = "4",  default = "d4")]  pub s4:  u16,
-    #[serde(rename = "5",  default = "d5")]  pub s5:  u16,
-    #[serde(rename = "6",  default = "d6")]  pub s6:  u16,
-    #[serde(rename = "7",  default = "d7")]  pub s7:  u16,
-    #[serde(rename = "8",  default = "d8")]  pub s8:  u16,
-    #[serde(rename = "9",  default = "d9")]  pub s9:  u16,
-    #[serde(rename = "10", default = "d10")] pub s10: u16,
-    #[serde(rename = "11", default = "d11")] pub s11: u16, // installer-only (DIK_RSHIFT)
-    #[serde(rename = "12", default = "d12")] pub s12: u16, // radio prev
-    #[serde(rename = "13", default = "d13")] pub s13: u16, // radio next
+    #[serde(rename = "0", default = "d0")]
+    pub s0: u16,
+    #[serde(rename = "1", default = "d1")]
+    pub s1: u16,
+    #[serde(rename = "2", default = "d2")]
+    pub s2: u16,
+    #[serde(rename = "3", default = "d3")]
+    pub s3: u16,
+    #[serde(rename = "4", default = "d4")]
+    pub s4: u16,
+    #[serde(rename = "5", default = "d5")]
+    pub s5: u16,
+    #[serde(rename = "6", default = "d6")]
+    pub s6: u16,
+    #[serde(rename = "7", default = "d7")]
+    pub s7: u16,
+    #[serde(rename = "8", default = "d8")]
+    pub s8: u16,
+    #[serde(rename = "9", default = "d9")]
+    pub s9: u16,
+    #[serde(rename = "10", default = "d10")]
+    pub s10: u16,
+    #[serde(rename = "11", default = "d11")]
+    pub s11: u16, // installer-only (DIK_RSHIFT)
+    #[serde(rename = "12", default = "d12")]
+    pub s12: u16, // radio prev
+    #[serde(rename = "13", default = "d13")]
+    pub s13: u16, // radio next
 }
 
-fn d0()  -> u16 { 0x00C8 } // forward  DIK_UP
-fn d1()  -> u16 { 0x00D0 } // back     DIK_DOWN
-fn d2()  -> u16 { 0x00CB } // left     DIK_LEFT
-fn d3()  -> u16 { 0x00CD } // right    DIK_RIGHT
-fn d4()  -> u16 { 0x001D } // attack   DIK_LCONTROL
-fn d5()  -> u16 { 0x001C } // enter    DIK_RETURN
-fn d6()  -> u16 { 0x0039 } // jump     DIK_SPACE
-fn d7()  -> u16 { 0x002C } // prev     DIK_Z
-fn d8()  -> u16 { 0x002D } // next     DIK_X
-fn d9()  -> u16 { 0x000F } // special  DIK_TAB
-fn d10() -> u16 { 0x0038 } // spec2    DIK_LALT
-fn d11() -> u16 { 0x0036 } // (installer only) DIK_RSHIFT
-fn d12() -> u16 { 0x001A } // radio prev DIK_LBRACKET '['
-fn d13() -> u16 { 0x001B } // radio next DIK_RBRACKET ']'
+fn d0() -> u16 {
+    0x00C8
+} // forward  DIK_UP
+fn d1() -> u16 {
+    0x00D0
+} // back     DIK_DOWN
+fn d2() -> u16 {
+    0x00CB
+} // left     DIK_LEFT
+fn d3() -> u16 {
+    0x00CD
+} // right    DIK_RIGHT
+fn d4() -> u16 {
+    0x001D
+} // attack   DIK_LCONTROL
+fn d5() -> u16 {
+    0x001C
+} // enter    DIK_RETURN
+fn d6() -> u16 {
+    0x0039
+} // jump     DIK_SPACE
+fn d7() -> u16 {
+    0x002C
+} // prev     DIK_Z
+fn d8() -> u16 {
+    0x002D
+} // next     DIK_X
+fn d9() -> u16 {
+    0x000F
+} // special  DIK_TAB
+fn d10() -> u16 {
+    0x0038
+} // spec2    DIK_LALT
+fn d11() -> u16 {
+    0x0036
+} // (installer only) DIK_RSHIFT
+fn d12() -> u16 {
+    0x001A
+} // radio prev DIK_LBRACKET '['
+fn d13() -> u16 {
+    0x001B
+} // radio next DIK_RBRACKET ']'
 
 pub const UNSET: u16 = 0xFFFF;
 
 impl Default for ControlSection {
     fn default() -> Self {
-        ControlSection { s0: d0(), s1: d1(), s2: d2(), s3: d3(), s4: d4(), s5: d5(),
-                         s6: d6(), s7: d7(), s8: d8(), s9: d9(), s10: d10(),
-                         s11: d11(), s12: d12(), s13: d13() }
+        ControlSection {
+            s0: d0(),
+            s1: d1(),
+            s2: d2(),
+            s3: d3(),
+            s4: d4(),
+            s5: d5(),
+            s6: d6(),
+            s7: d7(),
+            s8: d8(),
+            s9: d9(),
+            s10: d10(),
+            s11: d11(),
+            s12: d12(),
+            s13: d13(),
+        }
     }
 }
 
@@ -120,17 +217,27 @@ impl ControlSection {
     /// Indices 0..=10 map to TOML `"0".."10"`, 11->`"12"`, 12->`"13"`.
     /// Installer-only `"11"` (RShift) is excluded.
     pub fn slots(&self) -> [u16; 13] {
-        [self.s0, self.s1, self.s2, self.s3, self.s4, self.s5,
-         self.s6, self.s7, self.s8, self.s9, self.s10, self.s12, self.s13]
+        [
+            self.s0, self.s1, self.s2, self.s3, self.s4, self.s5, self.s6, self.s7, self.s8,
+            self.s9, self.s10, self.s12, self.s13,
+        ]
     }
 
     pub fn set_slot(&mut self, idx: usize, value: u16) {
         match idx {
-            0 => self.s0 = value,  1 => self.s1 = value,  2 => self.s2 = value,
-            3 => self.s3 = value,  4 => self.s4 = value,  5 => self.s5 = value,
-            6 => self.s6 = value,  7 => self.s7 = value,  8 => self.s8 = value,
-            9 => self.s9 = value, 10 => self.s10 = value,
-            11 => self.s12 = value, 12 => self.s13 = value,
+            0 => self.s0 = value,
+            1 => self.s1 = value,
+            2 => self.s2 = value,
+            3 => self.s3 = value,
+            4 => self.s4 = value,
+            5 => self.s5 = value,
+            6 => self.s6 = value,
+            7 => self.s7 = value,
+            8 => self.s8 = value,
+            9 => self.s9 = value,
+            10 => self.s10 = value,
+            11 => self.s12 = value,
+            12 => self.s13 = value,
             _ => {} // out of table = dead cell (the manager no-ops too)
         }
     }
@@ -148,7 +255,9 @@ impl ControlSection {
 
     /// Write the whole mutable set at once (used by presets).
     pub fn set_all(&mut self, values: [u16; 13]) {
-        for (i, v) in values.into_iter().enumerate() { self.set_slot(i, v); }
+        for (i, v) in values.into_iter().enumerate() {
+            self.set_slot(i, v);
+        }
     }
 }
 
@@ -177,11 +286,17 @@ pub struct SoundSection {
     pub do_3d_sound: bool,
 }
 
-fn default_vol() -> u32 { 0x7f }
+fn default_vol() -> u32 {
+    0x7f
+}
 
 impl Default for SoundSection {
     fn default() -> Self {
-        SoundSection { cd_vol: default_vol(), sfx_vol: default_vol(), do_3d_sound: false }
+        SoundSection {
+            cd_vol: default_vol(),
+            sfx_vol: default_vol(),
+            do_3d_sound: false,
+        }
     }
 }
 
@@ -194,9 +309,13 @@ impl SoundSection {
     /// slider binds the volume value directly, so the rebuild never needs
     /// the conversion at runtime.
     #[allow(dead_code)]
-    pub fn pos_for_vol(vol: u32) -> u32 { 0x7fu32.saturating_sub(vol) }
+    pub fn pos_for_vol(vol: u32) -> u32 {
+        0x7fu32.saturating_sub(vol)
+    }
     #[allow(dead_code)]
-    pub fn vol_for_pos(pos: u32) -> u32 { 0x7fu32.saturating_sub(pos) }
+    pub fn vol_for_pos(pos: u32) -> u32 {
+        0x7fu32.saturating_sub(pos)
+    }
 }
 
 /// `[video]` mirrors the manager Screen page keys (`HKCU\Software\DMA Design
@@ -307,28 +426,75 @@ pub struct VideoSection {
     pub window_height: u32,
 }
 
-fn default_lighting() -> bool { true }
-fn default_gamma() -> u32 { 10 }
-fn default_max_frame_rate() -> bool { true }
-fn default_special_recognition() -> bool { true }
-fn default_do_play_movie() -> bool { true }
-fn default_exploding_on() -> bool { true }
-fn default_start_mode() -> bool { true }
-fn default_rendername() -> String { "d3ddll.dll".to_string() }
-fn default_videoname() -> String { "d3ddll.dll".to_string() }
-fn default_videodevice() -> u32 { 1 }
-fn default_renderdevice() -> u32 { 1 }
-fn default_full_width() -> u32 { 640 }
-fn default_full_height() -> u32 { 480 }
-fn default_window_width() -> u32 { 640 }
-fn default_window_height() -> u32 { 480 }
+fn default_lighting() -> bool {
+    true
+}
+fn default_gamma() -> u32 {
+    10
+}
+fn default_max_frame_rate() -> bool {
+    true
+}
+fn default_special_recognition() -> bool {
+    true
+}
+fn default_do_play_movie() -> bool {
+    true
+}
+fn default_exploding_on() -> bool {
+    true
+}
+fn default_start_mode() -> bool {
+    true
+}
+fn default_rendername() -> String {
+    "d3ddll.dll".to_string()
+}
+fn default_videoname() -> String {
+    "d3ddll.dll".to_string()
+}
+fn default_videodevice() -> u32 {
+    1
+}
+fn default_renderdevice() -> u32 {
+    1
+}
+fn default_full_width() -> u32 {
+    640
+}
+fn default_full_height() -> u32 {
+    480
+}
+fn default_window_width() -> u32 {
+    640
+}
+fn default_window_height() -> u32 {
+    480
+}
 
 impl Default for VideoSection {
-    fn default() -> Self { VideoSection { lighting: default_lighting(), gamma: default_gamma(), max_frame_rate: default_max_frame_rate(), special_recognition: default_special_recognition(), do_play_movie: default_do_play_movie(), exploding_on: default_exploding_on(), start_mode: default_start_mode(), rendername: default_rendername(), videoname: default_videoname(), videodevice: default_videodevice(), renderdevice: default_renderdevice(), full_width: default_full_width(), full_height: default_full_height(), window_width: default_window_width(), window_height: default_window_height() } }
+    fn default() -> Self {
+        VideoSection {
+            lighting: default_lighting(),
+            gamma: default_gamma(),
+            max_frame_rate: default_max_frame_rate(),
+            special_recognition: default_special_recognition(),
+            do_play_movie: default_do_play_movie(),
+            exploding_on: default_exploding_on(),
+            start_mode: default_start_mode(),
+            rendername: default_rendername(),
+            videoname: default_videoname(),
+            videodevice: default_videodevice(),
+            renderdevice: default_renderdevice(),
+            full_width: default_full_width(),
+            full_height: default_full_height(),
+            window_width: default_window_width(),
+            window_height: default_window_height(),
+        }
+    }
 }
 
-impl VideoSection {
-}
+impl VideoSection {}
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Settings {
@@ -348,8 +514,12 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { option: OptionSection::default(), control: ControlSection::default(),
-                   sound: SoundSection::default(), video: VideoSection::default() }
+        Settings {
+            option: OptionSection::default(),
+            control: ControlSection::default(),
+            sound: SoundSection::default(),
+            video: VideoSection::default(),
+        }
     }
 }
 impl Settings {
@@ -360,7 +530,10 @@ impl Settings {
             Ok(text) => match toml::from_str::<Settings>(&text) {
                 Ok(s) => s,
                 Err(e) => {
-                    eprintln!("[settings] parse error in {}: {e}; using defaults", path.display());
+                    eprintln!(
+                        "[settings] parse error in {}: {e}; using defaults",
+                        path.display()
+                    );
                     Settings::default()
                 }
             },
@@ -384,15 +557,29 @@ impl Settings {
     /// The game-facing language code, normalised like `FUN_00411468` does
     /// (unknown codes fall back to 'e').
     pub fn language_code(&self) -> char {
-        let c = self.option.language.chars().next().unwrap_or('e').to_ascii_lowercase();
-        if "efgsjir".contains(c) { c } else { 'e' }
+        let c = self
+            .option
+            .language
+            .chars()
+            .next()
+            .unwrap_or('e')
+            .to_ascii_lowercase();
+        if "efgsjir".contains(c) {
+            c
+        } else {
+            'e'
+        }
     }
 
     /// Text speed clamped to the range the original slider allowed (1..=5,
     /// out-of-range values are replaced by the manager's default 3).
     pub fn text_speed(&self) -> u32 {
         let v = self.option.text_speed;
-        if (1..=5).contains(&v) { v } else { 3 }
+        if (1..=5).contains(&v) {
+            v
+        } else {
+            3
+        }
     }
 }
 
@@ -418,10 +605,7 @@ pub fn looks_like_install(path: &std::path::Path) -> bool {
 }
 
 /// Resolve the game root using the real environment (`GTA2_GAME_ROOT`).
-pub fn game_root_in(
-    argv: &[String],
-    here: &std::path::Path,
-) -> (PathBuf, Vec<(PathBuf, bool)>) {
+pub fn game_root_in(argv: &[String], here: &std::path::Path) -> (PathBuf, Vec<(PathBuf, bool)>) {
     let env = std::env::var("GTA2_GAME_ROOT").ok();
     game_root_in_env(argv, here, env.as_deref())
 }
@@ -478,7 +662,8 @@ pub fn game_root(argv: &[String]) -> PathBuf {
 
 /// Which languages the install provides (presence of data\bob_<c>.gxt).
 pub fn available_languages(root: &std::path::Path) -> Vec<&'static Language> {
-    LANGUAGES.iter()
+    LANGUAGES
+        .iter()
         .filter(|l| root.join(l.bob_file).is_file())
         .collect()
 }
@@ -520,7 +705,9 @@ mod tests {
     fn control_defaults_match_gta2_install_reg() {
         // gta2_install.reg Control section, value order "0".."11" (original),
         // plus rebuild defaults for radio station controls ("12","13").
-        let reg = [0xC8, 0xD0, 0xCB, 0xCD, 0x1D, 0x1C, 0x39, 0x2C, 0x2D, 0x0F, 0x38, 0x36];
+        let reg = [
+            0xC8, 0xD0, 0xCB, 0xCD, 0x1D, 0x1C, 0x39, 0x2C, 0x2D, 0x0F, 0x38, 0x36,
+        ];
         let c = ControlSection::default();
         assert_eq!(&c.slots()[..11], &reg[..11]);
         assert_eq!(c.s11, reg[11]);
@@ -537,7 +724,7 @@ mod tests {
         assert!(!c.is_duplicate(0, 0xC8));
         c.set_slot(0, 0x16);
         assert!(!c.is_duplicate(0, 0xC8)); // freed
-        assert!(c.is_duplicate(5, 0x16));  // new holder
+        assert!(c.is_duplicate(5, 0x16)); // new holder
     }
 
     #[test]
@@ -578,7 +765,11 @@ mod tests {
     fn game_root_flag_long_is_authoritative() {
         let dir = std::env::temp_dir().join(format!("gta2mgr-gr{:x}", std::process::id()));
         std::fs::create_dir_all(dir.join("data")).unwrap();
-        let argv = vec!["prog".into(), "--game-root".into(), dir.display().to_string()];
+        let argv = vec![
+            "prog".into(),
+            "--game-root".into(),
+            dir.display().to_string(),
+        ];
         let (root, probed) = game_root_in_env(&argv, std::path::Path::new("/elsewhere"), None);
         assert_eq!(root, dir);
         assert_eq!(probed, vec![(dir.clone(), true)]);
@@ -590,8 +781,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gta2mgr-e{:x}", std::process::id()));
         std::fs::create_dir_all(dir.join("data")).unwrap();
         let argv: Vec<String> = vec!["prog".into()];
-        let (root, probed) =
-            game_root_in_env(&argv, std::path::Path::new("/elsewhere"), Some(dir.to_str().unwrap()));
+        let (root, probed) = game_root_in_env(
+            &argv,
+            std::path::Path::new("/elsewhere"),
+            Some(dir.to_str().unwrap()),
+        );
         assert_eq!(root, dir);
         assert_eq!(probed, vec![(dir.clone(), true)]);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -648,7 +842,10 @@ mod tests {
         // member = 0x7f - pos and pos = 0x7f - member (round-trip), incl.
         // clamping of over-range values the way TBM_SETPOS clamps at min
         for pos in [0u32, 1, 0x20, 0x7e, 0x7f] {
-            assert_eq!(SoundSection::pos_for_vol(SoundSection::vol_for_pos(pos)), pos);
+            assert_eq!(
+                SoundSection::pos_for_vol(SoundSection::vol_for_pos(pos)),
+                pos
+            );
         }
         assert_eq!(SoundSection::vol_for_pos(0), 0x7f); // slider top = full
         assert_eq!(SoundSection::vol_for_pos(0x7f), 0); // slider bottom = silent

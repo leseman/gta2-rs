@@ -58,7 +58,15 @@ fn load() -> (Vec<StyTile>, gta2_rs::map::GmpMap) {
 }
 
 /// Blit one 64x64 RGBA tile scaled by `scale` onto an RGB canvas at (dx,dy).
-fn blit_tile(canvas: &mut [u8], cw: usize, ch: usize, tile: &StyTile, dx: usize, dy: usize, scale: usize) {
+fn blit_tile(
+    canvas: &mut [u8],
+    cw: usize,
+    ch: usize,
+    tile: &StyTile,
+    dx: usize,
+    dy: usize,
+    scale: usize,
+) {
     let tw = tile.width as usize;
     let th = tile.height as usize;
     for y in 0..th {
@@ -72,10 +80,14 @@ fn blit_tile(canvas: &mut [u8], cw: usize, ch: usize, tile: &StyTile, dx: usize,
             let b = if a == 0 { bg } else { tile.pixels[si + 2] };
             for sy in 0..scale {
                 let py = dy + y * scale + sy;
-                if py >= ch { continue; }
+                if py >= ch {
+                    continue;
+                }
                 for sx in 0..scale {
                     let px = dx + x * scale + sx;
-                    if px >= cw { continue; }
+                    if px >= cw {
+                        continue;
+                    }
                     let di = (py * cw + px) * 3;
                     canvas[di] = r;
                     canvas[di + 1] = g;
@@ -86,7 +98,14 @@ fn blit_tile(canvas: &mut [u8], cw: usize, ch: usize, tile: &StyTile, dx: usize,
     }
 }
 
-fn dump_atlas(tiles: &[StyTile], start: usize, count: usize, cols: usize, scale: usize, path: &str) {
+fn dump_atlas(
+    tiles: &[StyTile],
+    start: usize,
+    count: usize,
+    cols: usize,
+    scale: usize,
+    path: &str,
+) {
     let cell = 64 * scale;
     let rows = (count + cols - 1) / cols;
     let cw = cols * cell;
@@ -94,7 +113,9 @@ fn dump_atlas(tiles: &[StyTile], start: usize, count: usize, cols: usize, scale:
     let mut canvas = vec![0u8; cw * ch * 3];
     for n in 0..count {
         let idx = start + n;
-        if idx >= tiles.len() { break; }
+        if idx >= tiles.len() {
+            break;
+        }
         let dx = (n % cols) * cell;
         let dy = (n / cols) * cell;
         blit_tile(&mut canvas, cw, ch, &tiles[idx], dx, dy, scale);
@@ -103,7 +124,16 @@ fn dump_atlas(tiles: &[StyTile], start: usize, count: usize, cols: usize, scale:
     println!("wrote {path} ({cw}x{ch}) tiles {start}..{}", start + count);
 }
 
-fn render_map(tiles: &[StyTile], map: &gta2_rs::map::GmpMap, x0: i32, y0: i32, w: i32, h: i32, ts: usize, path: &str) {
+fn render_map(
+    tiles: &[StyTile],
+    map: &gta2_rs::map::GmpMap,
+    x0: i32,
+    y0: i32,
+    w: i32,
+    h: i32,
+    ts: usize,
+    path: &str,
+) {
     let cw = w as usize * ts;
     let ch = h as usize * ts;
     let mut canvas = vec![0u8; cw * ch * 3];
@@ -112,7 +142,9 @@ fn render_map(tiles: &[StyTile], map: &gta2_rs::map::GmpMap, x0: i32, y0: i32, w
     let mut flat = 0usize;
     for y in y0..y0 + h {
         for x in x0..x0 + w {
-            if !(0..256).contains(&x) || !(0..256).contains(&y) { continue; }
+            if !(0..256).contains(&x) || !(0..256).contains(&y) {
+                continue;
+            }
             let col = match &map.columns[(y * 256 + x) as usize] {
                 Some(c) => c,
                 None => continue,
@@ -120,11 +152,18 @@ fn render_map(tiles: &[StyTile], map: &gta2_rs::map::GmpMap, x0: i32, y0: i32, w
             // Visible lid = topmost non-empty lid in the stack.
             let mut lid_tile = 0u16;
             for &bid in col.block_ids.iter().rev() {
-                if bid as usize >= map.blocks.len() { continue; }
+                if bid as usize >= map.blocks.len() {
+                    continue;
+                }
                 let t = face_tile(map.blocks[bid as usize].lid);
-                if t > 0 { lid_tile = t; break; }
+                if t > 0 {
+                    lid_tile = t;
+                    break;
+                }
             }
-            if lid_tile == 0 || lid_tile as usize >= tiles.len() { continue; }
+            if lid_tile == 0 || lid_tile as usize >= tiles.len() {
+                continue;
+            }
             drawn += 1;
             let tile = &tiles[lid_tile as usize];
             let ax = (x - x0) as usize * ts;
@@ -151,14 +190,18 @@ fn render_map(tiles: &[StyTile], map: &gta2_rs::map::GmpMap, x0: i32, y0: i32, w
     println!("wrote {path} ({cw}x{ch}) cells drawn={drawn} transp_px={flat}");
 }
 
-
 /// Oblique top-down render: ground stays flat, each block level above the
 /// street is extruded upward, exposing real side textures.
 fn render_map_3d(
     tiles: &[StyTile],
     map: &gta2_rs::map::GmpMap,
-    x0: i32, y0: i32, w: i32, h: i32,
-    ts: usize, zh: usize, path: &str,
+    x0: i32,
+    y0: i32,
+    w: i32,
+    h: i32,
+    ts: usize,
+    zh: usize,
+    path: &str,
 ) {
     let cw = w as usize * ts;
     let ch = h as usize * ts;
@@ -172,14 +215,25 @@ fn render_map_3d(
         // lids first
         for y in y0..y0 + h {
             for x in x0..x0 + w {
-                if !(0..256).contains(&x) || !(0..256).contains(&y) { continue; }
-                let col = match &map.columns[(y * 256 + x) as usize] { Some(c) => c, None => continue };
+                if !(0..256).contains(&x) || !(0..256).contains(&y) {
+                    continue;
+                }
+                let col = match &map.columns[(y * 256 + x) as usize] {
+                    Some(c) => c,
+                    None => continue,
+                };
                 let o = col.offset as usize;
-                if za < o || za - o >= col.block_ids.len() { continue; }
+                if za < o || za - o >= col.block_ids.len() {
+                    continue;
+                }
                 let bid = col.block_ids[za - o] as usize;
-                if bid == 0 || bid >= map.blocks.len() { continue; }
+                if bid == 0 || bid >= map.blocks.len() {
+                    continue;
+                }
                 let lid = face_tile(map.blocks[bid].lid) as usize;
-                if lid == 0 || lid >= tiles.len() { continue; }
+                if lid == 0 || lid >= tiles.len() {
+                    continue;
+                }
                 let tile = &tiles[lid];
                 let ax = (x - x0) as i64 * ts as i64;
                 // project: screen_y = y*S - (za+1)*zh + ground_shift
@@ -189,9 +243,14 @@ fn render_map_3d(
                     for px in 0..ts as i64 {
                         let sx = px * 64 / ts as i64;
                         let si = ((sy * 64 + sx) * 4) as usize;
-                        if tile.pixels[si + 3] == 0 { continue; }
-                        let dx = ax + px; let dy = ay + py;
-                        if dx < 0 || dy < 0 || dx >= cw as i64 || dy >= ch as i64 { continue; }
+                        if tile.pixels[si + 3] == 0 {
+                            continue;
+                        }
+                        let dx = ax + px;
+                        let dy = ay + py;
+                        if dx < 0 || dy < 0 || dx >= cw as i64 || dy >= ch as i64 {
+                            continue;
+                        }
                         let di = (dy as usize * cw + dx as usize) * 3;
                         canvas[di] = tile.pixels[si];
                         canvas[di + 1] = tile.pixels[si + 1];
@@ -203,40 +262,65 @@ fn render_map_3d(
         // then south walls of this level
         for y in y0..y0 + h {
             for x in x0..x0 + w {
-                if !(0..256).contains(&x) || !(0..256).contains(&y) { continue; }
-                let col = match &map.columns[(y * 256 + x) as usize] { Some(c) => c, None => continue };
+                if !(0..256).contains(&x) || !(0..256).contains(&y) {
+                    continue;
+                }
+                let col = match &map.columns[(y * 256 + x) as usize] {
+                    Some(c) => c,
+                    None => continue,
+                };
                 let o = col.offset as usize;
-                if za < o || za - o >= col.block_ids.len() { continue; }
+                if za < o || za - o >= col.block_ids.len() {
+                    continue;
+                }
                 let bid = col.block_ids[za - o] as usize;
-                if bid == 0 || bid >= map.blocks.len() { continue; }
-                if za <= 1 { continue; } // street level: no visible side faces
-                // neighbour to the south at same absolute z
+                if bid == 0 || bid >= map.blocks.len() {
+                    continue;
+                }
+                if za <= 1 {
+                    continue;
+                } // street level: no visible side faces
+                  // neighbour to the south at same absolute z
                 let south_open = {
                     let ny = y + 1;
-                    if ny >= 256 { false } else {
+                    if ny >= 256 {
+                        false
+                    } else {
                         match &map.columns[(ny * 256 + x) as usize] {
                             Some(nc) => {
                                 let nz = za as i64 - nc.offset as i64;
-                                nz < 0 || nz >= nc.block_ids.len() as i64 || nc.block_ids[nz as usize] == 0
+                                nz < 0
+                                    || nz >= nc.block_ids.len() as i64
+                                    || nc.block_ids[nz as usize] == 0
                             }
                             None => true,
                         }
                     }
                 };
-                if !south_open { continue; }
+                if !south_open {
+                    continue;
+                }
                 let tid = face_tile(map.blocks[bid].bottom) as usize;
-                if tid == 0 || tid >= tiles.len() { continue; }
+                if tid == 0 || tid >= tiles.len() {
+                    continue;
+                }
                 let tile = &tiles[tid];
                 let ax = (x - x0) as i64 * ts as i64;
-                let ay = (y - y0) as i64 * ts as i64 + ts as i64 - (za as i64 - 1) * zh as i64 + ground_shift;
+                let ay = (y - y0) as i64 * ts as i64 + ts as i64 - (za as i64 - 1) * zh as i64
+                    + ground_shift;
                 for py in 0..zh as i64 {
                     let sy = py * 64 / zh as i64;
                     for px in 0..ts as i64 {
                         let sx = px * 64 / ts as i64;
                         let si = ((sy * 64 + sx) * 4) as usize;
-                        if tile.pixels[si + 3] == 0 { continue; }
-                        let dx = ax + px; let dy = ay + py;
-                        if dx < 0 || dy < 0 || dx >= cw as i64 || dy >= ch as i64 { continue; }
+                        if tile.pixels[si + 3] == 0 {
+                            continue;
+                        }
+                        let dx = ax + px;
+                        let dy = ay + py;
+                        if dx < 0 || dy < 0 || dx >= cw as i64 || dy >= ch as i64 {
+                            continue;
+                        }
                         let di = (dy as usize * cw + dx as usize) * 3;
                         canvas[di] = tile.pixels[si];
                         canvas[di + 1] = tile.pixels[si + 1];
@@ -297,17 +381,34 @@ fn draw_tri(
     tile: &StyTile,
     tint: [f32; 3],
 ) {
-    let area = (p[1].x - p[0].x) * (p[2].y - p[0].y)
-        - (p[2].x - p[0].x) * (p[1].y - p[0].y);
+    let area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (p[1].y - p[0].y);
     if area.abs() < 1.0e-4 {
         return;
     }
     let inv_area = 1.0 / area;
-    let min_x = p.iter().map(|v| v.x).fold(f32::INFINITY, f32::min).floor().max(0.0) as usize;
-    let max_x = (p.iter().map(|v| v.x).fold(f32::NEG_INFINITY, f32::max).ceil() as i64)
+    let min_x = p
+        .iter()
+        .map(|v| v.x)
+        .fold(f32::INFINITY, f32::min)
+        .floor()
+        .max(0.0) as usize;
+    let max_x = (p
+        .iter()
+        .map(|v| v.x)
+        .fold(f32::NEG_INFINITY, f32::max)
+        .ceil() as i64)
         .clamp(0, cw as i64) as usize;
-    let min_y = p.iter().map(|v| v.y).fold(f32::INFINITY, f32::min).floor().max(0.0) as usize;
-    let max_y = (p.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max).ceil() as i64)
+    let min_y = p
+        .iter()
+        .map(|v| v.y)
+        .fold(f32::INFINITY, f32::min)
+        .floor()
+        .max(0.0) as usize;
+    let max_y = (p
+        .iter()
+        .map(|v| v.y)
+        .fold(f32::NEG_INFINITY, f32::max)
+        .ceil() as i64)
         .clamp(0, ch as i64) as usize;
     if min_x >= max_x || min_y >= max_y {
         return;
@@ -701,7 +802,9 @@ fn dump_car_sheet(path: &str) {
 }
 
 fn main() {
-    let what = std::env::args().nth(1).unwrap_or_else(|| "tiles".to_string());
+    let what = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "tiles".to_string());
     let (tiles, map) = load();
     match what.as_str() {
         "tiles" => {
@@ -715,19 +818,68 @@ fn main() {
         "map" => render_map(&tiles, &map, 0, 0, 256, 256, 8, "/tmp/map_full.bmp"),
         "zoom" => render_map(&tiles, &map, 0, 0, 48, 36, 32, "/tmp/map_zoom.bmp"),
         "area3d" => {
-            let a: Vec<i32> = std::env::args().skip(2).take(4).map(|v| v.parse().unwrap()).collect();
-            let zh: usize = std::env::args().nth(6).map(|v| v.parse().unwrap()).unwrap_or(8);
-            render_map_3d(&tiles, &map, a[0], a[1], a[2], a[3], 28, zh, "/tmp/map_3d.bmp");
+            let a: Vec<i32> = std::env::args()
+                .skip(2)
+                .take(4)
+                .map(|v| v.parse().unwrap())
+                .collect();
+            let zh: usize = std::env::args()
+                .nth(6)
+                .map(|v| v.parse().unwrap())
+                .unwrap_or(8);
+            render_map_3d(
+                &tiles,
+                &map,
+                a[0],
+                a[1],
+                a[2],
+                a[3],
+                28,
+                zh,
+                "/tmp/map_3d.bmp",
+            );
         }
         "area3dproj" => {
-            let a: Vec<i32> = std::env::args().skip(2).take(4).map(|v| v.parse().unwrap()).collect();
-            let ts: usize = std::env::args().nth(6).map(|v| v.parse().unwrap()).unwrap_or(28);
-            let cam_z: f32 = std::env::args().nth(7).map(|v| v.parse().unwrap()).unwrap_or(1.0);
-            render_map_proj(&tiles, &map, a[0], a[1], a[2], a[3], ts, cam_z, "/tmp/map_proj.bmp");
+            let a: Vec<i32> = std::env::args()
+                .skip(2)
+                .take(4)
+                .map(|v| v.parse().unwrap())
+                .collect();
+            let ts: usize = std::env::args()
+                .nth(6)
+                .map(|v| v.parse().unwrap())
+                .unwrap_or(28);
+            let cam_z: f32 = std::env::args()
+                .nth(7)
+                .map(|v| v.parse().unwrap())
+                .unwrap_or(1.0);
+            render_map_proj(
+                &tiles,
+                &map,
+                a[0],
+                a[1],
+                a[2],
+                a[3],
+                ts,
+                cam_z,
+                "/tmp/map_proj.bmp",
+            );
         }
         "area" => {
-            let a: Vec<i32> = std::env::args().skip(2).map(|v| v.parse().unwrap()).collect();
-            render_map(&tiles, &map, a[0], a[1], a[2], a[3], a[4] as usize, "/tmp/map_area.bmp");
+            let a: Vec<i32> = std::env::args()
+                .skip(2)
+                .map(|v| v.parse().unwrap())
+                .collect();
+            render_map(
+                &tiles,
+                &map,
+                a[0],
+                a[1],
+                a[2],
+                a[3],
+                a[4] as usize,
+                "/tmp/map_area.bmp",
+            );
         }
         "peds" => dump_ped_sheet("/tmp/ped_sheet.bmp"),
         "cars" => dump_car_sheet("/tmp/car_sheet.bmp"),
@@ -772,19 +924,29 @@ fn dump_roads(map: &GmpMap) {
         }
     }
     println!("road blocks: {road}, with green arrows: {road_with_arrows}");
-    println!("arrows: left(0x01)={} right(0x02)={} up(0x04)={} down(0x08)={}",
-        arrows[0], arrows[1], arrows[2], arrows[3]);
-    println!("red: left(0x10)={} right(0x20)={} up(0x40)={} down(0x80)={}",
-        arrows[4], arrows[5], arrows[6], arrows[7]);
+    println!(
+        "arrows: left(0x01)={} right(0x02)={} up(0x04)={} down(0x08)={}",
+        arrows[0], arrows[1], arrows[2], arrows[3]
+    );
+    println!(
+        "red: left(0x10)={} right(0x20)={} up(0x40)={} down(0x80)={}",
+        arrows[4], arrows[5], arrows[6], arrows[7]
+    );
     println!("first road blocks with a green arrow (x, y, arrows, z):");
     for (x, y, a, z) in rows {
         println!("  ({x}, {y}) arrows=0x{a:02X} z={z}");
     }
     let (px, py) = (128.0, 128.0);
     let info = map.zone_info_at(px as i32, py as i32);
-    println!("zone at ({px}, {py}): car_density={} good={} bad={} police={} gang={} ped={}",
-        info.car_density, info.good_car_ratio, info.bad_car_ratio,
-        info.police_car_ratio, info.gang_car_ratio, info.ped_density);
+    println!(
+        "zone at ({px}, {py}): car_density={} good={} bad={} police={} gang={} ped={}",
+        info.car_density,
+        info.good_car_ratio,
+        info.bad_car_ratio,
+        info.police_car_ratio,
+        info.gang_car_ratio,
+        info.ped_density
+    );
 
     // Check road arrows at camera top edge (y=116) and bottom edge (y=140)
     println!("\nRoad arrows at y=116 (camera top edge):");

@@ -26,17 +26,17 @@ use std::path::Path;
 /// the mouse steers the ped and the two buttons step it sideways
 /// (rebuild extension, see the notes §25).
 pub const ACTIONS: [&str; 13] = [
-    "Forward",            // forward
-    "Backward",           // back
-    "Strafe Left",        // left (the original: "Turn Left")
-    "Strafe Right",       // right (the original: "Turn Right")
-    "Attack (Fire)",      // attack
-    "Enter Car",          // enter
-    "Jump",               // jump
-    "Previous Weapon",    // prev
-    "Next Weapon",        // next
-    "Special",            // special
-    "Special 2",          // spec2
+    "Forward",                // forward
+    "Backward",               // back
+    "Strafe Left",            // left (the original: "Turn Left")
+    "Strafe Right",           // right (the original: "Turn Right")
+    "Attack (Fire)",          // attack
+    "Enter Car",              // enter
+    "Jump",                   // jump
+    "Previous Weapon",        // prev
+    "Next Weapon",            // next
+    "Special",                // special
+    "Special 2",              // spec2
     "Previous Radio Station", // radio_prev (rebuild)
     "Next Radio Station",     // radio_next (rebuild)
 ];
@@ -44,18 +44,21 @@ pub const ACTIONS: [&str; 13] = [
 /// Default preset (`gta2_install.reg` slots 0..10) extended with radio keys.
 /// Values are DirectInput scancodes: Up Down Left Right LCtrl Return Space
 /// Z X Tab LAlt, plus [ ] for radio prev/next.
-pub const DEFAULT_PRESET: [u16; 13] =
-    [0xC8, 0xD0, 0xCB, 0xCD, 0x1D, 0x1C, 0x39, 0x2C, 0x2D, 0x0F, 0x38, 0x1A, 0x1B];
+pub const DEFAULT_PRESET: [u16; 13] = [
+    0xC8, 0xD0, 0xCB, 0xCD, 0x1D, 0x1C, 0x39, 0x2C, 0x2D, 0x0F, 0x38, 0x1A, 0x1B,
+];
 
 /// Classic preset (handler `0x40162f`, original 11 slots) extended with radio.
 /// U I Z X Space W P LShift Tab S A, plus [ ].
-pub const CLASSIC_PRESET: [u16; 13] =
-    [0x16, 0x17, 0x2C, 0x2D, 0x39, 0x11, 0x19, 0x2A, 0x0F, 0x1F, 0x1E, 0x1A, 0x1B];
+pub const CLASSIC_PRESET: [u16; 13] = [
+    0x16, 0x17, 0x2C, 0x2D, 0x39, 0x11, 0x19, 0x2A, 0x0F, 0x1F, 0x1E, 0x1A, 0x1B,
+];
 
 /// Controller preset (handler `0x401941`, original 11 slots) extended with radio.
 /// Movement + attack/enter use joystick flags; rest keyboard; radio uses [ ].
-pub const CONTROLLER_PRESET: [u16; 13] =
-    [0x80E2, 0x80E3, 0x80E0, 0x80E1, 0x8000, 0x8001, 0x39, 0xCB, 0xCD, 0x1D, 0x2A, 0x1A, 0x1B];
+pub const CONTROLLER_PRESET: [u16; 13] = [
+    0x80E2, 0x80E3, 0x80E0, 0x80E1, 0x8000, 0x8001, 0x39, 0xCB, 0xCD, 0x1D, 0x2A, 0x1A, 0x1B,
+];
 
 /// Names for scans 1..=0x3A (table `0x4473F0`, index = scan) **[confirmed]**.
 /// Row 0 is zero in the table (key 0 invalid).
@@ -74,8 +77,20 @@ const SCAN_TABLE: [&str; 0x3B] = [
 
 /// Scans `0x46..=0x53` (first switch, jump table `0x402EAA`) **[confirmed]**.
 const SWITCH1: [&str; 14] = [
-    "Scroll Lock", "Num 7", "Num 8", "Num 9", "Num -", "Num 4", "Num 5",
-    "Num 6",       "Num +", "Num 1", "Num 2", "Num 3", "Num 0", "Num .",
+    "Scroll Lock",
+    "Num 7",
+    "Num 8",
+    "Num 9",
+    "Num -",
+    "Num 4",
+    "Num 5",
+    "Num 6",
+    "Num +",
+    "Num 1",
+    "Num 2",
+    "Num 3",
+    "Num 0",
+    "Num .",
 ];
 
 /// Extended range `0x79..=0xD3`: encodes the byte-map at `0x402F52`
@@ -116,10 +131,33 @@ const EXTENDED: [u16; 0x5B] = {
 };
 
 const EXTENDED_CASES: [&str; 27] = [
-    "Conv", "Non-Convert", "Yen",   "Num =", "Circumflex", "@", ";",
-    "_",    "Kanji",       "Stop",  "Ax",    "Unused",     "Num Enter",
-    "R Ctrl", "Num ,", "Num /", "R Alt", "Home", "Arrow Up", "Page Up", "Arrow Left",
-    "Arrow Right", "End", "Arrow Down", "Page Down", "Insert", "Delete",
+    "Conv",
+    "Non-Convert",
+    "Yen",
+    "Num =",
+    "Circumflex",
+    "@",
+    ";",
+    "_",
+    "Kanji",
+    "Stop",
+    "Ax",
+    "Unused",
+    "Num Enter",
+    "R Ctrl",
+    "Num ,",
+    "Num /",
+    "R Alt",
+    "Home",
+    "Arrow Up",
+    "Page Up",
+    "Arrow Left",
+    "Arrow Right",
+    "End",
+    "Arrow Down",
+    "Page Down",
+    "Insert",
+    "Delete",
 ];
 
 /// Display name for a binding value, replicating `FUN_00402BE2`
@@ -176,44 +214,71 @@ pub fn key_name(key: u16) -> Option<String> {
 pub fn egui_key_to_dik(key: egui::Key) -> Option<u16> {
     use egui::Key as K;
     Some(match key {
-        K::Escape       => 0x01,
-        K::Num1 => 0x02, K::Num2 => 0x03, K::Num3 => 0x04, K::Num4 => 0x05,
-        K::Num5 => 0x06, K::Num6 => 0x07, K::Num7 => 0x08, K::Num8 => 0x09,
-        K::Num9 => 0x0A, K::Num0 => 0x0B,
-        K::Minus        => 0x0C,
-        K::Equals       => 0x0D,
-        K::Backspace    => 0x0E,
-        K::Tab          => 0x0F,
-        K::Q => 0x10, K::W => 0x11, K::E => 0x12, K::R => 0x13, K::T => 0x14,
-        K::Y => 0x15, K::U => 0x16, K::I => 0x17, K::O => 0x18, K::P => 0x19,
-        K::OpenBracket  => 0x1A,
+        K::Escape => 0x01,
+        K::Num1 => 0x02,
+        K::Num2 => 0x03,
+        K::Num3 => 0x04,
+        K::Num4 => 0x05,
+        K::Num5 => 0x06,
+        K::Num6 => 0x07,
+        K::Num7 => 0x08,
+        K::Num8 => 0x09,
+        K::Num9 => 0x0A,
+        K::Num0 => 0x0B,
+        K::Minus => 0x0C,
+        K::Equals => 0x0D,
+        K::Backspace => 0x0E,
+        K::Tab => 0x0F,
+        K::Q => 0x10,
+        K::W => 0x11,
+        K::E => 0x12,
+        K::R => 0x13,
+        K::T => 0x14,
+        K::Y => 0x15,
+        K::U => 0x16,
+        K::I => 0x17,
+        K::O => 0x18,
+        K::P => 0x19,
+        K::OpenBracket => 0x1A,
         K::CloseBracket => 0x1B,
-        K::Enter        => 0x1C,               // DIK_RETURN (keypad Enter is 0x9C)
-        K::A => 0x1E, K::S => 0x1F, K::D => 0x20, K::F => 0x21, K::G => 0x22,
-        K::H => 0x23, K::J => 0x24, K::K => 0x25, K::L => 0x26, K::M => 0x32,
-        K::Semicolon    => 0x27,
-        K::Quote        => 0x28,
-        K::Backtick     => 0x29,               // kgrave
+        K::Enter => 0x1C, // DIK_RETURN (keypad Enter is 0x9C)
+        K::A => 0x1E,
+        K::S => 0x1F,
+        K::D => 0x20,
+        K::F => 0x21,
+        K::G => 0x22,
+        K::H => 0x23,
+        K::J => 0x24,
+        K::K => 0x25,
+        K::L => 0x26,
+        K::M => 0x32,
+        K::Semicolon => 0x27,
+        K::Quote => 0x28,
+        K::Backtick => 0x29, // kgrave
         // Modifiers (Shift/Ctrl/Alt) surface as egui Modifiers events, not
         // egui::Key presses, so L Shift (0x2A)/L Ctrl (0x1D)/L Alt (0x38)
         // are not capturable under egui; the original would capture them.
-        K::Backslash    => 0x2B,
-        K::Z => 0x2C, K::X => 0x2D, K::C => 0x2E, K::V => 0x2F, K::B => 0x30,
+        K::Backslash => 0x2B,
+        K::Z => 0x2C,
+        K::X => 0x2D,
+        K::C => 0x2E,
+        K::V => 0x2F,
+        K::B => 0x30,
         K::N => 0x31,
-        K::Comma        => 0x33,
-        K::Period       => 0x34,
-        K::Slash        => 0x35,
-        K::Space        => 0x39,
-        K::Home         => 0xC7,
-        K::ArrowUp      => 0xC8,
-        K::PageUp       => 0xC9,
-        K::ArrowLeft    => 0xCB,
-        K::ArrowRight   => 0xCD,
-        K::End          => 0xCF,
-        K::ArrowDown    => 0xD0,
-        K::PageDown     => 0xD1,
-        K::Insert       => 0xD2,
-        K::Delete       => 0xD3,
+        K::Comma => 0x33,
+        K::Period => 0x34,
+        K::Slash => 0x35,
+        K::Space => 0x39,
+        K::Home => 0xC7,
+        K::ArrowUp => 0xC8,
+        K::PageUp => 0xC9,
+        K::ArrowLeft => 0xCB,
+        K::ArrowRight => 0xCD,
+        K::End => 0xCF,
+        K::ArrowDown => 0xD0,
+        K::PageDown => 0xD1,
+        K::Insert => 0xD2,
+        K::Delete => 0xD3,
         _ => return None, // Copy/Cut/Paste, F-keys (invalid in the original), …
     })
 }
@@ -225,20 +290,24 @@ pub struct ControlTab {
 }
 
 impl Default for ControlTab {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ControlTab {
     pub fn new() -> Self {
-        ControlTab { capture: None, status: String::new() }
+        ControlTab {
+            capture: None,
+            status: String::new(),
+        }
     }
 
     /// Persist, honouring the save guard (`FUN_00401209`): skip while any
     /// slot is `0xFFFF`.
     fn persist(&mut self, settings: &Settings, settings_path: &std::path::Path) {
         if !settings.control.all_set() {
-            self.status =
-                "not saving — some actions are unbound (save guard FUN_00401209)".into();
+            self.status = "not saving — some actions are unbound (save guard FUN_00401209)".into();
             return;
         }
         match settings.save(settings_path) {
@@ -278,8 +347,7 @@ impl ControlTab {
                     None => format!("(unknown {:#06x})", slots[i]),
                 };
                 let capture = self.capture == Some(i);
-                let mut btn =
-                    egui::Button::new(format!("{action: >16}:  [{label}]"));
+                let mut btn = egui::Button::new(format!("{action: >16}:  [{label}]"));
                 if capture {
                     btn = btn.stroke(egui::Stroke::new(
                         2.0_f32,
@@ -321,7 +389,10 @@ impl ControlTab {
             if ui.button("Launch Game").clicked() {
                 match launcher::launch_or_signal(settings, game_root, game_bin, settings_path) {
                     Ok(Some(pid)) => self.status = format!("launched Rust GTA2 (pid {})", pid),
-                    Ok(None) => self.status = "Rust GTA2 already running — signaled reload (settings updated)".into(),
+                    Ok(None) => {
+                        self.status =
+                            "Rust GTA2 already running — signaled reload (settings updated)".into()
+                    }
                     Err(e) => self.status = format!("launch failed: {e}"),
                 }
             }
@@ -348,13 +419,24 @@ impl ControlTab {
         let events: Vec<egui::Event> = ctx.input(|i| i.events.clone());
         for event in events {
             match event {
-                egui::Event::Key { key: egui::Key::Escape, pressed: true, .. } => {
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    ..
+                } => {
                     self.capture = None;
                     self.status = "capture cancelled".into();
                     return;
                 }
-                egui::Event::Key { key, pressed: true, repeat: false, .. } => {
-                    let Some(dik) = egui_key_to_dik(key) else { continue };
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                } => {
+                    let Some(dik) = egui_key_to_dik(key) else {
+                        continue;
+                    };
                     if settings.control.is_duplicate(slot, dik) {
                         let other = settings
                             .control
@@ -410,10 +492,12 @@ mod tests {
         // 0x401941), extended with rebuild radio defaults ([ and ]).
         assert_eq!(
             CONTROLLER_PRESET,
-            [0x80E2, 0x80E3, 0x80E0, 0x80E1, // stick up/down/left/right
-             0x8000, 0x8001,                 // buttons 0/1
-             0x39, 0xCB, 0xCD, 0x1D, 0x2A,   // Space, Arrows L/R, LCtrl, LShift
-             0x1A, 0x1B]                     // radio prev/next
+            [
+                0x80E2, 0x80E3, 0x80E0, 0x80E1, // stick up/down/left/right
+                0x8000, 0x8001, // buttons 0/1
+                0x39, 0xCB, 0xCD, 0x1D, 0x2A, // Space, Arrows L/R, LCtrl, LShift
+                0x1A, 0x1B
+            ] // radio prev/next
         );
         for &v in CONTROLLER_PRESET.iter() {
             assert!(v != UNSET);
@@ -456,8 +540,14 @@ mod tests {
 
     #[test]
     fn joystick_names_match_original_format() {
-        assert_eq!(key_name(0x0000 | 0x8000).as_deref(), Some("Joystick Button 0"));
-        assert_eq!(key_name(0x0001 | 0x8000).as_deref(), Some("Joystick Button 1"));
+        assert_eq!(
+            key_name(0x0000 | 0x8000).as_deref(),
+            Some("Joystick Button 0")
+        );
+        assert_eq!(
+            key_name(0x0001 | 0x8000).as_deref(),
+            Some("Joystick Button 1")
+        );
         assert_eq!(key_name(0x00E0 | 0x8000).as_deref(), Some("Joystick Left"));
         assert_eq!(key_name(0x00E1 | 0x8000).as_deref(), Some("Joystick Right"));
         assert_eq!(key_name(0x00E2 | 0x8000).as_deref(), Some("Joystick Up"));

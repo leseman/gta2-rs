@@ -1,12 +1,12 @@
 pub mod controls;
 pub mod launcher;
-pub mod settings;
 pub mod map;
 pub mod objects;
 pub mod radio;
-pub mod scr;
-pub mod sty;
 pub mod renderer;
 pub mod save;
+pub mod scr;
+pub mod settings;
+pub mod sty;
 pub mod tile_anim;
 pub mod weapons;

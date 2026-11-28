@@ -11,7 +11,9 @@ use gta2_rs::weapons::WeaponType;
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let path = args.next().unwrap_or_else(|| "GTA2/data/wil.sty".to_string());
+    let path = args
+        .next()
+        .unwrap_or_else(|| "GTA2/data/wil.sty".to_string());
     let sty_data = std::fs::read(&path).expect("the style file");
     let sty = StyFile::parse(&sty_data).expect("the style file parses");
     let pal_data = sty.extract_palette_data();
@@ -28,11 +30,7 @@ fn main() {
             println!("\n== {index} {:?} sprite {sprite_index}: NO SPRITE", kind);
             continue;
         };
-        let opaque = sprite
-            .pixels
-            .chunks(4)
-            .filter(|p| p[3] != 0)
-            .count();
+        let opaque = sprite.pixels.chunks(4).filter(|p| p[3] != 0).count();
         println!(
             "\n== {index} {:?} sprite {sprite_index}: {}x{} ({} opaque pixels)",
             kind, sprite.width, sprite.height, opaque

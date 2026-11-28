@@ -873,14 +873,7 @@ impl GmpMap {
     /// carries the wall faces.  On a gradient slope (`z = L + h`) they are `L`
     /// and `L + 1`, so the slope's own side faces and the wall above it both
     /// collide.
-    pub fn wall_blocks_move(
-        &self,
-        from_x: f32,
-        from_y: f32,
-        to_x: f32,
-        to_y: f32,
-        z: f32,
-    ) -> bool {
+    pub fn wall_blocks_move(&self, from_x: f32, from_y: f32, to_x: f32, to_y: f32, z: f32) -> bool {
         let feet_level = z.floor() as i32;
         let above_level = collision_level(z);
         let fx = from_x.floor() as i32;
@@ -890,14 +883,26 @@ impl GmpMap {
 
         if tx != fx
             && self.wall_blocks_crossing(
-                fx, fy, tx, ty, feet_level, above_level, Crossing::Vertical,
+                fx,
+                fy,
+                tx,
+                ty,
+                feet_level,
+                above_level,
+                Crossing::Vertical,
             )
         {
             return true;
         }
         if ty != fy
             && self.wall_blocks_crossing(
-                fx, fy, tx, ty, feet_level, above_level, Crossing::Horizontal,
+                fx,
+                fy,
+                tx,
+                ty,
+                feet_level,
+                above_level,
+                Crossing::Horizontal,
             )
         {
             return true;
@@ -944,9 +949,7 @@ impl GmpMap {
 
         /// Check if this is a step-up move: the ped lands on a level above,
         /// so feet-level walls are below the new position and don't block.
-        let is_step = self.is_step_up(
-            fx, fy, tx, ty, feet_level, above_level, crossing,
-        );
+        let is_step = self.is_step_up(fx, fy, tx, ty, feet_level, above_level, crossing);
 
         // Determine the movement direction for slope detection
         let rise = match crossing {
@@ -975,7 +978,9 @@ impl GmpMap {
             // ped's perspective).
             let some_block = self.block_at(src_x, src_y, feet_level);
             let at_top_step = some_block.map_or(false, |block| {
-                let Some(slope) = slope_gradient(block.slope_type) else { return false; };
+                let Some(slope) = slope_gradient(block.slope_type) else {
+                    return false;
+                };
                 slope.higher >= 1.0 && slope.direction == rise
             });
 
@@ -1083,9 +1088,9 @@ impl GmpMap {
     /// `Information_10`, `Navigation_1` and `Local_Navigation_15` and takes
     /// the first match in file order.
     pub fn nav_zone_index_at(&self, x: i32, y: i32) -> Option<usize> {
-        self.zones.iter().position(|zone| {
-            matches!(zone.zone_type, 1 | 10 | 15) && zone.contains(x, y)
-        })
+        self.zones
+            .iter()
+            .position(|zone| matches!(zone.zone_type, 1 | 10 | 15) && zone.contains(x, y))
     }
 
     /// The first navigation zone containing the tile.
@@ -1109,15 +1114,8 @@ impl GmpMap {
         let Some(zone_index) = self.nav_zone_index_at(x, y) else {
             return self.zone_infos.first().copied().unwrap_or_default();
         };
-        let info_index = self
-            .zone_info_indices
-            .get(zone_index)
-            .copied()
-            .unwrap_or(0) as usize;
-        self.zone_infos
-            .get(info_index)
-            .copied()
-            .unwrap_or_default()
+        let info_index = self.zone_info_indices.get(zone_index).copied().unwrap_or(0) as usize;
+        self.zone_infos.get(info_index).copied().unwrap_or_default()
     }
 
     /// The block level of the topmost non-air block at (x, y) when it is
@@ -1153,8 +1151,9 @@ impl GmpMap {
     ///
     /// The pedestrians are not spawned on these blocks.
     pub fn slope_b4_to_d0_at(&self, x: i32, y: i32, level: i32) -> bool {
-        self.block_at(x, y, level)
-            .map_or(false, |block| (0xB4..=0xD0).contains(&slope_bits(block.slope_type)))
+        self.block_at(x, y, level).map_or(false, |block| {
+            (0xB4..=0xD0).contains(&slope_bits(block.slope_type))
+        })
     }
 }
 
@@ -1428,7 +1427,10 @@ pub fn parse_scr_lighting(data: &[u8]) -> Option<ScrLighting> {
         }
     }
 
-    ambient.map(|ambient| ScrLighting { ambient, shading_level })
+    ambient.map(|ambient| ScrLighting {
+        ambient,
+        shading_level,
+    })
 }
 
 /// Parse the player's spawn from a level script.
@@ -1468,9 +1470,8 @@ pub fn parse_scr_player_start(data: &[u8]) -> Option<PlayerStart> {
             continue;
         }
 
-        let read_i32 = |at: usize| {
-            i32::from_le_bytes([cmd[at], cmd[at + 1], cmd[at + 2], cmd[at + 3]])
-        };
+        let read_i32 =
+            |at: usize| i32::from_le_bytes([cmd[at], cmd[at + 1], cmd[at + 2], cmd[at + 3]]);
         let x = read_i32(0x0C) as f32 / 16384.0;
         let y = read_i32(0x10) as f32 / 16384.0;
         let z = read_i32(0x14) as f32 / 16384.0;
@@ -1555,7 +1556,11 @@ fn parse_dmap(dmap_data: &[u8]) -> Result<GmpMap, String> {
                     dmap_data[boff + 3],
                 ]) as u16);
             }
-            columns[y * 256 + x] = Some(Column { height, offset: col_offset, block_ids });
+            columns[y * 256 + x] = Some(Column {
+                height,
+                offset: col_offset,
+                block_ids,
+            });
         }
     }
 
@@ -1604,7 +1609,8 @@ fn parse_cmap(cmap_data: &[u8]) -> Result<GmpMap, String> {
     let mut base = vec![[0u16; 256]; 256];
     for y in 0..256 {
         for x in 0..256 {
-            base[y][x] = u16::from_le_bytes([cmap_data[y * 512 + x * 2], cmap_data[y * 512 + x * 2 + 1]]);
+            base[y][x] =
+                u16::from_le_bytes([cmap_data[y * 512 + x * 2], cmap_data[y * 512 + x * 2 + 1]]);
         }
     }
 
@@ -1638,7 +1644,11 @@ fn parse_cmap(cmap_data: &[u8]) -> Result<GmpMap, String> {
                 }
                 block_ids.push(u16::from_le_bytes([cmap_data[boff], cmap_data[boff + 1]]));
             }
-            columns[y * 256 + x] = Some(Column { height, offset: col_offset, block_ids });
+            columns[y * 256 + x] = Some(Column {
+                height,
+                offset: col_offset,
+                block_ids,
+            });
         }
     }
 
@@ -1691,7 +1701,15 @@ fn read_block(data: &[u8], boff: usize) -> BlockInfo {
     let lid = u16::from_le_bytes([data[boff + 8], data[boff + 9]]);
     let arrows = data[boff + 10];
     let slope_type = data[boff + 11];
-    BlockInfo { left, right, top, bottom, lid, arrows, slope_type }
+    BlockInfo {
+        left,
+        right,
+        top,
+        bottom,
+        lid,
+        arrows,
+        slope_type,
+    }
 }
 
 /// Find a 4-byte ASCII chunk marker in the GMP file.
@@ -1713,12 +1731,8 @@ fn find_chunk_data<'a>(data: &'a [u8], marker: &[u8; 4]) -> Option<&'a [u8]> {
     let mut off = 6usize;
     while off + 8 <= data.len() {
         let id = &data[off..off + 4];
-        let size = u32::from_le_bytes([
-            data[off + 4],
-            data[off + 5],
-            data[off + 6],
-            data[off + 7],
-        ]) as usize;
+        let size = u32::from_le_bytes([data[off + 4], data[off + 5], data[off + 6], data[off + 7]])
+            as usize;
         let start = off + 8;
         let end = start.checked_add(size)?;
         if end > data.len() {
@@ -1764,15 +1778,15 @@ mod tests {
         const F: f32 = 5.0 / 8.0;
         // Slope index in bits 2-7; low two bits are the surface type.
         let cases = [
-            (53u8, (0.0, T, 0.0, 1.0)),   // partial left
-            (54, (F, 1.0, 0.0, 1.0)),     // partial right
-            (55, (0.0, 1.0, 0.0, T)),     // partial top
-            (56, (0.0, 1.0, F, 1.0)),     // partial bottom
-            (57, (0.0, T, 0.0, T)),       // partial top-left
-            (58, (F, 1.0, 0.0, T)),       // partial top-right
-            (59, (F, 1.0, F, 1.0)),       // partial bottom-right
-            (60, (0.0, T, F, 1.0)),       // partial bottom-left
-            (61, (T, F, T, F)),           // partial centre
+            (53u8, (0.0, T, 0.0, 1.0)), // partial left
+            (54, (F, 1.0, 0.0, 1.0)),   // partial right
+            (55, (0.0, 1.0, 0.0, T)),   // partial top
+            (56, (0.0, 1.0, F, 1.0)),   // partial bottom
+            (57, (0.0, T, 0.0, T)),     // partial top-left
+            (58, (F, 1.0, 0.0, T)),     // partial top-right
+            (59, (F, 1.0, F, 1.0)),     // partial bottom-right
+            (60, (0.0, T, F, 1.0)),     // partial bottom-left
+            (61, (T, F, T, F)),         // partial centre
         ];
         for (idx, rect) in cases {
             let slope_byte = (idx << 2) | 3; // field surface
@@ -1898,12 +1912,7 @@ mod tests {
         wall.right = 0x0400;
         let map = collision_map(
             &[(10, 10, 0, &[1, 2]), (11, 10, 0, &[3])],
-            vec![
-                test_block(0),
-                test_block(0x02),
-                wall,
-                test_block(0x02),
-            ],
+            vec![test_block(0), test_block(0x02), wall, test_block(0x02)],
         );
         // Standing on level 0 (top 1), the level 1 wall is at collision level 1.
         assert!(map.wall_blocks_move(10.5, 10.5, 11.5, 10.5, 1.0));
@@ -2079,12 +2088,7 @@ mod tests {
         diag.bottom = 0;
         let map = collision_map(
             &[(10, 10, 0, &[1, 2]), (11, 10, 0, &[3])],
-            vec![
-                test_block(0),
-                test_block(0x02),
-                diag,
-                test_block(0x02),
-            ],
+            vec![test_block(0), test_block(0x02), diag, test_block(0x02)],
         );
         // The south-east half of cell (10,10) is solid: a move from the
         // north-west half into it is blocked even though every wall bit is 0.
@@ -2094,8 +2098,7 @@ mod tests {
 
     #[test]
     fn test_wil_uses_dmap_with_full_coverage() {
-        let data = std::fs::read("../data/wil.gmp")
-            .expect("wil.gmp should exist");
+        let data = std::fs::read("../data/wil.gmp").expect("wil.gmp should exist");
         let map = parse_gmp(&data).expect("wil.gmp should parse");
 
         // The legacy CMAP chunk is truncated for large PC maps; the DMAP block
@@ -2122,8 +2125,7 @@ mod tests {
 
     #[test]
     fn test_parse_lorne2e_gmp() {
-        let data = std::fs::read("../data/lorne2e.gmp")
-            .expect("lorne2e.gmp should exist");
+        let data = std::fs::read("../data/lorne2e.gmp").expect("lorne2e.gmp should exist");
         let map = parse_gmp(&data).expect("lorne2e.gmp should parse");
 
         // Map should be 256x256
@@ -2132,10 +2134,16 @@ mod tests {
 
         // Most ground cells should have columns (non-zero base entries)
         let nonzero_count: usize = map.base.iter().flatten().filter(|&&v| v != 0).count();
-        assert!(nonzero_count > 60000, "Most of 65536 cells should have columns");
+        assert!(
+            nonzero_count > 60000,
+            "Most of 65536 cells should have columns"
+        );
 
         // Should have parsed some blocks
-        assert!(!map.blocks.is_empty(), "Should have parsed block definitions");
+        assert!(
+            !map.blocks.is_empty(),
+            "Should have parsed block definitions"
+        );
 
         // Column at (0,0) should have a stack of blocks
         if let Some(ref col) = map.columns[0 * 256 + 0] {
@@ -2154,10 +2162,7 @@ mod tests {
             let first = map.lights[0];
             assert!(first.radius > 0.0, "{area}: light radius");
             assert!(first.intensity > 0.0, "{area}: light intensity");
-            assert!(
-                first.color.iter().any(|c| *c > 0.0),
-                "{area}: light colour"
-            );
+            assert!(first.color.iter().any(|c| *c > 0.0), "{area}: light colour");
         }
     }
 
@@ -2182,8 +2187,8 @@ mod tests {
         for (name, ambient, shading_level) in cases {
             let data = std::fs::read(format!("{base}/{name}.scr"))
                 .unwrap_or_else(|e| panic!("{name}.scr: {e}"));
-            let lighting = parse_scr_lighting(&data)
-                .unwrap_or_else(|| panic!("{name}.scr: no SET_AMBIENT"));
+            let lighting =
+                parse_scr_lighting(&data).unwrap_or_else(|| panic!("{name}.scr: no SET_AMBIENT"));
             assert!(
                 (lighting.ambient - ambient).abs() < 0.01,
                 "{name}: ambient {} != {ambient}",
@@ -2241,7 +2246,11 @@ mod tests {
         // All three area starts are on flat level-1 ground, so the walkable
         // surface is z = 2.0. ste uses the 255 sentinel and must resolve to
         // the same height.
-        for (name, x, y) in [("wil", 159.5, 139.5), ("ste", 113.5, 124.7), ("bil", 44.5, 102.0)] {
+        for (name, x, y) in [
+            ("wil", 159.5, 139.5),
+            ("ste", 113.5, 124.7),
+            ("bil", 44.5, 102.0),
+        ] {
             let data = std::fs::read(format!("{base}/{name}.gmp"))
                 .unwrap_or_else(|e| panic!("{name}.gmp: {e}"));
             let map = parse_gmp(&data).expect("gmp should parse");
@@ -2354,10 +2363,10 @@ mod tests {
     fn find_pavement_z_requires_pavement_on_top() {
         let map = collision_map(
             &[
-                (10, 10, 0, &[1]),    // level 0: pavement
-                (11, 11, 0, &[2]),    // level 0: pavement under a roof
-                (11, 11, 1, &[3]),    // level 1: solid block
-                (12, 12, 0, &[2]),    // level 0: grass
+                (10, 10, 0, &[1]), // level 0: pavement
+                (11, 11, 0, &[2]), // level 0: pavement under a roof
+                (11, 11, 1, &[3]), // level 1: solid block
+                (12, 12, 0, &[2]), // level 0: grass
             ],
             vec![
                 test_block(0),

@@ -17,12 +17,7 @@ use std::path::{Path, PathBuf};
 /// Relative paths from `--game-bin` / `GTA2_GAME_BIN` are resolved against
 /// `cwd` at resolve time, so they keep working even though the game is later
 /// spawned with `current_dir = game_root`.
-pub fn resolve_game_bin(
-    argv: &[String],
-    cwd: &Path,
-    game_root: &Path,
-    exe_dir: &Path,
-) -> PathBuf {
+pub fn resolve_game_bin(argv: &[String], cwd: &Path, game_root: &Path, exe_dir: &Path) -> PathBuf {
     let p = if let Some(i) = argv.iter().position(|a| a == "--game-bin") {
         argv.get(i + 1).cloned()
     } else if let Ok(p) = std::env::var("GTA2_GAME_BIN") {
@@ -186,12 +181,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let gta2 = tmp.join("gta2");
         std::fs::write(&gta2, "").unwrap();
-        let got = resolve_game_bin(
-            &[],
-            Path::new("/some/cwd"),
-            Path::new("/game/root"),
-            &tmp,
-        );
+        let got = resolve_game_bin(&[], Path::new("/some/cwd"), Path::new("/game/root"), &tmp);
         assert_eq!(got, gta2);
         let _ = std::fs::remove_dir_all(&tmp);
     }

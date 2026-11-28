@@ -41,16 +41,9 @@ impl App {
         let lighting = parse_scr_lighting(&scr_data).expect("the lighting");
         let start = parse_scr_player_start(&scr_data).expect("the spawn");
         let mut renderer = MapRenderer::new(sty, pal_data.clone()).expect("the renderer");
-        renderer.set_lighting(
-            &map.lights,
-            lighting.ambient,
-            lighting.shading_level,
-            true,
-        );
+        renderer.set_lighting(&map.lights, lighting.ambient, lighting.shading_level, true);
         // The objects the level script places.
-        let script_objects = ScrFile::parse(&scr_data)
-            .expect("wil.scr parses")
-            .objects();
+        let script_objects = ScrFile::parse(&scr_data).expect("wil.scr parses").objects();
         renderer.set_script_objects(&script_objects, &map);
 
         // The player's sprites: the ped's own animations.
@@ -86,9 +79,7 @@ impl App {
             let player = renderer.player_mut().expect("the player");
             player.add_armour(60);
             player.add_score(1250);
-            player
-                .weapons
-                .add_weapon_with_ammo(WeaponType::Molotov, 10);
+            player.weapons.add_weapon_with_ammo(WeaponType::Molotov, 10);
         }
         Self {
             renderer,
@@ -130,7 +121,10 @@ impl eframe::App for App {
                 self.renderer.explosion_count(),
             );
             for (i, o) in self.renderer.thrown_debug().iter().enumerate() {
-                eprintln!("  thrown {}: pos ({:.2}, {:.2}, {:.2}) grenade {} fuse {}", i, o.0, o.1, o.2, o.3, o.4);
+                eprintln!(
+                    "  thrown {}: pos ({:.2}, {:.2}, {:.2}) grenade {} fuse {}",
+                    i, o.0, o.1, o.2, o.3, o.4
+                );
             }
         }
     }

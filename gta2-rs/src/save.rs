@@ -90,10 +90,9 @@ impl SaveGame {
                 .get(area)
                 .map(|name| (*name).to_string())
                 .unwrap_or_else(|| format!("Area {}", area + 1)),
-            SavedPlayMode::Bonus(stage) => format!(
-                "Bonus {}",
-                BONUS.get(stage).copied().unwrap_or('?')
-            ),
+            SavedPlayMode::Bonus(stage) => {
+                format!("Bonus {}", BONUS.get(stage).copied().unwrap_or('?'))
+            }
         }
     }
 
@@ -124,7 +123,10 @@ impl fmt::Display for SaveError {
             SaveError::Io(e) => write!(f, "save file error: {e}"),
             SaveError::Parse(e) => write!(f, "save file is corrupt: {e}"),
             SaveError::UnsupportedFormat(v) => {
-                write!(f, "save format {v} is newer than supported format {SAVE_FORMAT}")
+                write!(
+                    f,
+                    "save format {v} is newer than supported format {SAVE_FORMAT}"
+                )
             }
         }
     }
@@ -146,7 +148,9 @@ impl From<serde_json::Error> for SaveError {
 
 /// Path of one slot, e.g. `<root>/saves/slot3.g2save`.
 pub fn slot_path(game_root: &Path, slot: usize) -> PathBuf {
-    game_root.join("saves").join(format!("slot{}.g2save", slot + 1))
+    game_root
+        .join("saves")
+        .join(format!("slot{}.g2save", slot + 1))
 }
 
 /// Read a slot.  `Ok(None)` means the slot is empty.
@@ -232,17 +236,17 @@ mod tests {
             clock: 725.0,
             weapons: vec![
                 SavedWeapon { kind: 0, ammo: 99 },
-                SavedWeapon { kind: 3, ammo: 0xFFFF },
+                SavedWeapon {
+                    kind: 3,
+                    ammo: 0xFFFF,
+                },
             ],
             current_weapon: 3,
         }
     }
 
     fn temp_root(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "gta2-save-test-{}-{tag}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("gta2-save-test-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

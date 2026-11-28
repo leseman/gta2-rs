@@ -27,17 +27,17 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
+use gta2_rs::controls;
 use gta2_rs::map::*;
 use gta2_rs::radio::RadioPlayer;
 use gta2_rs::renderer::{MapRenderer, PlayerInput, PlayerSprites};
+use gta2_rs::save;
 use gta2_rs::scr::{ScrCar, ScrFile, ScrObject};
 use gta2_rs::sty::{SpritePalette, StyFile};
-use gta2_rs::controls;
-use gta2_rs::save;
 
 /// Bonus stage letters A..=I (shown underneath START PLAY IN AREA).
 const BONUS_LETTERS: &[char] = &['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
@@ -270,7 +270,11 @@ fn load_player_slots(game_root: &Path) -> Vec<PlayerSlot> {
         } else {
             (String::new(), false)
         };
-        slots.push(PlayerSlot { index: i, name, active });
+        slots.push(PlayerSlot {
+            index: i,
+            name,
+            active,
+        });
     }
     slots
 }
@@ -291,7 +295,9 @@ fn save_player_slot(game_root: &Path, slot: &PlayerSlot) {
 
 /// Delete a player slot (clear the DAT file).
 fn delete_player_slot(game_root: &Path, index: usize) {
-    let path = game_root.join("player").join(format!("plyslot{}.dat", index));
+    let path = game_root
+        .join("player")
+        .join(format!("plyslot{}.dat", index));
     let _ = std::fs::remove_file(&path);
 }
 
@@ -472,9 +478,7 @@ impl Settings {
                 .map(|n| n as u32)
                 .unwrap_or(d)
         };
-        let get_bool = |k: &str, d: bool| {
-            video.get(k).and_then(|v| v.as_bool()).unwrap_or(d)
-        };
+        let get_bool = |k: &str, d: bool| video.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
         // Manager sound volumes: 0..=127 with 127 = full (installer default).
         let get_vol = |k: &str| {
             sound
@@ -545,7 +549,7 @@ impl Settings {
             turn_right_dik: get_dik("3", 0x00CD),    // DIK_RIGHT
             // GNU binding slot 6 (the jump button), space by default.
             attack_dik: get_dik("4", 0x001D), // DIK_LCONTROL
-            jump_dik: get_dik("6", 0x0039), // DIK_SPACE
+            jump_dik: get_dik("6", 0x0039),   // DIK_SPACE
             // GNU binding slots 7 and 8 (the weapon buttons).
             prev_weapon_dik: get_dik("7", 0x002C), // DIK_Z
             next_weapon_dik: get_dik("8", 0x002D), // DIK_X
@@ -699,9 +703,7 @@ fn saved_play_mode(play: PlayMode) -> save::SavedPlayMode {
 }
 
 /// Collect the carried weapons (ammo > 0) and the selected weapon index.
-fn capture_weapons(
-    weapons: &gta2_rs::weapons::PlayerWeapons,
-) -> (Vec<save::SavedWeapon>, i16) {
+fn capture_weapons(weapons: &gta2_rs::weapons::PlayerWeapons) -> (Vec<save::SavedWeapon>, i16) {
     let mut out = Vec::new();
     for index in 0..gta2_rs::weapons::PlayerWeapons::ped_weapon_count() {
         let Some(kind) = gta2_rs::weapons::WeaponType::from_index(index as u8) else {
@@ -784,7 +786,11 @@ fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> {
     let data = match std::fs::read(&path) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("gta2: could not read high scores file: {} ({})", path.display(), e);
+            eprintln!(
+                "gta2: could not read high scores file: {} ({})",
+                path.display(),
+                e
+            );
             return Vec::new();
         }
     };
@@ -841,15 +847,15 @@ struct GameApp {
     audio_music_dirty: bool,
     audio_sfx_dirty: bool,
     in_options_menu: bool,
-    pause_row: usize, // 0=Resume game, 1=Play, 2=Options, 3=Quit
+    pause_row: usize,      // 0=Resume game, 1=Play, 2=Options, 3=Quit
     intro_selected: usize, // 0=PLAYER, 1=RESUME, 2=HIGH SCORES, 3=START PLAY IN AREA, 4=BONUS STAGE
     player_slots: Vec<PlayerSlot>,
     selected_slot: usize,
     areas: Vec<String>,
-    area_cursor: usize, // 0..=2 -> START PLAY IN AREA (area 1..3)
+    area_cursor: usize,        // 0..=2 -> START PLAY IN AREA (area 1..3)
     current_map: MapSelection, // style/map pair currently loaded
     current_play: PlayMode,    // area or bonus stage currently being played
-    bonus_cursor: usize, // 0..=8 -> BONUS STAGE (letter A..I)
+    bonus_cursor: usize,       // 0..=8 -> BONUS STAGE (letter A..I)
     edit_name: String,
     movie: Movie,
     delete_confirm_slot: usize,   // player slot pending deletion
@@ -1035,8 +1041,7 @@ fn random_seed() -> u64 {
 /// usually get different ones.
 fn random_station(car_index: usize, seed: u64) -> u32 {
     // SplitMix64: a small, fast mixer with good avalanche behaviour.
-    let mut z = seed
-        .wrapping_add((car_index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let mut z = seed.wrapping_add((car_index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^= z >> 31;
@@ -1214,15 +1219,26 @@ fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
         // The city ambience plays during gameplay and the pause menu until
         // the player actually leaves the level.
         Screen::Playing | Screen::Pause => MusicTrack::Ambient,
-        Screen::PauseMenu | Screen::MainMenu | Screen::OptionsMenu
-        | Screen::ControlSettings | Screen::LoadGame | Screen::SaveGame
-        | Screen::DeleteGame | Screen::QuitConfirm | Screen::NewGameConfirm
-        | Screen::LoadConfirm | Screen::DeleteConfirm | Screen::PlayMenu
-        | Screen::PausePlayMenu | Screen::AreaSelect | Screen::OverwriteConfirm
-        | Screen::SaveDeleteConfirm | Screen::Briefs | Screen::AudioSetup
-        | Screen::LanguageSetup | Screen::DisplaySetup => {
-            MusicTrack::Menu
-        }
+        Screen::PauseMenu
+        | Screen::MainMenu
+        | Screen::OptionsMenu
+        | Screen::ControlSettings
+        | Screen::LoadGame
+        | Screen::SaveGame
+        | Screen::DeleteGame
+        | Screen::QuitConfirm
+        | Screen::NewGameConfirm
+        | Screen::LoadConfirm
+        | Screen::DeleteConfirm
+        | Screen::PlayMenu
+        | Screen::PausePlayMenu
+        | Screen::AreaSelect
+        | Screen::OverwriteConfirm
+        | Screen::SaveDeleteConfirm
+        | Screen::Briefs
+        | Screen::AudioSetup
+        | Screen::LanguageSetup
+        | Screen::DisplaySetup => MusicTrack::Menu,
     }
 }
 
@@ -1231,25 +1247,52 @@ fn egui_key_to_dik(key: egui::Key) -> Option<u16> {
     use egui::Key as K;
     Some(match key {
         K::Escape => 0x01,
-        K::Num1 => 0x02, K::Num2 => 0x03, K::Num3 => 0x04, K::Num4 => 0x05,
-        K::Num5 => 0x06, K::Num6 => 0x07, K::Num7 => 0x08, K::Num8 => 0x09,
-        K::Num9 => 0x0A, K::Num0 => 0x0B,
+        K::Num1 => 0x02,
+        K::Num2 => 0x03,
+        K::Num3 => 0x04,
+        K::Num4 => 0x05,
+        K::Num5 => 0x06,
+        K::Num6 => 0x07,
+        K::Num7 => 0x08,
+        K::Num8 => 0x09,
+        K::Num9 => 0x0A,
+        K::Num0 => 0x0B,
         K::Minus => 0x0C,
         K::Equals => 0x0D,
         K::Backspace => 0x0E,
         K::Tab => 0x0F,
-        K::Q => 0x10, K::W => 0x11, K::E => 0x12, K::R => 0x13, K::T => 0x14,
-        K::Y => 0x15, K::U => 0x16, K::I => 0x17, K::O => 0x18, K::P => 0x19,
+        K::Q => 0x10,
+        K::W => 0x11,
+        K::E => 0x12,
+        K::R => 0x13,
+        K::T => 0x14,
+        K::Y => 0x15,
+        K::U => 0x16,
+        K::I => 0x17,
+        K::O => 0x18,
+        K::P => 0x19,
         K::OpenBracket => 0x1A,
         K::CloseBracket => 0x1B,
         K::Enter => 0x1C,
-        K::A => 0x1E, K::S => 0x1F, K::D => 0x20, K::F => 0x21, K::G => 0x22,
-        K::H => 0x23, K::J => 0x24, K::K => 0x25, K::L => 0x26, K::M => 0x32,
+        K::A => 0x1E,
+        K::S => 0x1F,
+        K::D => 0x20,
+        K::F => 0x21,
+        K::G => 0x22,
+        K::H => 0x23,
+        K::J => 0x24,
+        K::K => 0x25,
+        K::L => 0x26,
+        K::M => 0x32,
         K::Semicolon => 0x27,
         K::Quote => 0x28,
         K::Backtick => 0x29,
         K::Backslash => 0x2B,
-        K::Z => 0x2C, K::X => 0x2D, K::C => 0x2E, K::V => 0x2F, K::B => 0x30,
+        K::Z => 0x2C,
+        K::X => 0x2D,
+        K::C => 0x2E,
+        K::V => 0x2F,
+        K::B => 0x30,
         K::N => 0x31,
         K::Comma => 0x33,
         K::Period => 0x34,
@@ -1371,9 +1414,7 @@ fn dik_down(ui: &egui::Ui, dik: u16) -> bool {
                     .any(|&key| egui_key_to_dik(key) == Some(dik))
                     || i.events.iter().any(|e| match e {
                         egui::Event::Key {
-                            key,
-                            pressed: true,
-                            ..
+                            key, pressed: true, ..
                         } => egui_key_to_dik(*key) == Some(dik),
                         _ => false,
                     })
@@ -1429,9 +1470,18 @@ impl MapSelection {
     /// A normal playable area: 0 = area 1 (wil), 1 = area 2 (ste), 2 = area 3 (bil).
     const fn area(area: usize) -> Self {
         match area {
-            1 => Self { style: "ste", map: "ste" },
-            2 => Self { style: "bil", map: "bil" },
-            _ => Self { style: "wil", map: "wil" },
+            1 => Self {
+                style: "ste",
+                map: "ste",
+            },
+            2 => Self {
+                style: "bil",
+                map: "bil",
+            },
+            _ => Self {
+                style: "wil",
+                map: "wil",
+            },
         }
     }
 
@@ -1439,15 +1489,42 @@ impl MapSelection {
     /// style of the area it belongs to.
     const fn bonus(stage: usize) -> Self {
         match stage {
-            0 => Self { style: "wil", map: "lorne2e" }, // A
-            1 => Self { style: "wil", map: "lorne2m" }, // B
-            2 => Self { style: "wil", map: "lorne2h" }, // C
-            3 => Self { style: "ste", map: "mike1e" },  // D
-            4 => Self { style: "ste", map: "mike1m" },  // E
-            5 => Self { style: "ste", map: "mike1h" },  // F
-            6 => Self { style: "bil", map: "mike2e" },  // G
-            7 => Self { style: "bil", map: "mike2m" },  // H
-            _ => Self { style: "bil", map: "mike2h" },  // I
+            0 => Self {
+                style: "wil",
+                map: "lorne2e",
+            }, // A
+            1 => Self {
+                style: "wil",
+                map: "lorne2m",
+            }, // B
+            2 => Self {
+                style: "wil",
+                map: "lorne2h",
+            }, // C
+            3 => Self {
+                style: "ste",
+                map: "mike1e",
+            }, // D
+            4 => Self {
+                style: "ste",
+                map: "mike1m",
+            }, // E
+            5 => Self {
+                style: "ste",
+                map: "mike1h",
+            }, // F
+            6 => Self {
+                style: "bil",
+                map: "mike2e",
+            }, // G
+            7 => Self {
+                style: "bil",
+                map: "mike2m",
+            }, // H
+            _ => Self {
+                style: "bil",
+                map: "mike2h",
+            }, // I
         }
     }
 }
@@ -1473,8 +1550,8 @@ fn load_map(
 
     let sty = StyFile::parse(&sty_data)
         .map_err(|e| format!("failed to parse {}: {e}", sty_path.display()))?;
-    let gmp_map = parse_gmp(&gmp_data)
-        .map_err(|e| format!("failed to parse {}: {e}", gmp_path.display()))?;
+    let gmp_map =
+        parse_gmp(&gmp_data).map_err(|e| format!("failed to parse {}: {e}", gmp_path.display()))?;
 
     // Shipped levels always have a script; fall back to the engine's common
     // values if a custom map has none.
@@ -1500,51 +1577,52 @@ fn load_map(
     let pal_data = sty.extract_palette_data();
     let player_sprites = {
         let remap = player_start.map(|s| s.remap).unwrap_or(PLAYER_REMAP);
-        sty.sprite_graphic_bases().map(|bases| {
-            let ped_base = bases[1] as usize;
-            let frames = |first: usize, count: usize| {
-                (0..count)
-                    .map(|frame| {
-                        sty.parse_sprite(
-                            &pal_data,
-                            ped_base + first + frame,
-                            SpritePalette::PedRemap(remap),
-                        )
-                    })
-                    .collect::<Option<Vec<_>>>()
-                    .unwrap_or_default()
-            };
-            // The engine's animations:
-            //   Standing_2   baseId + 53  + frame   (4 frames)
-            //   Walking_0    baseId + 143 + frame   (6 frames)
-            //   Running_1    baseId + 135 + frame   (6 frames)
-            //   Jumping_5    baseId + 16  + frame   (8 frames)
-            //   Normal_Fall_11 baseId + 81 + frame  (17 frames)
-            // with baseId = 158 for `character_1`.
-            let standing = frames(PLAYER_STANDING_PED, PLAYER_STANDING_FRAMES);
-            let walk = frames(PLAYER_WALK_PED, PLAYER_WALK_FRAMES);
-            let run = frames(PLAYER_RUN_PED, PLAYER_RUN_FRAMES);
-            let walk_weapon = frames(PLAYER_WALK_WEAPON_PED, PLAYER_WALK_FRAMES);
-            let run_weapon = frames(PLAYER_RUN_WEAPON_PED, PLAYER_RUN_FRAMES);
-            let fire = frames(PLAYER_FIRE_PED, PLAYER_FIRE_FRAMES);
-            let punch = frames(PLAYER_PUNCH_PED, PLAYER_PUNCH_FRAMES);
-            let punch_move = frames(PLAYER_PUNCH_MOVE_PED, PLAYER_PUNCH_FRAMES);
-            let jump = frames(PLAYER_JUMP_PED, PLAYER_JUMP_FRAMES);
-            let fall = frames(PLAYER_FALL_PED, PLAYER_FALL_FRAMES);
-            PlayerSprites {
-                standing,
-                walk,
-                run,
-                walk_weapon,
-                run_weapon,
-                fire,
-                punch,
-                punch_move,
-                jump,
-                fall,
-            }
-        })
-        .unwrap_or_default()
+        sty.sprite_graphic_bases()
+            .map(|bases| {
+                let ped_base = bases[1] as usize;
+                let frames = |first: usize, count: usize| {
+                    (0..count)
+                        .map(|frame| {
+                            sty.parse_sprite(
+                                &pal_data,
+                                ped_base + first + frame,
+                                SpritePalette::PedRemap(remap),
+                            )
+                        })
+                        .collect::<Option<Vec<_>>>()
+                        .unwrap_or_default()
+                };
+                // The engine's animations:
+                //   Standing_2   baseId + 53  + frame   (4 frames)
+                //   Walking_0    baseId + 143 + frame   (6 frames)
+                //   Running_1    baseId + 135 + frame   (6 frames)
+                //   Jumping_5    baseId + 16  + frame   (8 frames)
+                //   Normal_Fall_11 baseId + 81 + frame  (17 frames)
+                // with baseId = 158 for `character_1`.
+                let standing = frames(PLAYER_STANDING_PED, PLAYER_STANDING_FRAMES);
+                let walk = frames(PLAYER_WALK_PED, PLAYER_WALK_FRAMES);
+                let run = frames(PLAYER_RUN_PED, PLAYER_RUN_FRAMES);
+                let walk_weapon = frames(PLAYER_WALK_WEAPON_PED, PLAYER_WALK_FRAMES);
+                let run_weapon = frames(PLAYER_RUN_WEAPON_PED, PLAYER_RUN_FRAMES);
+                let fire = frames(PLAYER_FIRE_PED, PLAYER_FIRE_FRAMES);
+                let punch = frames(PLAYER_PUNCH_PED, PLAYER_PUNCH_FRAMES);
+                let punch_move = frames(PLAYER_PUNCH_MOVE_PED, PLAYER_PUNCH_FRAMES);
+                let jump = frames(PLAYER_JUMP_PED, PLAYER_JUMP_FRAMES);
+                let fall = frames(PLAYER_FALL_PED, PLAYER_FALL_FRAMES);
+                PlayerSprites {
+                    standing,
+                    walk,
+                    run,
+                    walk_weapon,
+                    run_weapon,
+                    fire,
+                    punch,
+                    punch_move,
+                    jump,
+                    fall,
+                }
+            })
+            .unwrap_or_default()
     };
     let mut renderer = MapRenderer::new(sty, pal_data)
         .map_err(|e| format!("failed to create renderer for {}: {e}", selection.style))?;
@@ -1606,15 +1684,26 @@ impl GameApp {
         let player_slots = load_player_slots(game_root);
 
         let areas: Vec<String> = vec![
-            "1".to_string(), "2".to_string(), "3".to_string(),
-            "A".to_string(), "B".to_string(), "C".to_string(),
-            "D".to_string(), "E".to_string(), "F".to_string(),
-            "G".to_string(), "H".to_string(), "I".to_string(),
+            "1".to_string(),
+            "2".to_string(),
+            "3".to_string(),
+            "A".to_string(),
+            "B".to_string(),
+            "C".to_string(),
+            "D".to_string(),
+            "E".to_string(),
+            "F".to_string(),
+            "G".to_string(),
+            "H".to_string(),
+            "I".to_string(),
         ];
 
         let reload_signal = Arc::new(AtomicBool::new(false));
-        flag::register(signal_hook::consts::signal::SIGUSR1, Arc::clone(&reload_signal))
-            .expect("failed to register SIGUSR1 handler");
+        flag::register(
+            signal_hook::consts::signal::SIGUSR1,
+            Arc::clone(&reload_signal),
+        )
+        .expect("failed to register SIGUSR1 handler");
 
         let selected_high_score_area = 0;
         let high_scores = load_high_scores(game_root, selected_high_score_area);
@@ -1709,11 +1798,65 @@ impl GameApp {
             return None;
         }
         const TABLE: [&str; 0x3B] = [
-            "", "Esc", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=",
-            "Backspace", "Tab", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P",
-            "[", "]", "Enter", "L Ctrl", "A", "S", "D", "F", "G", "H", "J", "K",
-            "L", ";", "'", "`", "L Shift", "\\", "Z", "X", "C", "V", "B", "N", "M",
-            ",", ".", "/", "R Shift", "Num *", "L Alt", "Space", "Caps Lock",
+            "",
+            "Esc",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "0",
+            "-",
+            "=",
+            "Backspace",
+            "Tab",
+            "Q",
+            "W",
+            "E",
+            "R",
+            "T",
+            "Y",
+            "U",
+            "I",
+            "O",
+            "P",
+            "[",
+            "]",
+            "Enter",
+            "L Ctrl",
+            "A",
+            "S",
+            "D",
+            "F",
+            "G",
+            "H",
+            "J",
+            "K",
+            "L",
+            ";",
+            "'",
+            "`",
+            "L Shift",
+            "\\",
+            "Z",
+            "X",
+            "C",
+            "V",
+            "B",
+            "N",
+            "M",
+            ",",
+            ".",
+            "/",
+            "R Shift",
+            "Num *",
+            "L Alt",
+            "Space",
+            "Caps Lock",
         ];
         if k <= 0x3A {
             let n = TABLE[k as usize];
@@ -1723,22 +1866,54 @@ impl GameApp {
             return None;
         }
         const SW1: [&str; 14] = [
-            "Scroll Lock", "Num 7", "Num 8", "Num 9", "Num -", "Num 4", "Num 5",
-            "Num 6", "Num +", "Num 1", "Num 2", "Num 3", "Num 0", "Num .",
+            "Scroll Lock",
+            "Num 7",
+            "Num 8",
+            "Num 9",
+            "Num -",
+            "Num 4",
+            "Num 5",
+            "Num 6",
+            "Num +",
+            "Num 1",
+            "Num 2",
+            "Num 3",
+            "Num 0",
+            "Num .",
         ];
         if (0x46..=0x53).contains(&k) {
             return Some(SW1[(k - 0x46) as usize].into());
         }
-        if k == 0xC7 { return Some("Home".into()); }
-        if k == 0xC8 { return Some("Arrow Up".into()); }
-        if k == 0xC9 { return Some("Page Up".into()); }
-        if k == 0xCB { return Some("Arrow Left".into()); }
-        if k == 0xCD { return Some("Arrow Right".into()); }
-        if k == 0xCF { return Some("End".into()); }
-        if k == 0xD0 { return Some("Arrow Down".into()); }
-        if k == 0xD1 { return Some("Page Down".into()); }
-        if k == 0xD2 { return Some("Insert".into()); }
-        if k == 0xD3 { return Some("Delete".into()); }
+        if k == 0xC7 {
+            return Some("Home".into());
+        }
+        if k == 0xC8 {
+            return Some("Arrow Up".into());
+        }
+        if k == 0xC9 {
+            return Some("Page Up".into());
+        }
+        if k == 0xCB {
+            return Some("Arrow Left".into());
+        }
+        if k == 0xCD {
+            return Some("Arrow Right".into());
+        }
+        if k == 0xCF {
+            return Some("End".into());
+        }
+        if k == 0xD0 {
+            return Some("Arrow Down".into());
+        }
+        if k == 0xD1 {
+            return Some("Page Down".into());
+        }
+        if k == 0xD2 {
+            return Some("Insert".into());
+        }
+        if k == 0xD3 {
+            return Some("Delete".into());
+        }
         None
     }
 
@@ -1779,7 +1954,10 @@ impl GameApp {
     /// Build the credits roll text lines.
     fn credits_data() -> Vec<(u8, String)> {
         vec![
-            (Self::CREDIT_DEPT, "A ROCKSTAR PRODUCTION OF A DMA DESIGN GAME".to_string()),
+            (
+                Self::CREDIT_DEPT,
+                "A ROCKSTAR PRODUCTION OF A DMA DESIGN GAME".to_string(),
+            ),
             (Self::CREDIT_NORMAL, "".to_string()),
             (Self::CREDIT_GAME, "GTA2".to_string()),
             (Self::CREDIT_NORMAL, "".to_string()),
@@ -1813,7 +1991,10 @@ impl GameApp {
             (Self::CREDIT_NORMAL, "".to_string()),
             (Self::CREDIT_GAME, "GTA2".to_string()),
             (Self::CREDIT_NORMAL, "".to_string()),
-            (Self::CREDIT_NORMAL, "\u{a9} 1999 Rockstar Games".to_string()),
+            (
+                Self::CREDIT_NORMAL,
+                "\u{a9} 1999 Rockstar Games".to_string(),
+            ),
         ]
     }
 
@@ -2288,10 +2469,7 @@ impl GameApp {
             }
             ui.add_space(16.0);
         });
-        if back
-            || ui.input(|i| {
-                i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)
-            })
+        if back || ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter))
         {
             self.play_sfx("sfx_menu_back.wav");
             self.menu_back();
@@ -2319,7 +2497,11 @@ impl GameApp {
         // Row navigation, like the other menus (0 = music, 1 = SFX,
         // 2 = radio station, 3 = Restore defaults, 4 = Back).
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            self.audio_row = if self.audio_row == 0 { 4 } else { self.audio_row - 1 };
+            self.audio_row = if self.audio_row == 0 {
+                4
+            } else {
+                self.audio_row - 1
+            };
             self.play_sfx("sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
@@ -2400,12 +2582,15 @@ impl GameApp {
         let mut radio_step = 0;
         let mut radio_hovered = false;
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("Radio station").heading().color(radio_color));
+            ui.label(
+                egui::RichText::new("Radio station")
+                    .heading()
+                    .color(radio_color),
+            );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let left = ui.add(
-                    egui::Button::new(egui::RichText::new("<").heading()).frame(false),
-                );
+                let left =
+                    ui.add(egui::Button::new(egui::RichText::new("<").heading()).frame(false));
                 if left.hovered() {
                     radio_hovered = true;
                 }
@@ -2414,15 +2599,13 @@ impl GameApp {
                 }
 
                 let name = self.settings.radio_station_name();
-                let response =
-                    ui.label(egui::RichText::new(name).heading().color(radio_color));
+                let response = ui.label(egui::RichText::new(name).heading().color(radio_color));
                 if response.hovered() {
                     radio_hovered = true;
                 }
 
-                let right = ui.add(
-                    egui::Button::new(egui::RichText::new(">").heading()).frame(false),
-                );
+                let right =
+                    ui.add(egui::Button::new(egui::RichText::new(">").heading()).frame(false));
                 if right.hovered() {
                     radio_hovered = true;
                 }
@@ -2462,9 +2645,7 @@ impl GameApp {
         });
         if self.audio_row == 3 {
             // Consume Enter so a focused Back button does not also fire.
-            restore |= ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-            });
+            restore |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
 
         if restore {
@@ -2523,9 +2704,7 @@ impl GameApp {
             back = response.clicked();
         });
         if self.audio_row == 4 {
-            back |= ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-            });
+            back |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
         if back || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             let mut persist = false;
@@ -2626,7 +2805,11 @@ impl GameApp {
         let mut selector_step = 0;
         let mut selector_hovered = false;
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("Lighting").heading().color(lighting_color));
+            ui.label(
+                egui::RichText::new("Lighting")
+                    .heading()
+                    .color(lighting_color),
+            );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let left =
@@ -2639,8 +2822,7 @@ impl GameApp {
                 }
 
                 let name = self.settings.lighting_mode.label();
-                let response =
-                    ui.label(egui::RichText::new(name).heading().color(lighting_color));
+                let response = ui.label(egui::RichText::new(name).heading().color(lighting_color));
                 if response.hovered() {
                     selector_hovered = true;
                 }
@@ -2675,7 +2857,11 @@ impl GameApp {
         let mut dragged = false;
 
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("Brightness").heading().color(brightness_color));
+            ui.label(
+                egui::RichText::new("Brightness")
+                    .heading()
+                    .color(brightness_color),
+            );
             ui.add_space(4.0);
 
             // Red accent for the filled track and the handle.
@@ -2750,9 +2936,7 @@ impl GameApp {
             restore = response.clicked();
         });
         if self.menu_selected == 2 {
-            restore |= ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-            });
+            restore |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
         if restore {
             self.settings.lighting_mode = LightingMode::TimeBased;
@@ -2783,9 +2967,7 @@ impl GameApp {
             back = response.clicked();
         });
         if self.menu_selected == 3 {
-            back |= ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-            });
+            back |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
         if back || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.play_sfx("sfx_menu_back.wav");
@@ -2807,7 +2989,11 @@ impl GameApp {
         ui.add_space(24.0);
 
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            self.menu_selected = if self.menu_selected == 0 { 2 } else { self.menu_selected - 1 };
+            self.menu_selected = if self.menu_selected == 0 {
+                2
+            } else {
+                self.menu_selected - 1
+            };
             self.play_sfx("sfx_menu_up.wav");
         }
         if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
@@ -3225,16 +3411,56 @@ impl GameApp {
         // Available remappable actions mapped to the game's Settings dik fields.
         // Each entry: (display name, field getter, field setter).
         let actions: &[(&str, &dyn Fn(&Settings) -> u16, &dyn Fn(&mut Settings, u16))] = &[
-            ("Forward", &|s: &Settings| s.move_forward_dik, &|s: &mut Settings, v: u16| s.move_forward_dik = v),
-            ("Backward", &|s: &Settings| s.move_backward_dik, &|s: &mut Settings, v: u16| s.move_backward_dik = v),
-            ("Strafe Left", &|s: &Settings| s.turn_left_dik, &|s: &mut Settings, v: u16| s.turn_left_dik = v),
-            ("Strafe Right", &|s: &Settings| s.turn_right_dik, &|s: &mut Settings, v: u16| s.turn_right_dik = v),
-            ("Attack (Fire)", &|s: &Settings| s.attack_dik, &|s: &mut Settings, v: u16| s.attack_dik = v),
-            ("Jump", &|s: &Settings| s.jump_dik, &|s: &mut Settings, v: u16| s.jump_dik = v),
-            ("Prev Weapon", &|s: &Settings| s.prev_weapon_dik, &|s: &mut Settings, v: u16| s.prev_weapon_dik = v),
-            ("Next Weapon", &|s: &Settings| s.next_weapon_dik, &|s: &mut Settings, v: u16| s.next_weapon_dik = v),
-            ("Radio Prev", &|s: &Settings| s.radio_prev_dik, &|s: &mut Settings, v: u16| s.radio_prev_dik = v),
-            ("Radio Next", &|s: &Settings| s.radio_next_dik, &|s: &mut Settings, v: u16| s.radio_next_dik = v),
+            (
+                "Forward",
+                &|s: &Settings| s.move_forward_dik,
+                &|s: &mut Settings, v: u16| s.move_forward_dik = v,
+            ),
+            (
+                "Backward",
+                &|s: &Settings| s.move_backward_dik,
+                &|s: &mut Settings, v: u16| s.move_backward_dik = v,
+            ),
+            (
+                "Strafe Left",
+                &|s: &Settings| s.turn_left_dik,
+                &|s: &mut Settings, v: u16| s.turn_left_dik = v,
+            ),
+            (
+                "Strafe Right",
+                &|s: &Settings| s.turn_right_dik,
+                &|s: &mut Settings, v: u16| s.turn_right_dik = v,
+            ),
+            (
+                "Attack (Fire)",
+                &|s: &Settings| s.attack_dik,
+                &|s: &mut Settings, v: u16| s.attack_dik = v,
+            ),
+            (
+                "Jump",
+                &|s: &Settings| s.jump_dik,
+                &|s: &mut Settings, v: u16| s.jump_dik = v,
+            ),
+            (
+                "Prev Weapon",
+                &|s: &Settings| s.prev_weapon_dik,
+                &|s: &mut Settings, v: u16| s.prev_weapon_dik = v,
+            ),
+            (
+                "Next Weapon",
+                &|s: &Settings| s.next_weapon_dik,
+                &|s: &mut Settings, v: u16| s.next_weapon_dik = v,
+            ),
+            (
+                "Radio Prev",
+                &|s: &Settings| s.radio_prev_dik,
+                &|s: &mut Settings, v: u16| s.radio_prev_dik = v,
+            ),
+            (
+                "Radio Next",
+                &|s: &Settings| s.radio_next_dik,
+                &|s: &mut Settings, v: u16| s.radio_next_dik = v,
+            ),
         ];
         let n_actions = actions.len();
         // Navigable rows: the bindings, then Restore defaults, then Back.
@@ -3295,9 +3521,12 @@ impl GameApp {
                         repeat: false,
                         ..
                     } => {
-                        let Some(dik) = egui_key_to_dik(key) else { continue };
+                        let Some(dik) = egui_key_to_dik(key) else {
+                            continue;
+                        };
                         // Check duplicate against all current dik values
-                        let all_diks: Vec<u16> = actions.iter().map(|(_, g, _)| g(&self.settings)).collect();
+                        let all_diks: Vec<u16> =
+                            actions.iter().map(|(_, g, _)| g(&self.settings)).collect();
                         if let Some(pos) = all_diks.iter().position(|&d| d == dik) {
                             if pos != slot {
                                 let other_name = actions[pos].0;
@@ -3325,10 +3554,10 @@ impl GameApp {
             }
         } else {
             ui.add_space(10.0);
-            ui.label(egui::RichText::new(
-                "Arrow keys: navigate  Enter / Left Click: remap  Esc: back",
-            )
-            .weak());
+            ui.label(
+                egui::RichText::new("Arrow keys: navigate  Enter / Left Click: remap  Esc: back")
+                    .weak(),
+            );
             ui.add_space(10.0);
         }
 
@@ -3338,18 +3567,16 @@ impl GameApp {
             let dik = getter(&self.settings);
             let label = self.dik_name(dik).unwrap_or_else(|| format!("{dik:#06x}"));
             let label_text = format!("{name: >16}:  [{label}]");
-            let response = ui.add(
-                egui::SelectableLabel::new(
-                    selected,
-                    egui::RichText::new(&label_text)
-                        .heading()
-                        .color(if selected {
-                            egui::Color32::RED
-                        } else {
-                            egui::Color32::WHITE
-                        }),
-                ),
-            );
+            let response = ui.add(egui::SelectableLabel::new(
+                selected,
+                egui::RichText::new(&label_text)
+                    .heading()
+                    .color(if selected {
+                        egui::Color32::RED
+                    } else {
+                        egui::Color32::WHITE
+                    }),
+            ));
             if response.hovered() {
                 self.options_row = i;
             }
@@ -3390,9 +3617,7 @@ impl GameApp {
             restore = response.clicked();
         });
         if self.options_row == restore_row {
-            restore |= ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-            });
+            restore |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
         if restore {
             self.settings.move_forward_dik = 0xC8;
@@ -3430,9 +3655,7 @@ impl GameApp {
             back = response.clicked();
         });
         if self.options_row == back_row {
-            back |= ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-            });
+            back |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
         if back || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.play_sfx("sfx_menu_back.wav");
@@ -3469,22 +3692,20 @@ impl GameApp {
         // Highlight the currently selected menu item
         let player_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 0;
 
-        let player_response = ui.add(
-            egui::SelectableLabel::new(
-                player_selected,
-                egui::RichText::new(if player_selected {
-                    format!("< {} >", player_label)
-                } else {
-                    player_label.clone()
-                })
-                .heading()
-                .color(if player_selected {
-                    egui::Color32::RED
-                } else {
-                    egui::Color32::WHITE
-                }),
-            ),
-        );
+        let player_response = ui.add(egui::SelectableLabel::new(
+            player_selected,
+            egui::RichText::new(if player_selected {
+                format!("< {} >", player_label)
+            } else {
+                player_label.clone()
+            })
+            .heading()
+            .color(if player_selected {
+                egui::Color32::RED
+            } else {
+                egui::Color32::WHITE
+            }),
+        ));
         if player_response.hovered() {
             self.intro_selected = 0;
         }
@@ -3498,18 +3719,20 @@ impl GameApp {
         let resume_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 1;
         let resume_active = slot.active || !slot.name.is_empty();
         let resume_text = self.label("savepos", "RESUME SAVED STATUS");
-        let resume_response = ui.add(
-            egui::SelectableLabel::new(
-                resume_selected,
-                egui::RichText::new(resume_text)
-                    .heading()
-                    .color(if resume_active {
-                        if resume_selected { egui::Color32::RED } else { egui::Color32::WHITE }
+        let resume_response = ui.add(egui::SelectableLabel::new(
+            resume_selected,
+            egui::RichText::new(resume_text)
+                .heading()
+                .color(if resume_active {
+                    if resume_selected {
+                        egui::Color32::RED
                     } else {
-                        egui::Color32::GRAY
-                    }),
-            ),
-        );
+                        egui::Color32::WHITE
+                    }
+                } else {
+                    egui::Color32::GRAY
+                }),
+        ));
         if resume_response.hovered() {
             self.intro_selected = 1;
         }
@@ -3521,14 +3744,16 @@ impl GameApp {
 
         // VIEW HIGH SCORES
         let hs_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 2;
-        let hs_response = ui.add(
-            egui::SelectableLabel::new(
-                hs_selected,
-                egui::RichText::new(self.label("hi_scre", "VIEW HIGH SCORES"))
-                    .heading()
-                    .color(if hs_selected { egui::Color32::RED } else { egui::Color32::WHITE }),
-            ),
-        );
+        let hs_response = ui.add(egui::SelectableLabel::new(
+            hs_selected,
+            egui::RichText::new(self.label("hi_scre", "VIEW HIGH SCORES"))
+                .heading()
+                .color(if hs_selected {
+                    egui::Color32::RED
+                } else {
+                    egui::Color32::WHITE
+                }),
+        ));
         if hs_response.hovered() {
             self.intro_selected = 2;
         }
@@ -3541,18 +3766,20 @@ impl GameApp {
         // START PLAY IN AREA — capped to areas 1..=3. Left/right scrolls only
         // between the 3 areas when this item is selected.
         let area_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 3;
-        let area_response = ui.add(
-            egui::SelectableLabel::new(
-                area_selected,
-                egui::RichText::new(if area_selected {
-                    format!("< {} >", self.label("strtlev", "START PLAY IN AREA"))
-                } else {
-                    self.label("strtlev", "START PLAY IN AREA")
-                })
-                .heading()
-                .color(if area_selected { egui::Color32::RED } else { egui::Color32::WHITE }),
-            ),
-        );
+        let area_response = ui.add(egui::SelectableLabel::new(
+            area_selected,
+            egui::RichText::new(if area_selected {
+                format!("< {} >", self.label("strtlev", "START PLAY IN AREA"))
+            } else {
+                self.label("strtlev", "START PLAY IN AREA")
+            })
+            .heading()
+            .color(if area_selected {
+                egui::Color32::RED
+            } else {
+                egui::Color32::WHITE
+            }),
+        ));
         if area_response.hovered() {
             self.intro_selected = 3;
         }
@@ -3562,9 +3789,15 @@ impl GameApp {
         // Area number 1..=3. Only 1, 2, 3 are available.
         let area_num = self.area_cursor + 1;
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new(format!("{}", area_num))
-                .color(if area_selected { egui::Color32::RED } else { egui::Color32::GRAY })
-                .heading());
+            ui.label(
+                egui::RichText::new(format!("{}", area_num))
+                    .color(if area_selected {
+                        egui::Color32::RED
+                    } else {
+                        egui::Color32::GRAY
+                    })
+                    .heading(),
+            );
         });
 
         ui.add_space(12.0);
@@ -3572,18 +3805,20 @@ impl GameApp {
         // BONUS STAGE — separate menu item, options A..=I. Left/right scrolls
         // only between the 9 bonus stages when this item is selected.
         let bonus_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 4;
-        let bonus_response = ui.add(
-            egui::SelectableLabel::new(
-                bonus_selected,
-                egui::RichText::new(if bonus_selected {
-                    format!("< {} >", self.bonus_stage_label())
-                } else {
-                    self.bonus_stage_label()
-                })
-                .heading()
-                .color(if bonus_selected { egui::Color32::RED } else { egui::Color32::WHITE }),
-            ),
-        );
+        let bonus_response = ui.add(egui::SelectableLabel::new(
+            bonus_selected,
+            egui::RichText::new(if bonus_selected {
+                format!("< {} >", self.bonus_stage_label())
+            } else {
+                self.bonus_stage_label()
+            })
+            .heading()
+            .color(if bonus_selected {
+                egui::Color32::RED
+            } else {
+                egui::Color32::WHITE
+            }),
+        ));
         if bonus_response.hovered() {
             self.intro_selected = 4;
         }
@@ -3592,9 +3827,15 @@ impl GameApp {
         }
         let bonus_letter = BONUS_LETTERS[self.bonus_cursor];
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new(bonus_letter.to_string())
-                .color(if bonus_selected { egui::Color32::RED } else { egui::Color32::GRAY })
-                .heading());
+            ui.label(
+                egui::RichText::new(bonus_letter.to_string())
+                    .color(if bonus_selected {
+                        egui::Color32::RED
+                    } else {
+                        egui::Color32::GRAY
+                    })
+                    .heading(),
+            );
         });
 
         ui.add_space(40.0);
@@ -3602,14 +3843,17 @@ impl GameApp {
         // Key legend at bottom — only when the player-selection entry is the
         // top/selected option (Enter edits the name, Delete deletes the player).
         if matches!(self.screen, Screen::Intro) && self.intro_selected == 0 {
-            ui.label(egui::RichText::new(format!(
-                "{}: {}   {}: {}",
-                self.label("ent_i", "ENTER"),
-                self.label("edtname", "EDIT NAME"),
-                self.label("del_i", "DELETE"),
-                self.label("clrchar", "DELETE PLAYER")
-            ))
-            .weak().small());
+            ui.label(
+                egui::RichText::new(format!(
+                    "{}: {}   {}: {}",
+                    self.label("ent_i", "ENTER"),
+                    self.label("edtname", "EDIT NAME"),
+                    self.label("del_i", "DELETE"),
+                    self.label("clrchar", "DELETE PLAYER")
+                ))
+                .weak()
+                .small(),
+            );
         }
 
         // Handle keyboard input for menu navigation
@@ -3803,14 +4047,17 @@ impl GameApp {
         ui.label(egui::RichText::new(display).heading());
         ui.add_space(24.0);
 
-        ui.label(egui::RichText::new(format!(
-            "{}: {}   {}: {}",
-            self.label("ent_i", "ENTER"),
-            self.label("edtname", "ENTER NAME"),
-            self.label("bspc_i", "BACKSPACE"),
-            self.label("delch_i", "DELETE LETTER")
-        ))
-        .weak().small());
+        ui.label(
+            egui::RichText::new(format!(
+                "{}: {}   {}: {}",
+                self.label("ent_i", "ENTER"),
+                self.label("edtname", "ENTER NAME"),
+                self.label("bspc_i", "BACKSPACE"),
+                self.label("delch_i", "DELETE LETTER")
+            ))
+            .weak()
+            .small(),
+        );
 
         // Handle text input
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -3834,10 +4081,15 @@ impl GameApp {
             self.edit_name.pop();
         }
         // Capture text input
-        for text in ui.input(|i| i.events.iter().filter_map(|e| match e {
-            egui::Event::Text(t) => Some(t.clone()),
-            _ => None,
-        }).collect::<Vec<_>>()) {
+        for text in ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Text(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        }) {
             for c in text.chars() {
                 if self.edit_name.len() < 8 && (c.is_alphanumeric() || c == ' ') {
                     self.edit_name.push(c);
@@ -3877,7 +4129,11 @@ impl GameApp {
             let yes = self.delete_confirm_choice == 0;
             let yes_label = self.label("yes", "YEAH!");
             if yes {
-                ui.label(egui::RichText::new(yes_label).color(egui::Color32::RED).heading());
+                ui.label(
+                    egui::RichText::new(yes_label)
+                        .color(egui::Color32::RED)
+                        .heading(),
+                );
             } else {
                 ui.label(egui::RichText::new(yes_label).heading());
             }
@@ -3885,7 +4141,11 @@ impl GameApp {
             let no = self.delete_confirm_choice == 1;
             let no_label = self.label("no", "NO WAY!");
             if no {
-                ui.label(egui::RichText::new(no_label).color(egui::Color32::RED).heading());
+                ui.label(
+                    egui::RichText::new(no_label)
+                        .color(egui::Color32::RED)
+                        .heading(),
+                );
             } else {
                 ui.label(egui::RichText::new(no_label).heading());
             }
@@ -4227,7 +4487,7 @@ impl GameApp {
             // (`Player::field_8A_hand_brake_or_jump_changed`), so only the
             // key-down frame counts.
             attack: dik_down(ui, self.settings.attack_dik)
-            || ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary)),
+                || ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary)),
             jump: dik_pressed(ui, self.settings.jump_dik),
             // The weapon buttons cycle through the weapons the player has
             // ammo for (`Player::SelectNextOrPrevWeapon_5649D0`).
@@ -4315,11 +4575,10 @@ impl GameApp {
                     self.cheat_buffer_pos = 0;
                     if let Some(renderer) = self.map_renderer.as_mut() {
                         if let Some(player) = renderer.player_mut() {
-                            for index in 0..gta2_rs::weapons::PlayerWeapons::ped_weapon_count()
-                                as u8
+                            for index in
+                                0..gta2_rs::weapons::PlayerWeapons::ped_weapon_count() as u8
                             {
-                                let Some(kind) =
-                                    gta2_rs::weapons::WeaponType::from_index(index)
+                                let Some(kind) = gta2_rs::weapons::WeaponType::from_index(index)
                                 else {
                                     continue;
                                 };
@@ -4398,7 +4657,7 @@ impl GameApp {
         }
     }
 
-/// Bring the Rust Manager to the front, or spawn it if it is not running.
+    /// Bring the Rust Manager to the front, or spawn it if it is not running.
     fn open_manager(&self) {
         let exe = match std::env::current_exe() {
             Ok(e) => e,
@@ -4534,9 +4793,7 @@ impl GameApp {
             Err(e) => {
                 // ffmpeg is optional: without it the intro movie is skipped
                 // and the game continues to the title screen.
-                eprintln!(
-                    "gta2: skipping intro movie (cannot run {ffmpeg}: {e})"
-                );
+                eprintln!("gta2: skipping intro movie (cannot run {ffmpeg}: {e})");
                 self.movie.started = true;
                 return false;
             }
@@ -4564,19 +4821,24 @@ impl GameApp {
         let tmp = std::env::temp_dir().join(format!("gta2_intro_audio_{}.wav", std::process::id()));
         let extract = Command::new(find_ffmpeg())
             .args([
-                "-hide_banner", "-loglevel", "error",
-                "-i", &path.to_string_lossy(),
-                "-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                &path.to_string_lossy(),
+                "-vn",
+                "-acodec",
+                "pcm_s16le",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
                 &tmp.to_string_lossy(),
             ])
             .status();
         if extract.map(|s| s.success()).unwrap_or(false) {
             let gain = format!("{:.3}", manager_volume(self.settings.cd_vol));
-            if let Ok(child) = Command::new("afplay")
-                .args(["-v", &gain])
-                .arg(&tmp)
-                .spawn()
-            {
+            if let Ok(child) = Command::new("afplay").args(["-v", &gain]).arg(&tmp).spawn() {
                 self.movie.audio_child = Some(child);
                 self.movie.audio_tmp = Some(tmp);
                 return;
@@ -4828,22 +5090,19 @@ impl GameApp {
             self.stop_car_radio();
             return;
         }
-        
+
         let Some((file, _)) = RADIO_STATIONS.get(station as usize) else {
             self.stop_car_radio();
             return;
         };
-        
+
         let path = gtaudio_dir(&self.game_root).join(file);
         // The radio is music, so it uses the CD volume.
         // `update` collects the segments that are ready, starts the track
         // over when it reached its end, and advances the transmitters.
         self.car_radio.update();
-        self.car_radio.tune(
-            station,
-            &path,
-            manager_volume(self.settings.cd_vol),
-        );
+        self.car_radio
+            .tune(station, &path, manager_volume(self.settings.cd_vol));
     }
 
     /// Stop the car radio.
@@ -4875,8 +5134,7 @@ impl GameApp {
     /// Step the radio selection by `delta` entries (wrapping) and preview the
     /// newly selected station immediately.
     fn cycle_radio_station(&mut self, delta: i32) {
-        self.settings.radio_station =
-            next_radio_station(self.settings.radio_station, delta);
+        self.settings.radio_station = next_radio_station(self.settings.radio_station, delta);
         self.stop_radio_preview();
         self.start_radio_preview();
         // Set timer to display the new station name for 3 seconds.
@@ -4917,10 +5175,7 @@ fn ensure_looping_music(slot: &mut Option<Child>, path: &Path, volume: f32) {
         .spawn()
     {
         Ok(child) => *slot = Some(child),
-        Err(e) => eprintln!(
-            "gta2: could not start afplay for {}: {e}",
-            path.display()
-        ),
+        Err(e) => eprintln!("gta2: could not start afplay for {}: {e}", path.display()),
     }
 }
 
@@ -5087,9 +5342,8 @@ impl eframe::App for GameApp {
         // Intro movie: skip with ESC/ENTER, start when on the title screen.
         let mut skip_movie = false;
         if self.movie.playing {
-            let skip = ctx.input(|i| {
-                i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)
-            });
+            let skip =
+                ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter));
             if skip {
                 // Consume the key press so the screen handlers in this same
                 // frame don't react to it (Enter would re-trigger PLAY, Escape
@@ -5104,7 +5358,11 @@ impl eframe::App for GameApp {
                 self.title_selected = 0;
             }
         }
-        if !skip_movie && !self.movie.started && self.screen == Screen::Title && self.settings.do_play_movie {
+        if !skip_movie
+            && !self.movie.started
+            && self.screen == Screen::Title
+            && self.settings.do_play_movie
+        {
             // Stop menu music before the movie starts (movie has its own audio).
             self.stop_menu_music();
             self.movie_start();
@@ -5187,7 +5445,8 @@ impl eframe::App for GameApp {
                 let size = movie_display_size(tex.size_vec2(), available.size());
                 let rect = egui::Rect::from_center_size(available.center(), size);
                 // The bars around the movie are black.
-                ui.painter_at(available).rect_filled(available, 0.0, egui::Color32::BLACK);
+                ui.painter_at(available)
+                    .rect_filled(available, 0.0, egui::Color32::BLACK);
                 egui::Image::new((tex.id(), size)).paint_at(ui, rect);
             } else {
                 match self.screen {
@@ -5276,11 +5535,7 @@ fn main() {
     let game_root = game_root.unwrap_or_else(|| {
         // Probe for GTA2 install: cwd, cwd/GTA2, cwd/GTA 2
         let here = std::path::Path::new(".");
-        let cands = [
-            here.to_path_buf(),
-            here.join("GTA2"),
-            here.join("GTA 2"),
-        ];
+        let cands = [here.to_path_buf(), here.join("GTA2"), here.join("GTA 2")];
         let mut chosen = here.to_path_buf();
         for c in &cands {
             if c.join("data").is_dir() {
@@ -5301,12 +5556,16 @@ fn main() {
     };
 
     let font_data = load_font();
-    let result = eframe::run_native("GTA2", native, Box::new(move |cc| {
-        if let Some(fonts) = font_data {
-            cc.egui_ctx.set_fonts(fonts);
-        }
-        Ok(Box::new(app))
-    }));
+    let result = eframe::run_native(
+        "GTA2",
+        native,
+        Box::new(move |cc| {
+            if let Some(fonts) = font_data {
+                cc.egui_ctx.set_fonts(fonts);
+            }
+            Ok(Box::new(app))
+        }),
+    );
 
     let _ = result;
 }

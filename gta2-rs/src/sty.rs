@@ -21,7 +21,6 @@
 //!   OBJI  - Object info
 //!   RECY  - Recycle data
 
-
 /// STY file header
 #[derive(Debug, Clone, Copy)]
 pub struct StyHeader {
@@ -142,7 +141,6 @@ pub struct StyCarInfo {
     pub remaps: Vec<u8>,
 }
 
-
 /// Door entry for ped entry/exit position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct door_info {
@@ -151,7 +149,6 @@ pub struct door_info {
     /// Y position relative to car centre.
     pub ry: i8,
 }
-
 
 /// Bitmap fields for car info_flags.
 /// Bit definitions for the car's info_flags byte.
@@ -247,7 +244,9 @@ impl StyFile {
 
     /// Get a section by type (e.g., b"TILE", b"PPAL", b"PALX").
     pub fn get_section(&self, section_type: &[u8; 4]) -> Option<&StySection> {
-        self.sections.iter().find(|s| &s.section_type == section_type)
+        self.sections
+            .iter()
+            .find(|s| &s.section_type == section_type)
     }
 
     /// Get all sections of a given type.
@@ -293,10 +292,7 @@ impl StyFile {
             if palx.data.len() < (i + 1) * 2 {
                 break;
             }
-            phys_palette.push(u16::from_le_bytes([
-                palx.data[i * 2],
-                palx.data[i * 2 + 1],
-            ]));
+            phys_palette.push(u16::from_le_bytes([palx.data[i * 2], palx.data[i * 2 + 1]]));
         }
 
         let ppal_data = ppal.data.clone();
@@ -459,9 +455,7 @@ impl StyFile {
             let _passengers = section.data[pos + 5];
             let _wreck = section.data[pos + 6];
             let rating = section.data[pos + 7];
-            let remaps: Vec<u8> = section.data
-                [pos + 14..pos + 14 + num_remaps as usize]
-                .to_vec();
+            let remaps: Vec<u8> = section.data[pos + 14..pos + 14 + num_remaps as usize].to_vec();
             let _fwo = section.data[pos + 8];
             let _rwo = section.data[pos + 9];
             let _fwo2 = section.data[pos + 10];
@@ -553,12 +547,8 @@ impl StyFile {
         let virtual_palette = match palette {
             SpritePalette::Own => pd.sprite_base.wrapping_add(index as u16),
             SpritePalette::PedRemap(remap) => pd.ped_remap_base.wrapping_add(remap as u16),
-            SpritePalette::CodeObjRemap(remap) => {
-                pd.code_obj_remap_base.wrapping_add(remap as u16)
-            }
-            SpritePalette::CarRemap(remap) => {
-                pd.car_remap_base.wrapping_add(remap as u16)
-            }
+            SpritePalette::CodeObjRemap(remap) => pd.code_obj_remap_base.wrapping_add(remap as u16),
+            SpritePalette::CarRemap(remap) => pd.car_remap_base.wrapping_add(remap as u16),
         };
         let colors = Self::palette_for_virtual(pal_data, virtual_palette);
 
@@ -605,9 +595,7 @@ impl StyFile {
     /// Each tile uses its own virtual palette: tile_id + tile_palette_base.
     /// Returns Vec of 992 tiles (index = tile_id).
     pub fn parse_tiles(&self, pal_data: &Option<PaletteData>) -> Result<Vec<StyTile>, String> {
-        let section = self
-            .get_section(b"TILE")
-            .ok_or("TILE section not found")?;
+        let section = self.get_section(b"TILE").ok_or("TILE section not found")?;
 
         let data = &section.data;
         const TILE_SIZE: usize = 64 * 64; // 4096 bytes per tile
@@ -649,7 +637,7 @@ impl StyFile {
                         rgba.push(rgb[0]); // R
                         rgba.push(rgb[1]); // G
                         rgba.push(rgb[2]); // B
-                        rgba.push(255);    // A
+                        rgba.push(255); // A
                     }
                 }
             }
@@ -671,20 +659,14 @@ mod tests {
 
     #[test]
     fn test_parse_fstyle_sty() {
-        let data =
-            std::fs::read("../data/fstyle.sty")
-                .expect("fstyle.sty should exist");
+        let data = std::fs::read("../data/fstyle.sty").expect("fstyle.sty should exist");
         let sty = StyFile::parse(&data).expect("fstyle.sty should parse");
 
         assert_eq!(sty.version, 700);
         assert!(!sty.sections.is_empty());
 
         // Check for expected sections
-        let section_types: Vec<[u8; 4]> = sty
-            .sections
-            .iter()
-            .map(|s| s.section_type)
-            .collect();
+        let section_types: Vec<[u8; 4]> = sty.sections.iter().map(|s| s.section_type).collect();
         assert!(section_types.contains(&b"PPAL"), "Should have PPAL section");
         assert!(section_types.contains(&b"PALX"), "Should have PALX section");
         assert!(section_types.contains(&b"SPRB"), "Should have SPRB section");
@@ -694,9 +676,7 @@ mod tests {
     /// map object sprites (`ObjectDefinitions::CreateMapObjectDefinitions_533300`).
     #[test]
     fn map_object_info_gives_every_type_a_sprite_range() {
-        let data =
-            std::fs::read("../data/wil.sty")
-                .expect("wil.sty should exist");
+        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
         let info = sty.map_object_info();
@@ -723,35 +703,31 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_wil_sty() {        let data =
-            std::fs::read("../data/wil.sty")
-                .expect("wil.sty should exist");
+    fn test_parse_wil_sty() {
+        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
         assert_eq!(sty.version, 700);
         assert!(!sty.sections.is_empty());
 
         // Check for expected sections
-        let section_types: Vec<[u8; 4]> = sty
-            .sections
-            .iter()
-            .map(|s| s.section_type)
-            .collect();
+        let section_types: Vec<[u8; 4]> = sty.sections.iter().map(|s| s.section_type).collect();
         assert!(section_types.contains(&b"TILE"), "Should have TILE section");
         assert!(section_types.contains(&b"PPAL"), "Should have PPAL section");
         assert!(section_types.contains(&b"PALX"), "Should have PALX section");
 
         // TILE section should be large (tile graphics)
         if let Some(tile_sec) = sty.get_section(b"TILE") {
-            assert!(tile_sec.data.len() > 1_000_000, "TILE section should be large");
+            assert!(
+                tile_sec.data.len() > 1_000_000,
+                "TILE section should be large"
+            );
         }
     }
 
     #[test]
     fn test_parse_ste_sty() {
-        let data =
-            std::fs::read("../data/ste.sty")
-                .expect("ste.sty should exist");
+        let data = std::fs::read("../data/ste.sty").expect("ste.sty should exist");
         let sty = StyFile::parse(&data).expect("ste.sty should parse");
 
         assert_eq!(sty.version, 700);
@@ -760,9 +736,7 @@ mod tests {
 
     #[test]
     fn test_parse_bil_sty() {
-        let data =
-            std::fs::read("../data/bil.sty")
-                .expect("bil.sty should exist");
+        let data = std::fs::read("../data/bil.sty").expect("bil.sty should exist");
         let sty = StyFile::parse(&data).expect("bil.sty should parse");
 
         assert_eq!(sty.version, 700);
@@ -771,16 +745,18 @@ mod tests {
 
     #[test]
     fn test_parse_tiles() {
-        let data =
-            std::fs::read("../data/wil.sty")
-                .expect("wil.sty should exist");
+        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
         // Get palette data from PALX/PPAL/PALB
-        let pal_data = sty.extract_palette_data().expect("Should extract palette data");
+        let pal_data = sty
+            .extract_palette_data()
+            .expect("Should extract palette data");
 
         // Parse tiles
-        let tiles = sty.parse_tiles(&Some(pal_data)).expect("Should parse tiles");
+        let tiles = sty
+            .parse_tiles(&Some(pal_data))
+            .expect("Should parse tiles");
         assert_eq!(tiles.len(), 992, "Should have 992 tiles");
 
         // Check first tile has non-zero pixels
@@ -794,45 +770,50 @@ mod tests {
 
     #[test]
     fn test_parse_tiles_ste() {
-        let data =
-            std::fs::read("../data/ste.sty")
-                .expect("ste.sty should exist");
+        let data = std::fs::read("../data/ste.sty").expect("ste.sty should exist");
         let sty = StyFile::parse(&data).expect("ste.sty should parse");
-        let pal_data = sty.extract_palette_data().expect("Should extract palette data");
-        let tiles = sty.parse_tiles(&Some(pal_data)).expect("Should parse tiles");
+        let pal_data = sty
+            .extract_palette_data()
+            .expect("Should extract palette data");
+        let tiles = sty
+            .parse_tiles(&Some(pal_data))
+            .expect("Should parse tiles");
         assert_eq!(tiles.len(), 992);
     }
 
     #[test]
     fn test_parse_tiles_bil() {
-        let data =
-            std::fs::read("../data/bil.sty")
-                .expect("bil.sty should exist");
+        let data = std::fs::read("../data/bil.sty").expect("bil.sty should exist");
         let sty = StyFile::parse(&data).expect("bil.sty should parse");
-        let pal_data = sty.extract_palette_data().expect("Should extract palette data");
-        let tiles = sty.parse_tiles(&Some(pal_data)).expect("Should parse tiles");
+        let pal_data = sty
+            .extract_palette_data()
+            .expect("Should extract palette data");
+        let tiles = sty
+            .parse_tiles(&Some(pal_data))
+            .expect("Should parse tiles");
         assert_eq!(tiles.len(), 992);
     }
 
     #[test]
     fn test_palette_bases_are_cumulative() {
-        let data = std::fs::read("../data/wil.sty")
-            .expect("wil.sty should exist");
+        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data().expect("palette data");
 
         // PALB stores counts (992 tile palettes, 2089 sprite palettes...).
         // Bases are cumulative sums, so tiles start at 0 and sprites at 992.
         assert_eq!(pal.tile_base, 0, "tile palette base must be 0");
-        assert_eq!(pal.sprite_base, 992, "sprite base = number of tile palettes");
+        assert_eq!(
+            pal.sprite_base, 992,
+            "sprite base = number of tile palettes"
+        );
         assert_eq!(pal.car_remap_base, 3081, "car remap base");
         assert_eq!(pal.ped_remap_base, 3118, "ped remap base");
     }
 
     #[test]
     fn test_sprite_graphic_bases() {
-        let data = std::fs::read("../data/wil.sty")
-            .expect("wil.sty should exist");
+        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
         // SPRB counts (77 car, 474 ped, 552 code object, ...) become the
@@ -846,8 +827,7 @@ mod tests {
 
     #[test]
     fn test_parse_ped_sprites() {
-        let data = std::fs::read("../data/wil.sty")
-            .expect("wil.sty should exist");
+        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data();
 
@@ -884,8 +864,7 @@ mod tests {
     /// the models 13, 36, 50 and 65 - they must not share one sprite.
     #[test]
     fn the_car_models_use_different_sprites() {
-        let data = std::fs::read("../data/wil.sty")
-            .expect("wil.sty should exist");
+        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data();
 
@@ -941,8 +920,7 @@ mod tests {
 
     #[test]
     fn test_physical_palettes_are_column_major() {
-        let data = std::fs::read("../data/wil.sty")
-            .expect("wil.sty should exist");
+        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data().expect("palette data");
 
@@ -961,8 +939,7 @@ mod tests {
 
     #[test]
     fn test_tiles_are_paged() {
-        let data = std::fs::read("../data/wil.sty")
-            .expect("wil.sty should exist");
+        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data();
 
@@ -980,9 +957,7 @@ mod tests {
 
     #[test]
     fn test_section_sizes() {
-        let data =
-            std::fs::read("../data/fstyle.sty")
-                .expect("fstyle.sty should exist");
+        let data = std::fs::read("../data/fstyle.sty").expect("fstyle.sty should exist");
         let sty = StyFile::parse(&data).expect("fstyle.sty should parse");
 
         // PALX should be 32768 bytes
@@ -1042,9 +1017,7 @@ impl DeltaStore {
         for _ in 0..num_sprites {
             deltas.push(Vec::new());
         }
-        Self {
-            deltas,
-        }
+        Self { deltas }
     }
 
     /// Add a delta for the given sprite index.

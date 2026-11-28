@@ -247,7 +247,6 @@ pub struct Shot {
     pub muzzle: f32,
 }
 
-
 /// The weapon types (`weapon_type` in `enums.hpp`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
@@ -680,7 +679,9 @@ impl PlayerWeapons {
     /// The ticks until the weapon in the hands can fire again
     /// (`Weapon::field_2_reload_timer`).
     pub fn reload_timer(&self) -> u8 {
-        self.current().map(|weapon| weapon.reload_timer()).unwrap_or(0)
+        self.current()
+            .map(|weapon| weapon.reload_timer())
+            .unwrap_or(0)
     }
 
     /// Remove a weapon from the list of the player's weapons.
@@ -714,7 +715,9 @@ impl PlayerWeapons {
     pub fn set_current_index(&mut self, index: i16) {
         self.current = if index >= 0
             && (index as usize) < Self::ped_weapon_count()
-            && self.weapon_at(index).is_some_and(|weapon| weapon.has_ammo())
+            && self
+                .weapon_at(index)
+                .is_some_and(|weapon| weapon.has_ammo())
         {
             index
         } else {
@@ -743,7 +746,10 @@ impl PlayerWeapons {
     /// Does the player have ammo for any weapon
     /// (`Player::HasAnyAmmo_564940`)?
     pub fn has_any_ammo(&self) -> bool {
-        self.weapons.iter().take(Self::ped_weapon_count()).any(|w| w.ammo > 0)
+        self.weapons
+            .iter()
+            .take(Self::ped_weapon_count())
+            .any(|w| w.ammo > 0)
     }
 
     /// Give the player a weapon and its ammo
@@ -902,10 +908,7 @@ mod tests {
         // A second weapon does not change the one in the hands.
         assert!(weapons.add_weapon_with_ammo(WeaponType::Smg, 20));
         assert_eq!(weapons.current_kind(), Some(WeaponType::Pistol));
-        assert_eq!(
-            weapons.weapon(WeaponType::Smg).map(|w| w.clips()),
-            Some(20)
-        );
+        assert_eq!(weapons.weapon(WeaponType::Smg).map(|w| w.clips()), Some(20));
     }
 
     /// The weapons can be cycled through, but only the ones with ammo.
@@ -1036,9 +1039,19 @@ mod tests {
         assert_eq!(weapons.current_kind(), Some(WeaponType::Pistol));
         // The pistol fires a clip and loses it: the weapon is out.
         assert_eq!(weapons.fire(0.0).len(), 1, "the pistol fires");
-        assert!(!weapons.weapon(WeaponType::Pistol).expect("the pistol").has_ammo());
-        assert!(weapons.remove(WeaponType::Pistol), "the empty weapon is out");
-        assert_eq!(weapons.current_kind(), None, "the emptied weapon is not in the hands");
+        assert!(!weapons
+            .weapon(WeaponType::Pistol)
+            .expect("the pistol")
+            .has_ammo());
+        assert!(
+            weapons.remove(WeaponType::Pistol),
+            "the empty weapon is out"
+        );
+        assert_eq!(
+            weapons.current_kind(),
+            None,
+            "the emptied weapon is not in the hands"
+        );
         assert!(!weapons.has_any_ammo());
     }
 
