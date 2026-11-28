@@ -4909,12 +4909,16 @@ fn ensure_looping_music(slot: &mut Option<Child>, path: &Path, volume: f32) {
         return;
     }
     let gain = format!("{:.3}", volume.clamp(0.0, 1.0));
-    if let Ok(child) = std::process::Command::new("afplay")
+    match std::process::Command::new("afplay")
         .args(["-v", &gain])
         .arg(path)
         .spawn()
     {
-        *slot = Some(child);
+        Ok(child) => *slot = Some(child),
+        Err(e) => eprintln!(
+            "gta2: could not start afplay for {}: {e}",
+            path.display()
+        ),
     }
 }
 

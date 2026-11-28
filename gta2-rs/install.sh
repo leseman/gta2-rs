@@ -33,9 +33,8 @@ install_binary() {
     echo "installed $UNIFIED/$name"
 }
 
-install_binary target/release/gta2-manager-rs gta2-manager-rs
 install_binary target/release/gta2 gta2
 
 echo ""
-echo "Done.  Run the manager with:"
-echo "  cd $UNIFIED && ./gta2-manager-rs"
+echo "Done.  Run the game with:"
+echo "  cd $UNIFIED && ./gta2"

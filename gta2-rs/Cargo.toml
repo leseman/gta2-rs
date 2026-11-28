@@ -3,6 +3,14 @@ name = "gta2-rs"
 version = "0.1.0"
 edition = "2021"
 description = "Rust rebuild of GTA2 (1999) — gameplay, rendering, and engine-faithful mechanics"
+# `src/main.rs` is the retired GTA2 Manager.  Cargo would otherwise build it
+# as a second binary called `gta2-rs`; the game is `src/bin/gta2.rs` and is
+# declared explicitly below.
+autobins = false
+
+[[bin]]
+name = "gta2"
+path = "src/bin/gta2.rs"
 
 [dependencies]
 eframe = "0.31"
