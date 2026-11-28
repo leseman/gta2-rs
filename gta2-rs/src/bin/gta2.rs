@@ -5244,11 +5244,14 @@ impl eframe::App for GameApp {
     /// via the OS close button). Stop all audio so nothing keeps playing
     /// after the game has exited.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // Never leave afplay/ffmpeg running after the window closes.
+        // Never leave afplay/ffmpeg running after the window closes.  The
+        // car radio matters most here: it is a looping afplay process that
+        // otherwise keeps playing after the red close button was pressed.
         self.stop_menu_music();
         self.stop_credits_music();
         self.stop_ambient_music();
         self.stop_radio_preview();
+        self.stop_car_radio();
         self.movie_skip();
     }
 }
@@ -5839,6 +5842,33 @@ mod tests {
         assert!(app.car_radio_child.is_none());
         assert!(app.ambient_music_child.is_some());
         app.stop_ambient_music();
+    }
+
+    #[test]
+    fn closing_the_window_stops_every_audio_child() {
+        let mut app = test_app();
+        app.map_renderer = Some(renderer_in_car(0));
+        app.game_root = PathBuf::from(DATA);
+
+        app.start_menu_music();
+        app.start_ambient_music();
+        app.start_car_radio();
+        assert!(app.menu_music_child.is_some());
+        assert!(app.ambient_music_child.is_some());
+        assert!(app.car_radio_child.is_some());
+
+        // The red close button ends the event loop and eframe calls the
+        // `on_exit` hook; no screen transition runs, so the hook itself must
+        // stop every external player.
+        <GameApp as eframe::App>::on_exit(&mut app, None);
+
+        assert!(app.menu_music_child.is_none(), "menu music must stop");
+        assert!(app.ambient_music_child.is_none(), "ambience must stop");
+        assert!(app.car_radio_child.is_none(), "car radio must stop");
+        assert!(app.credits_music_child.is_none());
+        assert!(app.radio_preview_child.is_none());
+        assert!(app.movie.child.is_none());
+        assert!(app.movie.audio_child.is_none());
     }
 
     #[test]
