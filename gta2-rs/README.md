@@ -6,22 +6,22 @@ Rust rebuild of GTA2 (1999) — gameplay, rendering, and engine-faithful mechani
 
 ```
 GTA2-RE/
-├── gta2-rs/                 # Source code (Cargo project)
+├── gta2-rs/                 # Source code (Cargo package)
 │   ├── src/                 # All Rust source
-│   ├── tests/               # 253 tests (all pass)
+│   ├── tests/               # Integration tests
 │   ├── examples/
 │   ├── Cargo.toml
-│   ├── Cargo.lock
 │   ├── MicrogrammaD-Bold.ttf
-│   └── target/
+│   └── docs/                # Documentation
+│       ├── game-re.md           # GTA2 game engine RE notes (active)
+│       ├── manager-re.md        # GTA2 Manager RE notes (archived)
+│       └── development-practices.md # Project conventions
+├── target/                 # Cargo build output (workspace root)
 ├── data/                    # Game data (wil.gmp, wil.sty, wil.scr, etc.)
 ├── player/                  # Player saves
 ├── gta2                     # Built game binary (run this)
 ├── gta2.toml                # Settings (persists to game root)
-└── gta2-rs/docs/            # Documentation
-    ├── game-re.md           # GTA2 game engine RE notes (active)
-    ├── manager-re.md        # GTA2 Manager RE notes (archived)
-    └── development-practices.md # Project conventions
+└── Cargo.toml               # Workspace manifest
 ```
 
 ## Run the Game
@@ -50,12 +50,22 @@ The game finds its data directory (`data/` with `wil.gmp`, `wil.sty`, `wil.scr`,
 
 ## Build
 
+The Cargo workspace root is the repository root, so the release build lands in
+`target/release/gta2` — **not** in `gta2-rs/target/`.
+
 ```sh
-cd gta2-rs
-cargo build --release --bin gta2    # builds to target/release/gta2
+cd /Users/leseman/Documents/GTA2-RE
+cargo build --release --bin gta2        # builds to target/release/gta2
+
+# Put the game where it finds its data (the repository root):
+cp target/release/gta2 gta2.new && chmod +x gta2.new && mv -f gta2.new gta2
 ```
 
-All 253 tests pass:
+> The copy goes through a temporary name on purpose: a plain `cp` writes into
+> the existing inode and macOS may then refuse to execute the file with
+> *SIGKILL (Code Signature Invalid)*. Renaming gives the file a fresh inode.
+
+All 268 tests pass:
 ```sh
 cargo test
 ```
@@ -100,19 +110,20 @@ Settings are **auto-saved** immediately when changed in the in-game settings men
 ## Testing
 
 ```sh
-cd gta2-rs
-cargo test                    # all 253 tests
-cargo test --lib              # library unit tests
-cargo test --bin gta2         # binary integration tests
-cargo test --test renderer_smoke # smoke tests with real game data
+cd /Users/leseman/Documents/GTA2-RE
+cargo test                    # all 268 tests
+cargo test --lib              # library unit tests (205)
+cargo test --bin gta2         # binary tests (63)
 ```
+
+The binary tests run against the real game data in `data/`, so they need the
+full game installation next to the repository.
 
 ## Architecture
 
 - **`gta2-rs` crate** — Core library with renderer, map parser, physics, etc.
 - **`src/bin/gta2.rs`** — Game binary with integrated settings UI
 - **`src/radio.rs`** — Radio stations as continuous broadcasts (transmitters)
-- **`tests/renderer_smoke.rs`** — Smoke tests against real game data
 - **`docs/game-re.md`** — GTA2 game engine reverse-engineering notes (active)
 - **`docs/manager-re.md`** — GTA2 Manager reverse-engineering notes (archived)
 - **`docs/development-practices.md`** — Project conventions and workflow

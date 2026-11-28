@@ -21,6 +21,10 @@ cd "$(dirname "$0")"
 UNIFIED="${1:-gta2-unified}"
 mkdir -p "$UNIFIED"
 
+# The Cargo workspace root is the parent directory, so the release build
+# lands in ../target/release - not in gta2-rs/target/release.
+BUILD_DIR="${CARGO_TARGET_DIR:-../target}/release"
+
 install_binary() {
     local src="$1" name="$2"
     if [ ! -f "$src" ]; then
@@ -33,7 +37,7 @@ install_binary() {
     echo "installed $UNIFIED/$name"
 }
 
-install_binary target/release/gta2 gta2
+install_binary "$BUILD_DIR/gta2" gta2
 
 echo ""
 echo "Done.  Run the game with:"
