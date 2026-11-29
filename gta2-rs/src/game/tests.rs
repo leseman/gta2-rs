@@ -1614,3 +1614,431 @@ fn radio_stations_match_gtaudio_files() {
         Some(Path::new("/tmp/gta2root").join("data/GTAudio/1.wav"))
     );
 }
+
+// ---------------------------------------------------------------------------
+// The settings file (`gta2.toml`)
+// ---------------------------------------------------------------------------
+
+/// Load the settings from a TOML snippet written to a temporary file.
+fn settings_from_toml(name: &str, text: &str) -> Settings {
+    let path = std::env::temp_dir().join(format!(
+        "gta2_test_settings_{name}_{:x}.toml",
+        std::process::id()
+    ));
+    std::fs::write(&path, text).unwrap();
+    let settings = Settings::load(&path);
+    let _ = std::fs::remove_file(&path);
+    settings
+}
+
+/// A fresh temporary directory to save a settings file into.
+fn settings_tmp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "gta2_test_settings_{name}_{:x}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn settings_roundtrip_through_toml() {
+    let dir = settings_tmp_dir("roundtrip");
+    let path = dir.join("gta2.toml");
+
+    let mut s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    s.language = 'f';
+    s.gamma = 17;
+    s.cd_vol = 40;
+    s.sfx_vol = 90;
+    s.lighting_mode = LightingMode::Dusk;
+    s.move_forward_dik = 0x11;
+    s.radio_station = 3;
+    s.save(&path).unwrap();
+
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.language, 'f');
+    assert_eq!(loaded.gamma, 17);
+    assert_eq!(loaded.cd_vol, 40);
+    assert_eq!(loaded.sfx_vol, 90);
+    assert_eq!(loaded.lighting_mode, LightingMode::Dusk);
+    assert_eq!(loaded.move_forward_dik, 0x11);
+    assert_eq!(loaded.radio_station, 3);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_control_defaults_match_gta2_install_reg() {
+    // gta2_install.reg Control section, value order "0".."11" (original).
+    // The game configures the slots it uses: 0..3 (movement), 4 (attack),
+    // 6 (jump), 7/8 (weapons) and the rebuild's radio slots 12/13.
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert_eq!(s.move_forward_dik, 0xC8); // Up
+    assert_eq!(s.move_backward_dik, 0xD0); // Down
+    assert_eq!(s.turn_left_dik, 0xCB); // Left
+    assert_eq!(s.turn_right_dik, 0xCD); // Right
+    assert_eq!(s.attack_dik, 0x1D); // L Ctrl
+    assert_eq!(s.jump_dik, 0x39); // Space
+    assert_eq!(s.prev_weapon_dik, 0x2C); // Z
+    assert_eq!(s.next_weapon_dik, 0x2D); // X
+    assert_eq!(s.radio_prev_dik, 0x1A); // '['
+    assert_eq!(s.radio_next_dik, 0x1B); // ']'
+}
+
+#[test]
+fn settings_partial_control_section_uses_defaults() {
+    let s = settings_from_toml("partial_control", "[option]\nlanguage = 's'\n");
+    assert_eq!(s.language, 's');
+    // The missing [control] section falls back to the defaults.
+    assert_eq!(s.move_forward_dik, 0xC8);
+    assert_eq!(s.jump_dik, 0x39);
+    assert_eq!(s.radio_next_dik, 0x1B);
+}
+
+#[test]
+fn settings_sound_defaults_match_installer_seeding() {
+    // reg_open_section create=1 seeds CDVol/SFXVol = 0x7f (notes §5.3).
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert_eq!(s.cd_vol, 0x7f);
+    assert_eq!(s.sfx_vol, 0x7f);
+}
+
+#[test]
+fn settings_partial_sound_section_uses_installer_defaults() {
+    let s = settings_from_toml("partial_sound", "[sound]\nsfx_vol = 40\n");
+    assert_eq!(s.sfx_vol, 40);
+    assert_eq!(s.cd_vol, 0x7f); // missing value -> installer default
+}
+
+#[test]
+fn settings_legacy_lighting_boolean_is_honoured() {
+    // The original's Noon/Dusk switch is the [video] lighting boolean.
+    let s = settings_from_toml("lighting_false", "[video]\nlighting = false\n");
+    assert_eq!(s.lighting_mode, LightingMode::Noon);
+    let s = settings_from_toml("lighting_true", "[video]\nlighting = true\n");
+    assert_eq!(s.lighting_mode, LightingMode::Dusk);
+}
+
+#[test]
+fn settings_gamma_defaults_to_10_and_parses() {
+    // absent [video] gamma key => default 10 (FUN_00409E63)
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert_eq!(s.gamma, 10);
+    let s = settings_from_toml("gamma", "[video]\ngamma = 5\n");
+    assert_eq!(s.gamma, 5);
+}
+
+#[test]
+fn settings_start_mode_defaults_to_windowed() {
+    // absent [video] start_mode key => default 1 = Window; the mapping is
+    // inverted (true = Window, false = Full Screen).
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert!(s.start_mode);
+    let s = settings_from_toml("start_mode", "[video]\nstart_mode = false\n");
+    assert!(!s.start_mode);
+}
+
+#[test]
+fn settings_max_frame_rate_defaults_to_enabled() {
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert!(s.max_frame_rate);
+    let s = settings_from_toml("max_frame_rate", "[video]\nmax_frame_rate = false\n");
+    assert!(!s.max_frame_rate);
+}
+
+#[test]
+fn settings_lighting_roundtrips_through_settings_file() {
+    let dir = settings_tmp_dir("lighting_roundtrip");
+    let path = dir.join("gta2.toml");
+
+    for mode in [
+        LightingMode::Dusk,
+        LightingMode::Noon,
+        LightingMode::TimeBased,
+    ] {
+        let mut s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+        s.lighting_mode = mode;
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).lighting_mode, mode);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_defaults_when_the_file_is_missing() {
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert_eq!(s.language, DEFAULT_LANGUAGE);
+    assert_eq!(s.lighting_mode, LightingMode::TimeBased);
+    assert_eq!(s.gamma, 10);
+    assert!(s.max_frame_rate);
+    assert!(s.start_mode);
+    assert!(s.do_play_movie);
+    assert_eq!(s.full_width, 640);
+    assert_eq!(s.full_height, 480);
+    assert_eq!(s.window_width, 640);
+    assert_eq!(s.window_height, 480);
+    assert_eq!(s.cd_vol, 127);
+    assert_eq!(s.sfx_vol, 127);
+    assert_eq!(s.radio_station, 0);
+}
+
+#[test]
+fn settings_language_is_read_from_the_option_section() {
+    let s = settings_from_toml("language", "[option]\nlanguage = \"f\"\n");
+    assert_eq!(s.language, 'f');
+    assert_eq!(language_index(s.language), 1); // French
+                                               // Only the first character counts.
+    let s = settings_from_toml("language_long", "[option]\nlanguage = \"german\"\n");
+    assert_eq!(s.language, 'g');
+}
+
+#[test]
+fn settings_lighting_mode_key_selects_the_mode() {
+    let s = settings_from_toml("mode_noon", "[video]\nlighting_mode = \"noon\"\n");
+    assert_eq!(s.lighting_mode, LightingMode::Noon);
+    let s = settings_from_toml("mode_dusk", "[video]\nlighting_mode = \"dusk\"\n");
+    assert_eq!(s.lighting_mode, LightingMode::Dusk);
+    let s = settings_from_toml("mode_time", "[video]\nlighting_mode = \"time\"\n");
+    assert_eq!(s.lighting_mode, LightingMode::TimeBased);
+}
+
+#[test]
+fn settings_lighting_mode_defaults_to_time_based() {
+    // A fresh install has neither key, and the rebuild defaults to the
+    // clock-driven mode (the original manager defaulted to Dusk).
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert_eq!(s.lighting_mode, LightingMode::TimeBased);
+    // An unknown mode key falls back to the legacy boolean, and without
+    // that key to the default.
+    let s = settings_from_toml("mode_bogus", "[video]\nlighting_mode = \"bogus\"\n");
+    assert_eq!(s.lighting_mode, LightingMode::TimeBased);
+}
+
+#[test]
+fn settings_lighting_mode_key_accepts_the_time_based_aliases() {
+    for key in ["time", "time_based", "time-based", "TIME"] {
+        let s = settings_from_toml(
+            "mode_alias",
+            &format!("[video]\nlighting_mode = \"{key}\"\n"),
+        );
+        assert_eq!(s.lighting_mode, LightingMode::TimeBased, "key {key}");
+    }
+}
+
+#[test]
+fn settings_do_play_movie_defaults_on_and_parses() {
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert!(s.do_play_movie);
+    let s = settings_from_toml("movie", "[video]\ndo_play_movie = false\n");
+    assert!(!s.do_play_movie);
+}
+
+#[test]
+fn settings_window_and_full_sizes_default_and_parse() {
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert_eq!((s.full_width, s.full_height), (640, 480));
+    assert_eq!((s.window_width, s.window_height), (640, 480));
+
+    let s = settings_from_toml(
+        "sizes",
+        "[video]\nfull_width = 800\nfull_height = 600\n\
+         window_width = 1024\nwindow_height = 768\n",
+    );
+    assert_eq!((s.full_width, s.full_height), (800, 600));
+    assert_eq!((s.window_width, s.window_height), (1024, 768));
+}
+
+#[test]
+fn settings_radio_station_defaults_to_zero_and_wraps() {
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert_eq!(s.radio_station, 0);
+
+    // The selection includes "Radio off", so there are 12 choices.
+    let s = settings_from_toml("radio", "[sound]\nradio_station = 13\n");
+    assert_eq!(s.radio_station, 13 % RADIO_SELECTION_COUNT);
+
+    // A negative value is clamped to zero.
+    let s = settings_from_toml("radio_negative", "[sound]\nradio_station = -5\n");
+    assert_eq!(s.radio_station, 0);
+}
+
+#[test]
+fn settings_radio_control_keys_default_to_brackets() {
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert_eq!(s.radio_prev_dik, 0x1A); // '['
+    assert_eq!(s.radio_next_dik, 0x1B); // ']');
+
+    let s = settings_from_toml("radio_keys", "[control]\n\"12\" = 44\n\"13\" = 45\n");
+    assert_eq!(s.radio_prev_dik, 44);
+    assert_eq!(s.radio_next_dik, 45);
+}
+
+#[test]
+fn settings_movement_control_keys_default_to_the_arrows() {
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert_eq!(s.move_forward_dik, 0xC8);
+    assert_eq!(s.move_backward_dik, 0xD0);
+    assert_eq!(s.turn_left_dik, 0xCB);
+    assert_eq!(s.turn_right_dik, 0xCD);
+
+    let s = settings_from_toml(
+        "movement_keys",
+        "[control]\n\"0\" = 17\n\"1\" = 18\n\"2\" = 19\n\"3\" = 20\n",
+    );
+    assert_eq!(s.move_forward_dik, 17);
+    assert_eq!(s.move_backward_dik, 18);
+    assert_eq!(s.turn_left_dik, 19);
+    assert_eq!(s.turn_right_dik, 20);
+}
+
+#[test]
+fn settings_weapon_control_keys_default_to_z_and_x() {
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert_eq!(s.prev_weapon_dik, 0x2C); // Z
+    assert_eq!(s.next_weapon_dik, 0x2D); // X
+
+    let s = settings_from_toml("weapon_keys", "[control]\n\"7\" = 30\n\"8\" = 31\n");
+    assert_eq!(s.prev_weapon_dik, 30);
+    assert_eq!(s.next_weapon_dik, 31);
+}
+
+#[test]
+fn settings_jump_and_attack_control_keys_have_defaults() {
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert_eq!(s.attack_dik, 0x1D); // L Ctrl
+    assert_eq!(s.jump_dik, 0x39); // Space
+
+    let s = settings_from_toml("action_keys", "[control]\n\"4\" = 42\n\"6\" = 43\n");
+    assert_eq!(s.attack_dik, 42);
+    assert_eq!(s.jump_dik, 43);
+}
+
+#[test]
+fn settings_volume_percent_rounds_to_the_nearest_percent() {
+    assert_eq!(volume_percent(0), 0);
+    assert_eq!(volume_percent(127), 100);
+    assert_eq!(volume_percent(64), 50); // 50.4 %
+    assert_eq!(volume_percent(63), 50); // 49.6 %
+    assert_eq!(volume_percent(1), 1); // 0.8 %
+}
+
+#[test]
+fn settings_volume_percent_clamps_above_127() {
+    // The registry values are 0..=127; anything above is treated as full.
+    assert_eq!(volume_percent(128), 100);
+    assert_eq!(volume_percent(255), 100);
+}
+
+#[test]
+fn settings_reload_replaces_the_values() {
+    let dir = settings_tmp_dir("reload");
+    let path = dir.join("gta2.toml");
+    std::fs::write(&path, "[option]\nlanguage = \"i\"\n[video]\ngamma = 3\n").unwrap();
+
+    let mut s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert_eq!(s.language, DEFAULT_LANGUAGE);
+    assert_eq!(s.gamma, 10);
+
+    s.reload(&path);
+    assert_eq!(s.language, 'i');
+    assert_eq!(s.gamma, 3);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_save_writes_every_section() {
+    let dir = settings_tmp_dir("sections");
+    let path = dir.join("gta2.toml");
+    Settings::load(Path::new("/nonexistent/gta2.toml"))
+        .save(&path)
+        .unwrap();
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    for section in ["[option]", "[video]", "[sound]", "[control]"] {
+        assert!(text.contains(section), "missing {section} in:\n{text}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_save_writes_the_control_bindings() {
+    let dir = settings_tmp_dir("control_bindings");
+    let path = dir.join("gta2.toml");
+    let mut s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    s.move_forward_dik = 0x11;
+    s.radio_next_dik = 0x2D;
+    s.save(&path).unwrap();
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("\"0\" = 17"),
+        "missing forward binding:\n{text}"
+    );
+    assert!(
+        text.contains("\"13\" = 45"),
+        "missing radio binding:\n{text}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_malformed_file_falls_back_to_the_defaults() {
+    let s = settings_from_toml("malformed", "this is not = = toml\n");
+    assert_eq!(s.language, DEFAULT_LANGUAGE);
+    assert_eq!(s.gamma, 10);
+    assert_eq!(s.move_forward_dik, 0xC8);
+}
+
+// ---------------------------------------------------------------------------
+// The input mapping and the game-root probe
+// ---------------------------------------------------------------------------
+
+#[test]
+fn egui_key_mapping_spot_checks() {
+    assert_eq!(egui_key_to_dik(egui::Key::A), Some(0x1E));
+    assert_eq!(egui_key_to_dik(egui::Key::Num0), Some(0x0B));
+    assert_eq!(egui_key_to_dik(egui::Key::ArrowUp), Some(0xC8));
+    assert_eq!(egui_key_to_dik(egui::Key::Space), Some(0x39));
+    assert_eq!(egui_key_to_dik(egui::Key::F1), None); // invalid as in original
+}
+
+#[test]
+fn game_root_probe_prefers_cwd_then_link_names() {
+    let base = std::env::temp_dir().join(format!("gta2_test_game_root_{:x}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+
+    // The base directory itself is an install -> it wins immediately.
+    std::fs::create_dir_all(base.join("a/data")).unwrap();
+    assert_eq!(probe_game_root(&base.join("a")), base.join("a"));
+
+    // Otherwise cwd/GTA2 (the symlink case) is the next candidate.
+    std::fs::create_dir_all(base.join("b/GTA2/data")).unwrap();
+    assert_eq!(probe_game_root(&base.join("b")), base.join("b/GTA2"));
+
+    // `GTA 2` (with a space) is the third candidate.
+    std::fs::create_dir_all(base.join("c/GTA 2/data")).unwrap();
+    assert_eq!(probe_game_root(&base.join("c")), base.join("c/GTA 2"));
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn game_root_probe_falls_back_to_the_base_directory() {
+    let base = std::env::temp_dir().join(format!(
+        "gta2_test_game_root_fallback_{:x}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    // Nothing looks like an install -> the base directory is used.
+    assert_eq!(probe_game_root(&base), base);
+
+    let _ = std::fs::remove_dir_all(&base);
+}

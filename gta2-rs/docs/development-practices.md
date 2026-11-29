@@ -22,7 +22,8 @@ src/
 │   ├── gameplay.rs      # Starting an area and drawing the running game
 │   ├── cheats.rs        # The typed cheat codes
 │   ├── audio.rs         # Music, the radio and the intro movie
-│   └── tests.rs         # Game unit tests (63)
+│   ├── paths.rs         # Finding the game data (the game-root probe)
+│   └── tests.rs         # Game unit tests (94)
 ├── renderer.rs          # MapRenderer: the struct, the public API, the world tick
 ├── renderer/
 │   ├── mesh.rs          # Tile geometry, sprite decoding, the block mesh
@@ -40,13 +41,12 @@ src/
 ├── sty.rs               # Style/sprites
 ├── scr.rs               # Level script (.scr) PARSER - no VM yet
 ├── save.rs              # Save/load
-├── settings.rs          # Settings persistence      (retired Manager)
-├── controls.rs          # Input binding tables      (retired Manager)
-├── launcher.rs          # Launch/signalling helper  (retired Manager)
-├── video.rs             # Video playback            (retired Manager)
-├── tile_anim.rs         # Tile animations
-└── main.rs              # Retired GTA2 Manager (not built: autobins = false)
+└── tile_anim.rs         # Tile animations
 ```
+
+The Manager's own modules (`settings.rs`, `controls.rs`, `launcher.rs`,
+`video.rs` and the `main.rs` binary) were removed in Phase D: the game had
+its own settings and key mapping and could not reach any of them.
 
 Unit tests live in a sibling `tests.rs` next to the module they cover, not
 inline in the implementation file.  For a crate root (`src/bin/gta2.rs`) the
@@ -206,7 +206,7 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 
 ### Testing
 - Run `cargo test` after every change
-- **268 tests should pass** (all in the library: 205 engine + 63 game) - all of
+- **268 tests should pass** (all in the library: 174 engine + 94 game) - all of
   them, there are no known failures
 - Add tests for new modules when possible
 
@@ -234,22 +234,21 @@ keep `cargo test` at 268 passing.
       streams; the only intended differences are `GameApp` and
       `GameApp::new` becoming `pub` (the binary needs them) and the one
       `impl GameApp` block becoming four.
-- [ ] **Phase D** - Retire the Manager leftovers (`src/main.rs`,
+- [x] **Phase D** - Retire the Manager leftovers (`src/main.rs`,
       `src/settings.rs`, `src/controls.rs`, `src/video.rs`, `src/launcher.rs`
-      - ~2,315 lines the game cannot reach).  This also removes the name
-      clash between the Manager's `settings::Settings` and the game's
-      `game::state::Settings`.
+      - 2,592 lines the game cannot reach; `src/video.rs` was never even
+      compiled, because only the unbuilt `src/main.rs` declared it).  The
+      31 tests that lived in those modules were rewritten against the live
+      game code - the `gta2.toml` format, the control defaults, the key
+      mapping and the game-root probe - so the test count stays at 268.
+      The game-root probe moved from the binary into `src/game/paths.rs`,
+      which makes it testable.
 - [ ] **Phase E** - New work, not a split: the mission script VM
       (`src/script_vm.rs`) and the traffic lights (inside `src/traffic.rs`)
 
 ### Known Issues
 - `TextureHandle` doesn't implement `Debug` (affects `Movie` struct)
 - Some `unused` warnings in extracted modules (clean up later)
-- `gta2-rs/src/bin/gta2.rs` no longer contains any game logic; the Manager's
-  `controls` module is unreachable from the game (the game has its own
-  `egui_key_to_dik`)
-- The game's `settings::Settings` and the Manager's `settings::Settings` have
-  the same name in two different modules; Phase D removes the Manager's
 
 ---
 

@@ -3,9 +3,9 @@ name = "gta2-rs"
 version = "0.1.0"
 edition = "2021"
 description = "Rust rebuild of GTA2 (1999) — gameplay, rendering, and engine-faithful mechanics"
-# `src/main.rs` is the retired GTA2 Manager.  Cargo would otherwise build it
-# as a second binary called `gta2-rs`; the game is `src/bin/gta2.rs` and is
-# declared explicitly below.
+# The game is `src/bin/gta2.rs` and is declared explicitly below.  Cargo
+# would otherwise also build `src/main.rs`, which was the retired GTA2
+# Manager and has been removed.
 autobins = false
 
 [[bin]]

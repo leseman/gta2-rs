@@ -112,7 +112,7 @@ Settings are **auto-saved** immediately when changed in the in-game settings men
 ```sh
 cd /Users/leseman/Documents/GTA2-RE
 cargo test                    # all 268 tests
-cargo test --lib              # library unit tests (268: 205 engine + 63 game)
+cargo test --lib              # library unit tests (268: 174 engine + 94 game)
 ```
 
 The game tests run against the real game data in `data/`, so they need the
@@ -121,7 +121,7 @@ full game installation next to the repository.
 ## Architecture
 
 - **`gta2-rs` crate** — Core library with renderer, map parser, physics, etc.
-- **`src/bin/gta2.rs`** — Thin entry point (101 lines): command line, game-root
+- **`src/bin/gta2.rs`** — Thin entry point (97 lines): command line, game-root
   probing, font loading and `eframe::run_native`.  The game itself lives in
   the library.
 - **`src/game.rs` + `src/game/`** — The game, split by subsystem: `app` (the
@@ -129,8 +129,8 @@ full game installation next to the repository.
   `state` (settings, player slots, high scores and the other plain types),
   `menu` (the front end: title, player, options, credits, results), `gameplay`
   (starting an area and drawing the running game), `cheats` (the typed cheat
-  codes) and `audio` (music, radio and the intro movie).  The parent module
-  holds the shared imports and re-exports.
+  codes), `audio` (music, radio and the intro movie) and `paths` (finding the
+  game data).  The parent module holds the shared imports and re-exports.
 - **`src/radio.rs`** — Radio stations as continuous broadcasts (transmitters)
 - **`src/renderer.rs` + `src/renderer/`** — The map renderer, split by
   subsystem: `mesh` (tile geometry and the block mesh), `player` (movement and
@@ -234,6 +234,24 @@ fields intentionally mirror the original registry values:
 * `[video] lighting` matches `...GTA2\Screen\lighting` — the Noon/Dusk toggle
   (see below). Missing section/key ⇒ default (dusk), exactly like the original
   manager, which writes the default when the key is absent (`FUN_00408346`).
+
+### What the game reads and writes
+
+The list above is the *original manager's* table.  The game has its own
+reader and writer (`src/game/state.rs`) and uses a subset of it:
+
+| section | keys the game uses |
+|---|---|
+| `[option]` | `language` |
+| `[video]` | `lighting_mode`, `lighting` (legacy boolean), `gamma`, `max_frame_rate`, `start_mode`, `do_play_movie`, `full_width`, `full_height`, `window_width`, `window_height` |
+| `[sound]` | `cd_vol`, `sfx_vol`, `radio_station` |
+| `[control]` | `"0"`,`"1"`,`"2"`,`"3"` (movement), `"4"` (attack), `"6"` (jump), `"7"`,`"8"` (weapons), `"12"`,`"13"` (radio) |
+
+Everything else in the table (`text_speed`, `do_3d_sound`,
+`special_recognition`, `exploding_on`, the deferred D3D/HAL keys and the
+control slots `"5"`, `"9"`, `"10"`, `"11"`) belonged to the Manager and is
+ignored by the game; the game rewrites the file with its own subset when a
+setting is changed.
 
 ## behaviours copied from the original
 

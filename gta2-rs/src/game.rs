@@ -31,6 +31,7 @@ mod audio;
 mod cheats;
 mod gameplay;
 mod menu;
+mod paths;
 mod state;
 
 // The imports the submodules share.  They are re-exported so that a
@@ -65,10 +66,17 @@ pub(in crate::game) use self::gameplay::*;
 #[allow(unused_imports)]
 pub(in crate::game) use self::menu::*;
 #[allow(unused_imports)]
+pub(in crate::game) use self::paths::*;
+#[allow(unused_imports)]
 pub(in crate::game) use self::state::*;
 
 /// The game app: the state, the menus and the running game.
 pub use self::app::GameApp;
+
+/// Find the directory that holds the game data.
+///
+/// See [`paths::probe_game_root`].
+pub use self::paths::probe_game_root;
 
 #[cfg(test)]
 mod tests;
