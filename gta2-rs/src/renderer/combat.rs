@@ -4,7 +4,7 @@
 //! projectile and explosion records; this module owns their update and
 //! render steps.
 
-use super::mesh::{draw_beam, draw_flat_sprite, segment_hits_sprite, sprite_layer};
+use super::mesh::{draw_beam, draw_flat_sprite, segment_hit_sprite, sprite_layer};
 use super::peds::Ped;
 use super::*;
 
@@ -17,7 +17,7 @@ pub(super) fn bullet_hits_wall(map: &GmpMap, bullet: &Bullet, nx: f32, ny: f32) 
     shot_hits_wall(map, bullet.x, bullet.y, nx, ny, bullet.level)
 }
 
-/// Does the bullet hit a ped?
+/// Where does the bullet hit the picture of a ped?
 ///
 /// `Ped::HandlePedHitByObject_45D000` tests the bullet against the ped.
 /// The ped is a flat sprite in the ground plane (`Sprite::Draw_59EFF0`),
@@ -29,17 +29,40 @@ pub(super) fn bullet_hits_wall(map: &GmpMap, bullet: &Bullet, nx: f32, ny: f32) 
 ///
 /// The bullet has to be on the same floor as the ped: its height is
 /// between the ped's feet and a tile above them.
-pub(super) fn bullet_hits_ped(
+///
+/// The result is the fraction of the path of the bullet (0 at the spot the
+/// bullet is on, 1 at the spot it would reach) where the picture is hit,
+/// so a bullet that crosses two peds takes the one it meets first.
+pub(super) fn bullet_hit_ped(
     bullet: &Bullet,
     ped: &Ped,
     sprite: &StySprite,
     nx: f32,
     ny: f32,
-) -> bool {
-    if bullet.z < ped.z || bullet.z >= ped.z + 1.0 {
-        return false;
+) -> Option<f32> {
+    bullet_hit_sprite(bullet, sprite, ped.x, ped.y, ped.angle, ped.z, nx, ny)
+}
+
+/// Where does the bullet hit the picture of a ped at (x, y)?
+///
+/// The bullet has to be on the same floor as the ped: its height is
+/// between the ped's feet and a tile above them.  The picture of the ped
+/// is a flat sprite in the ground plane (`Sprite::Draw_59EFF0`), so only
+/// the opaque pixels of it are solid.
+fn bullet_hit_sprite(
+    bullet: &Bullet,
+    sprite: &StySprite,
+    x: f32,
+    y: f32,
+    angle: f32,
+    z: f32,
+    nx: f32,
+    ny: f32,
+) -> Option<f32> {
+    if bullet.z < z || bullet.z >= z + 1.0 {
+        return None;
     }
-    segment_hits_sprite(sprite, ped.x, ped.y, ped.angle, bullet.x, bullet.y, nx, ny)
+    segment_hit_sprite(sprite, x, y, angle, bullet.x, bullet.y, nx, ny)
 }
 
 /// Does a shot from (x0, y0) to (x1, y1) cross a wall that stops bullets?
@@ -115,6 +138,14 @@ pub(super) fn bullet_ped_damage(model: u16) -> u32 {
     }
 }
 
+/// Who the bullet hits.
+pub(super) enum BulletHit {
+    /// A pedestrian (the index in the list of the pedestrians).
+    Ped(usize),
+    /// The player.
+    Player,
+}
+
 /// A bullet in flight.
 ///
 /// The engine makes the bullets physics objects (`Weapon::spawn_bullet_5DCF60`);
@@ -143,6 +174,12 @@ pub(super) struct Bullet {
     pub(super) sprite: StySprite,
     /// The uploaded texture.
     pub(super) texture: Option<egui::TextureHandle>,
+    /// Does the player own this bullet?
+    ///
+    /// The player is not hit by their own bullet: the rocket launcher
+    /// spawns its rocket on the spot of the player, so without this the
+    /// player would shoot themselves in the back.
+    pub(super) from_player: bool,
 }
 
 /// A throw that leaves the player's hand (`Weapon::throwable_5DDFC0`).
@@ -279,6 +316,8 @@ impl MapRenderer {
     /// bullet, are clones of the machine gun bullet and use its sprites
     /// (`ObjectDefinitions::CloneRemappedDefinitions_533C90`); the shotgun
     /// pellets have no sprite of their own and get the tracer as well.
+    ///
+    /// The bullet belongs to the player, so it does not hit the player.
     pub fn spawn_bullet(&mut self, shot: &crate::weapons::Shot, x: f32, y: f32, z: f32) {
         let sprite_model = crate::objects::bullet_sprite_model(shot.model);
         let Some(definition) = crate::objects::code_object(sprite_model) else {
@@ -307,6 +346,7 @@ impl MapRenderer {
             origin_y: y,
             sprite,
             texture: None,
+            from_player: true,
         });
     }
 
@@ -514,6 +554,11 @@ impl MapRenderer {
     /// A bullet that hits a ped damages it (`Ped::TakeDamage_45CE50`) and
     /// is removed.  The pistol does 50 damage, other bullets 25
     /// (`bullet_ped_damage`).
+    ///
+    /// The player is hit the same way: the bullet has to cross the picture
+    /// of the player, the armour takes the damage first and the health the
+    /// rest (`Player::take_damage`).  The player is not hit by their own
+    /// bullet.
     pub(super) fn update_bullets(&mut self, gmp_map: &GmpMap) {
         let mut dead = Vec::new();
         // The places where the rockets hit something.
@@ -526,16 +571,30 @@ impl MapRenderer {
             let hit_object = bullet_hits_object(self, bullet, nx, ny);
             // `Ped::HandlePedHitByObject_45D000`: a bullet that hits a ped
             // damages it and is removed.
-            if let Some(ped_index) = self.ped_hit_by_bullet(bullet, nx, ny) {
-                self.peds[ped_index].take_damage(bullet_ped_damage(bullet.model));
-                dead.push(index);
-                if bullet.model == crate::weapons::bullet::ROCKET {
-                    impacts.push((bullet.x, bullet.y, bullet.z));
+            match self.bullet_hit(bullet, nx, ny) {
+                Some(BulletHit::Ped(ped_index)) => {
+                    self.peds[ped_index].take_damage(bullet_ped_damage(bullet.model));
+                    dead.push(index);
+                    if bullet.model == crate::weapons::bullet::ROCKET {
+                        impacts.push((bullet.x, bullet.y, bullet.z));
+                    }
                 }
-            } else if hit_wall || hit_object {
-                dead.push(index);
-                if bullet.model == crate::weapons::bullet::ROCKET {
-                    impacts.push((bullet.x, bullet.y, bullet.z));
+                Some(BulletHit::Player) => {
+                    if let Some(player) = self.player.as_mut() {
+                        player.take_damage(bullet_ped_damage(bullet.model));
+                    }
+                    dead.push(index);
+                    if bullet.model == crate::weapons::bullet::ROCKET {
+                        impacts.push((bullet.x, bullet.y, bullet.z));
+                    }
+                }
+                None => {
+                    if hit_wall || hit_object {
+                        dead.push(index);
+                        if bullet.model == crate::weapons::bullet::ROCKET {
+                            impacts.push((bullet.x, bullet.y, bullet.z));
+                        }
+                    }
                 }
             }
         }
@@ -563,20 +622,49 @@ impl MapRenderer {
         self.bullets.retain(|bullet| bullet.lifetime > 0);
     }
 
-    /// The pedestrian the bullet hits, if any.
+    /// Who does the bullet hit, if anybody?
     ///
     /// The bullet hits the pedestrian when its path crosses the sprite of
     /// the pedestrian - the picture the player sees.  The first pedestrian
-    /// in the way takes the hit.
-    pub(super) fn ped_hit_by_bullet(&self, bullet: &Bullet, nx: f32, ny: f32) -> Option<usize> {
-        self.peds.iter().enumerate().find_map(|(index, ped)| {
-            let sprite = self.ped_sprite(ped)?;
-            if bullet_hits_ped(bullet, ped, sprite, nx, ny) {
-                Some(index)
-            } else {
-                None
+    /// in the way takes the hit.  The player is a target as well: the
+    /// bullet has to cross the picture of the player.
+    ///
+    /// The one that is met first along the path of the bullet takes the
+    /// hit, so a bullet that flies between a pedestrian and the player
+    /// hits the one it meets first.
+    pub(super) fn bullet_hit(&self, bullet: &Bullet, nx: f32, ny: f32) -> Option<BulletHit> {
+        let mut hit: Option<(f32, BulletHit)> = None;
+        // The player: the player is not hit by their own bullet.
+        if !bullet.from_player {
+            if let Some(player) = self.player.as_ref() {
+                if let Some(sprite) = player.current_sprite() {
+                    if let Some(at) = bullet_hit_sprite(
+                        bullet,
+                        sprite,
+                        player.x,
+                        player.y,
+                        player.angle,
+                        player.z,
+                        nx,
+                        ny,
+                    ) {
+                        hit = Some((at, BulletHit::Player));
+                    }
+                }
             }
-        })
+        }
+        for (index, ped) in self.peds.iter().enumerate() {
+            let Some(sprite) = self.ped_sprite(ped) else {
+                continue;
+            };
+            let Some(at) = bullet_hit_ped(bullet, ped, sprite, nx, ny) else {
+                continue;
+            };
+            if hit.as_ref().is_none_or(|(first, _)| at < *first) {
+                hit = Some((at, BulletHit::Ped(index)));
+            }
+        }
+        hit.map(|(_, hit)| hit)
     }
 
     /// How many bullets are in flight.

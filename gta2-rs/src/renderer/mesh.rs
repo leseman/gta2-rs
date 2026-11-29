@@ -44,7 +44,7 @@ pub(super) fn sprite_world_corners(
     corners
 }
 
-/// Does the segment from (x0, y0) to (x1, y1) cross the sprite?
+/// Where does the segment from (x0, y0) to (x1, y1) hit the sprite?
 ///
 /// The sprite is drawn as a flat rectangle in the ground plane
 /// (`Sprite::Draw_59EFF0`): its pixels are 1/64 of a tile, the rectangle is
@@ -56,7 +56,11 @@ pub(super) fn sprite_world_corners(
 /// The whole segment is swept, not only its end: the bullets move a fifth
 /// of a tile per tick and the pedestrians are smaller than that, so a shot
 /// that flies over a pedestrian would miss it without the sweep.
-pub(super) fn segment_hits_sprite(
+///
+/// The result is the fraction of the segment (0 at the start, 1 at the end)
+/// where the first opaque pixel is, so a bullet that crosses two sprites
+/// takes the one it meets first.
+pub(super) fn segment_hit_sprite(
     sprite: &StySprite,
     x: f32,
     y: f32,
@@ -65,11 +69,11 @@ pub(super) fn segment_hits_sprite(
     y0: f32,
     x1: f32,
     y1: f32,
-) -> bool {
+) -> Option<f32> {
     let width = sprite.width as usize;
     let height = sprite.height as usize;
     if width == 0 || height == 0 || sprite.pixels.len() < width * height * 4 {
-        return false;
+        return None;
     }
     // The rectangle of the sprite in tiles, centred on its position.
     let half_w = width as f32 / 128.0;
@@ -92,7 +96,7 @@ pub(super) fn segment_hits_sprite(
         || ly0.max(ly1) < -half_h
         || ly0.min(ly1) > half_h
     {
-        return false;
+        return None;
     }
 
     // Walk the segment in half-pixel steps and test the pixel under every
@@ -111,10 +115,10 @@ pub(super) fn segment_hits_sprite(
         }
         let alpha = sprite.pixels[((py as usize) * width + px as usize) * 4 + 3];
         if alpha > 0 {
-            return true;
+            return Some(t);
         }
     }
-    false
+    None
 }
 
 /// Tile ids >= this are sentinels and must be skipped.

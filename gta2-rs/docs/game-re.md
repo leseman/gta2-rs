@@ -1626,6 +1626,40 @@ feet are above the water.
 The pedestrians of the city do not drown yet - the rebuild only checks the
 player.
 
+### 28.7 The bullets hit the player
+
+The player is hit by the bullets like every pedestrian: the engine uses the
+same path for the player and for the civilians
+(`Ped::HandlePedHitByObject_45D000` → `Ped::TakeDamage_45CE50`), so the
+picture of the player is the hit area and the damage is the same:
+
+| Bullet model | Weapon | Damage |
+|---|---|---|
+| 265 (`pistol_bullet`) | pistol | 50 |
+| other | any other bullet | 25 |
+
+The rebuild hits the player like this:
+
+* the bullet has to cross the **picture of the player**
+  (`Player::current_sprite`), not a box around it: only the opaque pixels
+  of the sprite are solid, the same way the pedestrians are hit (§34.5);
+* the bullet has to be on the same **floor** as the player: its height is
+  between the feet of the player and a tile above them;
+* the whole path of the bullet is swept, not only the spot the bullet is
+  on: the bullets move a fifth of a tile per tick and the player is
+  smaller than that;
+* the one that is met **first** along the path takes the hit - a bullet
+  that crosses a pedestrian and the player takes the one it meets first;
+* the **armour takes the damage first** and the health the rest
+  (`Player::take_damage`), like in GTA San Andreas - the engine's armour
+  is a power-up and not a pool (§28.1), so this is a rebuild extension;
+* the player is **not hit by their own bullet**: the rocket launcher
+  spawns its rocket on the spot of the player, so without this the player
+  would shoot themselves in the back.
+
+The death of the player is not a special case: the health goes to zero
+and the next tick takes the player to the hospital (§28.4).
+
 ---
 
 ## 29. Weapon pickup animation — `gta2.exe`, current REA/Ghidra session (2026-11-14)
@@ -2379,6 +2413,10 @@ four tenths) and the pedestrian is smaller than that, so a shot that flies
 over a pedestrian would miss it without the sweep.  The bullet has to be on
 the same floor as the pedestrian - its height is between the pedestrian's
 feet and a tile above them.
+
+The **player is hit the same way** - the picture of the player is the hit
+area and the damage is the same (see §28.7).  The player is not hit by
+their own bullet.
 
 A ped whose health reaches 0 dies and becomes a body on the ground
 (`Ped::TakeDamage_45CE50`).  The body stays for `PED_BODY_TIME` ticks

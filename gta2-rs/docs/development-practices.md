@@ -34,7 +34,7 @@ src/
 │   ├── combat.rs        # Bullets, thrown objects, explosions
 │   ├── lighting.rs      # Face shading and the light grid
 │   ├── hud.rs           # Heads-up display
-│   └── tests.rs         # Renderer unit tests (109)
+│   └── tests.rs         # Renderer unit tests (115)
 ├── map.rs               # Map/collision logic
 ├── objects.rs           # Game objects
 ├── radio.rs             # Radio stations as continuous broadcasts (transmitters)
@@ -207,7 +207,7 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 
 ### Testing
 - Run `cargo test` after every change
-- **308 tests should pass** (all in the library: 201 engine + 107 game) - all of
+- **314 tests should pass** (all in the library: 207 engine + 107 game) - all of
   them, there are no known failures
 - Add tests for new modules when possible
 

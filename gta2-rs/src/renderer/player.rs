@@ -1140,6 +1140,26 @@ impl Player {
             PlayerDraw::PunchMove { frame } => self.punch_move.get_mut(frame).map(|f| (f, 1.0)),
         }
     }
+
+    /// The sprite the player is shown with right now.
+    ///
+    /// The bullets test their path against this sprite, so the collision
+    /// and the drawing always use the same picture - the same way the
+    /// pedestrians are hit (`MapRenderer::ped_sprite`).
+    pub(super) fn current_sprite(&self) -> Option<&StySprite> {
+        match self.draw {
+            PlayerDraw::Standing { frame } => self.standing.get(frame).map(|f| &f.sprite),
+            PlayerDraw::Walk { frame } => self.walk.get(frame).map(|f| &f.sprite),
+            PlayerDraw::Run { frame } => self.run.get(frame).map(|f| &f.sprite),
+            PlayerDraw::Jump { frame, .. } => self.jump.get(frame).map(|f| &f.sprite),
+            PlayerDraw::Fall { frame } => self.fall_frames.get(frame).map(|f| &f.sprite),
+            PlayerDraw::WalkWeapon { frame } => self.walk_weapon.get(frame).map(|f| &f.sprite),
+            PlayerDraw::RunWeapon { frame } => self.run_weapon.get(frame).map(|f| &f.sprite),
+            PlayerDraw::Fire { frame } => self.fire.get(frame).map(|f| &f.sprite),
+            PlayerDraw::Punch { frame } => self.punch.get(frame).map(|f| &f.sprite),
+            PlayerDraw::PunchMove { frame } => self.punch_move.get(frame).map(|f| &f.sprite),
+        }
+    }
 }
 
 /// Moves the player out of the parked car it landed on.
