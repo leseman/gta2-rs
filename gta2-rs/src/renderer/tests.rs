@@ -4958,11 +4958,12 @@ fn landing_on_a_ped_pushes_it_aside() {
     );
 }
 
-/// Traffic cars spawn on roads and drive along them.
-#[test]
-fn traffic_cars_spawn_and_drive() {
-    // Create a map with road blocks everywhere at z=1.
-    // The spawner starts at player y=120.5 which rounds to 121, so put the road at y=121.
+/// A map with a road on the level 1 (its top at z = 2.0) and pavement
+/// everywhere else, for the traffic tests.
+///
+/// The road is at y = 121 (where the spawner checks) and has a green
+/// arrow to the left, so a car that spawns on the right edge drives west.
+fn road_map() -> GmpMap {
     use crate::map::Column;
     let mut blocks = vec![
         BlockInfo {
@@ -5009,10 +5010,9 @@ fn traffic_cars_spawn_and_drive() {
                 offset: 0,
                 block_ids,
             });
-            base[y][x] = 1;
         }
     }
-    let mut map = GmpMap {
+    GmpMap {
         base,
         columns,
         blocks,
@@ -5034,7 +5034,13 @@ fn traffic_cars_spawn_and_drive() {
             gang_char_ratio: 0,
             police_ped_ratio: 0,
         }],
-    };
+    }
+}
+
+/// Traffic cars spawn on roads and drive along them.
+#[test]
+fn traffic_cars_spawn_and_drive() {
+    let map = road_map();
 
     let mut renderer = test_renderer();
     renderer.set_player(100.0, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
@@ -5068,5 +5074,31 @@ fn traffic_cars_spawn_and_drive() {
         "car should have driven west: {} -> {}",
         initial_x,
         final_x
+    );
+}
+
+/// The traffic car stands on the road.
+///
+/// The road block is on the level 1, so the top of it is at z = 2.0: a car
+/// at z = 1.0 would be drawn under the road blocks and the player would
+/// walk through it.
+#[test]
+fn the_traffic_car_stands_on_the_road() {
+    let map = road_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(100.0, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.traffic_models.good = vec![13];
+    renderer.traffic_models.bad = vec![14];
+
+    renderer.tick_traffic(&map);
+    assert_eq!(renderer.parked_cars.len(), 1, "one traffic car spawned");
+    let car = &renderer.parked_cars[0];
+    assert_eq!(car.z, 2.0, "the car stands on the top of the road block");
+    // The car blocks the player: the player is on the same level.
+    let positions = vec![(car.x, car.y, car.z)];
+    assert!(
+        ped_blocks_move_index(&positions, None, car.x, car.y, 2.0).is_some(),
+        "the car blocks the player"
     );
 }

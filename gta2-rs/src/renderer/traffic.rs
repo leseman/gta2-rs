@@ -452,7 +452,12 @@ impl MapRenderer {
                     model: model as u16,
                     x: final_x,
                     y: final_y,
-                    z: 1.0,
+                    // The car stands on the road: the road block is on the
+                    // level 1, so the top of it is at z = 2.0.  The cars
+                    // used to spawn at z = 1.0, a tile under the street -
+                    // they were drawn under the road blocks and the player
+                    // walked through them.
+                    z: 2.0,
                     rotation: Self::angle_of_direction(dir),
                     remap,
                     half_w,

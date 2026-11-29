@@ -65,7 +65,7 @@ cp target/release/gta2 gta2.new && chmod +x gta2.new && mv -f gta2.new gta2
 > the existing inode and macOS may then refuse to execute the file with
 > *SIGKILL (Code Signature Invalid)*. Renaming gives the file a fresh inode.
 
-All 314 tests pass:
+All 315 tests pass:
 ```sh
 cargo test
 ```
@@ -133,8 +133,8 @@ The codes are the rebuild's own - the original game has none (see
 
 ```sh
 cd /Users/leseman/Documents/GTA2-RE
-cargo test                    # all 314 tests
-cargo test --lib              # library unit tests (314: 207 engine + 107 game)
+cargo test                    # all 315 tests
+cargo test --lib              # library unit tests (315: 208 engine + 107 game)
 ```
 
 The game tests run against the real game data in `data/`, so they need the
@@ -424,7 +424,7 @@ Direct3D / software reachable). Network tab remains placeholder.
 ## Development
 
 ```sh
-cargo test                    # 314 tests: the gta2.toml settings, the control
+cargo test                    # 315 tests: the gta2.toml settings, the control
                               # bindings, the key mapping, the game-root probe
                               # order, the cheat codes, map collision, the
                               # renderer, radio transmitters and the game
