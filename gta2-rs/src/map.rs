@@ -552,6 +552,21 @@ impl BlockInfo {
 /// roof of any building it walked into.
 pub const MAX_STEP_UP: f32 = 0.5;
 
+/// The height of the water, in tiles.
+///
+/// The floor of the map (the level 0) is the water: the blocks there have
+/// a lid but no sides and cannot be slopes, and the player drowns when
+/// they land on them.  The top of a floor block is the height of the
+/// water.
+pub const WATER_LEVEL: f32 = 1.0;
+
+/// How much above the water a ped may be and still be in it.
+///
+/// The feet of a ped that stands on the floor block are exactly at the
+/// height of the water; the tolerance takes the rounding of the fixed
+/// point heights into account (the engine counts in 64ths of a tile).
+pub const WATER_LEVEL_TOLERANCE: f32 = 1.0 / 16.0;
+
 /// The block level that occupies the space just above a feet height.
 ///
 /// A flat block at level `L` has its top at `L + 1`, so a player standing on
@@ -672,6 +687,29 @@ impl GmpMap {
             return None;
         }
         self.blocks.get(block_id as usize)
+    }
+
+    /// Is the point in the water?
+    ///
+    /// The floor of the map (the level 0) is the water: the blocks there
+    /// have a lid but no sides and cannot be slopes, and the player drowns
+    /// when they land on them.  The height of the water is the top of the
+    /// floor block ([`WATER_LEVEL`]), so a ped on a bridge over the sea is
+    /// not in the water.
+    ///
+    /// The maps draw the sea with the tile animation 608..619, but it is
+    /// the *level* of the block that makes it water - the animation is only
+    /// the picture of the waves.
+    pub fn is_water_at(&self, x: f32, y: f32, z: f32) -> bool {
+        let xi = x.floor() as i32;
+        let yi = y.floor() as i32;
+        // The floor of the map is the level 0: a block there is the water.
+        // The block id 0 is the air, and `block_at` skips it.
+        if self.block_at(xi, yi, 0).is_none() {
+            return false;
+        }
+        // The ped has to be at the height of the water.
+        z <= WATER_LEVEL + WATER_LEVEL_TOLERANCE
     }
 
     /// Height of the walkable surface at world position (x, y), in tiles.
@@ -2539,6 +2577,55 @@ mod tests {
         assert!(
             (ground - 3.0).abs() < 0.5,
             "the hospital of wil is on the level 3, not {ground}"
+        );
+    }
+
+    /// The floor of the map is the water.
+    ///
+    /// The blocks on the level 0 have a lid but no sides and cannot be
+    /// slopes: they are the sea of the city, and the player drowns when
+    /// they land on them.  The height matters too: a ped on a bridge over
+    /// the sea is not in the water.
+    #[test]
+    fn the_floor_of_the_map_is_the_water() {
+        let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
+        let map = parse_gmp(&data).expect("wil.gmp should parse");
+
+        // The city is not water: the player start is on the level 1.
+        assert!(
+            !map.is_water_at(159.5, 139.5, 2.0),
+            "the city of wil is not water"
+        );
+
+        let mut water = 0usize;
+        let mut on_the_floor = 0usize;
+        let mut first = None;
+        for y in 0..256 {
+            for x in 0..256 {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                if !map.is_water_at(px, py, WATER_LEVEL) {
+                    continue;
+                }
+                water += 1;
+                if map.block_at(x, y, 0).is_some() {
+                    on_the_floor += 1;
+                }
+                if first.is_none() {
+                    first = Some((x, y));
+                }
+            }
+        }
+        assert!(water > 1000, "wil has water: {water} tiles");
+        assert_eq!(
+            water, on_the_floor,
+            "every water tile is a block on the floor of the map"
+        );
+
+        // The height of the water: a ped above the sea is safe.
+        let (x, y) = first.expect("wil has water");
+        assert!(
+            !map.is_water_at(x as f32 + 0.5, y as f32 + 0.5, 2.0),
+            "a ped on a bridge over the sea is not in the water"
         );
     }
 }

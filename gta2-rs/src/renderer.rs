@@ -848,6 +848,18 @@ impl MapRenderer {
             self.update_explosions();
             self.tick_peds(gmp_map);
             self.tick_traffic(gmp_map);
+
+            // The water kills: the floor of the map is the sea, and the
+            // player drowns when they are in it.  The health goes to zero,
+            // so the death is like any other death and the player is taken
+            // to the hospital.  The check is outside the branch of the
+            // player, so a car that drives into the sea drowns its driver
+            // as well.
+            if let Some(player) = self.player.as_mut() {
+                if gmp_map.is_water_at(player.x, player.y, player.z) {
+                    player.drown();
+                }
+            }
         }
     }
 

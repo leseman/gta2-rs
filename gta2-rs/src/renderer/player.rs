@@ -188,11 +188,12 @@ pub(super) const FALL_LANDING_HEIGHT: f32 = 0.125;
 
 /// The drop of a fall that does no damage, in tiles.
 ///
-/// The jump is about a tile high, so the jump and the kerbs never hurt.
-/// The engine's own numbers for the fall damage are not known (the fall
-/// animation has the frames 10 to 13 for the "took damage" art and the
-/// frames 14 to 16 for the "lethal fall" art, but the damage itself is not
-/// in the notes), so the rebuild picks its own values here.
+/// A step down and the jump are free: the jump is about a tile high, so
+/// the jump and the kerbs never hurt.  The engine's own numbers for the
+/// fall damage are not known (the fall animation has the frames 10 to 13
+/// for the "took damage" art and the frames 14 to 16 for the "lethal
+/// fall" art, but the damage itself is not in the notes), so the rebuild
+/// picks its own values here.
 pub(super) const FALL_SAFE_HEIGHT: f32 = 2.0;
 
 /// The damage of a fall per tile over [`FALL_SAFE_HEIGHT`].
@@ -1061,6 +1062,13 @@ impl Player {
     /// damage goes to the health.
     pub(super) fn take_fall_damage(&mut self, damage: u32) {
         self.health = self.health.saturating_sub(damage);
+    }
+
+    /// The ped drowns.
+    ///
+    /// The water is an instant death: the health goes to zero.
+    pub(super) fn drown(&mut self) {
+        self.health = 0;
     }
 
     /// Bring the dead ped back to life at the given spot.

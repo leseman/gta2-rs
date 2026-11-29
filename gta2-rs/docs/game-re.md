@@ -1583,6 +1583,46 @@ and the place it lands on.  The player remembers the height when the fall
 starts (`Player::fall_start_z`), so a jump off a building is measured from
 the roof and not from the middle of the jump.
 
+### 28.6 The water
+
+The map is a three dimensional array of blocks, 256 x 256 x 8, and the
+**floor of the map (the level 0) is the water**:
+
+* the blocks on the level 0 may have a **lid**, but they have **no sides**
+  and they cannot be **slopes**;
+* they are **automatically treated as water**, so the player **drowns** when
+  they land on top of them;
+* the player is not allowed out of the range 1..254 in x and y, so there is
+  a one block buffer of empty map all around the outside.
+
+The city therefore stands on the **level 1**: the streets of `wil` are the
+level 1 blocks and the player starts at `z = 2.0` (§28.1).  The level 7 is
+the roof of the map and must stay empty, so the highest ground of a map is
+the level 6 (`z = 7.0`) and the lowest is the level 1 (`z = 2.0`).
+
+The **sea is drawn** with the tile animation 608..619 (the lid of the
+floor blocks is the tile 608), but that is only the picture of the waves:
+the *level* of the block is what makes it water.  In `wil` 6059 columns
+have a block on the floor; 4942 of them carry the water lid.
+
+The rebuild drowns the player like this:
+
+* `GmpMap::is_water_at` tells whether a spot is in the water: the column
+  has a block on the level 0 and the feet of the ped are at the height of
+  the water (`WATER_LEVEL` = 1.0, the top of the floor block);
+* the **health goes to zero** - the water is an instant death
+  (`Player::drown`).  The armour does not help against it either;
+* the check runs on the logic tick, so it also catches a player who drives
+  into the sea: the ped sits in the car and the position of the car is the
+  position of the player.
+
+A ped that walks over the edge of the street falls one tile into the sea
+and drowns there; a player on a bridge over the sea is safe, because the
+feet are above the water.
+
+The pedestrians of the city do not drown yet - the rebuild only checks the
+player.
+
 ---
 
 ## 29. Weapon pickup animation — `gta2.exe`, current REA/Ghidra session (2026-11-14)

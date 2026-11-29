@@ -1193,7 +1193,7 @@ fn the_ped_sprite_faces_the_way_it_walks() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
     for angle in [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
-        renderer.set_player(10.0, 20.0, 1.0, angle, PlayerSprites::default(), None);
+        renderer.set_player(10.0, 20.0, 2.0, angle, PlayerSprites::default(), None);
         let start = renderer.player_position().expect("player");
         renderer.update_player(
             PlayerInput {
@@ -1262,7 +1262,7 @@ fn jumping_player_sprites() -> PlayerSprites {
 fn jump_starts_on_the_press_edge_and_is_ignored_in_mid_air() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
 
     assert!(!renderer.player_is_jumping());
 
@@ -1296,7 +1296,7 @@ fn jump_starts_on_the_press_edge_and_is_ignored_in_mid_air() {
 fn jump_animation_advances_on_the_30hz_logic_tick() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
 
     renderer.update_player(
         PlayerInput {
@@ -1351,7 +1351,7 @@ fn jump_animation_advances_on_the_30hz_logic_tick() {
 fn jump_runs_through_its_frames_and_lands() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
 
     renderer.update_player(
         PlayerInput {
@@ -1420,7 +1420,7 @@ fn jump_runs_through_its_frames_and_lands() {
 fn jump_scales_the_ped_up_and_back_down() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
 
     renderer.update_player(
         PlayerInput {
@@ -1473,7 +1473,7 @@ fn jump_scales_the_ped_up_and_back_down() {
 fn jump_carries_the_player_forward() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 180.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 180.0, jumping_player_sprites(), None);
 
     let start = renderer.player_position().expect("player");
     renderer.update_player(
@@ -1618,7 +1618,7 @@ fn player_moves_forward_along_facing() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
     // Angle 180 = north (-y).
-    renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 180.0, PlayerSprites::default(), None);
 
     renderer.update_player(
         PlayerInput {
@@ -1679,7 +1679,7 @@ fn the_left_and_right_buttons_strafe() {
 
     // Facing north (angle 180): a tap of the left button makes exactly
     // one step to the west (-x).
-    renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 180.0, PlayerSprites::default(), None);
     let start = renderer.player_position().expect("player");
     renderer.update_player(
         PlayerInput {
@@ -1711,7 +1711,7 @@ fn the_left_and_right_buttons_strafe() {
     );
 
     // Facing north: the right step goes east (+x).
-    renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 180.0, PlayerSprites::default(), None);
     let start = renderer.player_position().expect("player");
     renderer.update_player(
         PlayerInput {
@@ -1735,7 +1735,7 @@ fn the_left_and_right_buttons_strafe() {
     );
 
     // Facing east (angle 90): the left step goes north (-y).
-    renderer.set_player(10.0, 20.0, 1.0, 90.0, PlayerSprites::default(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 90.0, PlayerSprites::default(), None);
     let start = renderer.player_position().expect("player");
     renderer.update_player(
         PlayerInput {
@@ -1764,7 +1764,7 @@ fn the_left_and_right_buttons_strafe() {
 fn holding_the_strafe_button_keeps_stepping() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 180.0, PlayerSprites::default(), None);
 
     let start = renderer.player_position().expect("player");
     for _ in 0..30 {
@@ -1797,7 +1797,7 @@ fn holding_the_strafe_button_keeps_stepping() {
 fn forward_and_a_strafe_move_diagonally() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 180.0, PlayerSprites::default(), None);
 
     // Run the speed up to the engine's top speed.
     for _ in 0..16 {
@@ -1841,7 +1841,7 @@ fn forward_and_a_strafe_move_diagonally() {
 fn every_press_makes_another_step() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 180.0, PlayerSprites::default(), None);
 
     let start = renderer.player_position().expect("player");
     for press in 0..2 {
@@ -1877,7 +1877,7 @@ fn every_press_makes_another_step() {
 fn the_attack_button_makes_the_ped_punch() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
 
     // Without the attack button the ped stands still.
     renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
@@ -1916,7 +1916,7 @@ fn the_attack_button_makes_the_ped_punch() {
 fn the_punch_plays_out_after_the_button_is_released() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
 
     // One tick of attack: the punch starts at frame 0.
     renderer.tick_accum = 0.0;
@@ -1968,7 +1968,7 @@ fn the_punch_plays_out_after_the_button_is_released() {
 fn a_moving_ped_uses_the_moving_punch_sprites() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
 
     // Walk and attack at the same time.
     for _ in 0..20 {
@@ -1995,7 +1995,7 @@ fn a_moving_ped_uses_the_moving_punch_sprites() {
 fn the_clock_runs_a_minute_per_second() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
     assert_eq!(renderer.clock, 0.0, "the clock starts at midnight");
     for _ in 0..30 {
         renderer.tick_clock(GAME_TICK);
@@ -2012,7 +2012,7 @@ fn the_clock_runs_a_minute_per_second() {
 fn the_armour_absorbs_the_damage() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
     let player = renderer.player_mut().expect("player");
     assert_eq!(player.health(), 100, "the ped starts healthy");
     assert_eq!(player.armour(), 0, "the ped starts without armour");
@@ -2051,7 +2051,7 @@ fn hospital_map() -> GmpMap {
 fn a_dead_player_is_taken_to_the_hospital() {
     let map = hospital_map();
     let mut renderer = test_renderer();
-    renderer.set_player(50.0, 50.0, 1.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
 
     // The accident: the health is gone and the player is dead.
     renderer.player_mut().expect("player").take_damage(100);
@@ -2071,7 +2071,7 @@ fn a_dead_player_is_taken_to_the_hospital() {
         player.x,
         player.y
     );
-    assert_eq!(player.z, 1.0, "the player stands on the ground");
+    assert_eq!(player.z, 2.0, "the player stands on the ground");
     // The camera follows the player to the hospital.
     assert_eq!(
         (renderer.camera.center_x, renderer.camera.center_y),
@@ -2084,7 +2084,7 @@ fn a_dead_player_is_taken_to_the_hospital() {
 fn the_player_loses_the_weapons_at_the_hospital() {
     let map = hospital_map();
     let mut renderer = test_renderer();
-    renderer.set_player(50.0, 50.0, 1.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
     let player = renderer.player_mut().expect("player");
     assert!(
         player
@@ -2113,10 +2113,10 @@ fn the_player_loses_the_weapons_at_the_hospital() {
 fn a_living_player_stays_where_they_are() {
     let map = hospital_map();
     let mut renderer = test_renderer();
-    renderer.set_player(50.0, 50.0, 1.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
 
     assert!(!renderer.respawn_player(&map), "the player is alive");
-    assert_eq!(renderer.player_position(), Some([50.0, 50.0, 1.0]));
+    assert_eq!(renderer.player_position(), Some([50.0, 50.0, 2.0]));
 }
 
 /// The money never goes negative.
@@ -2124,7 +2124,7 @@ fn a_living_player_stays_where_they_are() {
 fn the_money_never_goes_negative() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
     let player = renderer.player_mut().expect("player");
     assert_eq!(player.score(), 0, "the player starts with no money");
     player.add_score(250);
@@ -2139,7 +2139,7 @@ fn the_money_never_goes_negative() {
 #[test]
 fn the_money_never_goes_past_the_maximum() {
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
     let player = renderer.player_mut().expect("player");
     assert_eq!(MAX_SCORE, 9_999_999, "the maximum is $9,999,999");
 
@@ -2234,7 +2234,7 @@ fn the_parts_of_the_hud_do_not_overlap() {
 fn a_ped_with_a_weapon_shoots_instead_of_punching() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
 
     // Without a weapon the ped punches.
     renderer.update_player(
@@ -2255,7 +2255,7 @@ fn a_ped_with_a_weapon_shoots_instead_of_punching() {
 
     // With a weapon it shoots.
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
     renderer
         .player_mut()
         .unwrap()
@@ -2287,10 +2287,10 @@ fn the_bullets_stop_at_a_bullet_wall() {
     let bullet = Bullet {
         x: 10.5,
         y: 20.5,
-        z: 0.0,
+        z: 2.0,
         angle: 90.0,
         speed: 0.2,
-        level: 0,
+        level: 1,
         lifetime: 25,
         model: 254,
         origin_x: 10.5,
@@ -2335,10 +2335,10 @@ fn the_bullet_shot_along_the_y_axis_stops_at_the_wall() {
     let bullet = Bullet {
         x: 10.5,
         y: 20.5,
-        z: 0.0,
+        z: 2.0,
         angle: 0.0,
         speed: 1.0,
-        level: 0,
+        level: 1,
         lifetime: 25,
         model: 254,
         origin_x: 10.5,
@@ -2379,7 +2379,7 @@ fn the_bullets_fly_over_a_half_wall() {
         &mut map,
         11,
         20,
-        0,
+        1,
         BlockInfo {
             left: 0x0C00,
             right: 0x0C00,
@@ -2405,7 +2405,7 @@ fn the_bullets_fly_along_a_slope() {
 
     // A slope that runs north-south: its east and west faces are open.
     let mut map = walkable_flat_map();
-    set_block(&mut map, 11, 20, 0, slope_block(0x04));
+    set_block(&mut map, 11, 20, 1, slope_block(0x04));
     assert!(
         !bullet_hits_wall(&map, &bullet, 11.5, 20.5),
         "the bullets fly along the ramp, not into its side"
@@ -2429,7 +2429,7 @@ fn a_diagonal_wall_stops_the_bullets() {
         &mut map,
         11,
         20,
-        0,
+        1,
         BlockInfo {
             left: 0,
             right: 0,
@@ -2456,7 +2456,7 @@ fn a_wall_stops_the_bullets_from_either_side() {
         &mut map,
         10,
         20,
-        0,
+        1,
         BlockInfo {
             left: 1,
             right: 0x0C00,
@@ -2478,10 +2478,10 @@ fn test_bullet(x: f32, y: f32) -> Bullet {
     Bullet {
         x,
         y,
-        z: 0.0,
+        z: 2.0,
         angle: 90.0,
         speed: 0.2,
-        level: 0,
+        level: 1,
         lifetime: 25,
         model: 254,
         origin_x: x,
@@ -2525,7 +2525,7 @@ fn set_block(map: &mut GmpMap, x: i32, y: i32, level: i32, block: BlockInfo) {
 fn the_mouse_turns_the_ped() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 180.0, PlayerSprites::default(), None);
 
     // The pointer is to the west (angle 270).
     for _ in 0..120 {
@@ -2551,7 +2551,7 @@ fn the_mouse_turns_the_ped() {
 fn player_walks_backwards_along_facing() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 180.0, PlayerSprites::default(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 180.0, PlayerSprites::default(), None);
 
     // Run the walking speed up to the engine's top speed.
     for _ in 0..16 {
@@ -2587,8 +2587,8 @@ fn player_walks_backwards_along_facing() {
 fn player_does_not_climb_a_full_block() {
     let mut map = walkable_flat_map();
     map.columns[20 * 256 + 11] = Some(crate::map::Column {
-        height: 2,
-        offset: 0,
+        height: 3,
+        offset: 1,
         block_ids: vec![1, 2],
     });
     map.blocks.push(BlockInfo {
@@ -2598,12 +2598,12 @@ fn player_does_not_climb_a_full_block() {
         bottom: 0,
         lid: 0,
         arrows: 0,
-        slope_type: 0x03, // field block, top at z = 2
+        slope_type: 0x03, // field block, top at z = 3
     });
 
     let mut renderer = test_renderer();
     // Angle 270 faces east (+x).
-    renderer.set_player(10.5, 20.5, 1.0, 270.0, PlayerSprites::default(), None);
+    renderer.set_player(10.5, 20.5, 2.0, 270.0, PlayerSprites::default(), None);
     for _ in 0..10 {
         renderer.update_player(
             PlayerInput {
@@ -2617,7 +2617,7 @@ fn player_does_not_climb_a_full_block() {
 
     let p = renderer.player_position().expect("player");
     assert!(
-        p[2] < 1.5,
+        p[2] < 2.5,
         "player must stay on the pavement, not climb the block: {p:?}"
     );
 }
@@ -2628,8 +2628,8 @@ fn player_does_not_climb_a_full_block() {
 fn player_stops_at_a_walled_block() {
     let mut map = walkable_flat_map();
     map.columns[20 * 256 + 11] = Some(crate::map::Column {
-        height: 2,
-        offset: 0,
+        height: 3,
+        offset: 1,
         block_ids: vec![1, 2],
     });
     map.blocks.push(BlockInfo {
@@ -2643,7 +2643,7 @@ fn player_stops_at_a_walled_block() {
     });
 
     let mut renderer = test_renderer();
-    renderer.set_player(10.5, 20.5, 1.0, 270.0, PlayerSprites::default(), None);
+    renderer.set_player(10.5, 20.5, 2.0, 270.0, PlayerSprites::default(), None);
     for _ in 0..10 {
         renderer.update_player(
             PlayerInput {
@@ -2657,7 +2657,7 @@ fn player_stops_at_a_walled_block() {
 
     let p = renderer.player_position().expect("player");
     assert!(p[0] < 11.0, "wall at x=11 should stop the ped, got {p:?}");
-    assert!((p[2] - 1.0).abs() < 1e-4, "z must not change: {p:?}");
+    assert!((p[2] - 2.0).abs() < 1e-4, "z must not change: {p:?}");
 }
 
 fn single_block_map(block: BlockInfo) -> GmpMap {
@@ -2691,33 +2691,43 @@ fn single_block_map(block: BlockInfo) -> GmpMap {
     }
 }
 
-/// A map with a pavement at level 1 (its top at z = 2) and holes in the
-/// given cells, for the fall tests.
-fn ledge_map(holes: &[(i32, i32)]) -> GmpMap {
+/// A map with a street at the level 1 (its top at z = 2) and a platform at
+/// the level `level` on top of it, for the fall tests.
+///
+/// The cells in `holes` have no platform: a ped that walks there has
+/// nothing under its feet and falls down to the street.  The street is on
+/// the level 1 because the level 0 is the sea of the map (the notes §28.6).
+fn platform_map(level: i32, holes: &[(i32, i32)]) -> GmpMap {
     let mut map = walkable_flat_map();
-    for y in 0..256 {
-        for x in 0..256 {
-            map.columns[y * 256 + x] = Some(crate::map::Column {
-                height: 2,
+    for y in 0..256i32 {
+        for x in 0..256i32 {
+            if holes.contains(&(x, y)) {
+                continue;
+            }
+            // The street on the level 1 and the platform on the level
+            // `level`, with the air in between.
+            let mut block_ids = vec![1u16];
+            for _ in 2..level {
+                block_ids.push(0);
+            }
+            block_ids.push(1);
+            map.columns[y as usize * 256 + x as usize] = Some(crate::map::Column {
+                height: (level + 1) as u8,
                 offset: 1,
-                block_ids: vec![1],
+                block_ids,
             });
         }
-    }
-    // The holes have no pavement at level 1, but the ground below them
-    // (level 0) is still there, so the ped lands on it.
-    for &(x, y) in holes {
-        map.columns[y as usize * 256 + x as usize] = Some(crate::map::Column {
-            height: 1,
-            offset: 0,
-            block_ids: vec![1],
-        });
     }
     map
 }
 
-/// A map with a flat, walkable pavement block (level 0, top at z = 1)
+/// A map with a flat, walkable pavement block (level 1, top at z = 2)
 /// everywhere, for movement/collision tests.
+///
+/// The street is on the level 1, like in the real maps: the level 0 is the
+/// floor of the map, and that is the sea (the notes, §28.6).  A ped that
+/// stands on the level 0 drowns, so the test maps put the ground one level
+/// higher.
 fn walkable_flat_map() -> GmpMap {
     let mut map = one_block_map(BlockInfo {
         left: 1,
@@ -2731,8 +2741,8 @@ fn walkable_flat_map() -> GmpMap {
     for y in 0..256 {
         for x in 0..256 {
             map.columns[y * 256 + x] = Some(crate::map::Column {
-                height: 1,
-                offset: 0,
+                height: 2,
+                offset: 1,
                 block_ids: vec![1],
             });
         }
@@ -2835,7 +2845,7 @@ fn an_animated_tile_changes_the_mesh() {
 fn the_player_turns_towards_the_mouse() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, PlayerSprites::default(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, PlayerSprites::default(), None);
 
     // `Ang16` 90 degrees is west (the angle grows from north towards
     // west).
@@ -2878,7 +2888,7 @@ fn the_player_turns_towards_the_mouse() {
 fn the_mouse_aim_follows_the_pointer() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, PlayerSprites::default(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, PlayerSprites::default(), None);
     renderer.camera.center_x = 10.0;
     renderer.camera.center_y = 20.0;
     let screen = screen_rect();
@@ -2914,9 +2924,9 @@ fn the_mouse_aim_follows_the_pointer() {
 /// ground there the ped starts to fall.
 #[test]
 fn the_ped_falls_when_it_walks_off_a_ledge() {
-    let map = ledge_map(&[(11, 10)]);
+    let map = platform_map(2, &[(11, 10)]);
     let mut renderer = test_renderer();
-    renderer.set_player(10.5, 10.5, 2.0, 90.0, PlayerSprites::default(), None);
+    renderer.set_player(10.5, 10.5, 3.0, 90.0, PlayerSprites::default(), None);
 
     // `Ang16` 90 faces east (+x), towards the hole.
     for _ in 0..20 {
@@ -2954,9 +2964,9 @@ fn the_ped_falls_when_it_walks_off_a_ledge() {
 #[test]
 fn a_jump_only_falls_when_the_other_side_is_not_reached() {
     // One tile wide: the jump carries the ped 1.6 tiles, so it lands.
-    let map = ledge_map(&[(11, 10)]);
+    let map = platform_map(2, &[(11, 10)]);
     let mut renderer = test_renderer();
-    renderer.set_player(10.5, 10.5, 2.0, 90.0, PlayerSprites::default(), None);
+    renderer.set_player(10.5, 10.5, 3.0, 90.0, PlayerSprites::default(), None);
     renderer.update_player(
         PlayerInput {
             forward: true,
@@ -2978,9 +2988,9 @@ fn a_jump_only_falls_when_the_other_side_is_not_reached() {
     assert!(p[0] > 11.0, "the ped should have crossed the hole: {p:?}");
 
     // Three tiles wide: the jump does not reach the other side.
-    let map = ledge_map(&[(11, 10), (12, 10), (13, 10)]);
+    let map = platform_map(2, &[(11, 10), (12, 10), (13, 10)]);
     let mut renderer = test_renderer();
-    renderer.set_player(10.5, 10.5, 2.0, 90.0, PlayerSprites::default(), None);
+    renderer.set_player(10.5, 10.5, 3.0, 90.0, PlayerSprites::default(), None);
     renderer.update_player(
         PlayerInput {
             forward: true,
@@ -2999,31 +3009,6 @@ fn a_jump_only_falls_when_the_other_side_is_not_reached() {
     );
 }
 
-/// A map with a pavement at `level` everywhere and holes that drop to the
-/// ground at level 0.
-fn deep_ledge_map(level: i32, holes: &[(i32, i32)]) -> GmpMap {
-    let mut map = walkable_flat_map();
-    for y in 0..256 {
-        for x in 0..256 {
-            map.columns[y * 256 + x] = Some(crate::map::Column {
-                height: (level + 1) as u8,
-                offset: level as u8,
-                block_ids: vec![1],
-            });
-        }
-    }
-    // The holes have no pavement at that level, but the ground below them
-    // (level 0) is still there, so the ped lands on it.
-    for &(x, y) in holes {
-        map.columns[y as usize * 256 + x as usize] = Some(crate::map::Column {
-            height: 1,
-            offset: 0,
-            block_ids: vec![1],
-        });
-    }
-    map
-}
-
 /// The damage of a fall grows with the height of the drop.
 #[test]
 fn the_fall_damage_grows_with_the_height() {
@@ -3031,6 +3016,7 @@ fn the_fall_damage_grows_with_the_height() {
 
     // A jump and a kerb do not hurt.
     assert_eq!(fall_damage(0.0), 0);
+    assert_eq!(fall_damage(0.5), 0);
     assert_eq!(fall_damage(1.0), 0);
     assert_eq!(fall_damage(2.0), 0);
     // Every tile over the safe height costs 20 health.
@@ -3044,11 +3030,11 @@ fn the_fall_damage_grows_with_the_height() {
 /// A fall from a height hurts the player.
 #[test]
 fn a_fall_hurts_the_player() {
-    // The pavement is at level 5 (z = 6.0), the hole drops to level 0
-    // (z = 1.0), so the drop is five tiles.
-    let map = deep_ledge_map(5, &[(11, 10), (12, 10), (13, 10), (14, 10)]);
+    // The platform is at level 4 (z = 5.0) and the street below it is at
+    // level 1 (z = 2.0), so the drop is three tiles.
+    let map = platform_map(4, &[(11, 10), (12, 10), (13, 10), (14, 10)]);
     let mut renderer = test_renderer();
-    renderer.set_player(10.5, 10.5, 6.0, 90.0, jumping_player_sprites(), Some(&map));
+    renderer.set_player(10.5, 10.5, 5.0, 90.0, jumping_player_sprites(), Some(&map));
     assert_eq!(renderer.player().expect("player").health(), 100);
 
     // The ped walks off the ledge and falls.
@@ -3075,19 +3061,19 @@ fn a_fall_hurts_the_player() {
     assert!(!renderer.player_is_falling(), "the ped should have landed");
     assert_eq!(
         renderer.player().expect("player").health(),
-        40,
-        "a drop of five tiles costs 60 health"
+        80,
+        "a drop of three tiles costs 20 health"
     );
 }
 
 /// A small fall does not hurt the player.
 #[test]
 fn a_small_fall_does_not_hurt_the_player() {
-    // The pavement is at level 1 (z = 2.0) and the hole drops to level 0
-    // (z = 1.0), so the drop is one tile.
-    let map = ledge_map(&[(11, 10), (12, 10), (13, 10)]);
+    // The platform is at level 2 (z = 3.0) and the street below it is at
+    // level 1 (z = 2.0), so the drop is one tile.
+    let map = platform_map(2, &[(11, 10), (12, 10), (13, 10)]);
     let mut renderer = test_renderer();
-    renderer.set_player(10.5, 10.5, 2.0, 90.0, jumping_player_sprites(), Some(&map));
+    renderer.set_player(10.5, 10.5, 3.0, 90.0, jumping_player_sprites(), Some(&map));
 
     for _ in 0..20 {
         renderer.update_player(
@@ -3117,17 +3103,19 @@ fn a_small_fall_does_not_hurt_the_player() {
     );
 }
 
-/// A fall from a great height kills the player.
+/// The biggest fall of the map does not kill the player yet.
+///
+/// The platform is at level 6 (z = 7.0) - the highest level the map
+/// allows - and the street below it is at level 1 (z = 2.0), so the drop
+/// is five tiles.
 #[test]
-fn a_fatal_fall_kills_the_player() {
-    // The pavement is at level 7 (z = 8.0), the hole drops to level 0
-    // (z = 1.0), so the drop is seven tiles.
-    let map = deep_ledge_map(
-        7,
+fn the_biggest_fall_of_the_map_costs_60_health() {
+    let map = platform_map(
+        6,
         &[(11, 10), (12, 10), (13, 10), (14, 10), (15, 10), (16, 10)],
     );
     let mut renderer = test_renderer();
-    renderer.set_player(10.5, 10.5, 8.0, 90.0, jumping_player_sprites(), Some(&map));
+    renderer.set_player(10.5, 10.5, 7.0, 90.0, jumping_player_sprites(), Some(&map));
 
     for _ in 0..20 {
         renderer.update_player(
@@ -3150,17 +3138,102 @@ fn a_fatal_fall_kills_the_player() {
         }
     }
     assert!(
+        !renderer.player().expect("player").is_dead(),
+        "the drop of five tiles is not fatal yet"
+    );
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        40,
+        "a drop of five tiles costs 60 health"
+    );
+}
+
+/// A map with a city at level 1 and the sea (the floor of the map) next to
+/// it.
+///
+/// The `sea` tiles have only the block of the floor (level 0), so the
+/// ground there is the water; the `under` tiles have the floor and the
+/// city on top of it, so they are a bridge over the water.
+fn sea_map(sea: &[(i32, i32)], under: &[(i32, i32)]) -> GmpMap {
+    let mut map = walkable_flat_map();
+    for &(x, y) in sea {
+        map.columns[y as usize * 256 + x as usize] = Some(crate::map::Column {
+            height: 1,
+            offset: 0,
+            block_ids: vec![1],
+        });
+    }
+    for &(x, y) in under {
+        map.columns[y as usize * 256 + x as usize] = Some(crate::map::Column {
+            height: 2,
+            offset: 0,
+            block_ids: vec![1, 1],
+        });
+    }
+    map
+}
+
+/// The player drowns when they walk into the sea.
+#[test]
+fn the_player_drowns_in_the_water() {
+    let map = sea_map(&[(11, 10), (12, 10), (13, 10), (14, 10)], &[]);
+    let mut renderer = test_renderer();
+    renderer.set_player(10.5, 10.5, 2.0, 90.0, jumping_player_sprites(), Some(&map));
+
+    // The player walks into the sea and drowns.
+    for _ in 0..60 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        if renderer.player().expect("player").is_dead() {
+            break;
+        }
+    }
+    assert!(
         renderer.player().expect("player").is_dead(),
-        "the drop of seven tiles is fatal"
+        "the player should have drowned"
+    );
+}
+
+/// A ped on a bridge over the sea does not drown.
+#[test]
+fn the_player_does_not_drown_on_a_bridge() {
+    // The bridge is at the level 1, the sea is on the floor below it.
+    let map = sea_map(&[], &[(11, 10), (12, 10), (13, 10), (14, 10)]);
+    let mut renderer = test_renderer();
+    renderer.set_player(10.5, 10.5, 2.0, 90.0, jumping_player_sprites(), Some(&map));
+
+    for _ in 0..60 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        assert!(
+            !renderer.player().expect("player").is_dead(),
+            "the player is on a bridge"
+        );
+    }
+    assert!(
+        !renderer.player().expect("player").is_falling(),
+        "the bridge holds the player"
     );
 }
 
 /// The fall animation runs through the engine's seventeen frames.
 #[test]
 fn the_fall_animation_runs_through_its_frames() {
-    let map = ledge_map(&[(11, 10)]);
+    let map = platform_map(2, &[(11, 10)]);
     let mut renderer = test_renderer();
-    renderer.set_player(10.5, 10.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.set_player(10.5, 10.5, 3.0, 90.0, jumping_player_sprites(), None);
     for _ in 0..20 {
         renderer.update_player(
             PlayerInput {
@@ -3205,7 +3278,7 @@ fn the_fall_animation_runs_through_its_frames() {
 fn the_ped_walks_and_runs_with_the_engine_animations() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
 
     let mut states = Vec::new();
     for _ in 0..30 {
@@ -3241,7 +3314,7 @@ fn the_ped_walks_and_runs_with_the_engine_animations() {
 fn the_walk_and_run_animations_have_the_engine_frame_timing() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
 
     // Walk slowly: the walking animation is used, three ticks per frame.
     let mut frames = Vec::new();
@@ -3275,7 +3348,7 @@ fn the_walk_and_run_animations_have_the_engine_frame_timing() {
 fn the_standing_ped_plays_the_idle_animation() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
 
     let mut frames = Vec::new();
     for _ in 0..20 {
@@ -3460,7 +3533,7 @@ fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSprite {
         model: 13,
         x,
         y,
-        z: 1.0,
+        z: 2.0,
         rotation: 0.0,
         remap: 0,
         half_w,
@@ -3511,30 +3584,38 @@ fn jump_landing_point(renderer: &mut MapRenderer, map: &GmpMap) -> (f32, f32) {
 fn the_peds_spawn_on_the_pavement_outside_the_view() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
 
     // The view is about 9x6.8 tiles, so the spawner walks its edge.
-    for _ in 0..12 {
+    renderer.tick_peds(&map);
+    // The peds walk inwards after they are spawned, so the places they
+    // were put on are taken from the first tick.
+    let spawned: Vec<(f32, f32, f32)> = renderer
+        .peds
+        .iter()
+        .map(|ped| (ped.x, ped.y, ped.z))
+        .collect();
+    for _ in 0..11 {
         renderer.tick_peds(&map);
     }
 
     assert!(
-        !renderer.peds.is_empty(),
+        !spawned.is_empty(),
         "the spawner should have created pedestrians"
     );
-    let (left, top, right, bottom) = renderer.view_bounds(1.0);
-    for ped in &renderer.peds {
+    let (left, top, right, bottom) = renderer.view_bounds(2.0);
+    for (x, y, z) in spawned {
         assert!(
-            ped.x < left || ped.x > right || ped.y < top || ped.y > bottom,
+            x < left || x > right || y < top || y > bottom,
             "a ped spawned inside the view at ({}, {})",
-            ped.x,
-            ped.y
+            x,
+            y
         );
         assert!(
-            (ped.z - 1.0).abs() < 1e-4,
-            "a ped should stand on the pavement top (z = 1), got {}",
-            ped.z
+            (z - 2.0).abs() < 1e-4,
+            "a ped should stand on the pavement top (z = 2), got {}",
+            z
         );
     }
 }
@@ -3544,9 +3625,9 @@ fn the_peds_spawn_on_the_pavement_outside_the_view() {
 fn the_peds_walk_and_animate() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    renderer.peds.push(test_ped(120.0, 120.0, 1.0, 0.0));
+    renderer.peds.push(test_ped(120.0, 120.0, 2.0, 0.0));
     renderer.peds[0].state = 3; // the brisk walk, 1/32 tile per tick
     renderer.peds[0].timer = 400;
 
@@ -3573,7 +3654,7 @@ fn the_peds_walk_and_animate() {
         ped.anim.frame, start_frame,
         "the walking animation should have advanced"
     );
-    assert_eq!(ped.z, 1.0, "the ped stays on the pavement top");
+    assert_eq!(ped.z, 2.0, "the ped stays on the pavement top");
 }
 
 /// The world keeps running while the player sits in a car: the
@@ -3585,9 +3666,9 @@ fn the_peds_walk_and_animate() {
 fn the_world_keeps_running_while_the_player_is_in_a_car() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    renderer.peds.push(test_ped(120.0, 120.0, 1.0, 0.0));
+    renderer.peds.push(test_ped(120.0, 120.0, 2.0, 0.0));
     renderer.peds[0].state = 3; // the brisk walk, 1/32 tile per tick
     renderer.peds[0].timer = 400;
 
@@ -3794,9 +3875,9 @@ fn the_peds_despawn_when_they_stay_off_screen() {
         ..ZoneInfo::default()
     }];
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    renderer.peds.push(test_ped(5.5, 5.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(5.5, 5.5, 2.0, 0.0));
 
     for _ in 0..(PED_OFFSCREEN_DESPAWN - 1) {
         renderer.tick_peds(&map);
@@ -3823,7 +3904,7 @@ fn there_is_only_one_mugger_at_a_time() {
         ..ZoneInfo::default()
     }];
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
 
     for _ in 0..30 {
@@ -3846,7 +3927,7 @@ fn there_is_only_one_mugger_at_a_time() {
 #[test]
 fn an_elvis_chain_spawns_a_leader_and_followers() {
     let mut renderer = test_renderer();
-    renderer.spawn_elvis_chain(132.8, 126.4, 1.0, 0.0, PED_GRAPHIC_CHARACTER, 12);
+    renderer.spawn_elvis_chain(132.8, 126.4, 2.0, 0.0, PED_GRAPHIC_CHARACTER, 12);
 
     let chain: Vec<&Ped> = renderer
         .peds
@@ -3862,7 +3943,7 @@ fn an_elvis_chain_spawns_a_leader_and_followers() {
     let leader = chain.iter().find(|ped| ped.elvis_leader).expect("leader");
     assert_eq!(leader.x, 132.5, "the leader snaps to the tile centre x");
     assert_eq!(leader.y, 126.5, "the leader snaps to the tile centre y");
-    assert_eq!(leader.z, 1.0, "the leader is at the spawn z");
+    assert_eq!(leader.z, 2.0, "the leader is at the spawn z");
     assert_eq!(leader.angle, 0.0, "the leader keeps the spawn angle");
     assert_eq!(leader.remap, 12, "elvises use the elvis remap");
     assert_eq!(
@@ -3896,7 +3977,7 @@ fn an_elvis_chain_spawns_a_leader_and_followers() {
 #[test]
 fn there_is_only_one_elvis_leader_at_a_time() {
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
 
     // Spawn one chain directly.
@@ -4018,16 +4099,16 @@ fn the_bullets_hit_the_real_ped_sprites() {
         (10.0 + lx, 20.0 + ly)
     };
 
-    let ped = test_ped(10.0, 20.0, 1.0, 0.0);
+    let ped = test_ped(10.0, 20.0, 2.0, 0.0);
     let (sx, sy) = pixel_position(solid.0, solid.1);
-    let bullet = test_ped_bullet(sx, sy, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    let bullet = test_ped_bullet(sx, sy, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
     assert!(
         bullet_hits_ped(&bullet, &ped, sprite, sx, sy),
         "the bullet goes through the solid pixel ({solid:?})"
     );
 
     let (ex, ey) = pixel_position(empty.0, empty.1);
-    let bullet = test_ped_bullet(ex, ey, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    let bullet = test_ped_bullet(ex, ey, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
     assert!(
         !bullet_hits_ped(&bullet, &ped, sprite, ex, ey),
         "the bullet goes through the transparent pixel ({empty:?})"
@@ -4080,16 +4161,16 @@ fn test_ped_bullet(x: f32, y: f32, z: f32, angle: f32, model: u16) -> Bullet {
 fn a_bullet_that_hits_a_ped_damages_it() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
     let sprite = test_ped_sprite_set(16, 18);
     renderer
         .ped_sprites
         .insert((PED_GRAPHIC_CIVILIAN, 27), sprite);
 
     // A machine gun bullet (model 254) at the ped's position does 25 damage.
-    let bullet = test_ped_bullet(128.5, 128.5, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    let bullet = test_ped_bullet(128.5, 128.5, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
     let ped_sprite = renderer.ped_sprite(&renderer.peds[0]).expect("the sprite");
     let hit = bullet_hits_ped(&bullet, &renderer.peds[0], ped_sprite, 128.5, 128.7);
     assert!(hit, "the bullet should hit the ped");
@@ -4112,9 +4193,9 @@ fn a_bullet_that_hits_a_ped_damages_it() {
 #[test]
 fn a_bullet_that_passes_beside_a_ped_misses_it() {
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
     renderer
         .ped_sprites
         .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
@@ -4127,7 +4208,7 @@ fn a_bullet_that_passes_beside_a_ped_misses_it() {
         let bullet = test_ped_bullet(
             128.5 + offset,
             128.5,
-            1.0,
+            2.0,
             0.0,
             crate::weapons::bullet::MACHINE_GUN,
         );
@@ -4146,9 +4227,9 @@ fn a_bullet_that_passes_beside_a_ped_misses_it() {
 #[test]
 fn a_fast_bullet_that_crosses_a_ped_hits_it() {
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
     renderer
         .ped_sprites
         .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
@@ -4157,7 +4238,7 @@ fn a_fast_bullet_that_crosses_a_ped_hits_it() {
 
     // The bullet starts north of the ped and ends south of it: its path
     // crosses the sprite.
-    let bullet = test_ped_bullet(128.5, 128.2, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    let bullet = test_ped_bullet(128.5, 128.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
     assert!(
         bullet_hits_ped(&bullet, ped, sprite, 128.5, 128.8),
         "the bullet flies over the ped and must hit it"
@@ -4171,9 +4252,9 @@ fn a_fast_bullet_that_crosses_a_ped_hits_it() {
 #[test]
 fn only_the_opaque_pixels_of_the_ped_are_solid() {
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
 
     // A sprite of 16x16 pixels where only the left half is opaque.
     let mut pixels = vec![0u8; 16 * 16 * 4];
@@ -4202,14 +4283,14 @@ fn only_the_opaque_pixels_of_the_ped_are_solid() {
     let sprite = renderer.ped_sprite(ped).expect("the sprite");
 
     // Through the solid half of the sprite.
-    let bullet = test_ped_bullet(128.44, 128.5, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    let bullet = test_ped_bullet(128.44, 128.5, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
     assert!(
         bullet_hits_ped(&bullet, ped, sprite, 128.44, 128.7),
         "the bullet goes through the solid half"
     );
 
     // Through the transparent half of the sprite.
-    let bullet = test_ped_bullet(128.56, 128.5, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    let bullet = test_ped_bullet(128.56, 128.5, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
     assert!(
         !bullet_hits_ped(&bullet, ped, sprite, 128.56, 128.7),
         "the bullet goes through the transparent half"
@@ -4220,16 +4301,16 @@ fn only_the_opaque_pixels_of_the_ped_are_solid() {
 #[test]
 fn the_bullet_hits_the_ped_it_flies_over() {
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    renderer.peds.push(test_ped(120.5, 120.5, 1.0, 0.0));
-    renderer.peds.push(test_ped(122.5, 120.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(120.5, 120.5, 2.0, 0.0));
+    renderer.peds.push(test_ped(122.5, 120.5, 2.0, 0.0));
     renderer
         .ped_sprites
         .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
 
     // The bullet flies from the north over the second ped.
-    let bullet = test_ped_bullet(122.5, 120.2, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    let bullet = test_ped_bullet(122.5, 120.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
     assert_eq!(
         renderer.ped_hit_by_bullet(&bullet, 122.5, 120.8),
         Some(1),
@@ -4245,15 +4326,15 @@ fn the_bullet_hits_the_ped_it_flies_over() {
 fn a_bullet_damages_the_ped_it_flies_over() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 126.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 126.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
     renderer
         .ped_sprites
         .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
 
     // The bullet flies south over the pedestrian.
-    let mut bullet = test_ped_bullet(128.5, 128.2, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    let mut bullet = test_ped_bullet(128.5, 128.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
     bullet.speed = 0.2;
     renderer.bullets.push(bullet);
     renderer.update_bullets(&map);
@@ -4267,15 +4348,15 @@ fn a_bullet_damages_the_ped_it_flies_over() {
 fn a_bullet_beside_a_ped_goes_on() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 126.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 126.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
     renderer
         .ped_sprites
         .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
 
     // The bullet flies south half a tile beside the pedestrian.
-    let mut bullet = test_ped_bullet(129.0, 128.2, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    let mut bullet = test_ped_bullet(129.0, 128.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
     bullet.speed = 0.2;
     renderer.bullets.push(bullet);
     renderer.update_bullets(&map);
@@ -4289,18 +4370,18 @@ fn a_bullet_beside_a_ped_goes_on() {
 fn the_player_cannot_walk_into_a_ped() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(120.5, 120.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(120.5, 120.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
 
     // Place a ped directly in front of the player (to the east).
-    renderer.peds.push(test_ped(122.5, 120.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(122.5, 120.5, 2.0, 0.0));
 
     let ped_positions: Vec<(f32, f32, f32)> = renderer
         .peds
         .iter()
         .map(|ped| (ped.x, ped.y, ped.z))
         .collect();
-    let blocked = ped_blocks_move_index(&ped_positions, None, 122.5, 120.5, 1.0).is_some();
+    let blocked = ped_blocks_move_index(&ped_positions, None, 122.5, 120.5, 2.0).is_some();
     assert!(blocked, "the player's destination overlaps the ped");
 }
 
@@ -4309,12 +4390,12 @@ fn the_player_cannot_walk_into_a_ped() {
 fn a_ped_cannot_walk_into_another_ped() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
 
     // Two peds side by side on pavement.
-    renderer.peds.push(test_ped(120.5, 120.5, 1.0, 0.0));
-    renderer.peds.push(test_ped(122.5, 120.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(120.5, 120.5, 2.0, 0.0));
+    renderer.peds.push(test_ped(122.5, 120.5, 2.0, 0.0));
 
     let ped_positions: Vec<(f32, f32, f32)> = renderer
         .peds
@@ -4322,10 +4403,10 @@ fn a_ped_cannot_walk_into_another_ped() {
         .map(|ped| (ped.x, ped.y, ped.z))
         .collect();
     // Ped 0 trying to move onto ped 1's position is blocked.
-    let blocked = ped_blocks_move_index(&ped_positions, Some(0), 122.5, 120.5, 1.0).is_some();
+    let blocked = ped_blocks_move_index(&ped_positions, Some(0), 122.5, 120.5, 2.0).is_some();
     assert!(blocked, "ped 0 should not walk into ped 1");
     // Ped 0 checking its own position is not blocked.
-    let not_blocked = ped_blocks_move_index(&ped_positions, Some(0), 120.5, 120.5, 1.0).is_none();
+    let not_blocked = ped_blocks_move_index(&ped_positions, Some(0), 120.5, 120.5, 2.0).is_none();
     assert!(not_blocked, "ped 0 should not block itself");
 }
 
@@ -4339,9 +4420,9 @@ fn a_dead_ped_stays_as_a_body() {
         ..ZoneInfo::default()
     }];
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
 
     assert_eq!(renderer.peds.len(), 1);
     renderer.peds[0].take_damage(100);
@@ -4369,9 +4450,9 @@ fn a_dead_body_is_removed_when_timer_expires() {
         ..ZoneInfo::default()
     }];
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
     renderer.peds[0].take_damage(100);
     assert_eq!(renderer.peds[0].dead_timer, PED_BODY_TIME);
 
@@ -4392,12 +4473,12 @@ fn a_dead_body_is_removed_when_timer_expires() {
 fn the_repulsion_pushes_a_ped_away() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
 
     // A ped east of the player: the repulsion pushes it away from the
     // player, i.e. to the east.
-    renderer.peds.push(test_ped(130.5, 128.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(130.5, 128.5, 2.0, 0.0));
     let angle = angle_between((130.5, 128.5), (128.5, 128.5)) + 180.0;
     set_ped_repulsion(&mut renderer.peds[0], angle.rem_euclid(360.0));
     assert_eq!(renderer.peds[0].repulsion, PED_REPULSION_TIME);
@@ -4428,13 +4509,13 @@ fn a_moving_ped_pushes_another_ped() {
         ..ZoneInfo::default()
     }];
     let mut renderer = test_renderer();
-    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
 
     // Ped 0 at (121.49, 120.5) facing east; ped 1 directly in front at (121.5, 120.5).
     // Only 0.01 tiles apart, so the first step puts ped 0 into ped 1's collision box.
-    renderer.peds.push(test_ped(121.49, 120.5, 1.0, 90.0));
-    renderer.peds.push(test_ped(121.5, 120.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(121.49, 120.5, 2.0, 90.0));
+    renderer.peds.push(test_ped(121.5, 120.5, 2.0, 0.0));
     renderer.peds[0].state = 3; // brisk walk
     renderer.peds[0].timer = 10_000; // never expires during the test
 
@@ -4467,11 +4548,11 @@ fn the_player_pushes_a_ped_to_the_side() {
         ..ZoneInfo::default()
     }];
     let mut renderer = test_renderer();
-    renderer.set_player(120.5, 120.5, 1.0, 90.0, jumping_player_sprites(), None);
+    renderer.set_player(120.5, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
 
     // A ped directly east of the player, walking south.
-    renderer.peds.push(test_ped(120.9, 120.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(120.9, 120.5, 2.0, 0.0));
     renderer.peds[0].state = 7; // standing still
 
     // The player walks east into the ped.
@@ -4517,11 +4598,11 @@ fn the_player_can_jump_over_a_ped() {
         ..ZoneInfo::default()
     }];
     let mut renderer = test_renderer();
-    renderer.set_player(120.5, 120.5, 1.0, 90.0, jumping_player_sprites(), None);
+    renderer.set_player(120.5, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
 
     // A ped right in front of the player.
-    renderer.peds.push(test_ped(121.0, 120.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(121.0, 120.5, 2.0, 0.0));
     renderer.peds[0].state = 7; // standing still
 
     renderer.update_player(
@@ -4568,7 +4649,7 @@ fn the_player_can_jump_over_a_parked_car() {
         ..ZoneInfo::default()
     }];
     let mut renderer = test_renderer();
-    renderer.set_player(120.5, 120.5, 1.0, 90.0, jumping_player_sprites(), None);
+    renderer.set_player(120.5, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
 
     // A car right in front of the player.
@@ -4611,7 +4692,7 @@ fn the_jump_is_extended_over_a_blocked_spot() {
         ..ZoneInfo::default()
     }];
     let mut renderer = test_renderer();
-    renderer.set_player(120.5, 120.5, 1.0, 90.0, jumping_player_sprites(), None);
+    renderer.set_player(120.5, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
 
     // A long car in front of the player: the jump has to fly over it.
@@ -4680,15 +4761,15 @@ fn landing_on_a_ped_pushes_it_aside() {
 
     // First find out where the player comes down.
     let mut renderer = test_renderer();
-    renderer.set_player(120.5, 120.5, 1.0, 90.0, jumping_player_sprites(), None);
+    renderer.set_player(120.5, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
     let landing = jump_landing_point(&mut renderer, &map);
 
     // The same jump, with a ped on the landing spot.
     let mut renderer = test_renderer();
-    renderer.set_player(120.5, 120.5, 1.0, 90.0, jumping_player_sprites(), None);
+    renderer.set_player(120.5, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    renderer.peds.push(test_ped(landing.0, landing.1, 1.0, 0.0));
+    renderer.peds.push(test_ped(landing.0, landing.1, 2.0, 0.0));
     renderer.peds[0].state = 7; // standing still
 
     jump_landing_point(&mut renderer, &map);
@@ -4789,7 +4870,7 @@ fn traffic_cars_spawn_and_drive() {
     };
 
     let mut renderer = test_renderer();
-    renderer.set_player(100.0, 120.5, 1.0, 90.0, jumping_player_sprites(), None);
+    renderer.set_player(100.0, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
 
     // Add some traffic models
