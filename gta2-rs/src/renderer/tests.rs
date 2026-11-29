@@ -6,8 +6,9 @@
 use super::combat::{bullet_hits_ped, bullet_hits_wall, bullet_ped_damage, Bullet};
 use super::lighting::{FaceShading, LightGrid};
 use super::mesh::{
-    atlas_uv, engine_angle, face_uvs, quad_triangle_indices, sprite_layer, sprite_world_corners,
-    triangle_uv, FaceKind, ATLAS_COLS, ATLAS_HEIGHT, ATLAS_WIDTH, TILE_PX, TILE_UV_HI, TILE_UV_LO,
+    atlas_uv, engine_angle, face_uvs, quad_triangle_indices, segment_hits_sprite, sprite_layer,
+    sprite_world_corners, triangle_uv, FaceKind, ATLAS_COLS, ATLAS_HEIGHT, ATLAS_WIDTH, TILE_PX,
+    TILE_UV_HI, TILE_UV_LO,
 };
 use super::peds::{
     angle_between, ped_blocks_move_index, ped_ground, set_ped_repulsion, Ped, PedKind, PedRng,
@@ -16,9 +17,9 @@ use super::peds::{
     PED_REPULSION_TIME,
 };
 use super::player::{
-    jump_scale, FrameAnim, JumpAnim, PlayerAnim, PlayerDraw, GAME_TICK, JUMP_SCALE_PEAK,
-    PLAYER_SPEED_ACCEL, PLAYER_STRAFE_SPEED, PLAYER_STRAFE_STEP, PLAYER_WALK_SPEED, RUN_FRAMES,
-    STANDING_FRAMES, WALK_FRAMES,
+    jump_scale, FrameAnim, JumpAnim, PlayerAnim, PlayerDraw, PlayerFrame, GAME_TICK,
+    JUMP_SCALE_PEAK, PLAYER_SPEED_ACCEL, PLAYER_STRAFE_SPEED, PLAYER_STRAFE_STEP,
+    PLAYER_WALK_SPEED, RUN_FRAMES, STANDING_FRAMES, WALK_FRAMES,
 };
 use super::traffic::{ParkedCarSprite, TrafficModels, BLOCK_ARROW_LEFT};
 use super::*;
@@ -1121,6 +1122,61 @@ fn sprite_corner_rotation_matches_engine() {
     check(90.0, [(-2.0, 1.0), (-2.0, -1.0), (2.0, -1.0), (2.0, 1.0)]);
     check(180.0, [(1.0, 2.0), (-1.0, 2.0), (-1.0, -2.0), (1.0, -2.0)]);
     check(270.0, [(2.0, -1.0), (2.0, 1.0), (-2.0, 1.0), (-2.0, -1.0)]);
+}
+
+/// The sprite's solid area is the rectangle the sprite is drawn on.
+///
+/// The bullets test their path against the sprite, so the solid area has
+/// to be exactly the rectangle of `sprite_world_corners` - otherwise a
+/// bullet would hit a pedestrian that is not there.
+#[test]
+fn the_sprite_hit_area_is_the_drawn_rectangle() {
+    let width = 16u16;
+    let height = 16u16;
+    let sprite = StySprite {
+        width,
+        height,
+        pixels: vec![255; width as usize * height as usize * 4],
+    };
+    let (x, y) = (10.0f32, 20.0f32);
+    // The rectangle of the sprite in tiles.
+    let w = width as f32 / 64.0;
+    let h = height as f32 / 64.0;
+
+    for angle in [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+        let corners = sprite_world_corners(x, y, angle, w, h);
+        // The centre of the sprite is solid.
+        assert!(
+            segment_hits_sprite(&sprite, x, y, angle, x, y, x, y),
+            "angle {angle}: the centre of the sprite must be solid"
+        );
+        // The middle of every side is solid.  The test point is a little
+        // inside the side: the edge of the rectangle itself is the border
+        // between the last pixel and the next one.
+        for i in 0..4 {
+            let (cx, cy) = corners[i];
+            let (nx, ny) = corners[(i + 1) % 4];
+            let mx = cx + (nx - cx) * 0.5;
+            let my = cy + (ny - cy) * 0.5;
+            // Ten percent towards the centre of the sprite.
+            let mx = mx + (x - mx) * 0.1;
+            let my = my + (y - my) * 0.1;
+            assert!(
+                segment_hits_sprite(&sprite, x, y, angle, mx, my, mx, my),
+                "angle {angle}: the middle of the side {i} must be solid"
+            );
+        }
+        // A spot outside the rectangle is empty.
+        // The centre of the rectangle plus its own half diagonal is
+        // outside of it in every direction.
+        let radius = (w * w + h * h).sqrt() / 2.0;
+        for (ox, oy) in [(radius, 0.0), (-radius, 0.0), (0.0, radius), (0.0, -radius)] {
+            assert!(
+                !segment_hits_sprite(&sprite, x, y, angle, x + ox, y + oy, x + ox, y + oy),
+                "angle {angle}: the spot ({ox}, {oy}) is outside the sprite"
+            );
+        }
+    }
 }
 
 /// The ped's sprite faces the way it walks.
@@ -3673,6 +3729,106 @@ fn the_ped_sprite_sets_decode() {
     }
 }
 
+/// The bullets hit the real pedestrian sprites - not a box around them.
+///
+/// The pedestrian sprite of the game is about a quarter of a tile wide and
+/// only a part of it is opaque, so the hit area of the bullets is the
+/// picture of the pedestrian and nothing else.
+#[test]
+fn the_bullets_hit_the_real_ped_sprites() {
+    let data = match std::fs::read("../data/wil.sty") {
+        Ok(data) => data,
+        Err(_) => return,
+    };
+    let sty = crate::sty::StyFile::parse(&data).unwrap();
+    let pal = sty.extract_palette_data();
+    let set = PedSpriteSet::load(&sty, &pal, PED_GRAPHIC_CIVILIAN, 27);
+    let frame = set.walk.first().expect("a walk frame");
+    let sprite = &frame.sprite;
+    let width = sprite.width as usize;
+    let height = sprite.height as usize;
+
+    // The first opaque pixel of the picture and the first transparent one.
+    let mut solid = None;
+    let mut empty = None;
+    for y in 0..height {
+        for x in 0..width {
+            let alpha = sprite.pixels[(y * width + x) * 4 + 3];
+            if alpha > 0 && solid.is_none() {
+                solid = Some((x, y));
+            }
+            if alpha == 0 && empty.is_none() {
+                empty = Some((x, y));
+            }
+        }
+    }
+    let (solid, empty) = (
+        solid.expect("an opaque pixel"),
+        empty.expect("a transparent pixel"),
+    );
+
+    // The world position of a pixel of the sprite: the sprite is centred on
+    // the pedestrian and one pixel is 1/64 of a tile.
+    let pixel_position = |px: usize, py: usize| -> (f32, f32) {
+        let lx = (px as f32 + 0.5) / 64.0 - width as f32 / 128.0;
+        let ly = (py as f32 + 0.5) / 64.0 - height as f32 / 128.0;
+        (10.0 + lx, 20.0 + ly)
+    };
+
+    let ped = test_ped(10.0, 20.0, 1.0, 0.0);
+    let (sx, sy) = pixel_position(solid.0, solid.1);
+    let bullet = test_ped_bullet(sx, sy, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    assert!(
+        bullet_hits_ped(&bullet, &ped, sprite, sx, sy),
+        "the bullet goes through the solid pixel ({solid:?})"
+    );
+
+    let (ex, ey) = pixel_position(empty.0, empty.1);
+    let bullet = test_ped_bullet(ex, ey, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    assert!(
+        !bullet_hits_ped(&bullet, &ped, sprite, ex, ey),
+        "the bullet goes through the transparent pixel ({empty:?})"
+    );
+}
+
+/// A ped sprite set with one fully opaque frame, for the collision tests.
+///
+/// The size is the size of a real pedestrian sprite (16x18 pixels).
+fn test_ped_sprite_set(width: u16, height: u16) -> PedSpriteSet {
+    let sprite = StySprite {
+        width,
+        height,
+        pixels: vec![255; width as usize * height as usize * 4],
+    };
+    PedSpriteSet {
+        walk: vec![PlayerFrame::new(sprite.clone())],
+        run: vec![PlayerFrame::new(sprite.clone())],
+        standing: vec![PlayerFrame::new(sprite)],
+    }
+}
+
+/// A bullet at the given spot, for the ped collision tests.
+fn test_ped_bullet(x: f32, y: f32, z: f32, angle: f32, model: u16) -> Bullet {
+    Bullet {
+        x,
+        y,
+        z,
+        angle,
+        speed: 0.2,
+        level: 0,
+        lifetime: 25,
+        model,
+        origin_x: x,
+        origin_y: y,
+        sprite: StySprite {
+            width: 2,
+            height: 3,
+            pixels: vec![255; 2 * 3 * 4],
+        },
+        texture: None,
+    }
+}
+
 /// A bullet that hits a ped damages it and is removed.
 ///
 /// `Ped::HandlePedHitByObject_45D000`: non-player peds take 25 damage per
@@ -3684,27 +3840,15 @@ fn a_bullet_that_hits_a_ped_damages_it() {
     renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
     renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+    let sprite = test_ped_sprite_set(16, 18);
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), sprite);
 
     // A machine gun bullet (model 254) at the ped's position does 25 damage.
-    let bullet = Bullet {
-        x: 128.5,
-        y: 128.5,
-        z: 1.0,
-        angle: 0.0,
-        speed: 0.2,
-        level: 0,
-        lifetime: 25,
-        model: crate::weapons::bullet::MACHINE_GUN,
-        origin_x: 128.5,
-        origin_y: 128.5,
-        sprite: StySprite {
-            width: 2,
-            height: 3,
-            pixels: vec![255; 2 * 3 * 4],
-        },
-        texture: None,
-    };
-    let hit = bullet_hits_ped(&bullet, &renderer.peds[0]);
+    let bullet = test_ped_bullet(128.5, 128.5, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    let ped_sprite = renderer.ped_sprite(&renderer.peds[0]).expect("the sprite");
+    let hit = bullet_hits_ped(&bullet, &renderer.peds[0], ped_sprite, 128.5, 128.7);
     assert!(hit, "the bullet should hit the ped");
 
     // Apply damage directly to verify the amount.
@@ -3715,6 +3859,186 @@ fn a_bullet_that_hits_a_ped_damages_it() {
     // A pistol bullet (model 265) does 50 damage.
     ped.take_damage(bullet_ped_damage(crate::weapons::bullet::PISTOL));
     assert_eq!(ped.health, 100 - 25 - 50, "a pistol bullet does 50 damage");
+}
+
+/// A bullet that passes beside a ped misses it.
+///
+/// The ped is a small sprite - a quarter of a tile across - and only its
+/// opaque pixels are solid.  The rebuild used to test the bullet against a
+/// box of 1.4 tiles around the ped, so every shot in the neighbourhood hit.
+#[test]
+fn a_bullet_that_passes_beside_a_ped_misses_it() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+    let ped = &renderer.peds[0];
+    let sprite = renderer.ped_sprite(ped).expect("the sprite");
+
+    // The sprite is 16x18 pixels, so 0.25 x 0.28 tiles: a bullet a fifth
+    // of a tile beside the ped passes it.
+    for offset in [0.2, 0.3, 0.5] {
+        let bullet = test_ped_bullet(
+            128.5 + offset,
+            128.5,
+            1.0,
+            0.0,
+            crate::weapons::bullet::MACHINE_GUN,
+        );
+        assert!(
+            !bullet_hits_ped(&bullet, ped, sprite, 128.5 + offset, 128.7),
+            "a bullet {offset} tiles beside the ped must miss it"
+        );
+    }
+}
+
+/// A bullet that flies over a ped hits it.
+///
+/// The bullets move a fifth of a tile per tick and the pedestrians are
+/// smaller than that, so the whole path of the bullet is swept against the
+/// sprite - not only the spot the bullet is on.
+#[test]
+fn a_fast_bullet_that_crosses_a_ped_hits_it() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+    let ped = &renderer.peds[0];
+    let sprite = renderer.ped_sprite(ped).expect("the sprite");
+
+    // The bullet starts north of the ped and ends south of it: its path
+    // crosses the sprite.
+    let bullet = test_ped_bullet(128.5, 128.2, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    assert!(
+        bullet_hits_ped(&bullet, ped, sprite, 128.5, 128.8),
+        "the bullet flies over the ped and must hit it"
+    );
+}
+
+/// Only the opaque pixels of the ped are solid.
+///
+/// The transparent parts of the sprite - the space around the pedestrian -
+/// let the bullets through.
+#[test]
+fn only_the_opaque_pixels_of_the_ped_are_solid() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+
+    // A sprite of 16x16 pixels where only the left half is opaque.
+    let mut pixels = vec![0u8; 16 * 16 * 4];
+    for y in 0..16 {
+        for x in 0..8 {
+            let dst = (y * 16 + x) * 4;
+            pixels[dst] = 255;
+            pixels[dst + 1] = 255;
+            pixels[dst + 2] = 255;
+            pixels[dst + 3] = 255;
+        }
+    }
+    renderer.ped_sprites.insert(
+        (PED_GRAPHIC_CIVILIAN, 27),
+        PedSpriteSet {
+            walk: vec![PlayerFrame::new(StySprite {
+                width: 16,
+                height: 16,
+                pixels,
+            })],
+            run: Vec::new(),
+            standing: Vec::new(),
+        },
+    );
+    let ped = &renderer.peds[0];
+    let sprite = renderer.ped_sprite(ped).expect("the sprite");
+
+    // Through the solid half of the sprite.
+    let bullet = test_ped_bullet(128.44, 128.5, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    assert!(
+        bullet_hits_ped(&bullet, ped, sprite, 128.44, 128.7),
+        "the bullet goes through the solid half"
+    );
+
+    // Through the transparent half of the sprite.
+    let bullet = test_ped_bullet(128.56, 128.5, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    assert!(
+        !bullet_hits_ped(&bullet, ped, sprite, 128.56, 128.7),
+        "the bullet goes through the transparent half"
+    );
+}
+
+/// The ped that is hit is the one the bullet flies over.
+#[test]
+fn the_bullet_hits_the_ped_it_flies_over() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(120.5, 120.5, 1.0, 0.0));
+    renderer.peds.push(test_ped(122.5, 120.5, 1.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+
+    // The bullet flies from the north over the second ped.
+    let bullet = test_ped_bullet(122.5, 120.2, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    assert_eq!(
+        renderer.ped_hit_by_bullet(&bullet, 122.5, 120.8),
+        Some(1),
+        "the second ped is in the way"
+    );
+}
+
+/// A bullet that flies over a pedestrian damages it and is gone.
+///
+/// The whole path of the bullet is tested, so the pedestrian is hit even
+/// when the bullet is already past it when the tick comes.
+#[test]
+fn a_bullet_damages_the_ped_it_flies_over() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 126.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+
+    // The bullet flies south over the pedestrian.
+    let mut bullet = test_ped_bullet(128.5, 128.2, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.2;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(renderer.peds[0].health, 75, "the pedestrian took the hit");
+    assert_eq!(renderer.bullet_count(), 0, "the bullet is gone");
+}
+
+/// A bullet that flies beside a pedestrian goes on.
+#[test]
+fn a_bullet_beside_a_ped_goes_on() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 126.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 1.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+
+    // The bullet flies south half a tile beside the pedestrian.
+    let mut bullet = test_ped_bullet(129.0, 128.2, 1.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.2;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(renderer.peds[0].health, 100, "the pedestrian was not hit");
+    assert_eq!(renderer.bullet_count(), 1, "the bullet flies on");
 }
 
 /// The player cannot walk into a ped.

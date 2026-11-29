@@ -65,7 +65,7 @@ cp target/release/gta2 gta2.new && chmod +x gta2.new && mv -f gta2.new gta2
 > the existing inode and macOS may then refuse to execute the file with
 > *SIGKILL (Code Signature Invalid)*. Renaming gives the file a fresh inode.
 
-All 287 tests pass:
+All 295 tests pass:
 ```sh
 cargo test
 ```
@@ -133,8 +133,8 @@ The codes are the rebuild's own - the original game has none (see
 
 ```sh
 cd /Users/leseman/Documents/GTA2-RE
-cargo test                    # all 287 tests
-cargo test --lib              # library unit tests (287: 180 engine + 107 game)
+cargo test                    # all 295 tests
+cargo test --lib              # library unit tests (295: 188 engine + 107 game)
 ```
 
 The game tests run against the real game data in `data/`, so they need the
@@ -173,6 +173,9 @@ See [`docs/game-re.md`](docs/game-re.md) for detailed reverse-engineering notes 
 
 ### Key Features Implemented
 - Engine-faithful collision (0.2×0.2 tile ped boxes, CARI-based car extents)
+- Bullets hit the pedestrian's sprite - the path of the bullet is swept
+  against the opaque pixels of the picture, so a shot only hits the ped it
+  flies over
 - Repulsion-based ped pushing (4 ticks at 1/32 tile/tick)
 - Player vs ped: player not blocked, ped repelled sideways
 - Ped vs ped: repel away + 16° turn
@@ -410,7 +413,7 @@ Direct3D / software reachable). Network tab remains placeholder.
 ## Development
 
 ```sh
-cargo test                    # 287 tests: the gta2.toml settings, the control
+cargo test                    # 295 tests: the gta2.toml settings, the control
                               # bindings, the key mapping, the game-root probe
                               # order, the cheat codes, map collision, the
                               # renderer, radio transmitters and the game

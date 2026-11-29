@@ -198,6 +198,37 @@ impl PedSpriteSet {
             standing: frames(PED_STANDING_PED, STANDING_FRAMES as usize),
         }
     }
+
+    /// The frames of the animation the ped is showing and the index of the
+    /// current frame.
+    ///
+    /// A dead ped shows the first walking frame - the body on the ground.
+    pub(super) fn frames(&self, ped: &Ped) -> (&[PlayerFrame], usize) {
+        let frames = match ped.animation() {
+            PedAnimation::Walking => &self.walk,
+            PedAnimation::Running => &self.run,
+            PedAnimation::Standing => &self.standing,
+        };
+        (frames, ped.frame_index())
+    }
+
+    /// The frames of the animation the ped is showing, ready to be changed.
+    pub(super) fn frames_mut(&mut self, ped: &Ped) -> (&mut Vec<PlayerFrame>, usize) {
+        let index = ped.frame_index();
+        match ped.animation() {
+            PedAnimation::Walking => (&mut self.walk, index),
+            PedAnimation::Running => (&mut self.run, index),
+            PedAnimation::Standing => (&mut self.standing, index),
+        }
+    }
+}
+
+/// The animation a pedestrian is showing (`Char_Anim_state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PedAnimation {
+    Walking,
+    Running,
+    Standing,
 }
 
 /// A small deterministic RNG for the pedestrian spawner.
@@ -397,6 +428,33 @@ impl Ped {
         self.health = self.health.saturating_sub(damage);
         if self.health == 0 && self.dead_timer == 0 {
             self.dead_timer = PED_BODY_TIME;
+        }
+    }
+
+    /// The animation the ped is showing.
+    ///
+    /// The state of the ped picks the animation (`Char_Anim_state`): the
+    /// state 4 is the run, the state 7 stands still and everything else
+    /// walks.  A dead ped shows the body - the first walking frame.
+    pub(super) fn animation(&self) -> PedAnimation {
+        if self.dead_timer > 0 {
+            return PedAnimation::Walking;
+        }
+        match self.state {
+            4 => PedAnimation::Running,
+            7 => PedAnimation::Standing,
+            _ => PedAnimation::Walking,
+        }
+    }
+
+    /// The index of the frame the ped is showing.
+    ///
+    /// The dead ped shows the first walking frame - the body on the ground.
+    pub(super) fn frame_index(&self) -> usize {
+        if self.dead_timer > 0 {
+            0
+        } else {
+            self.anim.frame as usize
         }
     }
 }
@@ -1009,6 +1067,16 @@ impl MapRenderer {
         self.ped_sprites.insert((graphic, remap), set);
     }
 
+    /// The sprite the ped is shown with right now.
+    ///
+    /// The bullets test their path against this sprite, so the collision
+    /// and the drawing always use the same picture.
+    pub(super) fn ped_sprite(&self, ped: &Ped) -> Option<&StySprite> {
+        let set = self.ped_sprites.get(&(ped.graphic, ped.remap))?;
+        let (frames, index) = set.frames(ped);
+        frames.get(index).map(|frame| &frame.sprite)
+    }
+
     /// Draw the pedestrians of block layer `layer`.
     ///
     /// A ped is a flat top-down sprite like the player's, rotated by its
@@ -1037,17 +1105,7 @@ impl MapRenderer {
             let Some(set) = ped_sprites.get_mut(&(ped.graphic, ped.remap)) else {
                 continue;
             };
-            let (frames, frame_idx) = if ped.dead_timer > 0 {
-                // Dead ped: show dead body sprite (frame 0 only)
-                (&mut set.walk, 0)
-            } else {
-                let frames = match ped.state {
-                    4 => &mut set.run,
-                    7 => &mut set.standing,
-                    _ => &mut set.walk,
-                };
-                (frames, ped.anim.frame as usize)
-            };
+            let (frames, frame_idx) = set.frames_mut(ped);
             let Some(frame) = frames.get_mut(frame_idx) else {
                 continue;
             };

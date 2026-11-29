@@ -44,6 +44,79 @@ pub(super) fn sprite_world_corners(
     corners
 }
 
+/// Does the segment from (x0, y0) to (x1, y1) cross the sprite?
+///
+/// The sprite is drawn as a flat rectangle in the ground plane
+/// (`Sprite::Draw_59EFF0`): its pixels are 1/64 of a tile, the rectangle is
+/// centred on (x, y) and turned by `angle` degrees.  The function walks the
+/// segment in half-pixel steps and tests the pixel under every step, so
+/// only the opaque pixels of the sprite are solid - a shot that passes
+/// beside the sprite misses it.
+///
+/// The whole segment is swept, not only its end: the bullets move a fifth
+/// of a tile per tick and the pedestrians are smaller than that, so a shot
+/// that flies over a pedestrian would miss it without the sweep.
+pub(super) fn segment_hits_sprite(
+    sprite: &StySprite,
+    x: f32,
+    y: f32,
+    angle: f32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+) -> bool {
+    let width = sprite.width as usize;
+    let height = sprite.height as usize;
+    if width == 0 || height == 0 || sprite.pixels.len() < width * height * 4 {
+        return false;
+    }
+    // The rectangle of the sprite in tiles, centred on its position.
+    let half_w = width as f32 / 128.0;
+    let half_h = height as f32 / 128.0;
+
+    // The segment in the sprite's own coordinate system - the inverse of
+    // the rotation of `sprite_world_corners`.
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let to_local = |wx: f32, wy: f32| -> (f32, f32) {
+        let dx = wx - x;
+        let dy = wy - y;
+        (dx * cos - dy * sin, dx * sin + dy * cos)
+    };
+    let (lx0, ly0) = to_local(x0, y0);
+    let (lx1, ly1) = to_local(x1, y1);
+
+    // The quick test: the segment has to reach the rectangle at all.
+    if lx0.max(lx1) < -half_w
+        || lx0.min(lx1) > half_w
+        || ly0.max(ly1) < -half_h
+        || ly0.min(ly1) > half_h
+    {
+        return false;
+    }
+
+    // Walk the segment in half-pixel steps and test the pixel under every
+    // step.  A pixel is 1/64 of a tile.
+    let dx = lx1 - lx0;
+    let dy = ly1 - ly0;
+    let steps = ((dx.abs().max(dy.abs())) * 128.0).ceil().max(1.0) as usize;
+    for step in 0..=steps {
+        let t = step as f32 / steps as f32;
+        let lx = lx0 + dx * t;
+        let ly = ly0 + dy * t;
+        let px = (lx * 64.0 + width as f32 / 2.0).floor() as i64;
+        let py = (ly * 64.0 + height as f32 / 2.0).floor() as i64;
+        if px < 0 || py < 0 || px >= width as i64 || py >= height as i64 {
+            continue;
+        }
+        let alpha = sprite.pixels[((py as usize) * width + px as usize) * 4 + 3];
+        if alpha > 0 {
+            return true;
+        }
+    }
+    false
+}
+
 /// Tile ids >= this are sentinels and must be skipped.
 pub(super) const TILE_COUNT: usize = 992;
 

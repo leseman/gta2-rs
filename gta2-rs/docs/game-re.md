@@ -1763,7 +1763,6 @@ where it cannot sit on top of the weapon.
 ### 31.6 What is still missing
 
 * The pickup animation of a weapon (the notes §29 and §30).
-* The bullets do not hurt anybody yet (the notes §32.6).
 
 ---
 
@@ -1889,9 +1888,10 @@ and the fireball grows from a single pixel to the big fireball
 
 ### 32.6 What the rebuild does not do yet
 
-* The bullets do not hurt anybody: there are no peds in the rebuild yet.
 * The muzzle flash (`gParticle_8_6FD5E8->GunMuzzelFlash_53E970`) and the
   sound of the shots are not in the rebuild.
+* The bullets hit the pedestrians, but they do not hit the player and they
+  do not hurt the cars (the notes §34.5).
 
 ### 33. Throwing and beaming: the molotov, the grenade and the electro gun **[implemented in gta2-manager-rs]**
 
@@ -1928,9 +1928,8 @@ The rebuild gives the electro gun the firing mode `Firing::Beam`.
 ### 33.3 What is still missing
 
 * The beam of the electro gun (`Weapon::DrawElectricArc_5DE910`) and the
-  chain shock are computed for the targets - there are no peds in the
-  rebuild yet, so the electro gun has no target to beam at.
-* The bullets do not hurt anybody yet (the notes §32.6).
+  chain shock are computed for the targets - the pedestrians do not fight
+  back yet, so the electro gun has no target to beam at.
 
 ### 33.4 A weapon without ammo is not carried
 
@@ -2267,13 +2266,28 @@ The player can walk through a crowd, pushing peds out of the way smoothly.
 #### Health and damage
 
 Each ped has a health pool (default 100, `Ped::field_216_health`).  Bullets
-that hit a ped's collision box damage it (`Ped::TakeDamage_45CE50`) and are
-removed.  The damage depends on the bullet's object model:
+that hit a ped damage it (`Ped::TakeDamage_45CE50`) and are removed.  The
+damage depends on the bullet's object model:
 
 | Bullet model | Weapon | Damage to ped |
 |---|---|---|
 | 265 (`pistol_bullet`) | pistol | 50 |
 | other | any other bullet | 25 |
+
+The hit area of a bullet is the **sprite of the pedestrian**, not a box
+around it: the pedestrian is a flat sprite in the ground plane
+(`Sprite::Draw_59EFF0`), its pixels are 1/64 of a tile and only the opaque
+ones are solid.  The civilian sprites of the game are 14 to 22 pixels wide
+and 10 to 22 pixels high - a quarter of a tile - and only about a third of
+their area is opaque, so the picture of the pedestrian is a small blob with
+the transparent space around it.
+
+The whole path of the bullet is swept against the sprite, not only the spot
+the bullet is on: the bullets move a fifth of a tile per tick (the rocket
+four tenths) and the pedestrian is smaller than that, so a shot that flies
+over a pedestrian would miss it without the sweep.  The bullet has to be on
+the same floor as the pedestrian - its height is between the pedestrian's
+feet and a tile above them.
 
 A ped whose health reaches 0 dies and becomes a body on the ground
 (`Ped::TakeDamage_45CE50`).  The body stays for `PED_BODY_TIME` ticks
@@ -2479,9 +2493,29 @@ and the player the same size (`gCharB4_WorldCollisionOffset_6FD8D8` = 0.2,
 see `char.cpp` line 510).  Two peds bump into each other when their centres
 are less than 0.2 tiles apart.
 
-The rebuild's bullet test (`bullet_hits_ped`) and the ped/player query
-(`ped_blocks_move_index`) were changed to use a half extent of `PED_HALF_SIZE = 0.1`
-instead of 0.4.
+The rebuild's ped/player query (`ped_blocks_move_index`) was changed to use a
+half extent of `PED_HALF_SIZE = 0.1` instead of 0.4.
+
+### 36.1.1 The bullets hit the sprite, not a box
+
+The bullet test (`bullet_hits_ped`) used a box of `PED_HALF_SIZE + 0.6` -
+a box of 1.4 x 1.4 tiles around every pedestrian.  The reason was the
+tunneling: the bullets move a fifth of a tile per tick and the pedestrians
+are only a quarter of a tile wide, so a test of the bullet's spot alone
+would let the shots fly through them.
+
+The box was the wrong answer - the shots hit the empty space around the
+pedestrians.  The rebuild now sweeps the **whole path** of the bullet
+against the **sprite** of the pedestrian (`segment_hits_sprite` in
+`src/renderer/mesh.rs`): the path is walked in half-pixel steps and the
+pixel under every step is tested, so a shot hits exactly the picture the
+player sees and nothing else.  The sweep keeps the shots hitting the
+pedestrians they fly over.
+
+The rotation is the inverse of the one the sprite is drawn with
+(`sprite_world_corners`), so the hit area and the picture agree in every
+direction - the test `the_sprite_hit_area_is_the_drawn_rectangle` checks
+that against the corners of the drawn rectangle.
 
 ### 36.2 The car collision box
 
@@ -2567,6 +2601,7 @@ tells whether the player is above a parked car (the landing spot is blocked).
 | jump over cars/objects | skips sprite collisions | same | match |
 | car collision box | half = w/128 tiles | same | fixed in rework |
 | ped/player collision box | 0.2 × 0.2 tile | same | fixed in rework |
+| bullet vs ped | the sprite of the ped | same | fixed in rework (§36.1.1) |
 
 ## 37. The traffic cars: roads, spawning and driving **[investigated, not yet implemented]**
 

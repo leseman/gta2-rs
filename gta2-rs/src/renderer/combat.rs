@@ -4,8 +4,8 @@
 //! projectile and explosion records; this module owns their update and
 //! render steps.
 
-use super::mesh::{draw_beam, draw_flat_sprite, sprite_layer};
-use super::peds::{Ped, PED_HALF_SIZE};
+use super::mesh::{draw_beam, draw_flat_sprite, segment_hits_sprite, sprite_layer};
+use super::peds::Ped;
 use super::*;
 
 /// Does the bullet hit a wall between its position and the new one?
@@ -17,21 +17,29 @@ pub(super) fn bullet_hits_wall(map: &GmpMap, bullet: &Bullet, nx: f32, ny: f32) 
     shot_hits_wall(map, bullet.x, bullet.y, nx, ny, bullet.level)
 }
 
-/// Does the bullet hit a ped at its current position?
+/// Does the bullet hit a ped?
 ///
-/// `Ped::HandlePedHitByObject_45D000` tests the bullet against the ped's
-/// collision box: the ped is 0.2 tiles wide (`gDummyW` = `kFpPoint2`), and
-/// its feet are at `z`.  The bullet hits when its position is inside the
-/// box and at the ped's height.
-pub(super) fn bullet_hits_ped(bullet: &Bullet, ped: &Ped) -> bool {
-    // Peds are about 1 tile across; bullets move fast between ticks, so use
-    // a generous hitbox (~0.6 tiles) so fast projectiles like rockets can't
-    // pass through a ped without hitting.
-    let half = PED_HALF_SIZE + 0.6;
-    (bullet.x - ped.x).abs() < half
-        && (bullet.y - ped.y).abs() < half
-        && bullet.z >= ped.z
-        && bullet.z < ped.z + 1.0
+/// `Ped::HandlePedHitByObject_45D000` tests the bullet against the ped.
+/// The ped is a flat sprite in the ground plane (`Sprite::Draw_59EFF0`),
+/// so only the opaque pixels of that sprite are solid: the bullet hits
+/// when its path crosses the picture of the ped, not when it passes
+/// somewhere near it.  The whole path of the bullet is swept, because the
+/// bullets move a fifth of a tile per tick and the pedestrians are smaller
+/// than that.
+///
+/// The bullet has to be on the same floor as the ped: its height is
+/// between the ped's feet and a tile above them.
+pub(super) fn bullet_hits_ped(
+    bullet: &Bullet,
+    ped: &Ped,
+    sprite: &StySprite,
+    nx: f32,
+    ny: f32,
+) -> bool {
+    if bullet.z < ped.z || bullet.z >= ped.z + 1.0 {
+        return false;
+    }
+    segment_hits_sprite(sprite, ped.x, ped.y, ped.angle, bullet.x, bullet.y, nx, ny)
 }
 
 /// Does a shot from (x0, y0) to (x1, y1) cross a wall that stops bullets?
@@ -518,19 +526,8 @@ impl MapRenderer {
             let hit_object = bullet_hits_object(self, bullet, nx, ny);
             // `Ped::HandlePedHitByObject_45D000`: a bullet that hits a ped
             // damages it and is removed.
-            let hit_ped = self
-                .peds
-                .iter_mut()
-                .find(|ped| bullet_hits_ped(bullet, ped))
-                .is_some();
-            if hit_ped {
-                if let Some(ped) = self
-                    .peds
-                    .iter_mut()
-                    .find(|ped| bullet_hits_ped(bullet, ped))
-                {
-                    ped.take_damage(bullet_ped_damage(bullet.model));
-                }
+            if let Some(ped_index) = self.ped_hit_by_bullet(bullet, nx, ny) {
+                self.peds[ped_index].take_damage(bullet_ped_damage(bullet.model));
                 dead.push(index);
                 if bullet.model == crate::weapons::bullet::ROCKET {
                     impacts.push((bullet.x, bullet.y, bullet.z));
@@ -564,6 +561,22 @@ impl MapRenderer {
             }
         }
         self.bullets.retain(|bullet| bullet.lifetime > 0);
+    }
+
+    /// The pedestrian the bullet hits, if any.
+    ///
+    /// The bullet hits the pedestrian when its path crosses the sprite of
+    /// the pedestrian - the picture the player sees.  The first pedestrian
+    /// in the way takes the hit.
+    pub(super) fn ped_hit_by_bullet(&self, bullet: &Bullet, nx: f32, ny: f32) -> Option<usize> {
+        self.peds.iter().enumerate().find_map(|(index, ped)| {
+            let sprite = self.ped_sprite(ped)?;
+            if bullet_hits_ped(bullet, ped, sprite, nx, ny) {
+                Some(index)
+            } else {
+                None
+            }
+        })
     }
 
     /// How many bullets are in flight.
