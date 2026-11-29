@@ -1559,6 +1559,30 @@ it does not play the sound of the death.  The message and the sound are
 the text `WASTED!` and the sample of the original game - both are still
 missing (see the notes §36.9).
 
+### 28.5 The fall hurts
+
+A ped that falls from a height is hurt when it lands
+(`Char::state_8_5520A0` ends the fall).  The engine's fall animation tells
+how hard the landing was: the frames 10 to 13 are the "took damage" art
+and the frames 14 to 16 are the "lethal fall" art (§22.3).  The damage
+itself is not in the notes, so the rebuild picks its own numbers:
+
+* a drop of up to **two tiles** does no damage - the jump is about a tile
+  high, so the jump and the kerbs never hurt;
+* every tile over that costs **20 health**, so a drop of three tiles costs
+  20 and a drop of six tiles costs 80;
+* a drop of **seven tiles or more is fatal** - the damage reaches the
+  maximum health of 100.
+
+The **armour does not help** against a fall: the damage goes to the health
+(`Player::take_fall_damage`), like the engine, where the armour is a
+power-up and not a pool.
+
+The height of the drop is the distance between the place the ped fell from
+and the place it lands on.  The player remembers the height when the fall
+starts (`Player::fall_start_z`), so a jump off a building is measured from
+the roof and not from the middle of the jump.
+
 ---
 
 ## 29. Weapon pickup animation — `gta2.exe`, current REA/Ghidra session (2026-11-14)

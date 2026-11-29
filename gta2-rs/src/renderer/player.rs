@@ -186,6 +186,32 @@ pub(super) const FALL_Z_SPEED_MAX: f32 = 0.1;
 /// `kFP16Eighth_6FDB04` (an eighth) above the ground.
 pub(super) const FALL_LANDING_HEIGHT: f32 = 0.125;
 
+/// The drop of a fall that does no damage, in tiles.
+///
+/// The jump is about a tile high, so the jump and the kerbs never hurt.
+/// The engine's own numbers for the fall damage are not known (the fall
+/// animation has the frames 10 to 13 for the "took damage" art and the
+/// frames 14 to 16 for the "lethal fall" art, but the damage itself is not
+/// in the notes), so the rebuild picks its own values here.
+pub(super) const FALL_SAFE_HEIGHT: f32 = 2.0;
+
+/// The damage of a fall per tile over [`FALL_SAFE_HEIGHT`].
+///
+/// A drop of seven tiles or more is fatal: the damage reaches the maximum
+/// health of 100.
+pub(super) const FALL_DAMAGE_PER_TILE: u32 = 20;
+
+/// The damage of a fall of the given height.
+///
+/// The height is the drop in tiles - the distance between the place the
+/// ped fell from and the place they land on.
+pub(super) fn fall_damage(height: f32) -> u32 {
+    if height <= FALL_SAFE_HEIGHT {
+        return 0;
+    }
+    ((height - FALL_SAFE_HEIGHT) * FALL_DAMAGE_PER_TILE as f32).round() as u32
+}
+
 /// The sprite scale for a jump animation counter.
 ///
 /// The counter climbs while the ped rises and falls back on the way down.
@@ -454,6 +480,12 @@ pub struct Player {
     pub(super) turn_speed: f32,
     /// The fall state (`None` when the ped is not falling).
     pub(super) fall: Option<FallState>,
+    /// The height the ped fell from, in tiles.
+    ///
+    /// The height of the ped when the fall started; the drop is the
+    /// distance to the ground it lands on, and the drop is what the fall
+    /// damage depends on.
+    pub(super) fall_start_z: f32,
     /// The sideways step in progress (`None` when the ped is not stepping).
     pub(super) step: Option<StepState>,
     /// The ped is attacking (`Ped::field_21C_bf.bAttacking`).
@@ -603,6 +635,7 @@ impl Player {
             speed: 0.0,
             turn_speed: 0.0,
             fall: None,
+            fall_start_z: 0.0,
             in_car: false,
             car_index: None,
         }
@@ -888,6 +921,9 @@ impl Player {
             return;
         }
         self.anim = PlayerAnim::Falling(FallAnim { frame: 0, timer: 0 });
+        // The height the ped fell from: the damage of the fall depends on
+        // the drop to the ground it lands on.
+        self.fall_start_z = self.z;
         self.fall = Some(FallState {
             z_speed: 0.0,
             // The engine's velocities are distances per logic tick, so the
@@ -1017,6 +1053,14 @@ impl Player {
     /// A dead player is taken to the hospital and comes back to life there.
     pub fn is_dead(&self) -> bool {
         self.health == 0
+    }
+
+    /// The damage of a fall.
+    ///
+    /// The armour does not help against a fall (the notes §28.5): the
+    /// damage goes to the health.
+    pub(super) fn take_fall_damage(&mut self, damage: u32) {
+        self.health = self.health.saturating_sub(damage);
     }
 
     /// Bring the dead ped back to life at the given spot.
@@ -1307,6 +1351,13 @@ pub(super) fn fall_step(map: &GmpMap, cars: &[ParkedCarSprite], player: &mut Pla
         player.fall = None;
         player.anim = PlayerAnim::Standing(FrameAnim::new());
         player.draw = PlayerDraw::Standing { frame: 0 };
+        // The fall hurts: the damage depends on the height of the drop.
+        // The armour does not help against a fall (the notes §28.5).
+        let drop = player.fall_start_z - ground_z;
+        let damage = fall_damage(drop);
+        if damage > 0 {
+            player.take_fall_damage(damage);
+        }
     }
 }
 

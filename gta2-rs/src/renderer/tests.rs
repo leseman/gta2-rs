@@ -2999,6 +2999,162 @@ fn a_jump_only_falls_when_the_other_side_is_not_reached() {
     );
 }
 
+/// A map with a pavement at `level` everywhere and holes that drop to the
+/// ground at level 0.
+fn deep_ledge_map(level: i32, holes: &[(i32, i32)]) -> GmpMap {
+    let mut map = walkable_flat_map();
+    for y in 0..256 {
+        for x in 0..256 {
+            map.columns[y * 256 + x] = Some(crate::map::Column {
+                height: (level + 1) as u8,
+                offset: level as u8,
+                block_ids: vec![1],
+            });
+        }
+    }
+    // The holes have no pavement at that level, but the ground below them
+    // (level 0) is still there, so the ped lands on it.
+    for &(x, y) in holes {
+        map.columns[y as usize * 256 + x as usize] = Some(crate::map::Column {
+            height: 1,
+            offset: 0,
+            block_ids: vec![1],
+        });
+    }
+    map
+}
+
+/// The damage of a fall grows with the height of the drop.
+#[test]
+fn the_fall_damage_grows_with_the_height() {
+    use super::player::fall_damage;
+
+    // A jump and a kerb do not hurt.
+    assert_eq!(fall_damage(0.0), 0);
+    assert_eq!(fall_damage(1.0), 0);
+    assert_eq!(fall_damage(2.0), 0);
+    // Every tile over the safe height costs 20 health.
+    assert_eq!(fall_damage(3.0), 20);
+    assert_eq!(fall_damage(5.0), 60);
+    // A drop of seven tiles is fatal.
+    assert_eq!(fall_damage(7.0), 100);
+    assert_eq!(fall_damage(20.0), 360);
+}
+
+/// A fall from a height hurts the player.
+#[test]
+fn a_fall_hurts_the_player() {
+    // The pavement is at level 5 (z = 6.0), the hole drops to level 0
+    // (z = 1.0), so the drop is five tiles.
+    let map = deep_ledge_map(5, &[(11, 10), (12, 10), (13, 10), (14, 10)]);
+    let mut renderer = test_renderer();
+    renderer.set_player(10.5, 10.5, 6.0, 90.0, jumping_player_sprites(), Some(&map));
+    assert_eq!(renderer.player().expect("player").health(), 100);
+
+    // The ped walks off the ledge and falls.
+    for _ in 0..20 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        if renderer.player_is_falling() {
+            break;
+        }
+    }
+    assert!(renderer.player_is_falling(), "the ped should fall");
+    for _ in 0..120 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        if !renderer.player_is_falling() {
+            break;
+        }
+    }
+    assert!(!renderer.player_is_falling(), "the ped should have landed");
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        40,
+        "a drop of five tiles costs 60 health"
+    );
+}
+
+/// A small fall does not hurt the player.
+#[test]
+fn a_small_fall_does_not_hurt_the_player() {
+    // The pavement is at level 1 (z = 2.0) and the hole drops to level 0
+    // (z = 1.0), so the drop is one tile.
+    let map = ledge_map(&[(11, 10), (12, 10), (13, 10)]);
+    let mut renderer = test_renderer();
+    renderer.set_player(10.5, 10.5, 2.0, 90.0, jumping_player_sprites(), Some(&map));
+
+    for _ in 0..20 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        if renderer.player_is_falling() {
+            break;
+        }
+    }
+    assert!(renderer.player_is_falling(), "the ped should fall");
+    for _ in 0..120 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        if !renderer.player_is_falling() {
+            break;
+        }
+    }
+    assert!(!renderer.player_is_falling(), "the ped should have landed");
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        100,
+        "a drop of one tile does not hurt"
+    );
+}
+
+/// A fall from a great height kills the player.
+#[test]
+fn a_fatal_fall_kills_the_player() {
+    // The pavement is at level 7 (z = 8.0), the hole drops to level 0
+    // (z = 1.0), so the drop is seven tiles.
+    let map = deep_ledge_map(
+        7,
+        &[(11, 10), (12, 10), (13, 10), (14, 10), (15, 10), (16, 10)],
+    );
+    let mut renderer = test_renderer();
+    renderer.set_player(10.5, 10.5, 8.0, 90.0, jumping_player_sprites(), Some(&map));
+
+    for _ in 0..20 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        if renderer.player_is_falling() {
+            break;
+        }
+    }
+    assert!(renderer.player_is_falling(), "the ped should fall");
+    for _ in 0..200 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        if !renderer.player_is_falling() {
+            break;
+        }
+    }
+    assert!(
+        renderer.player().expect("player").is_dead(),
+        "the drop of seven tiles is fatal"
+    );
+}
+
 /// The fall animation runs through the engine's seventeen frames.
 #[test]
 fn the_fall_animation_runs_through_its_frames() {
