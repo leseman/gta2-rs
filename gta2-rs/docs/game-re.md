@@ -1720,7 +1720,9 @@ cycle.  The buttons are `input_bit::NextWeapon` (0x100) and
 * the **user sprite** `weapon + 85` - the pistol is the user sprite 85, the
   car bomb the user sprite 100 - and
 * the number of clips (`get_ammo_4A4FB0`) underneath it; infinite ammo is
-  shown as "K.F.".
+  shown as "K.F.".  The rebuild shows the infinity sign instead: the game
+  font (`MicrogrammaD-Bold.ttf`) does not have the character U+221E, so the
+  fallback font behind it draws it (§33.5).
 
 The user sprites are part of the style file of the level (the `SPRB` user
 range; in `wil.sty` the 173 user sprites start at the index 1193), so the
@@ -1914,22 +1916,37 @@ selected again until a pickup gives it ammo once more; the ped is unarmed
 (`Player::GetCurrPlayerWeapon_5648F0`) when the emptied weapon was the one
 in the hands.
 
-### 33.5 The cheat code GODOFGTA
+### 33.5 The cheat codes **[rebuild extension]**
 
-Typing `GODOFGTA` during gameplay gives every weapon the default amount of
-ammo - a debug cheat for testing the weapon behaviour.  The typed letters
-are read from the egui key and text events and the code is not case
-sensitive; the code is matched strictly in order, so any other key (a
-movement key for instance) restarts it.
+The original game has no cheat codes: the strings are not in the
+executable (`gta2.exe`), so the codes below are the rebuild's own.
 
-The ammo is the *default* amount of the weapon - the number of clips a
-pickup of it gives (`default_ammo_5FF778`): the pistol and the machine
-gun 10 clips, the rocket launcher 5, the shocker and the electro baton
-and the flamethrower 20, the molotov and the grenade 5, the shotgun 10,
-the silenced machine gun 10, the dual pistol 10.
+The codes are typed on the keyboard during the game.  The typed letters are
+read from the egui key and text events (`game/cheats.rs`), the codes are
+not case sensitive and they are matched in order: the letters of a code
+have to follow each other, but a letter that does not fit any code only
+starts the code over.
 
-The unnamed weapons 11 to 14 have no default ammo - the engine never hands
-them out - so they stay out of the player's list.
+| code | effect |
+|---|---|
+| `GODOFGTA` | every weapon with the maximum ammo (99 clips) |
+| `DANISGOD` | add $200,000 |
+| `MUCHCASH` | add $500,000 |
+| `IAMDAVEJ` | the score becomes the maximum, $9,999,999 |
+| `DAVEMOON` | the pistol, the dual pistol and the machine gun with the maximum ammo (99 clips) |
+| `VOLTFEST` | the electro gun with infinite ammo |
+| `FLAMEON` | the flamethrower with infinite ammo |
+
+The maximum ammo is the capacity of the weapon (`max_ammo_capacity_5FF75C`):
+99 clips for every weapon the ped can hold.  The weapons the engine never
+hands out (the unnamed weapons 11 to 14) stay out of the player's list.
+
+The infinite ammo is the engine's own value
+(`Weapon::set_infinite_ammo_4A4F90` - 0xFFFF rounds).  The HUD shows the
+infinity sign for such a weapon; the engine writes "K.F." there (§31.5).
+
+The score is capped at $9,999,999 (`Player::score`): neither a cheat nor a
+pickup can push it past the maximum.
 
 ### 33.6 The throwing: the distance, the fuse and the fire **[rebuild extension]**
 

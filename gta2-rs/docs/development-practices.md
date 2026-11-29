@@ -23,7 +23,8 @@ src/
 │   ├── cheats.rs        # The typed cheat codes
 │   ├── audio.rs         # Music, the radio and the intro movie
 │   ├── paths.rs         # Finding the game data (the game-root probe)
-│   └── tests.rs         # Game unit tests (94)
+│   ├── fonts.rs         # The font of the game and the fallback fonts
+│   └── tests.rs         # Game unit tests (106)
 ├── renderer.rs          # MapRenderer: the struct, the public API, the world tick
 ├── renderer/
 │   ├── mesh.rs          # Tile geometry, sprite decoding, the block mesh
@@ -33,7 +34,7 @@ src/
 │   ├── combat.rs        # Bullets, thrown objects, explosions
 │   ├── lighting.rs      # Face shading and the light grid
 │   ├── hud.rs           # Heads-up display
-│   └── tests.rs         # Renderer unit tests (89)
+│   └── tests.rs         # Renderer unit tests (91)
 ├── map.rs               # Map/collision logic
 ├── objects.rs           # Game objects
 ├── radio.rs             # Radio stations as continuous broadcasts (transmitters)
@@ -189,10 +190,10 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 1. The station list and the transmitter/playback engine live in `radio.rs`
    (engine side) and `game/audio.rs` (game side glue: key handling, menu
    preview, in-car start/stop)
-2. The GODOFGTA cheat buffer lives in `game/cheats.rs`
+2. The cheat codes and the buffer that matches them live in
+   `game/cheats.rs`
 3. `GameApp` lives in `game/app.rs`; the screens that draw it live in
    `game/menu.rs` and `game/gameplay.rs`
-
 ## Code Quality
 
 ### Rust Best Practices
@@ -206,7 +207,7 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 
 ### Testing
 - Run `cargo test` after every change
-- **268 tests should pass** (all in the library: 174 engine + 94 game) - all of
+- **284 tests should pass** (all in the library: 178 engine + 106 game) - all of
   them, there are no known failures
 - Add tests for new modules when possible
 
@@ -245,6 +246,11 @@ keep `cargo test` at 268 passing.
       which makes it testable.
 - [ ] **Phase E** - New work, not a split: the mission script VM
       (`src/script_vm.rs`) and the traffic lights (inside `src/traffic.rs`)
+
+### New Work (after the phases)
+- The cheat codes became a system of their own: `game/cheats.rs` holds the
+  codes, the buffer that matches the typed letters against them and the
+  effect of each code.  The codes are listed in `docs/game-re.md` §33.5.
 
 ### Known Issues
 - `TextureHandle` doesn't implement `Debug` (affects `Movie` struct)

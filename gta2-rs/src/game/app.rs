@@ -98,9 +98,8 @@ pub struct GameApp {
     /// frame was more than 1/15 s old, so a game that only repaints a few
     /// times per second would run in slow motion.
     pub(super) frame_dt: f32,
-    /// Position in the cheat code being typed (`GODOFGTA`), 0 when none is
-    /// being typed.
-    pub(super) cheat_buffer_pos: usize,
+    /// The letters of the cheat code that is being typed.
+    pub(super) cheat_buffer: CheatBuffer,
     /// Status message shown at bottom of options screen.
     pub(super) status: String,
     /// Menu navigation stack - ESC pops back one level
@@ -390,7 +389,7 @@ impl GameApp {
             current_score: 0,
             last_frame: Instant::now(),
             frame_dt: 1.0 / 60.0,
-            cheat_buffer_pos: 0,
+            cheat_buffer: CheatBuffer::default(),
         }
     }
 

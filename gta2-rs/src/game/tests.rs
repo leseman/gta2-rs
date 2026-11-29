@@ -184,7 +184,7 @@ fn test_app() -> GameApp {
         current_score: 0,
         last_frame: Instant::now(),
         frame_dt: 1.0 / 60.0,
-        cheat_buffer_pos: 0,
+        cheat_buffer: CheatBuffer::default(),
     }
 }
 
@@ -1407,7 +1407,7 @@ text_speed = 3
         current_score: 0,
         last_frame: Instant::now(),
         frame_dt: 1.0 / 60.0,
-        cheat_buffer_pos: 0,
+        cheat_buffer: CheatBuffer::default(),
     };
     let language = app.settings.language;
     let gxt_path = data_file(&app.game_root, &format!("{}.gxt", language));
@@ -2041,4 +2041,279 @@ fn game_root_probe_falls_back_to_the_base_directory() {
     assert_eq!(probe_game_root(&base), base);
 
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A player for the cheat tests.
+fn test_player() -> crate::renderer::Player {
+    crate::renderer::Player::new(
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        crate::renderer::PlayerSprites::default(),
+    )
+}
+
+/// Type a word into a cheat buffer; returns the code that completed.
+fn type_cheat(buffer: &mut CheatBuffer, word: &str) -> Option<Cheat> {
+    let mut cheat = None;
+    for ch in word.chars() {
+        if let Some(completed) = buffer.push(ch) {
+            assert!(cheat.is_none(), "only one code completes at a time");
+            cheat = Some(completed);
+        }
+    }
+    cheat
+}
+
+/// Every cheat code is matched by its letters.
+#[test]
+fn the_cheat_codes_are_matched_by_their_letters() {
+    for (code, expected) in Cheat::ALL {
+        let mut buffer = CheatBuffer::default();
+        assert_eq!(
+            type_cheat(&mut buffer, code),
+            Some(*expected),
+            "the code {code} does not fire"
+        );
+        // The buffer is empty again: the next letter starts a new code.
+        assert_eq!(buffer.push('x'), None);
+    }
+}
+
+/// The cheat codes are not case sensitive.
+#[test]
+fn the_cheat_codes_are_not_case_sensitive() {
+    let mut buffer = CheatBuffer::default();
+    assert_eq!(
+        type_cheat(&mut buffer, "GoDoFgTa"),
+        Some(Cheat::GodOfGta),
+        "the code fires whatever case it is typed in"
+    );
+}
+
+/// A letter that does not fit a code starts the code over.
+#[test]
+fn a_wrong_letter_starts_the_cheat_code_over() {
+    let mut buffer = CheatBuffer::default();
+    assert_eq!(type_cheat(&mut buffer, "godxofgta"), None);
+    assert_eq!(type_cheat(&mut buffer, "godofgta"), Some(Cheat::GodOfGta));
+}
+
+/// A cheat code typed in the game fires.
+#[test]
+fn a_cheat_code_typed_in_the_game_fires() {
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    for key in [
+        egui::Key::G,
+        egui::Key::O,
+        egui::Key::D,
+        egui::Key::O,
+        egui::Key::F,
+        egui::Key::G,
+        egui::Key::T,
+        egui::Key::A,
+    ] {
+        // The key is pressed and released again: egui marks the press of a
+        // key that is still down as a repeat, and a repeat is not a letter.
+        input.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+        input.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+    }
+
+    let mut buffer = CheatBuffer::default();
+    let mut fired = None;
+    let _ = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            for ch in typed_chars_this_frame(ui) {
+                if let Some(cheat) = buffer.push(ch) {
+                    fired = Some(cheat);
+                }
+            }
+        });
+    });
+    assert_eq!(fired, Some(Cheat::GodOfGta));
+}
+
+/// `GODOFGTA` gives every weapon the maximum amount of ammo.
+#[test]
+fn godofgta_gives_every_weapon_the_maximum_ammo() {
+    use crate::weapons::{PlayerWeapons, WeaponType};
+
+    let mut player = test_player();
+    Cheat::GodOfGta.apply(&mut player);
+
+    for index in 0..PlayerWeapons::ped_weapon_count() as u8 {
+        let Some(kind) = WeaponType::from_index(index) else {
+            continue;
+        };
+        let Some(weapon) = player.weapons.weapon(kind) else {
+            continue;
+        };
+        if kind.default_ammo() == 0 {
+            // The weapons the engine never hands out stay out of the list.
+            assert_eq!(weapon.clips(), 0, "{:?} has no ammo", kind);
+            continue;
+        }
+        assert_eq!(
+            weapon.clips(),
+            crate::weapons::MAX_PED_AMMO_CLIPS,
+            "{:?} has the maximum ammo",
+            kind
+        );
+    }
+}
+
+/// `DANISGOD` adds $200,000 and `MUCHCASH` adds $500,000.
+#[test]
+fn the_money_cheats_add_money() {
+    let mut player = test_player();
+    Cheat::DanisGod.apply(&mut player);
+    assert_eq!(player.score(), 200_000);
+    Cheat::MuchCash.apply(&mut player);
+    assert_eq!(player.score(), 700_000);
+}
+
+/// `IAMDAVEJ` sets the score to the maximum.
+#[test]
+fn iamdavej_sets_the_maximum_score() {
+    let mut player = test_player();
+    Cheat::IamDaveJ.apply(&mut player);
+    assert_eq!(player.score(), crate::renderer::MAX_SCORE);
+    assert_eq!(player.score(), 9_999_999);
+}
+
+/// The money never goes past the maximum.
+#[test]
+fn the_money_never_goes_past_the_maximum() {
+    let mut player = test_player();
+    Cheat::IamDaveJ.apply(&mut player);
+    Cheat::MuchCash.apply(&mut player);
+    assert_eq!(player.score(), crate::renderer::MAX_SCORE);
+}
+
+/// `DAVEMOON` gives the pistol, the dual pistol and the machine gun the
+/// maximum amount of ammo.
+#[test]
+fn davemoon_gives_three_weapons_the_maximum_ammo() {
+    use crate::weapons::WeaponType;
+
+    let mut player = test_player();
+    Cheat::DaveMoon.apply(&mut player);
+
+    for kind in [WeaponType::Pistol, WeaponType::DualPistol, WeaponType::Smg] {
+        let weapon = player.weapons.weapon(kind).expect("the weapon");
+        assert_eq!(
+            weapon.clips(),
+            crate::weapons::MAX_PED_AMMO_CLIPS,
+            "{:?} has the maximum ammo",
+            kind
+        );
+    }
+    // The other weapons stay empty.
+    let shotgun = player
+        .weapons
+        .weapon(WeaponType::Shotgun)
+        .expect("the weapon");
+    assert_eq!(shotgun.clips(), 0, "the shotgun is not given");
+}
+
+/// `VOLTFEST` gives the electro gun infinite ammo and `FLAMEON` the
+/// flamethrower.
+#[test]
+fn the_infinite_ammo_cheats_give_infinite_ammo() {
+    use crate::weapons::WeaponType;
+
+    let mut player = test_player();
+    Cheat::VoltFest.apply(&mut player);
+    let baton = player
+        .weapons
+        .weapon(WeaponType::ElectroBaton)
+        .expect("the weapon");
+    assert!(baton.is_infinite_ammo());
+    assert_eq!(baton.clips(), 0xFF);
+
+    Cheat::FlameOn.apply(&mut player);
+    let flamethrower = player
+        .weapons
+        .weapon(WeaponType::Flamethrower)
+        .expect("the weapon");
+    assert!(flamethrower.is_infinite_ammo());
+}
+
+/// A weapon with infinite ammo keeps it when the ammo is filled up.
+#[test]
+fn a_full_ammo_cheat_keeps_the_infinite_ammo() {
+    use crate::weapons::WeaponType;
+
+    let mut player = test_player();
+    Cheat::VoltFest.apply(&mut player);
+    Cheat::GodOfGta.apply(&mut player);
+    let baton = player
+        .weapons
+        .weapon(WeaponType::ElectroBaton)
+        .expect("the weapon");
+    assert!(
+        baton.is_infinite_ammo(),
+        "infinite is more than the maximum"
+    );
+}
+
+/// The font of the game has the infinity sign of the infinite ammo.
+///
+/// The game font does not have the character itself - the fallback fonts
+/// behind it draw it.
+#[test]
+fn the_font_has_the_infinity_sign() {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/MicrogrammaD-Bold.ttf"
+    ))
+    .expect("the font of the game");
+    let fonts = font_definitions(bytes.clone());
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts);
+    let font_id = egui::FontId::proportional(20.0);
+    // The fonts are built in the first frame.
+    let mut has_sign = false;
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        has_sign = ctx.fonts(|f| f.has_glyph(&font_id, '\u{221e}'));
+    });
+    assert!(
+        has_sign,
+        "the infinity sign can be drawn with the fallback font"
+    );
+    // The game font is the first one, so the game keeps its own look.
+    let family = ctx.fonts(|f| f.families());
+    assert!(family.contains(&egui::FontFamily::Proportional));
+
+    // Without the fallback fonts the game font alone cannot draw the sign -
+    // that is why the fallback fonts are behind it.
+    let mut fonts = font_definitions(bytes);
+    fonts
+        .families
+        .insert(egui::FontFamily::Proportional, vec![GAME_FONT.to_string()]);
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts);
+    let mut has_sign = false;
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        has_sign = ctx.fonts(|f| f.has_glyph(&font_id, '\u{221e}'));
+    });
+    assert!(
+        !has_sign,
+        "the game font does not have the infinity sign itself"
+    );
 }

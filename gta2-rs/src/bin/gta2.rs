@@ -5,10 +5,9 @@
 //! opens the window.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use eframe::egui;
-use gta2_rs::game::GameApp;
+use gta2_rs::game::{load_font, GameApp};
 
 fn main() {
     let mut settings_path: Option<PathBuf> = None;
@@ -57,36 +56,4 @@ fn main() {
     );
 
     let _ = result;
-}
-
-/// Load MicrogrammaD-Bold.ttf font from cwd, next to the executable,
-/// or in the gta2-rs directory.
-/// Returns egui::FontDefinitions with the font registered as "microgramma".
-fn load_font() -> Option<eframe::egui::FontDefinitions> {
-    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let candidates: Vec<PathBuf> = vec![
-        exe_dir.join("MicrogrammaD-Bold.ttf"),
-        exe_dir.join("gta2-rs").join("MicrogrammaD-Bold.ttf"),
-        PathBuf::from("MicrogrammaD-Bold.ttf"),
-        PathBuf::from("gta2-rs/MicrogrammaD-Bold.ttf"),
-    ];
-
-    for path in &candidates {
-        if path.exists() {
-            if let Ok(font_bytes) = std::fs::read(path) {
-                let mut fonts = egui::FontDefinitions::default();
-                fonts.font_data.insert(
-                    "microgramma".to_string(),
-                    Arc::new(egui::FontData::from_owned(font_bytes)),
-                );
-                fonts.families.insert(
-                    egui::FontFamily::Proportional,
-                    vec!["microgramma".to_string()],
-                );
-                eprintln!("gta2: loaded font from {}", path.display());
-                return Some(fonts);
-            }
-        }
-    }
-    None
 }

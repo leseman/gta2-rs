@@ -65,7 +65,7 @@ cp target/release/gta2 gta2.new && chmod +x gta2.new && mv -f gta2.new gta2
 > the existing inode and macOS may then refuse to execute the file with
 > *SIGKILL (Code Signature Invalid)*. Renaming gives the file a fresh inode.
 
-All 268 tests pass:
+All 284 tests pass:
 ```sh
 cargo test
 ```
@@ -107,12 +107,34 @@ do_play_movie = true # intro movie enabled
 
 Settings are **auto-saved** immediately when changed in the in-game settings menu (ESC during gameplay).
 
+## Cheat Codes
+
+The cheat codes are typed on the keyboard **during the game** (not in the
+menu).  They are not case sensitive.
+
+| code | effect |
+|---|---|
+| `GODOFGTA` | every weapon with the maximum ammo (99 clips) |
+| `DANISGOD` | add $200,000 |
+| `MUCHCASH` | add $500,000 |
+| `IAMDAVEJ` | the score becomes the maximum, $9,999,999 |
+| `DAVEMOON` | the pistol, the dual pistol and the machine gun with the maximum ammo (99 clips) |
+| `VOLTFEST` | the electro gun with infinite ammo |
+| `FLAMEON` | the flamethrower with infinite ammo |
+
+A weapon with infinite ammo shows the infinity sign (∞) under its icon in
+the HUD instead of the number of clips.  The money never goes past
+$9,999,999.
+
+The codes are the rebuild's own - the original game has none (see
+`docs/game-re.md` §33.5).
+
 ## Testing
 
 ```sh
 cd /Users/leseman/Documents/GTA2-RE
-cargo test                    # all 268 tests
-cargo test --lib              # library unit tests (268: 174 engine + 94 game)
+cargo test                    # all 284 tests
+cargo test --lib              # library unit tests (284: 178 engine + 106 game)
 ```
 
 The game tests run against the real game data in `data/`, so they need the
@@ -121,16 +143,16 @@ full game installation next to the repository.
 ## Architecture
 
 - **`gta2-rs` crate** — Core library with renderer, map parser, physics, etc.
-- **`src/bin/gta2.rs`** — Thin entry point (97 lines): command line, game-root
-  probing, font loading and `eframe::run_native`.  The game itself lives in
-  the library.
+- **`src/bin/gta2.rs`** — Thin entry point (60 lines): command line, game-root
+  probing and `eframe::run_native`.  The game itself lives in the library.
 - **`src/game.rs` + `src/game/`** — The game, split by subsystem: `app` (the
   `GameApp` state, its construction and the `eframe::App` implementation),
   `state` (settings, player slots, high scores and the other plain types),
   `menu` (the front end: title, player, options, credits, results), `gameplay`
   (starting an area and drawing the running game), `cheats` (the typed cheat
-  codes), `audio` (music, radio and the intro movie) and `paths` (finding the
-  game data).  The parent module holds the shared imports and re-exports.
+  codes), `audio` (music, radio and the intro movie), `paths` (finding the
+  game data) and `fonts` (the font of the game).  The parent module holds
+  the shared imports and re-exports.
 - **`src/radio.rs`** — Radio stations as continuous broadcasts (transmitters)
 - **`src/renderer.rs` + `src/renderer/`** — The map renderer, split by
   subsystem: `mesh` (tile geometry and the block mesh), `player` (movement and
@@ -388,10 +410,9 @@ Direct3D / software reachable). Network tab remains placeholder.
 ## Development
 
 ```sh
-cargo test                    # 268 tests: registry defaults, dup rule, key-name
-                              # tables, presets (incl. Controller), game-root probe
-                              # order, sound values, video lighting/gamma/
-                              # frame-rate/deferred-flag defaults, map collision,
-                              # renderer, radio transmitters and the game binary
+cargo test                    # 284 tests: the gta2.toml settings, the control
+                              # bindings, the key mapping, the game-root probe
+                              # order, the cheat codes, map collision, the
+                              # renderer, radio transmitters and the game
 cargo run -- --dump
 ```

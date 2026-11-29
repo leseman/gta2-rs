@@ -1992,6 +1992,43 @@ fn the_money_never_goes_negative() {
     assert_eq!(player.score(), 150, "the money is unchanged");
 }
 
+/// The money never goes past the maximum.
+#[test]
+fn the_money_never_goes_past_the_maximum() {
+    let mut renderer = test_renderer();
+    renderer.set_player(10.0, 20.0, 1.0, 0.0, jumping_player_sprites(), None);
+    let player = renderer.player_mut().expect("player");
+    assert_eq!(MAX_SCORE, 9_999_999, "the maximum is $9,999,999");
+
+    player.add_score(MAX_SCORE);
+    assert_eq!(player.score(), MAX_SCORE);
+    player.add_score(MAX_SCORE);
+    assert_eq!(player.score(), MAX_SCORE, "the money is capped");
+
+    player.set_score(MAX_SCORE + 1);
+    assert_eq!(player.score(), MAX_SCORE, "the money is capped");
+    player.set_score(100);
+    assert_eq!(player.score(), 100, "the money can be set lower");
+}
+
+/// The HUD shows the infinity sign for a weapon with infinite ammo.
+#[test]
+fn the_hud_shows_the_infinity_sign_for_infinite_ammo() {
+    use crate::weapons::WeaponType;
+
+    let mut weapon = crate::weapons::Weapon::new(WeaponType::Pistol);
+    weapon.set_ammo_clips(3);
+    assert_eq!(super::hud::ammo_text(&weapon), "3", "the clips are shown");
+
+    weapon.set_infinite_ammo();
+    assert_eq!(
+        super::hud::ammo_text(&weapon),
+        "∞",
+        "the infinite ammo is shown as the infinity sign"
+    );
+    assert_eq!(super::hud::INFINITE_AMMO_TEXT, "\u{221e}");
+}
+
 /// A ped with a weapon shoots instead of punching.
 ///
 /// `Char::CheckCollisionsAndUpdateAnim_54DD70` only uses the punch

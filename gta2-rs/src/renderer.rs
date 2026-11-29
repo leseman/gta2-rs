@@ -59,7 +59,7 @@ use self::peds::{
     camera_view_bounds, cars_block_move_index, Ped, PedRng, PedSpriteSet, PED_HALF_SIZE,
 };
 use self::player::{fall_step, ENGINE_DEFAULT_ZOOM, ENGINE_STREET_CAM_Z, GAME_TICK};
-pub use self::player::{FallState, Player, PlayerSprites};
+pub use self::player::{FallState, Player, PlayerSprites, MAX_SCORE};
 use self::traffic::{ParkedCarSprite, TrafficModels};
 
 /// The engine's angle convention (`Ang16`).

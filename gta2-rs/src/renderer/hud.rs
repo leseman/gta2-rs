@@ -2,6 +2,26 @@
 
 use super::*;
 
+/// The sign the HUD shows under the icon of a weapon with infinite ammo.
+///
+/// The engine writes "K.F." there (`Hud_PlayerStats::DrawAmmo_5D6060`);
+/// the rebuild uses the infinity sign, which says the same thing at a
+/// glance.  It is the Unicode character U+221E - the game font does not
+/// have it, so the fallback font of the game draws it.
+pub(super) const INFINITE_AMMO_TEXT: &str = "∞";
+
+/// The ammo counter under the icon of the weapon in the hands.
+///
+/// The number of clips, or the infinity sign when the weapon has infinite
+/// ammo.
+pub(super) fn ammo_text(weapon: &crate::weapons::Weapon) -> String {
+    if weapon.is_infinite_ammo() {
+        INFINITE_AMMO_TEXT.to_string()
+    } else {
+        weapon.clips().to_string()
+    }
+}
+
 impl MapRenderer {
     /// Draw the heads-up display on the right side of the screen.
     ///
@@ -56,8 +76,8 @@ impl MapRenderer {
         let weapon = self
             .player()
             .and_then(|player| player.weapons.current())
-            .map(|weapon| (weapon.kind(), weapon.clips()));
-        if let Some((kind, clips)) = weapon {
+            .map(|weapon| (weapon.kind(), ammo_text(weapon)));
+        if let Some((kind, ammo)) = weapon {
             // The right edge of the weapon column.
             let weapon_right = right - BAR_WIDTH - 14.0;
             if let Some(texture) = self.weapon_icon(kind, ui.ctx()) {
@@ -84,11 +104,7 @@ impl MapRenderer {
                     painter.text(
                         egui::pos2(weapon_right, rect.bottom() + 2.0),
                         egui::Align2::RIGHT_TOP,
-                        if clips == 0xFF {
-                            "K.F.".to_string()
-                        } else {
-                            format!("{clips}")
-                        },
+                        ammo,
                         egui::FontId::proportional(20.0),
                         egui::Color32::WHITE,
                     );

@@ -110,6 +110,13 @@ pub(super) const PLAYER_STRAFE_SPEED: f32 = PLAYER_RUN_SPEED;
 /// The maximum health and armour of a ped.
 pub(super) const MAX_HEALTH: u32 = 100;
 
+/// The maximum score (money) the player can have: $9,999,999.
+///
+/// The original game shows the money in the HUD (`Hud_PlayerStats::DrawMoney`)
+/// and in the results screen; the rebuild caps it here, so that neither the
+/// cheats nor the pickups can push it past the maximum.
+pub const MAX_SCORE: u32 = 9_999_999;
+
 /// Ticks a standing animation frame is shown (the engine's timer > 8).
 pub(super) const STANDING_FRAME_DELAY: u32 = 8;
 
@@ -1005,8 +1012,17 @@ impl Player {
     }
 
     /// Add money.
+    ///
+    /// The money never goes past [`MAX_SCORE`].
     pub fn add_score(&mut self, score: u32) {
-        self.score += score;
+        self.score = self.score.saturating_add(score).min(MAX_SCORE);
+    }
+
+    /// Set the money.
+    ///
+    /// The money never goes past [`MAX_SCORE`].
+    pub fn set_score(&mut self, score: u32) {
+        self.score = score.min(MAX_SCORE);
     }
 
     /// Spend money; returns false when the player cannot afford it.

@@ -581,44 +581,18 @@ impl GameApp {
             }
         }
 
-        // The cheat code GODOFGTA (not case sensitive) gives one clip of
-        // every weapon - for testing the weapon behaviour.  The typed
-        // letters are read from the egui key and text events; the code is
-        // matched strictly in order, so any other key (a movement key for
-        // instance) restarts the code.
+        // The cheat codes are typed on the keyboard.  The letters are read
+        // from the egui key and text events and matched against the codes in
+        // order; a code that completes gives its effect to the player.
         let typed_chars = typed_chars_this_frame(ui);
         for ch in typed_chars {
-            if self.cheat_buffer_pos < CHEAT_SEQUENCE.len()
-                && ch == CHEAT_SEQUENCE[self.cheat_buffer_pos]
-            {
-                self.cheat_buffer_pos += 1;
-                if self.cheat_buffer_pos == CHEAT_SEQUENCE.len() {
-                    // The cheat code is complete: give every weapon the
-                    // default amount of ammo - the number of clips a pickup
-                    // of it gives (`default_ammo_5FF778`) - and make the
-                    // pistol the one in the hands when the player had none.
-                    self.cheat_buffer_pos = 0;
-                    if let Some(renderer) = self.map_renderer.as_mut() {
-                        if let Some(player) = renderer.player_mut() {
-                            for index in 0..crate::weapons::PlayerWeapons::ped_weapon_count() as u8
-                            {
-                                let Some(kind) = crate::weapons::WeaponType::from_index(index)
-                                else {
-                                    continue;
-                                };
-                                // The weapons the engine never gives out (the
-                                // unnamed weapons 11 to 14) have no default
-                                // ammo: they stay out of the list.
-                                let clips = kind.default_ammo();
-                                if clips > 0 {
-                                    player.weapons.add_weapon_with_ammo(kind, clips);
-                                }
-                            }
-                        }
-                    }
+            let Some(cheat) = self.cheat_buffer.push(ch) else {
+                continue;
+            };
+            if let Some(renderer) = self.map_renderer.as_mut() {
+                if let Some(player) = renderer.player_mut() {
+                    cheat.apply(player);
                 }
-            } else {
-                self.cheat_buffer_pos = 0;
             }
         }
 

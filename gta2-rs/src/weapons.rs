@@ -408,6 +408,13 @@ pub const MAX_AMMO_CAPACITY: [u8; 28] = [
     99, 99, 99, 99,
 ];
 
+/// The maximum number of clips a weapon the player carries can hold.
+///
+/// Every weapon the ped can hold has a capacity of 99 clips
+/// (`max_ammo_capacity_5FF75C`); only the car bomb, which the ped never
+/// holds, is smaller.
+pub const MAX_PED_AMMO_CLIPS: u8 = 99;
+
 /// The number of clips a weapon pickup gives when it does not name one
 /// (`default_ammo_5FF778`).
 ///
@@ -774,6 +781,45 @@ impl PlayerWeapons {
         true
     }
 
+    /// Give the player a weapon with the maximum amount of ammo it can hold.
+    ///
+    /// The maximum is 99 clips (`max_ammo_capacity_5FF75C`) for every weapon
+    /// the ped can carry.  A weapon that already has infinite ammo keeps
+    /// it - infinite is more than the maximum.  The weapon becomes the one
+    /// in the hands when the player had no ammo at all, like a pickup does.
+    pub fn set_max_ammo(&mut self, kind: WeaponType) -> bool {
+        let had_any_ammo = self.has_any_ammo();
+        let index = kind.index() as usize;
+        let Some(weapon) = self.weapons.get_mut(index) else {
+            return false;
+        };
+        if !weapon.is_infinite_ammo() {
+            weapon.set_ammo_clips(weapon.max_ammo_capacity());
+        }
+        if !had_any_ammo {
+            self.current = index as i16;
+        }
+        true
+    }
+
+    /// Give the player a weapon with infinite ammo.
+    ///
+    /// The weapon never runs out (`Weapon::set_infinite_ammo_4A4F90`); the
+    /// HUD shows the infinity sign for it.  The weapon becomes the one in
+    /// the hands when the player had no ammo at all, like a pickup does.
+    pub fn set_infinite_ammo(&mut self, kind: WeaponType) -> bool {
+        let had_any_ammo = self.has_any_ammo();
+        let index = kind.index() as usize;
+        let Some(weapon) = self.weapons.get_mut(index) else {
+            return false;
+        };
+        weapon.set_infinite_ammo();
+        if !had_any_ammo {
+            self.current = index as i16;
+        }
+        true
+    }
+
     /// Select the next weapon with ammo
     /// (`Player::SelectNextOrPrevWeapon_5649D0`).
     pub fn select_next(&mut self) {
@@ -995,6 +1041,40 @@ mod tests {
         assert_eq!(DEFAULT_AMMO[WeaponType::Smg.index() as usize], 10);
         assert_eq!(DEFAULT_AMMO[WeaponType::Rocket.index() as usize], 5);
         assert_eq!(DEFAULT_AMMO[WeaponType::Shotgun.index() as usize], 10);
+    }
+
+    /// Every weapon the ped can hold takes 99 clips - the maximum the
+    /// engine's table gives it.
+    #[test]
+    fn every_weapon_the_ped_holds_takes_99_clips() {
+        for index in 0..PlayerWeapons::ped_weapon_count() as u8 {
+            let kind = WeaponType::from_index(index).expect("the weapon");
+            let capacity = MAX_AMMO_CAPACITY[kind.index() as usize];
+            assert_eq!(
+                capacity, MAX_PED_AMMO_CLIPS,
+                "{:?} takes {capacity} clips",
+                kind
+            );
+        }
+    }
+
+    /// A weapon can be filled up to the maximum and given infinite ammo.
+    #[test]
+    fn a_weapon_can_be_filled_up_and_made_infinite() {
+        let mut weapons = PlayerWeapons::new();
+        assert!(weapons.set_max_ammo(WeaponType::Pistol));
+        let pistol = weapons.weapon(WeaponType::Pistol).expect("the weapon");
+        assert_eq!(pistol.clips(), MAX_PED_AMMO_CLIPS);
+        assert_eq!(pistol.ammo(), 990, "the clips are ten rounds each");
+        // The weapon becomes the one in the hands when the player had none.
+        assert_eq!(weapons.current_kind(), Some(WeaponType::Pistol));
+
+        assert!(weapons.set_infinite_ammo(WeaponType::Flamethrower));
+        let flamethrower = weapons
+            .weapon(WeaponType::Flamethrower)
+            .expect("the weapon");
+        assert!(flamethrower.is_infinite_ammo());
+        assert_eq!(flamethrower.clips(), 0xFF);
     }
 
     /// The strength of a throw is the charge of the button, at most 60.
