@@ -1636,11 +1636,11 @@ them (`src/weapons.rs`):
 | 0 | `pistol` | 12 | `weapon_12` |
 | 1 | `smg` | 13 | `weapon_13` |
 | 2 | `rocket` | 14 | `weapon_14` |
-| 3 | `shocker` | 15 | `car_bomb` |
+| 3 | `shocker` (the electro gun) | 15 | `car_bomb` |
 | 4 | `molotov` | 16 | `oil_stain` |
 | 5 | `grenade` | 17 | `car_mines` |
 | 6 | `shotgun` | 18 | `car_smg` |
-| 7 | `electro_batton` | 19 | `tank_main_gun` |
+| - | *the electro baton* (see below) | 19 | `tank_main_gun` |
 | 8 | `flamethrower` | 20 | `fire_truck_gun` |
 | 9 | `silence_smg` | 21 | `fire_truck_flamethrower` |
 | 10 | `dual_pistol` | 22 | `army_gun_jeep` |
@@ -1649,6 +1649,32 @@ them (`src/weapons.rs`):
 The weapons from `car_bomb` (15) on are the weapons of the vehicles
 (`WeaponManager::is_car_weapon_433820`: `kind >= 15`); the ped carries the
 first fifteen.
+
+#### The electro gun and the electro baton
+
+The number 3 is the **electro gun** - the engine calls it the `shocker`
+(`Weapon::shocker_5E06B0` beams at the peds around the player), but the
+game calls it the electro gun: that is the name in the GXT (the list of the
+"House Of Guns": "Pistol", "S-Uzi Machine Gun", "Rocket Launcher",
+**"ElectroGun"**, "Molotov Cocktails", "Grenades", "Shotgun",
+"ElectroBaton", "Flamethrower", "Silenced S-Uzi Machine Gun", "Dual
+Pistol") and it is the icon in the HUD, the user sprite 88 (78x40 px, the
+virtual palette `sprite/1281`).
+
+The number 7 was the **electro baton** (`weapon_type::electro_batton`) - a
+legacy weapon the game never used:
+
+* its icon is the user sprite 92 (71x11 px, the virtual palette
+  `sprite/1285`),
+* **no level places its pickup** - the weapon pickups are the models 200 to
+  227 and the model 207 (the electro baton) is in none of the 87 level
+  scripts, while the model 203 (the electro gun) is in `bil.scr`,
+  `res-6p.scr` and `ste.scr`,
+* the game never hands it out.
+
+The rebuild has no electro baton: the number 7 is a hole in the weapon
+list and the weapons after it keep their number of the engine, so the
+icons and the save games stay right.
 
 ### 31.2 The ammo
 
@@ -1662,9 +1688,8 @@ first fifteen.
 * `max_ammo_capacity_5FF75C[28]` → 99 clips for everything, but 1 for the
   car bomb.
 * `default_ammo_5FF778[40]` → the amount a pickup gives when it does not
-  name one (pistol 10, smg 10, rocket 5, shocker 20, molotov 5, grenade 5,
-  shotgun 10, electro baton 20, flamethrower 20, silenced smg 10, dual
-  pistol 10).
+  name one (pistol 10, smg 10, rocket 5, electro gun 20, molotov 5, grenade
+  5, shotgun 10, flamethrower 20, silenced smg 10, dual pistol 10).
 * `Weapon::get_ammo_4A4FB0()` → `(ammo + 9) / 10`, the number of **clips**
   the HUD shows; 255 means infinite ammo (`is_infinite_ammo_4A4FA0`:
   `ammo == 0xFFFF`).
@@ -1730,7 +1755,10 @@ rebuild decodes the icon from the style file of the level it plays.
 
 The rebuild draws the icon next to the clock with the clips underneath it,
 as part of the San Andreas style HUD of the notes §28 - the original puts
-the weapon in the bottom right corner.
+the weapon in the bottom right corner.  The icon and its ammo are at the top
+of the column and the bars and the money below them, so that nothing
+overlaps; the name of the radio station is at the top left of the screen,
+where it cannot sit on top of the weapon.
 
 ### 31.6 What is still missing
 
@@ -1809,7 +1837,8 @@ The bullets are physics objects (`Weapon::spawn_bullet_5DCF60`):
 * the pistol bullet (265), the invisible bullet (154) and the electro
   baton bullet (277) are clones of the machine gun bullet
   (`ObjectDefinitions::CloneRemappedDefinitions_533C90`), so they use its
-  three sprites - the tracer of 2x3 pixels.
+  three sprites - the tracer of 2x3 pixels.  The rebuild never shoots the
+  bullet 277: the electro baton is a legacy weapon (§33.1).
 
 **The bullet walls.** The faces of the map blocks carry a wall bit (bit 10)
 and a **bullet bit (bit 11)**: a wall without the bullet bit - a fence -
@@ -1864,7 +1893,7 @@ and the fireball grows from a single pixel to the big fireball
 * The muzzle flash (`gParticle_8_6FD5E8->GunMuzzelFlash_53E970`) and the
   sound of the shots are not in the rebuild.
 
-### 33. Throwing and beaming: the molotov, the grenade, the shocker and the electro baton **[implemented in gta2-manager-rs]**
+### 33. Throwing and beaming: the molotov, the grenade and the electro gun **[implemented in gta2-manager-rs]**
 
 ### 33.1 The throw of the molotov and the grenade
 
@@ -1889,22 +1918,18 @@ the gravity of the engine (-1/512) and spin through their sprites; the
 grenade explodes when its fuse - `(96 - charge) / 8` - is over, the molotov
 burns where it lands.
 
-### 33.2 The beam of the shocker and the electro baton
+### 33.2 The beam of the electro gun
 
 `Weapon::shocker_5E06B0` chains the shock to the peds around the player
-(`Weapon::ChainShockTargets_5DFB60`) and the electro baton
-(`Weapon::electro_batton_5E0740`) fires a little bullet
-(`objects::electrobaton_bullet_277`).
+(`Weapon::ChainShockTargets_5DFB60`).
 
-The rebuild gives the electro baton a bullet of its own
-(`Firing::Bullets` of the weapon type, with the muzzle of the baton at
-the ped) and the shocker the firing mode `Firing::Beam`.
+The rebuild gives the electro gun the firing mode `Firing::Beam`.
 
 ### 33.3 What is still missing
 
-* The beam of the shocker (`Weapon::DrawElectricArc_5DE910`) and the
+* The beam of the electro gun (`Weapon::DrawElectricArc_5DE910`) and the
   chain shock are computed for the targets - there are no peds in the
-  rebuild yet, so the shocker has no target to beam at.
+  rebuild yet, so the electro gun has no target to beam at.
 * The bullets do not hurt anybody yet (the notes §32.6).
 
 ### 33.4 A weapon without ammo is not carried

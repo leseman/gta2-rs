@@ -24,7 +24,7 @@ src/
 │   ├── audio.rs         # Music, the radio and the intro movie
 │   ├── paths.rs         # Finding the game data (the game-root probe)
 │   ├── fonts.rs         # The font of the game and the fallback fonts
-│   └── tests.rs         # Game unit tests (106)
+│   └── tests.rs         # Game unit tests (107)
 ├── renderer.rs          # MapRenderer: the struct, the public API, the world tick
 ├── renderer/
 │   ├── mesh.rs          # Tile geometry, sprite decoding, the block mesh
@@ -207,7 +207,7 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 
 ### Testing
 - Run `cargo test` after every change
-- **284 tests should pass** (all in the library: 178 engine + 106 game) - all of
+- **287 tests should pass** (all in the library: 180 engine + 107 game) - all of
   them, there are no known failures
 - Add tests for new modules when possible
 

@@ -2029,6 +2029,58 @@ fn the_hud_shows_the_infinity_sign_for_infinite_ammo() {
     assert_eq!(super::hud::INFINITE_AMMO_TEXT, "\u{221e}");
 }
 
+/// The parts of the HUD do not overlap.
+///
+/// The weapon and its ammo are at the top of the column next to the clock
+/// and the bars and the money below them; the money stays in the column of
+/// the bars, so it cannot reach the weapon.
+#[test]
+fn the_parts_of_the_hud_do_not_overlap() {
+    use super::hud::{hud_layout, AMMO_SIZE, BAR_WIDTH, MONEY_SIZE};
+
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+
+    // The biggest icon the game has (the rocket launcher is 89x47).
+    let layout = hud_layout(screen, [120, 100]);
+    assert!(
+        layout.icon.bottom() <= layout.ammo_top,
+        "the ammo is under the icon"
+    );
+    assert!(
+        layout.column_top >= layout.ammo_top + AMMO_SIZE,
+        "the bars and the money are below the ammo"
+    );
+    assert!(
+        layout.weapon_right < layout.right - BAR_WIDTH,
+        "the weapon has a column of its own"
+    );
+
+    // Without a weapon the column still starts under the clock.
+    let layout = hud_layout(screen, [0, 0]);
+    assert!(
+        layout.column_top >= screen.top() + 12.0 + super::hud::CLOCK_SIZE,
+        "the bars and the money are below the clock"
+    );
+
+    // The money is in the column of the bars, so it cannot reach the weapon.
+    // The default egui font is wider than the font of the game, so this is
+    // the worst case.
+    let ctx = egui::Context::default();
+    let _ = ctx.run(egui::RawInput::default(), |_| {});
+    let galley = ctx.fonts(|f| {
+        f.layout_no_wrap(
+            "$9,999,999".to_string(),
+            egui::FontId::proportional(MONEY_SIZE),
+            egui::Color32::WHITE,
+        )
+    });
+    assert!(
+        galley.size().x <= BAR_WIDTH,
+        "the money fits in its column: {} pt",
+        galley.size().x
+    );
+}
+
 /// A ped with a weapon shoots instead of punching.
 ///
 /// `Char::CheckCollisionsAndUpdateAnim_54DD70` only uses the punch

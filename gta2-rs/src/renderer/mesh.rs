@@ -394,7 +394,7 @@ pub(super) fn draw_flat_sprite(
 /// Draw a beam between two points of the world.
 ///
 /// The rocket launcher draws the beam of its shot from the launcher to the
-/// rocket; the shocker draws its arc the same way.
+/// rocket; the electro gun draws its arc the same way.
 pub(super) fn draw_beam(
     ui: &mut egui::Ui,
     screen: egui::Rect,

@@ -22,6 +22,71 @@ pub(super) fn ammo_text(weapon: &crate::weapons::Weapon) -> String {
     }
 }
 
+/// The width of the column with the clock, the bars and the money.
+pub(super) const BAR_WIDTH: f32 = 120.0;
+/// The size of the clock of the day.
+pub(super) const CLOCK_SIZE: f32 = 28.0;
+/// The size of the ammo counter.
+pub(super) const AMMO_SIZE: f32 = 20.0;
+/// The size of the money.
+pub(super) const MONEY_SIZE: f32 = 21.0;
+
+/// The places of the parts of the HUD.
+///
+/// The weapon and its ammo are at the top of the column next to the clock;
+/// the bars and the money are below them, so that nothing overlaps.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct HudLayout {
+    /// The icon of the weapon in the hands.
+    pub icon: egui::Rect,
+    /// The top of the ammo counter, under the icon.
+    pub ammo_top: f32,
+    /// The top of the column with the bars and the money.
+    pub column_top: f32,
+    /// The top of the column with the clock and the weapon.
+    pub top: f32,
+    /// The right edge of the column with the bars and the money.
+    pub right: f32,
+    /// The right edge of the column with the weapon.
+    pub weapon_right: f32,
+}
+
+/// The places of the parts of the HUD.
+///
+/// `icon_size` is the size of the icon of the weapon in the hands; it is
+/// empty when the player holds no weapon.
+pub(super) fn hud_layout(screen: egui::Rect, icon_size: [usize; 2]) -> HudLayout {
+    let right = screen.right() - 18.0;
+    let top = screen.top() + 12.0;
+    // The right edge of the column of the weapon.
+    let weapon_right = right - BAR_WIDTH - 14.0;
+    // The icons keep their own size, but they never grow over the column.
+    let (width, height) = if icon_size[0] > 0 && icon_size[1] > 0 {
+        let scale = (BAR_WIDTH / icon_size[0] as f32)
+            .min(1.5)
+            .min(44.0 / icon_size[1] as f32);
+        (icon_size[0] as f32 * scale, icon_size[1] as f32 * scale)
+    } else {
+        (0.0, 0.0)
+    };
+    let icon = egui::Rect::from_min_size(
+        egui::pos2(weapon_right - width, top),
+        egui::vec2(width, height),
+    );
+    let ammo_top = icon.bottom() + 2.0;
+    // The column below the clock and the weapon starts under the taller of
+    // the two, so that nothing overlaps.
+    let column_top = (top + CLOCK_SIZE + 8.0).max(ammo_top + AMMO_SIZE + 4.0);
+    HudLayout {
+        icon,
+        ammo_top,
+        column_top,
+        top,
+        right,
+        weapon_right,
+    }
+}
+
 impl MapRenderer {
     /// Draw the heads-up display on the right side of the screen.
     ///
@@ -36,20 +101,14 @@ impl MapRenderer {
             return;
         }
         let painter = ui.painter_at(screen);
-        let right = screen.right() - 18.0;
-        let mut y = screen.top() + 12.0;
 
-        // The width of the column with the clock, the bars and the money.
-        const BAR_WIDTH: f32 = 120.0;
-
-        // Radio station name: displayed at top-center for 3 seconds when changed.
-        // Draw it at a fixed position above the other HUD elements to avoid layout shifts.
+        // The radio station name: at the top left of the screen, so it does
+        // not sit on top of the weapon in the top right corner.
         if let Some(ref name) = self.radio_station_name {
             if self.radio_station_timer > 0.0 {
-                let center = screen.center();
                 painter.text(
-                    egui::pos2(center.x, 4.0), // Fixed position above clock
-                    egui::Align2::CENTER_TOP,
+                    egui::pos2(screen.left() + 18.0, screen.top() + 4.0),
+                    egui::Align2::LEFT_TOP,
                     name,
                     egui::FontId::proportional(26.0),
                     egui::Color32::from_rgb(90, 150, 255), // Same color as armour bar
@@ -60,16 +119,9 @@ impl MapRenderer {
         // The clock of the day: one real second is one in-game minute.
         let minutes = self.clock as u32 % (24 * 60);
         let clock = format!("{:02}:{:02}", minutes / 60, minutes % 60);
-        painter.text(
-            egui::pos2(right, y),
-            egui::Align2::RIGHT_TOP,
-            clock,
-            egui::FontId::proportional(28.0),
-            egui::Color32::WHITE,
-        );
-        y += 42.0;
 
-        // The weapon in the hands and its ammo, in the column next to the clock.
+        // The weapon in the hands and its ammo, in the column next to the
+        // clock.
         //
         // The engine draws the icon of the weapon (`DrawAmmo_5D6060` uses the
         // user sprite `weapon + 85`) with the number of clips underneath it.
@@ -77,40 +129,41 @@ impl MapRenderer {
             .player()
             .and_then(|player| player.weapons.current())
             .map(|weapon| (weapon.kind(), ammo_text(weapon)));
-        if let Some((kind, ammo)) = weapon {
-            // The right edge of the weapon column.
-            let weapon_right = right - BAR_WIDTH - 14.0;
-            if let Some(texture) = self.weapon_icon(kind, ui.ctx()) {
-                let [width, height] = texture.size();
-                if width > 0 && height > 0 {
-                    // The icons keep their own size, but they never grow over
-                    // the column.
-                    let scale = (BAR_WIDTH / width as f32)
-                        .min(1.5)
-                        .min(44.0 / height as f32);
-                    let width = width as f32 * scale;
-                    let height = height as f32 * scale;
-                    let rect = egui::Rect::from_min_size(
-                        egui::pos2(weapon_right - width, y),
-                        egui::vec2(width, height),
-                    );
-                    painter.image(
-                        texture.id(),
-                        rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
-                    );
-                    // The ammo underneath the icon.
-                    painter.text(
-                        egui::pos2(weapon_right, rect.bottom() + 2.0),
-                        egui::Align2::RIGHT_TOP,
-                        ammo,
-                        egui::FontId::proportional(20.0),
-                        egui::Color32::WHITE,
-                    );
-                }
-            }
+        let icon = weapon
+            .as_ref()
+            .and_then(|(kind, _)| self.weapon_icon(*kind, ui.ctx()));
+        let icon_size = icon.as_ref().map_or([0, 0], |texture| texture.size());
+        let layout = hud_layout(screen, icon_size);
+        let right = layout.right;
+        let top = layout.top;
+
+        painter.text(
+            egui::pos2(right, top),
+            egui::Align2::RIGHT_TOP,
+            clock,
+            egui::FontId::proportional(CLOCK_SIZE),
+            egui::Color32::WHITE,
+        );
+
+        if let (Some((_, ammo)), Some(texture)) = (weapon, icon) {
+            painter.image(
+                texture.id(),
+                layout.icon,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+            // The ammo underneath the icon.
+            painter.text(
+                egui::pos2(layout.weapon_right, layout.ammo_top),
+                egui::Align2::RIGHT_TOP,
+                ammo,
+                egui::FontId::proportional(AMMO_SIZE),
+                egui::Color32::WHITE,
+            );
         }
+
+        // The bars and the money are below the clock and the weapon.
+        let mut y = layout.column_top;
 
         let Some(player) = self.player() else {
             return;
@@ -152,7 +205,7 @@ impl MapRenderer {
             egui::pos2(right, y),
             egui::Align2::RIGHT_TOP,
             format!("${}", player.score()),
-            egui::FontId::proportional(26.0),
+            egui::FontId::proportional(MONEY_SIZE),
             egui::Color32::from_rgb(120, 230, 120),
         );
     }

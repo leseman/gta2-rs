@@ -2414,6 +2414,10 @@ pub fn code_object(model: u16) -> Option<CodeObject> {
 /// definition of the machine gun bullet (254) for the invisible bullet
 /// (154), the pistol bullet (265) and the electro baton bullet (277), so
 /// all of them use the three sprites of the machine gun bullet.
+///
+/// The electro baton is a legacy weapon the game never used (the notes
+/// §33.1), so the rebuild never shoots the bullet 277 - the table of the
+/// engine keeps it.
 pub fn bullet_sprite_model(model: u16) -> u16 {
     match model {
         154 | 265 | 277 => 254,

@@ -2238,12 +2238,12 @@ fn the_infinite_ammo_cheats_give_infinite_ammo() {
 
     let mut player = test_player();
     Cheat::VoltFest.apply(&mut player);
-    let baton = player
+    let gun = player
         .weapons
-        .weapon(WeaponType::ElectroBaton)
+        .weapon(WeaponType::ElectroGun)
         .expect("the weapon");
-    assert!(baton.is_infinite_ammo());
-    assert_eq!(baton.clips(), 0xFF);
+    assert!(gun.is_infinite_ammo());
+    assert_eq!(gun.clips(), 0xFF);
 
     Cheat::FlameOn.apply(&mut player);
     let flamethrower = player
@@ -2261,14 +2261,52 @@ fn a_full_ammo_cheat_keeps_the_infinite_ammo() {
     let mut player = test_player();
     Cheat::VoltFest.apply(&mut player);
     Cheat::GodOfGta.apply(&mut player);
-    let baton = player
+    let gun = player
         .weapons
-        .weapon(WeaponType::ElectroBaton)
+        .weapon(WeaponType::ElectroGun)
         .expect("the weapon");
-    assert!(
-        baton.is_infinite_ammo(),
-        "infinite is more than the maximum"
-    );
+    assert!(gun.is_infinite_ammo(), "infinite is more than the maximum");
+}
+
+/// The electro baton is a legacy weapon: no level places its pickup.
+///
+/// The weapon pickups are the models 200 to 227 (`Ped::HandlePickupCollision_45DE80`),
+/// the weapon is the model minus 200.  The model 207 - the electro baton -
+/// is in none of the levels, so the game never hands the weapon out.
+#[test]
+fn no_level_places_the_electro_baton() {
+    let mut scripts = Vec::new();
+    collect_scripts(Path::new(DATA), &mut scripts);
+    assert!(!scripts.is_empty(), "the levels are there");
+    for path in scripts {
+        let data = std::fs::read(&path).expect("the level script");
+        let Some(script) = crate::scr::ScrFile::parse(&data) else {
+            continue;
+        };
+        for object in script.objects() {
+            assert_ne!(
+                object.model,
+                207,
+                "{} places the electro baton",
+                path.display()
+            );
+        }
+    }
+}
+
+/// The level scripts below a directory.
+fn collect_scripts(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_scripts(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "scr") {
+            out.push(path);
+        }
+    }
 }
 
 /// The font of the game has the infinity sign of the infinite ammo.

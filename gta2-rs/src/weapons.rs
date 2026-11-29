@@ -32,9 +32,6 @@ pub mod bullet {
     pub const MACHINE_GUN: u16 = 254;
     /// `objects::pistol_bullet_265` - the clone of the machine gun bullet.
     pub const PISTOL: u16 = 265;
-    /// `objects::electrobaton_bullet_277` - the clone of the machine gun
-    /// bullet.
-    pub const ELECTRO_BATON: u16 = 277;
 }
 
 /// The angles of the shotgun's pellets, in degrees (`kAng12_706D5E` = 12°,
@@ -57,7 +54,7 @@ pub enum Firing {
         ///
         /// The pistol throws its bullet a quarter of a tile ahead of the
         /// ped (`kFP16Quarter_706CF4`), the machine gun a whole tile
-        /// (`kFpPoint1_706CF0`), the electro baton none at all.
+        /// (`kFpPoint1_706CF0`).
         muzzle: f32,
         /// The ticks between two shots (`Weapon::field_2_reload_timer`).
         reload: u8,
@@ -69,8 +66,8 @@ pub enum Firing {
     },
     /// The weapon beams (`Weapon::shocker_5E06B0`).
     ///
-    /// The shocker does not shoot a bullet and does not use any ammo: it
-    /// shocks the peds around the player.
+    /// The electro gun does not shoot a bullet and does not use any ammo:
+    /// it shocks the peds around the player.
     Beam,
     /// The weapon is thrown (`Weapon::throwable_5DDFC0`).
     Thrown {
@@ -143,18 +140,9 @@ impl WeaponType {
                 reload: 1,
                 round_per_shot: true,
             },
-            // `Weapon::electro_batton_5E0740`: the baton throws a little
-            // bullet, 20 ticks between the shots, a clip per shot.
-            Self::ElectroBaton => Firing::Bullets {
-                model: bullet::ELECTRO_BATON,
-                spread: &[0.0],
-                muzzle: 0.0,
-                reload: 20,
-                round_per_shot: false,
-            },
-            // `Weapon::shocker_5E06B0`: the shocker beams at the peds
+            // `Weapon::shocker_5E06B0`: the electro gun beams at the peds
             // around the player and uses no ammo.
-            Self::Shocker => Firing::Beam,
+            Self::ElectroGun => Firing::Beam,
             // `Weapon::throwable_5DDFC0`: the molotov and the grenade are
             // thrown.
             Self::Molotov => Firing::Thrown {
@@ -257,16 +245,23 @@ pub enum WeaponType {
     Smg = 1,
     /// `weapon_type::rocket` - the rocket launcher.
     Rocket = 2,
-    /// `weapon_type::shocker` - the shocker.
-    Shocker = 3,
+    /// `weapon_type::shocker` - the electro gun.
+    ///
+    /// The engine calls it the shocker, the game calls it the electro gun
+    /// (the text of the GXT and the icon in the HUD, the user sprite 88).
+    ElectroGun = 3,
     /// `weapon_type::molotov` - the molotov cocktail.
     Molotov = 4,
     /// `weapon_type::grenade`.
     Grenade = 5,
     /// `weapon_type::shotgun`.
     Shotgun = 6,
-    /// `weapon_type::electro_batton` - the electro baton.
-    ElectroBaton = 7,
+    /// The weapon type 7 was the electro baton
+    /// (`weapon_type::electro_batton`) - a legacy weapon the game never
+    /// used: no level places its pickup (the model 207) and the game
+    /// never hands it out.  It is gone from the rebuild; the weapons
+    /// after it keep their engine number, so the number 7 is a hole.
+    ///
     /// `weapon_type::flamethrower`.
     Flamethrower = 8,
     /// `weapon_type::silence_smg` - the silenced machine gun.
@@ -308,11 +303,10 @@ impl WeaponType {
             0 => Self::Pistol,
             1 => Self::Smg,
             2 => Self::Rocket,
-            3 => Self::Shocker,
+            3 => Self::ElectroGun,
             4 => Self::Molotov,
             5 => Self::Grenade,
             6 => Self::Shotgun,
-            7 => Self::ElectroBaton,
             8 => Self::Flamethrower,
             9 => Self::SilencedSmg,
             10 => Self::DualPistol,
@@ -344,11 +338,10 @@ impl WeaponType {
             Self::Pistol => "Pistol",
             Self::Smg => "Machine Gun",
             Self::Rocket => "Rocket Launcher",
-            Self::Shocker => "Shocker",
+            Self::ElectroGun => "Electro Gun",
             Self::Molotov => "Molotov",
             Self::Grenade => "Grenade",
             Self::Shotgun => "Shotgun",
-            Self::ElectroBaton => "Electro Baton",
             Self::Flamethrower => "Flamethrower",
             Self::SilencedSmg => "Silenced Machine Gun",
             Self::DualPistol => "Dual Pistol",
@@ -573,7 +566,7 @@ impl Weapon {
                 reload,
                 round_per_shot,
             } => (model, spread, muzzle, reload, round_per_shot),
-            // The shocker beams at the peds around the player, and the
+            // The electro gun beams at the peds around the player, and the
             // throwables leave the hand when the button is released.
             Firing::Beam | Firing::Thrown { .. } => return Vec::new(),
         };
@@ -611,7 +604,11 @@ impl Weapon {
 #[derive(Debug, Clone)]
 pub struct PlayerWeapons {
     /// The weapons of the ped (the car weapons are not there).
-    weapons: Vec<Weapon>,
+    ///
+    /// The list has one slot per weapon number of the engine, so the
+    /// weapons are found by their number.  The slot of the electro baton
+    /// (the number 7) is empty: the legacy weapon is not in the game.
+    weapons: Vec<Option<Weapon>>,
     /// The weapon in the hands (`Player::field_788_curr_weapon_idx`).
     current: i16,
 }
@@ -627,8 +624,7 @@ impl PlayerWeapons {
     /// nothing in the hands.
     pub fn new() -> Self {
         let weapons = (0..Self::ped_weapon_count())
-            .filter_map(|index| WeaponType::from_index(index as u8))
-            .map(Weapon::new)
+            .map(|index| WeaponType::from_index(index as u8).map(Weapon::new))
             .collect();
         Self {
             weapons,
@@ -646,7 +642,7 @@ impl PlayerWeapons {
 
     /// The weapon of that kind.
     pub fn weapon(&self, kind: WeaponType) -> Option<&Weapon> {
-        self.weapons.get(kind.index() as usize)
+        self.weapons.get(kind.index() as usize)?.as_ref()
     }
 
     /// The weapon in the hands.
@@ -660,7 +656,7 @@ impl PlayerWeapons {
     /// The weapon in the hands, ready to be changed.
     pub fn current_mut(&mut self) -> Option<&mut Weapon> {
         let kind = WeaponType::from_index(self.current as u8)?;
-        self.weapons.get_mut(kind.index() as usize)
+        self.weapons.get_mut(kind.index() as usize)?.as_mut()
     }
 
     /// Fire the weapon in the hands (`Weapon::pull_trigger_5E3670`).
@@ -700,10 +696,19 @@ impl PlayerWeapons {
     /// in the hands.
     pub fn remove(&mut self, kind: WeaponType) -> bool {
         let index = kind.index() as usize;
-        if index >= self.weapons.len() || self.weapons[index].has_ammo() {
+        let Some(slot) = self.weapons.get_mut(index) else {
+            return false;
+        };
+        let Some(weapon) = slot.as_ref() else {
+            // The weapon does not exist - the legacy weapon the game never
+            // used has no slot.
+            return false;
+        };
+        if weapon.has_ammo() {
             return false;
         }
-        self.weapons[index] = Weapon::new(kind);
+        // The weapon keeps its slot, but it has no ammo any more.
+        *slot = Some(Weapon::new(kind));
         if self.current == kind.index() as i16 {
             self.current = -1;
         }
@@ -712,7 +717,11 @@ impl PlayerWeapons {
 
     /// Set a weapon's ammo in rounds, used when restoring a save game.
     pub fn set_ammo_rounds(&mut self, kind: WeaponType, ammo: u16) {
-        if let Some(weapon) = self.weapons.get_mut(kind.index() as usize) {
+        if let Some(weapon) = self
+            .weapons
+            .get_mut(kind.index() as usize)
+            .and_then(|slot| slot.as_mut())
+        {
             weapon.ammo = ammo;
         }
     }
@@ -753,10 +762,7 @@ impl PlayerWeapons {
     /// Does the player have ammo for any weapon
     /// (`Player::HasAnyAmmo_564940`)?
     pub fn has_any_ammo(&self) -> bool {
-        self.weapons
-            .iter()
-            .take(Self::ped_weapon_count())
-            .any(|w| w.ammo > 0)
+        self.weapons.iter().flatten().any(|w| w.ammo > 0)
     }
 
     /// Give the player a weapon and its ammo
@@ -769,7 +775,7 @@ impl PlayerWeapons {
     pub fn add_weapon_with_ammo(&mut self, kind: WeaponType, clips: u8) -> bool {
         let had_any_ammo = self.has_any_ammo();
         let index = kind.index() as usize;
-        let Some(weapon) = self.weapons.get_mut(index) else {
+        let Some(weapon) = self.weapons.get_mut(index).and_then(|slot| slot.as_mut()) else {
             return false;
         };
         if !weapon.add_ammo_capped(clips) {
@@ -790,7 +796,7 @@ impl PlayerWeapons {
     pub fn set_max_ammo(&mut self, kind: WeaponType) -> bool {
         let had_any_ammo = self.has_any_ammo();
         let index = kind.index() as usize;
-        let Some(weapon) = self.weapons.get_mut(index) else {
+        let Some(weapon) = self.weapons.get_mut(index).and_then(|slot| slot.as_mut()) else {
             return false;
         };
         if !weapon.is_infinite_ammo() {
@@ -810,7 +816,7 @@ impl PlayerWeapons {
     pub fn set_infinite_ammo(&mut self, kind: WeaponType) -> bool {
         let had_any_ammo = self.has_any_ammo();
         let index = kind.index() as usize;
-        let Some(weapon) = self.weapons.get_mut(index) else {
+        let Some(weapon) = self.weapons.get_mut(index).and_then(|slot| slot.as_mut()) else {
             return false;
         };
         weapon.set_infinite_ammo();
@@ -867,7 +873,7 @@ impl PlayerWeapons {
         if index < 0 {
             return None;
         }
-        self.weapons.get(index as usize)
+        self.weapons.get(index as usize)?.as_ref()
     }
 }
 
@@ -1048,7 +1054,10 @@ mod tests {
     #[test]
     fn every_weapon_the_ped_holds_takes_99_clips() {
         for index in 0..PlayerWeapons::ped_weapon_count() as u8 {
-            let kind = WeaponType::from_index(index).expect("the weapon");
+            // The number 7 is the legacy weapon the game never used.
+            let Some(kind) = WeaponType::from_index(index) else {
+                continue;
+            };
             let capacity = MAX_AMMO_CAPACITY[kind.index() as usize];
             assert_eq!(
                 capacity, MAX_PED_AMMO_CLIPS,
@@ -1093,11 +1102,10 @@ mod tests {
         assert_eq!(WeaponType::Pistol.default_ammo(), 10);
         assert_eq!(WeaponType::Smg.default_ammo(), 10);
         assert_eq!(WeaponType::Rocket.default_ammo(), 5);
-        assert_eq!(WeaponType::Shocker.default_ammo(), 20);
+        assert_eq!(WeaponType::ElectroGun.default_ammo(), 20);
         assert_eq!(WeaponType::Molotov.default_ammo(), 5);
         assert_eq!(WeaponType::Grenade.default_ammo(), 5);
         assert_eq!(WeaponType::Shotgun.default_ammo(), 10);
-        assert_eq!(WeaponType::ElectroBaton.default_ammo(), 20);
         assert_eq!(WeaponType::Flamethrower.default_ammo(), 20);
         assert_eq!(WeaponType::SilencedSmg.default_ammo(), 10);
         assert_eq!(WeaponType::DualPistol.default_ammo(), 10);
@@ -1106,6 +1114,23 @@ mod tests {
         assert_eq!(WeaponType::Weapon12.default_ammo(), 0);
         assert_eq!(WeaponType::Weapon13.default_ammo(), 0);
         assert_eq!(WeaponType::Weapon14.default_ammo(), 0);
+    }
+
+    /// The electro baton is a legacy weapon the game never used: the
+    /// weapon number 7 is a hole and the weapons after it keep their
+    /// number.
+    #[test]
+    fn the_electro_baton_is_not_in_the_game() {
+        assert_eq!(WeaponType::from_index(7), None, "there is no weapon 7");
+        // The weapons after it keep their number of the engine.
+        assert_eq!(WeaponType::Flamethrower.index(), 8);
+        assert_eq!(WeaponType::SilencedSmg.index(), 9);
+        assert_eq!(WeaponType::DualPistol.index(), 10);
+        // The icon of the electro gun is the user sprite 88, the one of the
+        // electro baton the user sprite 92.
+        assert_eq!(WeaponType::ElectroGun.hud_sprite(), 88);
+        assert_eq!(WeaponType::Shotgun.hud_sprite(), 91);
+        assert_eq!(WeaponType::Flamethrower.hud_sprite(), 93);
     }
 
     /// A weapon whose ammo is below one is not carried any more: firing

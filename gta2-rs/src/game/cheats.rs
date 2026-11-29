@@ -81,7 +81,7 @@ impl Cheat {
             Cheat::VoltFest => {
                 player
                     .weapons
-                    .set_infinite_ammo(crate::weapons::WeaponType::ElectroBaton);
+                    .set_infinite_ammo(crate::weapons::WeaponType::ElectroGun);
             }
             Cheat::FlameOn => {
                 player
