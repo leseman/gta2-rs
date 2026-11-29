@@ -1567,12 +1567,15 @@ how hard the landing was: the frames 10 to 13 are the "took damage" art
 and the frames 14 to 16 are the "lethal fall" art (§22.3).  The damage
 itself is not in the notes, so the rebuild picks its own numbers:
 
-* a drop of up to **two tiles** does no damage - the jump is about a tile
+* a drop of up to **one tile** does no damage - the jump is about a tile
   high, so the jump and the kerbs never hurt;
-* every tile over that costs **20 health**, so a drop of three tiles costs
-  20 and a drop of six tiles costs 80;
-* a drop of **seven tiles or more is fatal** - the damage reaches the
-  maximum health of 100.
+* every tile over that costs **25 health**, so a drop of two tiles costs
+  25 and a drop of four tiles costs 75;
+* a drop of **five tiles or more is fatal** - the damage reaches the
+  maximum health of 100.  That is the biggest fall a map can hold: the
+  lowest ground is the street on the level 1 and the highest is the roof
+  on the level 6 (the level 0 is the sea and the level 7 stays empty,
+  see §28.6).
 
 The **armour does not help** against a fall: the damage goes to the health
 (`Player::take_fall_damage`), like the engine, where the armour is a

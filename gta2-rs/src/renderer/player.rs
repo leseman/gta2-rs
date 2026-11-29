@@ -194,13 +194,15 @@ pub(super) const FALL_LANDING_HEIGHT: f32 = 0.125;
 /// for the "took damage" art and the frames 14 to 16 for the "lethal
 /// fall" art, but the damage itself is not in the notes), so the rebuild
 /// picks its own values here.
-pub(super) const FALL_SAFE_HEIGHT: f32 = 2.0;
+pub(super) const FALL_SAFE_HEIGHT: f32 = 1.0;
 
 /// The damage of a fall per tile over [`FALL_SAFE_HEIGHT`].
 ///
-/// A drop of seven tiles or more is fatal: the damage reaches the maximum
-/// health of 100.
-pub(super) const FALL_DAMAGE_PER_TILE: u32 = 20;
+/// The lowest ground of a map is the street on the level 1 (the level 0 is
+/// the sea, see the notes §28.6) and the highest is the roof on the level
+/// 6, so the biggest fall of a map is five tiles - and it is fatal: the
+/// damage reaches the maximum health of 100.
+pub(super) const FALL_DAMAGE_PER_TILE: u32 = 25;
 
 /// The damage of a fall of the given height.
 ///

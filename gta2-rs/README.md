@@ -186,8 +186,8 @@ See [`docs/game-re.md`](docs/game-re.md) for detailed reverse-engineering notes 
 - The player can die: a dead player is taken to the nearest hospital (the
   `restart` zones of the map), comes back with a full health and without
   their weapons
-- A fall from a height hurts: every tile over two tiles of the drop costs
-  20 health, a drop of seven tiles is fatal and the armour does not help
+- A fall from a height hurts: every tile over one tile of the drop costs
+  25 health, a drop of five tiles is fatal and the armour does not help
 - The water drowns the player: the floor of the map (the level 0) is the
   sea, and the player who is in it dies at once and is taken to the
   hospital - a car that drives into the sea drowns its driver as well

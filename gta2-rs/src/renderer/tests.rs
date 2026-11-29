@@ -3018,13 +3018,14 @@ fn the_fall_damage_grows_with_the_height() {
     assert_eq!(fall_damage(0.0), 0);
     assert_eq!(fall_damage(0.5), 0);
     assert_eq!(fall_damage(1.0), 0);
-    assert_eq!(fall_damage(2.0), 0);
-    // Every tile over the safe height costs 20 health.
-    assert_eq!(fall_damage(3.0), 20);
-    assert_eq!(fall_damage(5.0), 60);
-    // A drop of seven tiles is fatal.
-    assert_eq!(fall_damage(7.0), 100);
-    assert_eq!(fall_damage(20.0), 360);
+    // Every tile over the safe height costs 25 health.
+    assert_eq!(fall_damage(2.0), 25);
+    assert_eq!(fall_damage(3.0), 50);
+    assert_eq!(fall_damage(4.0), 75);
+    // The highest fall of the map - from the roof of the tallest building
+    // to the street - is five tiles, and it is fatal.
+    assert_eq!(fall_damage(5.0), 100);
+    assert_eq!(fall_damage(20.0), 475);
 }
 
 /// A fall from a height hurts the player.
@@ -3061,8 +3062,8 @@ fn a_fall_hurts_the_player() {
     assert!(!renderer.player_is_falling(), "the ped should have landed");
     assert_eq!(
         renderer.player().expect("player").health(),
-        80,
-        "a drop of three tiles costs 20 health"
+        50,
+        "a drop of three tiles costs 50 health"
     );
 }
 
@@ -3103,13 +3104,13 @@ fn a_small_fall_does_not_hurt_the_player() {
     );
 }
 
-/// The biggest fall of the map does not kill the player yet.
+/// A fall from a great height kills the player.
 ///
 /// The platform is at level 6 (z = 7.0) - the highest level the map
 /// allows - and the street below it is at level 1 (z = 2.0), so the drop
-/// is five tiles.
+/// is five tiles: the biggest fall of a map, and it is fatal.
 #[test]
-fn the_biggest_fall_of_the_map_costs_60_health() {
+fn a_fatal_fall_kills_the_player() {
     let map = platform_map(
         6,
         &[(11, 10), (12, 10), (13, 10), (14, 10), (15, 10), (16, 10)],
@@ -3138,13 +3139,8 @@ fn the_biggest_fall_of_the_map_costs_60_health() {
         }
     }
     assert!(
-        !renderer.player().expect("player").is_dead(),
-        "the drop of five tiles is not fatal yet"
-    );
-    assert_eq!(
-        renderer.player().expect("player").health(),
-        40,
-        "a drop of five tiles costs 60 health"
+        renderer.player().expect("player").is_dead(),
+        "the drop of five tiles is fatal"
     );
 }
 
