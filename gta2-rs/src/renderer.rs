@@ -857,6 +857,10 @@ impl MapRenderer {
     /// the rebuild does the same: the pedestrians walk, the bullets fly and
     /// the tile animations play while the player sits in the car.
     pub fn update_world(&mut self, gmp_map: &GmpMap, dt: f32) {
+        // A dead player is taken to the hospital and comes back to life
+        // there.  The world keeps running while the player sits in the car,
+        // so this is where the death is noticed when the player is driving.
+        self.respawn_player(gmp_map);
         self.tick_world(gmp_map, dt, false);
     }
 

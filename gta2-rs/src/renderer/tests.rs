@@ -2032,6 +2032,93 @@ fn the_armour_absorbs_the_damage() {
     assert_eq!(player.health(), 100, "the health never exceeds the maximum");
 }
 
+/// A map with a hospital: the restart zone of `wil` is at (122, 91) 8x9.
+fn hospital_map() -> GmpMap {
+    let mut map = walkable_flat_map();
+    map.zones.push(crate::map::GmpZone {
+        zone_type: crate::map::RESTART_ZONE_TYPE,
+        x: 122,
+        y: 91,
+        w: 8,
+        h: 9,
+        name: "restart1".to_string(),
+    });
+    map
+}
+
+/// A dead player is taken to the hospital and comes back to life there.
+#[test]
+fn a_dead_player_is_taken_to_the_hospital() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 1.0, 0.0, jumping_player_sprites(), Some(&map));
+
+    // The accident: the health is gone and the player is dead.
+    renderer.player_mut().expect("player").take_damage(100);
+    assert!(renderer.player().expect("player").is_dead());
+
+    // The next tick takes the player to the hospital.
+    renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
+
+    let player = renderer.player().expect("player");
+    assert!(!player.is_dead(), "the player is alive again");
+    assert_eq!(player.health(), 100, "the player comes back healthy");
+    // The player is inside the restart zone of the map.
+    assert!(
+        (122..130).contains(&(player.x.floor() as i32))
+            && (91..100).contains(&(player.y.floor() as i32)),
+        "the player is at {},{} - outside the hospital",
+        player.x,
+        player.y
+    );
+    assert_eq!(player.z, 1.0, "the player stands on the ground");
+    // The camera follows the player to the hospital.
+    assert_eq!(
+        (renderer.camera.center_x, renderer.camera.center_y),
+        (player.x, player.y)
+    );
+}
+
+/// The hospital takes the weapons away.
+#[test]
+fn the_player_loses_the_weapons_at_the_hospital() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 1.0, 0.0, jumping_player_sprites(), Some(&map));
+    let player = renderer.player_mut().expect("player");
+    assert!(
+        player
+            .weapons
+            .add_weapon_with_ammo(crate::weapons::WeaponType::Pistol, 5),
+        "the pistol is picked up"
+    );
+    assert!(player.weapons.has_any_ammo(), "the player is armed");
+
+    player.take_damage(100);
+    renderer.respawn_player(&map);
+
+    let player = renderer.player().expect("player");
+    assert!(
+        !player.weapons.has_any_ammo(),
+        "the player comes back from the hospital unarmed"
+    );
+    assert!(
+        player.weapons.current().is_none(),
+        "nothing is in the hands of the player"
+    );
+}
+
+/// A living player is not moved anywhere.
+#[test]
+fn a_living_player_stays_where_they_are() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 1.0, 0.0, jumping_player_sprites(), Some(&map));
+
+    assert!(!renderer.respawn_player(&map), "the player is alive");
+    assert_eq!(renderer.player_position(), Some([50.0, 50.0, 1.0]));
+}
+
 /// The money never goes negative.
 #[test]
 fn the_money_never_goes_negative() {

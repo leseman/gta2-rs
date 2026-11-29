@@ -1535,6 +1535,30 @@ This is a deliberate deviation from the original game, which shows the
 armour and the health as small icons at the top left and the score as a
 number in the top right.
 
+### 28.4 The death and the hospital
+
+The player dies when the health reaches zero.  The game then takes the
+player to the hospital and puts them back on their feet:
+
+* the **restart zones** of the GMP map are the hospitals.  They are the
+  zones of the type 16 (`gmp_map_zone`), and the maps call them
+  `restart1` … `restart6` (`wil`), `restart1` … `restart4` (`ste`) and
+  `restart_game1` … `restart_game4` (`bil`).  `wil` has one for each of
+  its six districts;
+* the player is taken to the restart zone **nearest** to the place of the
+  accident.  The spot inside the zone is the tile with a ground that is
+  nearest to the middle of the zone; the pavement is preferred, so the
+  player does not come back inside a building;
+* the player comes back with a **full health**, **without the weapons**
+  (the hospital takes them away) and **on foot**;
+* the armour is a pool in the rebuild (like in GTA San Andreas), so it
+  survives the accident.
+
+The rebuild does not show the "WASTED!" message of the original yet, and
+it does not play the sound of the death.  The message and the sound are
+the text `WASTED!` and the sample of the original game - both are still
+missing (see the notes §36.9).
+
 ---
 
 ## 29. Weapon pickup animation — `gta2.exe`, current REA/Ghidra session (2026-11-14)

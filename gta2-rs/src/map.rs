@@ -37,6 +37,14 @@ pub struct GmpMap {
     pub zone_infos: Vec<ZoneInfo>,
 }
 
+/// The type of the zones where the player comes back to life.
+///
+/// The maps put a zone of this type around every hospital: `wil` has six of
+/// them (`restart1` … `restart6`), `ste` four and `bil` four
+/// (`restart_game1` … `restart_game4`).  A dead player is taken to the
+/// nearest one.
+pub const RESTART_ZONE_TYPE: u8 = 16;
+
 /// A zone from the GMP `ZONE` chunk.
 ///
 /// The records are variable length (`Map_0x370::build_zone_list_4E90E0`):
@@ -72,6 +80,20 @@ impl GmpZone {
             && y >= self.y as i32
             && x < self.x as i32 + self.w as i32
             && y < self.y as i32 + self.h as i32
+    }
+
+    /// The distance from the world point to the rectangle of the zone.
+    ///
+    /// The rectangle covers the tiles `x .. x + w` and `y .. y + h`, so the
+    /// point inside the zone has the distance zero.
+    pub fn distance_to(&self, x: f32, y: f32) -> f32 {
+        let left = self.x as f32;
+        let top = self.y as f32;
+        let right = (self.x + self.w) as f32;
+        let bottom = (self.y + self.h) as f32;
+        let dx = (left - x).max(0.0).max(x - right);
+        let dy = (top - y).max(0.0).max(y - bottom);
+        (dx * dx + dy * dy).sqrt()
     }
 }
 
@@ -1104,6 +1126,61 @@ impl GmpMap {
         self.zones
             .iter()
             .find(|zone| zone.zone_type == zone_type && zone.contains(x, y))
+    }
+
+    /// The restart zone (the hospital) nearest to the world point.
+    ///
+    /// The zones of the type [`RESTART_ZONE_TYPE`] are the places where the
+    /// player comes back to life; the nearest one to the place of the
+    /// accident is the one the player is taken to.
+    pub fn nearest_restart_zone(&self, x: f32, y: f32) -> Option<&GmpZone> {
+        self.zones
+            .iter()
+            .filter(|zone| zone.zone_type == RESTART_ZONE_TYPE)
+            .min_by(|a, b| a.distance_to(x, y).total_cmp(&b.distance_to(x, y)))
+    }
+
+    /// The spot where the player comes back to life after a fatal accident.
+    ///
+    /// The player is taken to the restart zone (the hospital) nearest to the
+    /// place where they died.  Inside the zone the spot is the tile with a
+    /// ground that is nearest to the middle of the zone; the pavement is
+    /// preferred, so the player does not come back inside a building.
+    ///
+    /// The height of the ground is not part of the answer - the caller asks
+    /// the map for it with [`Self::ground_z`].
+    pub fn restart_point(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let zone = self.nearest_restart_zone(x, y)?;
+        Some(self.zone_restart_point(zone))
+    }
+
+    /// The spot inside the restart zone where the player comes back to life.
+    fn zone_restart_point(&self, zone: &GmpZone) -> (f32, f32) {
+        let middle_x = zone.x as f32 + zone.w as f32 / 2.0;
+        let middle_y = zone.y as f32 + zone.h as f32 / 2.0;
+        // The best spot on the pavement and the best spot on any ground.
+        let mut pavement: Option<(f32, (f32, f32))> = None;
+        let mut ground: Option<(f32, (f32, f32))> = None;
+        for tile_y in zone.y..zone.y + zone.h {
+            for tile_x in zone.x..zone.x + zone.w {
+                let point = (tile_x as f32 + 0.5, tile_y as f32 + 0.5);
+                if self.ground_z(point.0, point.1).is_none() {
+                    continue;
+                }
+                let distance = (point.0 - middle_x).powi(2) + (point.1 - middle_y).powi(2);
+                if self.find_pavement_z(tile_x as i32, tile_y as i32).is_some() {
+                    if pavement.is_none_or(|(best, _)| distance < best) {
+                        pavement = Some((distance, point));
+                    }
+                } else if ground.is_none_or(|(best, _)| distance < best) {
+                    ground = Some((distance, point));
+                }
+            }
+        }
+        pavement
+            .or(ground)
+            .map(|(_, point)| point)
+            .unwrap_or((middle_x, middle_y))
     }
 
     /// The zone info that applies at a tile
@@ -2383,5 +2460,85 @@ mod tests {
         );
         assert_eq!(map.find_pavement_z(12, 12), None, "grass is not pavement");
         assert_eq!(map.find_pavement_z(200, 200), None, "empty column");
+    }
+
+    /// Every city has the zones where the player comes back to life.
+    ///
+    /// The zones are the ones the maps call `restart1` … `restart6` and
+    /// `restart_game1` … `restart_game4`; `wil` has one for each of its six
+    /// districts.
+    #[test]
+    fn the_maps_have_the_restart_zones() {
+        let base = "../data";
+        let cases = [
+            ("wil", 6, "restart2", (48, 177), (5, 3)),
+            ("ste", 4, "restart1", (7, 121), (4, 3)),
+            ("bil", 4, "restart_game1", (42, 190), (4, 3)),
+        ];
+        for (name, count, zone_name, (x, y), (w, h)) in cases {
+            let data = std::fs::read(format!("{base}/{name}.gmp"))
+                .unwrap_or_else(|e| panic!("{name}.gmp: {e}"));
+            let map = parse_gmp(&data).expect("the map should parse");
+            let zones: Vec<&GmpZone> = map
+                .zones
+                .iter()
+                .filter(|zone| zone.zone_type == RESTART_ZONE_TYPE)
+                .collect();
+            assert_eq!(zones.len(), count, "{name}: the restart zones");
+            let zone = zones
+                .iter()
+                .find(|zone| zone.name == zone_name)
+                .unwrap_or_else(|| panic!("{name}: the zone {zone_name}"));
+            assert_eq!((zone.x, zone.y), (x, y), "{name}: the place of {zone_name}");
+            assert_eq!((zone.w, zone.h), (w, h), "{name}: the size of {zone_name}");
+        }
+    }
+
+    /// The player is taken to the restart zone nearest to the accident.
+    #[test]
+    fn the_nearest_restart_zone_is_the_closest_hospital() {
+        let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
+        let map = parse_gmp(&data).expect("wil.gmp should parse");
+
+        // The player start of `wil` is at (159.5, 139.5); the nearest
+        // hospital to it is `restart1` at (122, 91).
+        let zone = map
+            .nearest_restart_zone(159.5, 139.5)
+            .expect("wil has a restart zone");
+        assert_eq!(zone.name, "restart1");
+
+        // A point right next to `restart2` belongs to that hospital.
+        let zone = map
+            .nearest_restart_zone(50.5, 178.5)
+            .expect("wil has a restart zone");
+        assert_eq!(zone.name, "restart2");
+
+        // The zone knows how far away it is.
+        assert_eq!(zone.distance_to(50.5, 178.5), 0.0, "inside the zone");
+        assert_eq!(zone.distance_to(60.5, 178.5), 7.5, "right of the zone");
+    }
+
+    /// The player comes back to life on the ground of the hospital.
+    #[test]
+    fn the_restart_point_is_on_the_ground_of_the_hospital() {
+        let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
+        let map = parse_gmp(&data).expect("wil.gmp should parse");
+
+        let (x, y) = map
+            .restart_point(159.5, 139.5)
+            .expect("wil has a restart point");
+        // The spot is inside the `restart1` zone (122, 91) 8x9.
+        let zone = map.nearest_restart_zone(159.5, 139.5).unwrap();
+        assert!(
+            zone.contains(x.floor() as i32, y.floor() as i32),
+            "the spot {x},{y} is inside the zone {:?}",
+            zone.name
+        );
+        // There is ground under the spot, so the player does not fall.
+        let ground = map.ground_z(x, y).expect("the spot has ground");
+        assert!(
+            (ground - 3.0).abs() < 0.5,
+            "the hospital of wil is on the level 3, not {ground}"
+        );
     }
 }

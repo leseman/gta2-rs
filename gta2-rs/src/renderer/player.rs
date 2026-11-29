@@ -1011,6 +1011,41 @@ impl Player {
         self.health = self.health.saturating_sub(damage - absorbed);
     }
 
+    /// Is the ped dead?
+    ///
+    /// The ped dies when its health reaches zero (`Ped::TakeDamage_45CE50`).
+    /// A dead player is taken to the hospital and comes back to life there.
+    pub fn is_dead(&self) -> bool {
+        self.health == 0
+    }
+
+    /// Bring the dead ped back to life at the given spot.
+    ///
+    /// The hospital puts the player back on their feet with a full health;
+    /// the weapons are taken away, so the player comes back unarmed.  The
+    /// armour is a pool in the rebuild (like in GTA San Andreas) and stays.
+    pub fn revive(&mut self, x: f32, y: f32, z: f32, angle: f32) {
+        self.x = x;
+        self.y = y;
+        self.z = z;
+        self.angle = angle;
+        self.health = MAX_HEALTH;
+        self.weapons.clear();
+        self.fall = None;
+        self.step = None;
+        self.anim = PlayerAnim::Standing(FrameAnim::new());
+        self.draw = PlayerDraw::Standing { frame: 0 };
+        self.speed = 0.0;
+        self.turn_speed = 0.0;
+        self.attacking = false;
+        self.attack_edge = false;
+        self.attack_held = false;
+        self.strafe_held = (false, false);
+        self.throw_charge = 0;
+        // The player comes back on foot - the car is gone with the accident.
+        self.set_in_car(false, None);
+    }
+
     /// Add money.
     ///
     /// The money never goes past [`MAX_SCORE`].
@@ -1377,8 +1412,41 @@ impl MapRenderer {
     /// The jump button starts the jump animation (`Char::DoJump_5454D0`); it
     /// is ignored while the ped is already airborne.  The animation itself
     /// advances on the engine's 30 Hz logic tick, like the game's.
+    /// Take the dead player to the hospital and bring them back to life.
+    ///
+    /// The player is taken to the restart zone (the hospital) nearest to the
+    /// place where they died, comes back with a full health and without
+    /// their weapons.  Returns true when the player was dead and has been
+    /// brought back to life.
+    ///
+    /// The map without a restart zone is handled by bringing the player back
+    /// to life where they are, so a death never leaves the player stuck.
+    pub fn respawn_player(&mut self, gmp_map: &GmpMap) -> bool {
+        let Some(player) = self.player.as_ref() else {
+            return false;
+        };
+        if !player.is_dead() {
+            return false;
+        }
+        let (x, y, angle) = (player.x, player.y, player.angle);
+        let (x, y) = gmp_map.restart_point(x, y).unwrap_or((x, y));
+        let z = gmp_map.ground_z(x, y).unwrap_or(0.0);
+        let Some(player) = self.player.as_mut() else {
+            return false;
+        };
+        player.revive(x, y, z, angle);
+        // The camera follows the player, so it has to jump to the hospital.
+        self.camera.center_x = x;
+        self.camera.center_y = y;
+        true
+    }
+
     pub fn update_player(&mut self, input: PlayerInput, gmp_map: &GmpMap, dt: f32) {
         let dt = dt.clamp(0.0, 0.1);
+
+        // A dead player is taken to the hospital and comes back to life
+        // there, so the rest of the tick works with a living player again.
+        self.respawn_player(gmp_map);
 
         // `Player::HandleControls_5668D0`: the attack button makes the ped
         // attack.  Without a weapon that is a punch

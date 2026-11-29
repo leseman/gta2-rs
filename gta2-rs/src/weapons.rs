@@ -715,6 +715,21 @@ impl PlayerWeapons {
         true
     }
 
+    /// Lose every weapon of the player.
+    ///
+    /// The player is unarmed after a fatal accident: the hospital takes the
+    /// weapons away, so every weapon is empty and nothing is in the hands.
+    /// The slots of the weapons stay, so a later pickup fills them again.
+    pub fn clear(&mut self) {
+        for (index, slot) in self.weapons.iter_mut().enumerate() {
+            let Some(kind) = WeaponType::from_index(index as u8) else {
+                continue;
+            };
+            *slot = Some(Weapon::new(kind));
+        }
+        self.current = -1;
+    }
+
     /// Set a weapon's ammo in rounds, used when restoring a save game.
     pub fn set_ammo_rounds(&mut self, kind: WeaponType, ammo: u16) {
         if let Some(weapon) = self

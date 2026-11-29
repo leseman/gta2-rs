@@ -65,7 +65,7 @@ cp target/release/gta2 gta2.new && chmod +x gta2.new && mv -f gta2.new gta2
 > the existing inode and macOS may then refuse to execute the file with
 > *SIGKILL (Code Signature Invalid)*. Renaming gives the file a fresh inode.
 
-All 295 tests pass:
+All 301 tests pass:
 ```sh
 cargo test
 ```
@@ -133,8 +133,8 @@ The codes are the rebuild's own - the original game has none (see
 
 ```sh
 cd /Users/leseman/Documents/GTA2-RE
-cargo test                    # all 295 tests
-cargo test --lib              # library unit tests (295: 188 engine + 107 game)
+cargo test                    # all 301 tests
+cargo test --lib              # library unit tests (301: 194 engine + 107 game)
 ```
 
 The game tests run against the real game data in `data/`, so they need the
@@ -183,6 +183,9 @@ See [`docs/game-re.md`](docs/game-re.md) for detailed reverse-engineering notes 
 - Traffic car spawning with road arrow scanning
 - Parked car parsing, rendering, collision, entry/exit
 - Traffic cars drive on road arrows, despawn off-screen
+- The player can die: a dead player is taken to the nearest hospital (the
+  `restart` zones of the map), comes back with a full health and without
+  their weapons
 - Radio stations as continuous broadcasts: every station is a transmitter
   that starts in the middle of a track, keeps its position in real time
   (also while the player is out of the car) and loops when the track ends
@@ -413,7 +416,7 @@ Direct3D / software reachable). Network tab remains placeholder.
 ## Development
 
 ```sh
-cargo test                    # 295 tests: the gta2.toml settings, the control
+cargo test                    # 301 tests: the gta2.toml settings, the control
                               # bindings, the key mapping, the game-root probe
                               # order, the cheat codes, map collision, the
                               # renderer, radio transmitters and the game
