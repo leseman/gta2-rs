@@ -43,6 +43,29 @@ pub(super) fn bullet_hit_ped(
     bullet_hit_sprite(bullet, sprite, ped.x, ped.y, ped.angle, ped.z, nx, ny)
 }
 
+/// Where does the bullet hit the picture of a car?
+///
+/// The car is a flat sprite in the ground plane (`Sprite::Draw_59EFF0`),
+/// the same way the pedestrians and the player are, so only the opaque
+/// pixels of the picture of the car are solid.
+pub(super) fn bullet_hit_car(
+    bullet: &Bullet,
+    car: &ParkedCarSprite,
+    nx: f32,
+    ny: f32,
+) -> Option<f32> {
+    bullet_hit_sprite(
+        bullet,
+        &car.sprite,
+        car.x,
+        car.y,
+        car.rotation,
+        car.z,
+        nx,
+        ny,
+    )
+}
+
 /// Where does the bullet hit the picture of a ped at (x, y)?
 ///
 /// The bullet has to be on the same floor as the ped: its height is
@@ -144,6 +167,8 @@ pub(super) enum BulletHit {
     Ped(usize),
     /// The player.
     Player,
+    /// A car (the index in the list of the cars).
+    Car(usize),
 }
 
 /// A bullet in flight.
@@ -559,10 +584,16 @@ impl MapRenderer {
     /// of the player, the armour takes the damage first and the health the
     /// rest (`Player::take_damage`).  The player is not hit by their own
     /// bullet.
+    ///
+    /// The cars are hit as well: the bullet takes the health of the car
+    /// away, and a car without health explodes (see
+    /// `MapRenderer::damage_car`).
     pub(super) fn update_bullets(&mut self, gmp_map: &GmpMap) {
         let mut dead = Vec::new();
         // The places where the rockets hit something.
         let mut impacts = Vec::new();
+        // The cars that are hit and the damage they take.
+        let mut car_hits: Vec<(usize, u32)> = Vec::new();
         for (index, bullet) in self.bullets.iter().enumerate() {
             let (sin, cos) = bullet.angle.to_radians().sin_cos();
             let nx = bullet.x + sin * bullet.speed;
@@ -588,6 +619,13 @@ impl MapRenderer {
                         impacts.push((bullet.x, bullet.y, bullet.z));
                     }
                 }
+                Some(BulletHit::Car(car_index)) => {
+                    car_hits.push((car_index, bullet_ped_damage(bullet.model)));
+                    dead.push(index);
+                    if bullet.model == crate::weapons::bullet::ROCKET {
+                        impacts.push((bullet.x, bullet.y, bullet.z));
+                    }
+                }
                 None => {
                     if hit_wall || hit_object {
                         dead.push(index);
@@ -597,6 +635,20 @@ impl MapRenderer {
                     }
                 }
             }
+        }
+        // The cars take their damage.  A car without health explodes and is
+        // gone, so the cars are handled from the last to the first: the
+        // removal of a car shifts the cars behind it.
+        let mut car_damage: Vec<(usize, u32)> = Vec::new();
+        for (car_index, damage) in car_hits {
+            match car_damage.iter_mut().find(|(index, _)| *index == car_index) {
+                Some((_, total)) => *total += damage,
+                None => car_damage.push((car_index, damage)),
+            }
+        }
+        car_damage.sort_by_key(|(index, _)| std::cmp::Reverse(*index));
+        for (car_index, damage) in car_damage {
+            self.damage_car(car_index, damage);
         }
         // The rocket explodes where it hits (`Object::HandleImpactNoSprite_528BA0`:
         // the rocket and the molotov create an explosion, the explosion of
@@ -627,7 +679,8 @@ impl MapRenderer {
     /// The bullet hits the pedestrian when its path crosses the sprite of
     /// the pedestrian - the picture the player sees.  The first pedestrian
     /// in the way takes the hit.  The player is a target as well: the
-    /// bullet has to cross the picture of the player.
+    /// bullet has to cross the picture of the player.  The cars are targets
+    /// too: the bullet that hits a car damages it.
     ///
     /// The one that is met first along the path of the bullet takes the
     /// hit, so a bullet that flies between a pedestrian and the player
@@ -662,6 +715,14 @@ impl MapRenderer {
             };
             if hit.as_ref().is_none_or(|(first, _)| at < *first) {
                 hit = Some((at, BulletHit::Ped(index)));
+            }
+        }
+        for (index, car) in self.parked_cars.iter().enumerate() {
+            let Some(at) = bullet_hit_car(bullet, car, nx, ny) else {
+                continue;
+            };
+            if hit.as_ref().is_none_or(|(first, _)| at < *first) {
+                hit = Some((at, BulletHit::Car(index)));
             }
         }
         hit.map(|(_, hit)| hit)

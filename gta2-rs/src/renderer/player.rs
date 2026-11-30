@@ -1066,11 +1066,19 @@ impl Player {
         self.health = self.health.saturating_sub(damage);
     }
 
+    /// The ped dies.
+    ///
+    /// The health goes to zero - the death is like any other death, so the
+    /// player is taken to the hospital and comes back to life there.
+    pub(super) fn kill(&mut self) {
+        self.health = 0;
+    }
+
     /// The ped drowns.
     ///
     /// The water is an instant death: the health goes to zero.
     pub(super) fn drown(&mut self) {
-        self.health = 0;
+        self.kill();
     }
 
     /// Bring the dead ped back to life at the given spot.

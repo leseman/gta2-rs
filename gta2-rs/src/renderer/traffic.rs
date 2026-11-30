@@ -161,9 +161,70 @@ pub(super) struct ParkedCarSprite {
     /// the engine's parked cars do.  A traffic car has a state and drives
     /// along the road arrows (see the notes §37).
     pub(super) traffic: Option<TrafficState>,
+    /// The health of the car (0..=[`CAR_MAX_HEALTH`]).
+    ///
+    /// The bullets that hit the car take its health away, and a car without
+    /// health explodes (the notes §28.8).
+    pub(super) health: u32,
 }
 
+/// The health of a car.
+///
+/// The engine's cars have a damage value and burn when it is full, but
+/// the numbers are not in the notes, so the rebuild picks its own: the
+/// health is the same scale as the health of a pedestrian.
+pub(super) const CAR_MAX_HEALTH: u32 = 100;
+
 impl MapRenderer {
+    /// Damage the car: a car without health explodes.
+    ///
+    /// The explosion kills the player that is inside the car - the car is
+    /// the worst place to be when it goes up.  The car itself is gone
+    /// afterwards: the engine leaves a burning wreck, but the rebuild has
+    /// no wreck art yet, so the car is removed from the world.
+    ///
+    /// The car index of the player shifts when a car in front of it is
+    /// removed.
+    pub(super) fn damage_car(&mut self, index: usize, damage: u32) {
+        let Some(car) = self.parked_cars.get(index) else {
+            return;
+        };
+        if car.health == 0 {
+            return;
+        }
+        let health = car.health.saturating_sub(damage);
+        if health > 0 {
+            self.parked_cars[index].health = health;
+            return;
+        }
+        // The car explodes.
+        let (x, y, z) = (car.x, car.y, car.z);
+        // The player that is inside the car dies with it.
+        let player_inside = self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.car_index() == Some(index));
+        if player_inside {
+            if let Some(player) = self.player.as_mut() {
+                player.kill();
+            }
+        }
+        // The car is gone.
+        self.parked_cars.remove(index);
+        // The player comes out of the car, and the cars behind it move one
+        // place to the front.
+        if let Some(player) = self.player.as_mut() {
+            if let Some(car_index) = player.car_index() {
+                if car_index == index {
+                    player.set_in_car(false, None);
+                } else if car_index > index {
+                    player.set_in_car(true, Some(car_index - 1));
+                }
+            }
+        }
+        self.spawn_explosion(x, y, z);
+    }
+
     /// Traffic cars (cars with AI): (model, x, y, rotation, direction, speed, max_speed, lane_offset)
     pub fn traffic_cars_debug(&self) -> Vec<(u16, f32, f32, f32, u8, f32, f32, f32)> {
         self.parked_cars
@@ -472,6 +533,7 @@ impl MapRenderer {
                         max_speed: speed,
                         lane_offset,
                     }),
+                    health: CAR_MAX_HEALTH,
                 });
                 return Some(true);
             }

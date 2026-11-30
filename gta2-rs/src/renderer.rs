@@ -60,7 +60,7 @@ use self::peds::{
 };
 use self::player::{fall_step, ENGINE_DEFAULT_ZOOM, ENGINE_STREET_CAM_Z, GAME_TICK};
 pub use self::player::{FallState, Player, PlayerSprites, MAX_SCORE};
-use self::traffic::{ParkedCarSprite, TrafficModels};
+use self::traffic::{ParkedCarSprite, TrafficModels, CAR_MAX_HEALTH};
 
 /// The engine's angle convention (`Ang16`).
 ///
@@ -439,6 +439,7 @@ impl MapRenderer {
                 sprite,
                 texture: None,
                 traffic: None,
+                health: CAR_MAX_HEALTH,
             });
         }
     }

@@ -21,7 +21,7 @@ use super::player::{
     JUMP_SCALE_PEAK, PLAYER_SPEED_ACCEL, PLAYER_STRAFE_SPEED, PLAYER_STRAFE_STEP,
     PLAYER_WALK_SPEED, RUN_FRAMES, STANDING_FRAMES, WALK_FRAMES,
 };
-use super::traffic::{ParkedCarSprite, TrafficModels, BLOCK_ARROW_LEFT};
+use super::traffic::{ParkedCarSprite, TrafficModels, BLOCK_ARROW_LEFT, CAR_MAX_HEALTH};
 use super::*;
 use crate::map::SlopeGradient;
 
@@ -456,6 +456,20 @@ fn test_renderer() -> MapRenderer {
         radio_station_name: None,
         frame_dt: 1.0 / 60.0,
     }
+}
+
+/// A renderer with the real style file of `wil`.
+///
+/// The explosions need the sprites of the object 112, so the renderer of
+/// the tests has no explosion without the style file.
+fn test_renderer_with_sty() -> MapRenderer {
+    let mut renderer = test_renderer();
+    let Ok(data) = std::fs::read("../data/wil.sty") else {
+        return renderer;
+    };
+    renderer.sty_file = crate::sty::StyFile::parse(&data).unwrap();
+    renderer.pal_data = renderer.sty_file.extract_palette_data();
+    renderer
 }
 
 /// Regression test for the transparent-tile flicker: the same view must
@@ -3545,6 +3559,7 @@ fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSprite {
         },
         texture: None,
         traffic: None,
+        health: CAR_MAX_HEALTH,
     }
 }
 
@@ -4529,6 +4544,118 @@ fn a_player_killed_by_a_bullet_is_taken_to_the_hospital() {
         "the player is at {},{} - outside the hospital",
         player.x,
         player.y
+    );
+}
+
+/// A bullet that hits a car damages it.
+///
+/// The car is a flat sprite in the ground plane, the same way the
+/// pedestrians and the player are, so only the opaque pixels of its
+/// picture are solid.
+#[test]
+fn a_bullet_that_hits_a_car_damages_it() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(120.5, 120.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .parked_cars
+        .push(test_car(120.5, 123.5, 0.45, 0.45));
+
+    // The bullet flies south over the car.
+    let mut bullet = test_ped_bullet(120.5, 123.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.2;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(renderer.parked_cars[0].health, 75, "the car took the hit");
+    assert_eq!(renderer.bullet_count(), 0, "the bullet is gone");
+}
+
+/// A car without health explodes and is gone.
+///
+/// The engine leaves a burning wreck, but the rebuild has no wreck art yet,
+/// so the car leaves the world with the explosion.
+#[test]
+fn a_destroyed_car_explodes_and_is_gone() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(120.5, 120.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .parked_cars
+        .push(test_car(120.5, 123.5, 0.45, 0.45));
+
+    // Four machine gun bullets destroy the car (25 damage each).
+    for _ in 0..4 {
+        let mut bullet =
+            test_ped_bullet(120.5, 123.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+        bullet.speed = 0.2;
+        renderer.bullets.push(bullet);
+        renderer.update_bullets(&map);
+    }
+
+    assert!(renderer.parked_cars.is_empty(), "the car is gone");
+    assert_eq!(renderer.explosion_count(), 1, "the car exploded");
+}
+
+/// The explosion of the car kills the player that is inside it.
+///
+/// The car is the worst place to be when it goes up.
+#[test]
+fn the_explosion_of_the_car_kills_the_player_inside() {
+    let map = hospital_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    // The player sits in the car.
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+
+    // The car is destroyed.
+    renderer.damage_car(0, CAR_MAX_HEALTH);
+
+    let player = renderer.player().expect("player");
+    assert!(player.is_dead(), "the player died with the car");
+    assert!(!player.in_car(), "the player is not in the car any more");
+    assert!(renderer.parked_cars.is_empty(), "the car is gone");
+
+    // The next tick takes the player to the hospital.
+    renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
+    let player = renderer.player().expect("player");
+    assert!(!player.is_dead(), "the player is alive again");
+    assert_eq!(player.health(), 100, "the player comes back healthy");
+    assert!(
+        (122..130).contains(&(player.x.floor() as i32))
+            && (91..100).contains(&(player.y.floor() as i32)),
+        "the player is at {},{} - outside the hospital",
+        player.x,
+        player.y
+    );
+}
+
+/// The car index of the player shifts when a car in front of it is gone.
+#[test]
+fn the_car_index_of_the_player_shifts_with_the_cars() {
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    // The player sits in the second car.
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(1));
+
+    // The first car is destroyed.
+    renderer.damage_car(0, CAR_MAX_HEALTH);
+
+    let player = renderer.player().expect("player");
+    assert_eq!(player.car_index(), Some(0), "the car index moved");
+    assert!(player.in_car(), "the player is still in the car");
+    assert!(
+        !player.is_dead(),
+        "the player is not in the car that exploded"
     );
 }
 

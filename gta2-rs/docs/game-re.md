@@ -1660,6 +1660,34 @@ The rebuild hits the player like this:
 The death of the player is not a special case: the health goes to zero
 and the next tick takes the player to the hospital (§28.4).
 
+### 28.8 The car explodes and kills the player inside
+
+The cars are hit by the bullets like the pedestrians and the player: the
+car is a flat sprite in the ground plane (`Sprite::Draw_59EFF0`), so only
+the opaque pixels of its picture are solid and the bullet has to cross it.
+
+A car that is hit loses its health, and a car without health **explodes**.
+The explosion kills the **player that is inside the car** - the car is the
+worst place to be when it goes up.
+
+The rebuild does this like this:
+
+* every car has a **health pool** of 100 (`CAR_MAX_HEALTH`), the same scale
+  as the health of a pedestrian.  The engine's cars have a damage value and
+  burn when it is full, but the numbers are not in the notes, so the
+  rebuild picks its own - the bullet does the same damage to the car as to
+  a pedestrian (50 for the pistol bullet, 25 for the others);
+* the bullets that hit the same car in the same tick add their damage up;
+* the car **explodes** (`MapRenderer::damage_car`) and leaves the world:
+  the engine leaves a burning wreck, but the rebuild has no wreck art yet;
+* the player inside the car **dies** (`Player::kill`) - the health goes to
+  zero and the next tick takes the player to the hospital (§28.4);
+* the car index of the player shifts when a car in front of it is gone.
+
+The **blast does not hurt anything else yet**: the pedestrians next to the
+car and the player who stands beside it are safe.  That is the next thing
+to add.
+
 ---
 
 ## 29. Weapon pickup animation — `gta2.exe`, current REA/Ghidra session (2026-11-14)
@@ -2015,8 +2043,9 @@ and the fireball grows from a single pixel to the big fireball
 
 * The muzzle flash (`gParticle_8_6FD5E8->GunMuzzelFlash_53E970`) and the
   sound of the shots are not in the rebuild.
-* The bullets hit the pedestrians, but they do not hit the player and they
-  do not hurt the cars (the notes §34.5).
+* The bullets hit the pedestrians, the player and the cars (§28.7, §28.8).
+  They do not hit the objects of the level script, and the explosions do
+  not hurt anything around them yet.
 
 ### 33. Throwing and beaming: the molotov, the grenade and the electro gun **[implemented in gta2-manager-rs]**
 
@@ -2416,7 +2445,8 @@ feet and a tile above them.
 
 The **player is hit the same way** - the picture of the player is the hit
 area and the damage is the same (see §28.7).  The player is not hit by
-their own bullet.
+their own bullet.  The **cars are hit** the same way and a car without
+health explodes (§28.8).
 
 A ped whose health reaches 0 dies and becomes a body on the ground
 (`Ped::TakeDamage_45CE50`).  The body stays for `PED_BODY_TIME` ticks
