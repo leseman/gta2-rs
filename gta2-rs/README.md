@@ -65,7 +65,7 @@ cp target/release/gta2 gta2.new && chmod +x gta2.new && mv -f gta2.new gta2
 > the existing inode and macOS may then refuse to execute the file with
 > *SIGKILL (Code Signature Invalid)*. Renaming gives the file a fresh inode.
 
-All 334 tests pass:
+All 339 tests pass:
 ```sh
 cargo test
 ```
@@ -133,8 +133,8 @@ The codes are the rebuild's own - the original game has none (see
 
 ```sh
 cd /Users/leseman/Documents/GTA2-RE
-cargo test                    # all 334 tests
-cargo test --lib              # library unit tests (334: 227 engine + 107 game)
+cargo test                    # all 339 tests
+cargo test --lib              # library unit tests (339: 232 engine + 107 game)
 ```
 
 The game tests run against the real game data in `data/`, so they need the
@@ -189,6 +189,9 @@ See [`docs/game-re.md`](docs/game-re.md) for detailed reverse-engineering notes 
 - The death takes the pickups away: the armour and the power-ups are gone
   with the weapons, the money stays, the clock of the day jumps forward by
   eight hours and the destroyed parked cars are back
+- The player is invulnerable for five seconds after the respawn: the
+  bullets, the explosions and the cars do nothing while the grace period
+  lasts (the sea and the falls still kill)
 - The power-ups of the levels work: the player collects the objects 228 to
   240 - the invulnerability makes the player immune, the double damage
   doubles the damage of the bullets and the double fire rate halves the
@@ -433,7 +436,7 @@ Direct3D / software reachable). Network tab remains placeholder.
 ## Development
 
 ```sh
-cargo test                    # 334 tests: the gta2.toml settings, the control
+cargo test                    # 339 tests: the gta2.toml settings, the control
                               # bindings, the key mapping, the game-root probe
                               # order, the cheat codes, map collision, the
                               # renderer, radio transmitters and the game

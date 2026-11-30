@@ -875,6 +875,8 @@ impl MapRenderer {
             // well.
             if let Some(player) = self.player.as_mut() {
                 player.powerups.tick(GAME_TICK);
+                // The grace period after the respawn wears off, too.
+                player.tick_respawn_invulnerability(GAME_TICK);
             }
 
             // The water kills: the floor of the map is the sea, and the

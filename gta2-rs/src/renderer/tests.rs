@@ -19,7 +19,7 @@ use super::peds::{
 use super::player::{
     jump_scale, FrameAnim, JumpAnim, PlayerAnim, PlayerDraw, PlayerFrame, DEATH_HOURS, GAME_TICK,
     JUMP_SCALE_PEAK, PLAYER_SPEED_ACCEL, PLAYER_STRAFE_SPEED, PLAYER_STRAFE_STEP,
-    PLAYER_WALK_SPEED, RUN_FRAMES, STANDING_FRAMES, WALK_FRAMES,
+    PLAYER_WALK_SPEED, RESPAWN_INVINCIBILITY, RUN_FRAMES, STANDING_FRAMES, WALK_FRAMES,
 };
 use super::powerups::{PowerUp, POWERUP_DURATION};
 use super::traffic::{ParkedCarSprite, TrafficModels, BLOCK_ARROW_LEFT, CAR_MAX_HEALTH};
@@ -2270,6 +2270,112 @@ fn a_living_player_stays_where_they_are() {
 
     assert!(!renderer.respawn_player(&map), "the player is alive");
     assert_eq!(renderer.player_position(), Some([50.0, 50.0, 2.0]));
+}
+
+/// The player is invulnerable for a short while after the respawn.
+///
+/// The world is still dangerous when the player comes back from the
+/// hospital: the bullet that killed them may still be flying and the cars
+/// do not stop for them.  The rebuild gives the player five seconds of
+/// grace (the notes §28.10).
+#[test]
+fn the_player_is_invulnerable_after_the_respawn() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+
+    renderer.player_mut().expect("player").take_damage(100);
+    renderer.respawn_player(&map);
+
+    let player = renderer.player().expect("player");
+    assert!(
+        player.is_invulnerable(),
+        "the player is protected after the respawn"
+    );
+    assert_eq!(
+        player.respawn_invulnerability(),
+        RESPAWN_INVINCIBILITY,
+        "the grace period is five seconds long"
+    );
+
+    // The bullets do nothing to the player.
+    renderer.player_mut().expect("player").take_damage(100);
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        100,
+        "the player cannot be hurt"
+    );
+}
+
+/// The grace period after the respawn wears off.
+#[test]
+fn the_grace_period_after_the_respawn_wears_off() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+
+    renderer.player_mut().expect("player").take_damage(100);
+    renderer.respawn_player(&map);
+
+    // The world ticks for a little longer than the grace period.
+    for _ in 0..51 {
+        renderer.update_player(PlayerInput::default(), &map, 0.1);
+    }
+
+    let player = renderer.player().expect("player");
+    assert!(!player.is_invulnerable(), "the grace period is over");
+    renderer.player_mut().expect("player").take_damage(25);
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        75,
+        "the player can be hurt again"
+    );
+}
+
+/// The grace period after the respawn saves the player from the explosion
+/// of the car they get into.
+#[test]
+fn the_grace_period_after_the_respawn_saves_the_player_from_the_car_explosion() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+
+    renderer.player_mut().expect("player").take_damage(100);
+    renderer.respawn_player(&map);
+
+    // The player gets into a car and it explodes.
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+    renderer.damage_car(0, CAR_MAX_HEALTH);
+
+    let player = renderer.player().expect("player");
+    assert!(!player.is_dead(), "the player survives the explosion");
+    assert!(!player.in_car(), "the player is not in the car any more");
+}
+
+/// The sea is not an attack: it kills the player even while the grace
+/// period protects them.
+#[test]
+fn the_water_kills_the_player_during_the_grace_period() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+
+    renderer.player_mut().expect("player").take_damage(100);
+    renderer.respawn_player(&map);
+    assert!(
+        renderer.player().expect("player").is_invulnerable(),
+        "the player is protected after the respawn"
+    );
+
+    renderer.player_mut().expect("player").drown();
+    assert!(
+        renderer.player().expect("player").is_dead(),
+        "the sea kills the player"
+    );
 }
 
 /// The money never goes negative.

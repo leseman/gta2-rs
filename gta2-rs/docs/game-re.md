@@ -1560,7 +1560,10 @@ player to the hospital and puts them back on their feet:
 * the **clock of the day jumps forward by eight hours** - the hospital
   costs the player eight hours (§28.9);
 * the **cars that were destroyed are back** - the level's parked cars are
-  there again (§28.9).
+  there again (§28.9);
+* the player is **invulnerable for five seconds** - the world is still
+  dangerous when they come back, so the hospital gives them a short grace
+  period (§28.10).
 
 The rebuild does not show the "WASTED!" message of the original yet, and
 it does not play the sound of the death.  The message and the sound are
@@ -1778,6 +1781,40 @@ parked cars are back** when the player comes back from the hospital
 (`MapRenderer::restore_destroyed_cars`): the rebuild keeps the destroyed
 cars aside and puts them back with their health.  The **traffic cars are
 not restored** - the traffic brings new ones.
+
+### 28.10 The grace period after the respawn **[rebuild extension]**
+
+The player comes back from the hospital into a world that is still
+dangerous: the bullet that killed them may still be flying, the
+pedestrians do not stop and the cars drive on.  The rebuild gives the
+player a short **grace period**: for **five seconds** after the respawn
+the attacks of the world do nothing (`RESPAWN_INVINCIBILITY`).
+
+This is a **rebuild extension**.  The original game has no documented
+grace period, and the notes have no field for one: the engine's player
+structure (`Player::field_28_wasted_or_busted` and the power-up timers)
+holds nothing that would protect a player who just came back.  Five
+seconds is the rebuild's own choice - long enough to walk away from the
+place of the accident, short enough that it does not matter.
+
+The grace period is **not** the invulnerability power-up: the death takes
+the power-ups away (§28.9), so the grace period is a field of its own
+(`Player::respawn_invulnerability`) that the hospital fills and the logic
+tick counts down.
+
+What the grace period does:
+
+| | during the grace period |
+|---|---|
+| the bullets of the pedestrians | do nothing |
+| the explosions | do nothing |
+| the explosion of the car the player is in | does not kill the player |
+| the sea | **still kills** - the water is an instant death, not an attack |
+| the falls | **still hurt** - the fall damage is the map, not an attack |
+
+The `Player::is_invulnerable` method is the one that answers the question
+for all the damage: it is true while the invulnerability power-up lasts
+and while the grace period has time left.
 
 ---
 

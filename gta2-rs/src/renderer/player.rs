@@ -26,6 +26,18 @@ pub(super) const GAME_TICK: f32 = 1.0 / 30.0;
 /// of the game jumps forward by eight hours (the notes §28.9).
 pub(super) const DEATH_HOURS: f32 = 8.0;
 
+/// How long the player is invulnerable after the respawn, in seconds.
+///
+/// The player comes back from the hospital into a world that is still
+/// dangerous: the bullet that killed them may still be flying and the cars
+/// do not stop for them.  The rebuild gives the player a short grace
+/// period - for five seconds the attacks of the world do nothing (the
+/// notes §28.10).
+///
+/// This is a **rebuild extension**: the original game does not document
+/// such a period, and the notes have no field for it.
+pub(super) const RESPAWN_INVINCIBILITY: f32 = 5.0;
+
 /// The player's forward speed in tiles per second.
 ///
 /// The player's ped is moved by `Char::state_0_54DDF0`, which ramps
@@ -517,6 +529,13 @@ pub struct Player {
     ///
     /// The death takes them all away (the notes §28.9).
     pub powerups: PowerUps,
+    /// The seconds the grace period after the respawn has left.
+    ///
+    /// The player is invulnerable while this is over zero
+    /// (`RESPAWN_INVINCIBILITY`).  It is a field of its own and not the
+    /// invulnerability power-up: the death takes the power-ups away, but
+    /// the grace period is given by the hospital (the notes §28.10).
+    pub(super) respawn_invulnerability: f32,
     /// The weapons of the player (`Player::field_718_weapons`).
     pub weapons: crate::weapons::PlayerWeapons,
     /// The throw charge (`Player::field_50_throw_charge`).
@@ -648,6 +667,7 @@ impl Player {
             armour: 0,
             score: 0,
             powerups: PowerUps::new(),
+            respawn_invulnerability: 0.0,
             weapons: crate::weapons::PlayerWeapons::new(),
             throw_charge: 0,
             attack_edge: false,
@@ -1063,14 +1083,34 @@ impl Player {
     /// knows the health.
     ///
     /// The invulnerability power-up makes the player immune: the damage
-    /// does nothing at all.
+    /// does nothing at all.  The same is true for the grace period after
+    /// the respawn (the notes §28.10).
     pub fn take_damage(&mut self, damage: u32) {
-        if self.powerups.is_active(PowerUp::Invulnerability) {
+        if self.is_invulnerable() {
             return;
         }
         let absorbed = damage.min(self.armour);
         self.armour -= absorbed;
         self.health = self.health.saturating_sub(damage - absorbed);
+    }
+
+    /// Is the player protected from the attacks of the world?
+    ///
+    /// The player is protected while the invulnerability power-up lasts and
+    /// for the short grace period after they come back from the hospital
+    /// (`RESPAWN_INVINCIBILITY`).
+    pub fn is_invulnerable(&self) -> bool {
+        self.respawn_invulnerability > 0.0 || self.powerups.is_active(PowerUp::Invulnerability)
+    }
+
+    /// The seconds the grace period after the respawn has left.
+    pub fn respawn_invulnerability(&self) -> f32 {
+        self.respawn_invulnerability
+    }
+
+    /// Count the grace period down.
+    pub(super) fn tick_respawn_invulnerability(&mut self, seconds: f32) {
+        self.respawn_invulnerability = (self.respawn_invulnerability - seconds).max(0.0);
     }
 
     /// Is the ped dead?
@@ -1093,15 +1133,24 @@ impl Player {
     ///
     /// The health goes to zero - the death is like any other death, so the
     /// player is taken to the hospital and comes back to life there.
+    ///
+    /// A protected player does not die: the invulnerability power-up and
+    /// the grace period after the respawn save the player from the
+    /// explosion of the car they are in (the notes §28.10).
     pub(super) fn kill(&mut self) {
+        if self.is_invulnerable() {
+            return;
+        }
         self.health = 0;
     }
 
     /// The ped drowns.
     ///
-    /// The water is an instant death: the health goes to zero.
+    /// The water is an instant death: the health goes to zero.  The sea is
+    /// not an attack, so it kills even the player that the grace period
+    /// after the respawn protects (the notes §28.10).
     pub(super) fn drown(&mut self) {
-        self.kill();
+        self.health = 0;
     }
 
     /// Bring the dead ped back to life at the given spot.
@@ -1111,6 +1160,9 @@ impl Player {
     /// armour and the power-ups are gone as well - in the original the
     /// armour is a power-up with a timer, so the accident takes it away
     /// (the notes §28.9).  The money stays: the player did not spend it.
+    ///
+    /// The hospital gives the player a short grace period: for five
+    /// seconds the attacks of the world do nothing (the notes §28.10).
     pub fn revive(&mut self, x: f32, y: f32, z: f32, angle: f32) {
         self.x = x;
         self.y = y;
@@ -1120,6 +1172,9 @@ impl Player {
         self.armour = 0;
         self.weapons.clear();
         self.powerups.clear();
+        // The grace period after the respawn: the world is still dangerous
+        // for a few seconds (the notes §28.10).
+        self.respawn_invulnerability = RESPAWN_INVINCIBILITY;
         self.fall = None;
         self.step = None;
         self.anim = PlayerAnim::Standing(FrameAnim::new());

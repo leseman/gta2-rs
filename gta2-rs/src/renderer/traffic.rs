@@ -6,7 +6,6 @@
 //! `TrafficState`.
 
 use super::peds::ped_blocks_move_index;
-use super::powerups::PowerUp;
 use super::*;
 
 /// The green arrow bits of a road block (`block_arrow`, the low nibble of
@@ -205,19 +204,17 @@ impl MapRenderer {
         // The car explodes.
         let (x, y, z) = (car.x, car.y, car.z);
         // The player that is inside the car dies with it.  The
-        // invulnerability power-up is the one thing that saves the player
-        // from it: the scripting guide says the invincible character is
-        // safe from the bullets, the flames, the rockets and the
-        // explosions.
+        // invulnerability power-up and the grace period after the respawn
+        // are the two things that save the player from it: the scripting
+        // guide says the invincible character is safe from the bullets,
+        // the flames, the rockets and the explosions.
         let player_inside = self
             .player
             .as_ref()
             .is_some_and(|player| player.car_index() == Some(index));
         if player_inside {
             if let Some(player) = self.player.as_mut() {
-                if !player.powerups.is_active(PowerUp::Invulnerability) {
-                    player.kill();
-                }
+                player.kill();
             }
         }
         // The car is gone.  The parked cars of the level script are kept,
