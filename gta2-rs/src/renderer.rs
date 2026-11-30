@@ -740,6 +740,21 @@ impl MapRenderer {
         cars_block_move_index(&self.parked_cars, player.x, player.y, player.z).is_some()
     }
 
+    /// Is the point in the water?
+    ///
+    /// The engine gives every tile of a style a surface group (the `SPEC`
+    /// section of the style file) and the group 4 is the water.  The ped
+    /// asks for the group of the block it stands on (`FUN_00465650`), so a
+    /// ped that stands on a block whose lid is a water tile is in the
+    /// water - on every level.  The sea of `wil` is on the level 0, the
+    /// water of the bonus stage `lorne2h` is on the level 1.
+    pub(in crate::renderer) fn is_water(&self, map: &GmpMap, x: f32, y: f32, z: f32) -> bool {
+        let Some(block) = map.block_under(x, y, z) else {
+            return false;
+        };
+        self.sty_file.tile_groups.is_water(face_tile(block.lid))
+    }
+
     /// The world's 30 Hz logic tick.
     ///
     /// The engine updates the whole world on its logic tick, no matter what
@@ -879,14 +894,17 @@ impl MapRenderer {
                 player.tick_respawn_invulnerability(GAME_TICK);
             }
 
-            // The water kills: the floor of the map is the sea, and the
-            // player drowns when they are in it.  The health goes to zero,
-            // so the death is like any other death and the player is taken
-            // to the hospital.  The check is outside the branch of the
-            // player, so a car that drives into the sea drowns its driver
-            // as well.
-            if let Some(player) = self.player.as_mut() {
-                if gmp_map.is_water_at(player.x, player.y, player.z) {
+            // The water kills: the engine drowns a ped that stands on a
+            // tile of the water group, and the health goes to zero, so the
+            // death is like any other death and the player is taken to the
+            // hospital.  The check is outside the branch of the player, so
+            // a car that drives into the sea drowns its driver as well.
+            let in_water = match self.player.as_ref() {
+                Some(player) => self.is_water(gmp_map, player.x, player.y, player.z),
+                None => false,
+            };
+            if in_water {
+                if let Some(player) = self.player.as_mut() {
                     player.drown();
                 }
             }

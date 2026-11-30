@@ -34,11 +34,85 @@ pub struct StySection {
     pub data: Vec<u8>,
 }
 
+/// The number of the first surface group of the `SPEC` section.
+pub const SPEC_FIRST_GROUP: u8 = 2;
+
+/// The number of the surface group that is the water.
+///
+/// The engine stores the group of a tile in the style and the ped asks for
+/// the group of the block it stands on (`FUN_00465650`); the group 4 is the
+/// water, so a ped that stands on a tile of this group is in the water
+/// (`FUN_0041b0d0`).
+pub const SPEC_WATER_GROUP: u8 = 4;
+
+/// The number of surface groups in the `SPEC` section (2 to 10).
+pub const SPEC_GROUP_COUNT: usize = 9;
+
+/// The number of tiles of a style.
+///
+/// The tile number of a face is ten bits wide, so a style has 1024 tiles
+/// (the graphics of the unused ones are not in the file).
+pub const TILE_COUNT: usize = 1024;
+
+/// The surface group of every tile of a style.
+///
+/// The `SPEC` section of the style lists the tiles of every surface group
+/// and the engine turns the lists into a table: it keeps the group of a
+/// tile at `style + 0x6c + tile * 4` (`FUN_004c0040`).  The ped looks the
+/// group of a tile up with `FUN_00462fd0`.
+///
+/// The groups are numbered 2 to 10; the group 4 is the water.
+#[derive(Debug, Clone, Default)]
+pub struct TileGroups {
+    /// The group of every tile (0 = the tile is in no group).
+    groups: Vec<u8>,
+}
+
+impl TileGroups {
+    /// Build the table from the data of the `SPEC` section.
+    ///
+    /// The section holds the groups 2 to 10 in this order: the first list
+    /// is the group 2, the last the group 10.  Every list is a sequence of
+    /// tile numbers (`u16`) that ends with a zero.
+    pub fn from_spec(data: &[u8]) -> Self {
+        let mut groups = vec![0u8; TILE_COUNT];
+        let mut group = SPEC_FIRST_GROUP;
+        let mut tiles = Vec::new();
+        for chunk in data.chunks_exact(2) {
+            let tile = u16::from_le_bytes([chunk[0], chunk[1]]);
+            if tile == 0 {
+                // The end of a list: the tiles belong to the group.
+                for tile in tiles.drain(..) {
+                    if let Some(slot) = groups.get_mut(tile as usize) {
+                        *slot = group;
+                    }
+                }
+                group += 1;
+            } else {
+                tiles.push(tile);
+            }
+        }
+        Self { groups }
+    }
+
+    /// The group of a tile (0 = the tile is in no group).
+    pub fn group(&self, tile: u16) -> u8 {
+        self.groups.get(tile as usize).copied().unwrap_or(0)
+    }
+
+    /// Is the tile in the water group?
+    pub fn is_water(&self, tile: u16) -> bool {
+        self.group(tile) == SPEC_WATER_GROUP
+    }
+}
+
 /// Parsed STY file
 #[derive(Debug, Clone)]
 pub struct StyFile {
     pub version: u16,
     pub sections: Vec<StySection>,
+    /// The surface group of every tile (the `SPEC` section).
+    pub tile_groups: TileGroups,
 }
 
 /// A single tile graphic (8-bit palette indices)
@@ -239,7 +313,17 @@ impl StyFile {
             offset += section_size;
         }
 
-        Ok(StyFile { version, sections })
+        // The `SPEC` section holds the surface group of every tile.
+        let tile_groups = match sections.iter().find(|s| s.section_type == *b"SPEC") {
+            Some(section) => TileGroups::from_spec(&section.data),
+            None => TileGroups::default(),
+        };
+
+        Ok(StyFile {
+            version,
+            sections,
+            tile_groups,
+        })
     }
 
     /// Get a section by type (e.g., b"TILE", b"PPAL", b"PALX").
@@ -255,6 +339,39 @@ impl StyFile {
             .iter()
             .filter(|s| &s.section_type == section_type)
             .collect()
+    }
+
+    /// The tile lists of the `SPEC` section.
+    ///
+    /// The section holds the groups 2 to 10 in this order: the first list
+    /// is the group 2, the last the group 10.  Every list is a sequence of
+    /// tile numbers (`u16`) that ends with a zero.
+    pub fn spec_groups(&self) -> Vec<Vec<u16>> {
+        let Some(section) = self.get_section(b"SPEC") else {
+            return Vec::new();
+        };
+        let mut groups = Vec::new();
+        let mut tiles = Vec::new();
+        for chunk in section.data.chunks_exact(2) {
+            let tile = u16::from_le_bytes([chunk[0], chunk[1]]);
+            if tile == 0 {
+                groups.push(std::mem::take(&mut tiles));
+            } else {
+                tiles.push(tile);
+            }
+        }
+        groups
+    }
+
+    /// The tiles of the water group (the group 4).
+    ///
+    /// These are the tiles the engine draws as the water, and the tiles a
+    /// ped drowns on.
+    pub fn water_tiles(&self) -> Vec<u16> {
+        self.spec_groups()
+            .get(SPEC_WATER_GROUP as usize - SPEC_FIRST_GROUP as usize)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Extract palette data from PALX/PPAL/PALB sections.
@@ -670,6 +787,80 @@ mod tests {
         assert!(section_types.contains(&b"PPAL"), "Should have PPAL section");
         assert!(section_types.contains(&b"PALX"), "Should have PALX section");
         assert!(section_types.contains(&b"SPRB"), "Should have SPRB section");
+    }
+
+    /// The `SPEC` section holds the surface groups of the tiles.
+    ///
+    /// The engine reads the section as a list of tile groups (`FUN_004c00a0`)
+    /// and stores the group of every tile (`FUN_004c0040`); the group 4 is
+    /// the water in every style of the game.
+    #[test]
+    fn the_spec_section_holds_the_surface_groups_of_the_tiles() {
+        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let sty = StyFile::parse(&data).expect("wil.sty should parse");
+
+        // The groups 2 to 10, in this order.
+        let groups = sty.spec_groups();
+        assert_eq!(groups.len(), SPEC_GROUP_COUNT);
+        assert_eq!(groups[0].len(), 29, "the group 2 of wil");
+        assert_eq!(groups[1], vec![260, 259, 676, 675], "the group 3 of wil");
+
+        // The group 4 is the water.
+        assert_eq!(
+            sty.water_tiles(),
+            (608..=619).collect::<Vec<u16>>(),
+            "the water of wil"
+        );
+        assert!(sty.tile_groups.is_water(608));
+        assert!(sty.tile_groups.is_water(619));
+        assert!(
+            !sty.tile_groups.is_water(607),
+            "the tile before the water is not water"
+        );
+        assert!(
+            !sty.tile_groups.is_water(620),
+            "the tile after the water is not water"
+        );
+        // The group of a tile of the water is the group 4.
+        assert_eq!(sty.tile_groups.group(608), SPEC_WATER_GROUP);
+    }
+
+    /// The style of the second city has two more tiles of water.
+    #[test]
+    fn the_water_of_the_second_city_has_two_more_tiles() {
+        let data = std::fs::read("../data/ste.sty").expect("ste.sty should exist");
+        let sty = StyFile::parse(&data).expect("ste.sty should parse");
+
+        let mut expected = (608..=619).collect::<Vec<u16>>();
+        expected.push(670);
+        expected.push(671);
+        assert_eq!(sty.water_tiles(), expected);
+        assert!(sty.tile_groups.is_water(670));
+        assert!(sty.tile_groups.is_water(671));
+    }
+
+    /// The style of the third city has the same water as the first one.
+    #[test]
+    fn the_water_of_the_third_city_is_the_water_of_the_first_one() {
+        let data = std::fs::read("../data/bil.sty").expect("bil.sty should exist");
+        let sty = StyFile::parse(&data).expect("bil.sty should parse");
+
+        assert_eq!(
+            sty.water_tiles(),
+            (608..=619).collect::<Vec<u16>>(),
+            "the water of bil"
+        );
+    }
+
+    /// A style without a `SPEC` section has no groups at all.
+    #[test]
+    fn a_style_without_a_spec_section_has_no_water() {
+        let data = std::fs::read("../data/fstyle.sty").expect("fstyle.sty should exist");
+        let sty = StyFile::parse(&data).expect("fstyle.sty should parse");
+
+        assert!(sty.spec_groups().is_empty());
+        assert!(sty.water_tiles().is_empty());
+        assert!(!sty.tile_groups.is_water(608));
     }
 
     /// The `OBJI` section gives every map object type its own slice of the

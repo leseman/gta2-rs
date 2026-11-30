@@ -1605,31 +1605,62 @@ the roof and not from the middle of the jump.
 
 ### 28.6 The water
 
-The map is a three dimensional array of blocks, 256 x 256 x 8, and the
-**floor of the map (the level 0) is the water**:
+The map is a three dimensional array of blocks, 256 x 256 x 8.  Which of the
+blocks are water is not a property of the map but of the **style file**: the
+`SPEC` section of the style lists the **surface groups** of the tiles.
 
-* the blocks on the level 0 may have a **lid**, but they have **no sides**
-  and they cannot be **slopes**;
-* they are **automatically treated as water**, so the player **drowns** when
-  they land on top of them;
-* the player is not allowed out of the range 1..254 in x and y, so there is
-  a one block buffer of empty map all around the outside.
+* The engine reads the section as a list of tile groups (`FUN_004c00a0`):
+  the first list is the group 2, the second the group 3, ... the ninth the
+  group 10.  Every list is a sequence of tile numbers (`u16`) that ends with
+  a zero.
+* The engine turns the lists into a table: it keeps the group of a tile at
+  `style + 0x6c + tile * 4` (`FUN_004c0040`) and the ped looks the group of
+  a tile up with `FUN_00462fd0`.
+* The **group 4 is the water** in every style of the game:
+
+  | Style | The tiles of the water |
+  |---|---|
+  | `wil.sty` | 608..619 |
+  | `ste.sty` | 608..619, 670, 671 |
+  | `bil.sty` | 608..619 |
+
+  (`fstyle.sty` has no `SPEC` section at all.)
+
+The ped asks for the group of the block it stands on: `FUN_00465650` gets
+the block at the coordinate of the ped, reads its **lid tile** and returns
+the group of that tile (`FUN_00462fd0`).  The ped keeps the group at
+`ped + 0x254`, and the sound of the steps follows it (`FUN_0041b0d0`: the
+groups 1 and 3, the groups 2 and 10, the groups 5, 6, 8 and 9 and the
+group 7 have their own sound, the group 4 is the water).
+
+The **level of the block does not matter**, only the tile of its lid:
+
+* the sea of `wil` is on the level 0 (4942 blocks with the lid 608);
+* the water of the bonus stage `lorne2h` is on the **level 1** (612 blocks
+  with the lid 608).  The stage uses the style of the first city
+  (`test1.seq`), so the tile 608 is the water there as well;
+* `ste` has water on the levels 0 to 4 and `bil` on the levels 0 to 5.
 
 The city therefore stands on the **level 1**: the streets of `wil` are the
 level 1 blocks and the player starts at `z = 2.0` (§28.1).  The level 7 is
 the roof of the map and must stay empty, so the highest ground of a map is
-the level 6 (`z = 7.0`) and the lowest is the level 1 (`z = 2.0`).
+the level 6 (`z = 7.0`) and the lowest is the level 1 (`z = 2.0`).  The
+player is not allowed out of the range 1..254 in x and y, so there is a one
+block buffer of empty map all around the outside.
 
-The **sea is drawn** with the tile animation 608..619 (the lid of the
-floor blocks is the tile 608), but that is only the picture of the waves:
-the *level* of the block is what makes it water.  In `wil` 6059 columns
-have a block on the floor; 4942 of them carry the water lid.
+The official scripting reference describes the blocks of the level 0 in the
+same way: they have a lid but no sides, they cannot be slopes and they are
+automatically treated as water.  The engine does that with the tile groups,
+so the rule holds on every level.
 
 The rebuild drowns the player like this:
 
-* `GmpMap::is_water_at` tells whether a spot is in the water: the column
-  has a block on the level 0 and the feet of the ped are at the height of
-  the water (`WATER_LEVEL` = 1.0, the top of the floor block);
+* `GmpMap::block_under` finds the block the ped stands on: the highest block
+  of the column whose top is not above the feet - and not more than
+  `MAX_STEP_UP` below them, so a ped that is still in the air is not in the
+  water yet;
+* `MapRenderer::is_water` looks at the **lid tile** of that block and asks
+  the style whether the tile is in the water group;
 * the **health goes to zero** - the water is an instant death
   (`Player::drown`).  The armour does not help against it either;
 * the check runs on the logic tick, so it also catches a player who drives
@@ -1638,7 +1669,7 @@ The rebuild drowns the player like this:
 
 A ped that walks over the edge of the street falls one tile into the sea
 and drowns there; a player on a bridge over the sea is safe, because the
-feet are above the water.
+block under their feet is the bridge and not the sea below it.
 
 The pedestrians of the city do not drown yet - the rebuild only checks the
 player.

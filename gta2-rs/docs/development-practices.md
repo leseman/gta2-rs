@@ -35,7 +35,7 @@ src/
 │   ├── powerups.rs      # The power-ups the player collects
 │   ├── lighting.rs      # Face shading and the light grid
 │   ├── hud.rs           # Heads-up display
-│   └── tests.rs         # Renderer unit tests (140)
+│   └── tests.rs         # Renderer unit tests (145)
 ├── map.rs               # Map/collision logic
 ├── objects.rs           # Game objects
 ├── radio.rs             # Radio stations as continuous broadcasts (transmitters)
@@ -208,7 +208,7 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 
 ### Testing
 - Run `cargo test` after every change
-- **339 tests should pass** (all in the library: 232 engine + 107 game) - all of
+- **348 tests should pass** (all in the library: 241 engine + 107 game) - all of
   them, there are no known failures
 - Add tests for new modules when possible
 

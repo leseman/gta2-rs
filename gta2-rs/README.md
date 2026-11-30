@@ -65,7 +65,7 @@ cp target/release/gta2 gta2.new && chmod +x gta2.new && mv -f gta2.new gta2
 > the existing inode and macOS may then refuse to execute the file with
 > *SIGKILL (Code Signature Invalid)*. Renaming gives the file a fresh inode.
 
-All 339 tests pass:
+All 348 tests pass:
 ```sh
 cargo test
 ```
@@ -133,8 +133,8 @@ The codes are the rebuild's own - the original game has none (see
 
 ```sh
 cd /Users/leseman/Documents/GTA2-RE
-cargo test                    # all 339 tests
-cargo test --lib              # library unit tests (339: 232 engine + 107 game)
+cargo test                    # all 348 tests
+cargo test --lib              # library unit tests (348: 241 engine + 107 game)
 ```
 
 The game tests run against the real game data in `data/`, so they need the
@@ -198,9 +198,12 @@ See [`docs/game-re.md`](docs/game-re.md) for detailed reverse-engineering notes 
   reload of the weapons
 - A fall from a height hurts: every tile over one tile of the drop costs
   25 health, a drop of five tiles is fatal and the armour does not help
-- The water drowns the player: the floor of the map (the level 0) is the
-  sea, and the player who is in it dies at once and is taken to the
-  hospital - a car that drives into the sea drowns its driver as well
+- The water drowns the player: the style file tells which tiles are the
+  water (the group 4 of the `SPEC` section - the tiles 608 to 619), and the
+  player who stands on such a block dies at once and is taken to the
+  hospital - the sea of `wil` is on the level 0 and the water of the bonus
+  stage `lorne2h` is on the level 1, and a car that drives into the sea
+  drowns its driver as well
 - The bullets hit the player: a shot that crosses the picture of the
   player hurts it - the armour takes the damage first and the health the
   rest, and the player is not hit by their own bullet
@@ -436,7 +439,7 @@ Direct3D / software reachable). Network tab remains placeholder.
 ## Development
 
 ```sh
-cargo test                    # 339 tests: the gta2.toml settings, the control
+cargo test                    # 348 tests: the gta2.toml settings, the control
                               # bindings, the key mapping, the game-root probe
                               # order, the cheat codes, map collision, the
                               # renderer, radio transmitters and the game

@@ -552,21 +552,6 @@ impl BlockInfo {
 /// roof of any building it walked into.
 pub const MAX_STEP_UP: f32 = 0.5;
 
-/// The height of the water, in tiles.
-///
-/// The floor of the map (the level 0) is the water: the blocks there have
-/// a lid but no sides and cannot be slopes, and the player drowns when
-/// they land on them.  The top of a floor block is the height of the
-/// water.
-pub const WATER_LEVEL: f32 = 1.0;
-
-/// How much above the water a ped may be and still be in it.
-///
-/// The feet of a ped that stands on the floor block are exactly at the
-/// height of the water; the tolerance takes the rounding of the fixed
-/// point heights into account (the engine counts in 64ths of a tile).
-pub const WATER_LEVEL_TOLERANCE: f32 = 1.0 / 16.0;
-
 /// The block level that occupies the space just above a feet height.
 ///
 /// A flat block at level `L` has its top at `L + 1`, so a player standing on
@@ -689,27 +674,51 @@ impl GmpMap {
         self.blocks.get(block_id as usize)
     }
 
-    /// Is the point in the water?
+    /// The block under the feet of a ped at (x, y, z).
     ///
-    /// The floor of the map (the level 0) is the water: the blocks there
-    /// have a lid but no sides and cannot be slopes, and the player drowns
-    /// when they land on them.  The height of the water is the top of the
-    /// floor block ([`WATER_LEVEL`]), so a ped on a bridge over the sea is
-    /// not in the water.
+    /// The block whose top the ped stands on: the highest block of the
+    /// column whose walkable top is not above the feet.  The ped has to
+    /// stand on the block, so a block that is more than [`MAX_STEP_UP`]
+    /// below the feet does not count - a ped that falls into the sea is
+    /// not in the water until they reach it.
     ///
-    /// The maps draw the sea with the tile animation 608..619, but it is
-    /// the *level* of the block that makes it water - the animation is only
-    /// the picture of the waves.
-    pub fn is_water_at(&self, x: f32, y: f32, z: f32) -> bool {
+    /// The engine asks for the block under the ped the same way
+    /// (`FUN_00465650`), and the lid tile of that block is the tile the
+    /// ped walks on.  The block is found without looking at its surface
+    /// type: the engine's block fetch does not care about it either, and
+    /// the sea of `wil` has blocks of every surface type.
+    pub fn block_under(&self, x: f32, y: f32, z: f32) -> Option<&BlockInfo> {
         let xi = x.floor() as i32;
         let yi = y.floor() as i32;
-        // The floor of the map is the level 0: a block there is the water.
-        // The block id 0 is the air, and `block_at` skips it.
-        if self.block_at(xi, yi, 0).is_none() {
-            return false;
+        if !(0..256).contains(&xi) || !(0..256).contains(&yi) {
+            return None;
         }
-        // The ped has to be at the height of the water.
-        z <= WATER_LEVEL + WATER_LEVEL_TOLERANCE
+        let column = self.columns[yi as usize * 256 + xi as usize].as_ref()?;
+        let x_off = x - xi as f32;
+        let y_off = y - yi as f32;
+
+        for (i, &block_id) in column.block_ids.iter().enumerate().rev() {
+            if block_id == 0 {
+                continue;
+            }
+            let Some(block) = self.blocks.get(block_id as usize) else {
+                continue;
+            };
+            let level = column.offset as i32 + i as i32;
+            let Some(top) = walkable_top(block, level, x_off, y_off) else {
+                continue;
+            };
+            if top > z + 1e-4 {
+                // The block is above the feet: the ped walks under it.
+                continue;
+            }
+            if z - top > MAX_STEP_UP {
+                // The block is too far below the feet: the ped is in the air.
+                return None;
+            }
+            return Some(block);
+        }
+        None
     }
 
     /// Height of the walkable surface at world position (x, y), in tiles.
@@ -2580,52 +2589,62 @@ mod tests {
         );
     }
 
-    /// The floor of the map is the water.
+    /// The block under the feet is the block the ped walks on.
     ///
-    /// The blocks on the level 0 have a lid but no sides and cannot be
-    /// slopes: they are the sea of the city, and the player drowns when
-    /// they land on them.  The height matters too: a ped on a bridge over
-    /// the sea is not in the water.
+    /// The sea of `wil` is on the level 0 and the city is on the level 1, so
+    /// the block under a ped that walks in the city is the street and not
+    /// the sea below it.  A ped that is in the air over the sea is not on
+    /// it yet.
     #[test]
-    fn the_floor_of_the_map_is_the_water() {
+    fn the_block_under_the_feet_is_the_block_the_ped_walks_on() {
+        /// The tile of the water in the styles of the game.
+        const WATER_TILE: u16 = 608;
+
         let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
         let map = parse_gmp(&data).expect("wil.gmp should parse");
 
-        // The city is not water: the player start is on the level 1.
-        assert!(
-            !map.is_water_at(159.5, 139.5, 2.0),
-            "the city of wil is not water"
+        // The player start is on the level 1: the block under the ped is
+        // the street of the city.
+        let street = map
+            .block_under(159.5, 139.5, 2.0)
+            .expect("the player start has ground");
+        assert_ne!(
+            face_tile(street.lid),
+            WATER_TILE,
+            "the street of wil is not the sea"
         );
 
-        let mut water = 0usize;
-        let mut on_the_floor = 0usize;
-        let mut first = None;
-        for y in 0..256 {
+        // Find a tile of the open sea: a column with nothing but the block
+        // of the floor, and the water tile as its lid.
+        let mut sea = None;
+        'search: for y in 0..256 {
             for x in 0..256 {
-                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                if !map.is_water_at(px, py, WATER_LEVEL) {
+                let Some(column) = map.columns[y * 256 + x].as_ref() else {
+                    continue;
+                };
+                if column.height != 1 || column.offset != 0 || column.block_ids.len() != 1 {
                     continue;
                 }
-                water += 1;
-                if map.block_at(x, y, 0).is_some() {
-                    on_the_floor += 1;
-                }
-                if first.is_none() {
-                    first = Some((x, y));
+                let Some(block) = map.blocks.get(column.block_ids[0] as usize) else {
+                    continue;
+                };
+                if face_tile(block.lid) == WATER_TILE {
+                    sea = Some((x, y));
+                    break 'search;
                 }
             }
         }
-        assert!(water > 1000, "wil has water: {water} tiles");
-        assert_eq!(
-            water, on_the_floor,
-            "every water tile is a block on the floor of the map"
-        );
+        let (x, y) = sea.expect("wil has a sea");
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
 
-        // The height of the water: a ped above the sea is safe.
-        let (x, y) = first.expect("wil has water");
+        // A ped that stands on the sea is on the block of the water.
+        let block = map.block_under(px, py, 1.0).expect("the sea has a floor");
+        assert_eq!(face_tile(block.lid), WATER_TILE);
+
+        // A ped that is in the air above the sea is not on it yet.
         assert!(
-            !map.is_water_at(x as f32 + 0.5, y as f32 + 0.5, 2.0),
-            "a ped on a bridge over the sea is not in the water"
+            map.block_under(px, py, 5.0).is_none(),
+            "the ped is in the air"
         );
     }
 }

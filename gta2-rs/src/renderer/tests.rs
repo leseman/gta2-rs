@@ -421,6 +421,7 @@ fn test_renderer() -> MapRenderer {
         sty_file: StyFile {
             version: 0,
             sections: Vec::new(),
+            tile_groups: crate::sty::TileGroups::default(),
         },
         tiles: Vec::new(),
         texture_cache: TileTextureCache::new(),
@@ -3017,6 +3018,7 @@ fn bare_renderer() -> MapRenderer {
         sty_file: StyFile {
             version: 0,
             sections: Vec::new(),
+            tile_groups: crate::sty::TileGroups::default(),
         },
         tiles: Vec::new(),
         texture_cache: TileTextureCache::new(),
@@ -3407,36 +3409,74 @@ fn a_fatal_fall_kills_the_player() {
     );
 }
 
+/// The tile of the water in the styles of the game.
+///
+/// The `SPEC` section of every style puts the tiles 608 to 619 in the
+/// water group (the group 4); `ste.sty` has the tiles 670 and 671 as well.
+const WATER_TILE: u16 = 608;
+
 /// A map with a city at level 1 and the sea (the floor of the map) next to
 /// it.
 ///
-/// The `sea` tiles have only the block of the floor (level 0), so the
-/// ground there is the water; the `under` tiles have the floor and the
-/// city on top of it, so they are a bridge over the water.
+/// The `sea` tiles have only the block of the floor (level 0) and its lid is
+/// the water tile, so the ground there is the water; the `under` tiles have
+/// the floor and the city on top of it, so they are a bridge over the water.
 fn sea_map(sea: &[(i32, i32)], under: &[(i32, i32)]) -> GmpMap {
     let mut map = walkable_flat_map();
+    let water = add_water_block(&mut map);
     for &(x, y) in sea {
         map.columns[y as usize * 256 + x as usize] = Some(crate::map::Column {
             height: 1,
             offset: 0,
-            block_ids: vec![1],
+            block_ids: vec![water],
         });
     }
     for &(x, y) in under {
         map.columns[y as usize * 256 + x as usize] = Some(crate::map::Column {
             height: 2,
             offset: 0,
-            block_ids: vec![1, 1],
+            block_ids: vec![water, 1],
         });
     }
     map
+}
+
+/// A map with a city at level 1 and a pool of water on the level 1.
+///
+/// The water of the bonus stage `lorne2h` is on the level 1: the block has
+/// the water tile as its lid, so a ped that walks into it drowns.
+fn pool_map(pool: &[(i32, i32)]) -> GmpMap {
+    let mut map = walkable_flat_map();
+    let water = add_water_block(&mut map);
+    for &(x, y) in pool {
+        map.columns[y as usize * 256 + x as usize] = Some(crate::map::Column {
+            height: 2,
+            offset: 1,
+            block_ids: vec![water],
+        });
+    }
+    map
+}
+
+/// Add the block of the water to the map and return its number.
+fn add_water_block(map: &mut GmpMap) -> u16 {
+    map.blocks.push(BlockInfo {
+        left: 1,
+        right: 2,
+        top: 3,
+        bottom: 4,
+        lid: WATER_TILE,
+        arrows: 0,
+        slope_type: 0x02, // pavement
+    });
+    (map.blocks.len() - 1) as u16
 }
 
 /// The player drowns when they walk into the sea.
 #[test]
 fn the_player_drowns_in_the_water() {
     let map = sea_map(&[(11, 10), (12, 10), (13, 10), (14, 10)], &[]);
-    let mut renderer = test_renderer();
+    let mut renderer = test_renderer_with_sty();
     renderer.set_player(10.5, 10.5, 2.0, 90.0, jumping_player_sprites(), Some(&map));
 
     // The player walks into the sea and drowns.
@@ -3459,12 +3499,170 @@ fn the_player_drowns_in_the_water() {
     );
 }
 
+/// The water of the bonus stage `lorne2h` is on the level 1, and the ped
+/// drowns in it as well.
+#[test]
+fn the_player_drowns_in_the_water_on_the_level_one() {
+    let map = pool_map(&[(11, 10), (12, 10), (13, 10), (14, 10)]);
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(10.5, 10.5, 2.0, 90.0, jumping_player_sprites(), Some(&map));
+
+    for _ in 0..60 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        if renderer.player().expect("player").is_dead() {
+            break;
+        }
+    }
+    assert!(
+        renderer.player().expect("player").is_dead(),
+        "the player should have drowned in the pool"
+    );
+}
+
+/// The water of the bonus stage `lorne2h` drowns the player.
+///
+/// The water of the stage is on the level 1, so the rebuild missed it as long
+/// as it only knew the sea on the level 0.  The stage uses the style of the
+/// first city (`test1.seq`), so the tile 608 is the water there as well.
+#[test]
+fn the_player_drowns_in_the_water_of_the_bonus_stage() {
+    let data = std::fs::read("../data/lorne2h.gmp").expect("lorne2h.gmp");
+    let map = crate::map::parse_gmp(&data).expect("lorne2h.gmp should parse");
+    let mut renderer = test_renderer_with_sty();
+
+    // The tile (123, 132) is the ground at the shore - the player stands on
+    // the level 2 there - and the tile (124, 132) is the water of the stage
+    // on the level 1, so the player falls one block into it.
+    renderer.set_player(
+        123.5,
+        132.5,
+        3.0,
+        90.0,
+        jumping_player_sprites(),
+        Some(&map),
+    );
+
+    for _ in 0..60 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        if renderer.player().expect("player").is_dead() {
+            break;
+        }
+    }
+    assert!(
+        renderer.player().expect("player").is_dead(),
+        "the player should have drowned in the water of the stage"
+    );
+}
+
+/// The sea of `wil` is on the level 0, and the player drowns in it.
+///
+/// The player walks off the shore and falls one block into the sea.
+#[test]
+fn the_player_drowns_in_the_sea_of_the_first_city() {
+    let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
+    let map = crate::map::parse_gmp(&data).expect("wil.gmp should parse");
+    let mut renderer = test_renderer_with_sty();
+
+    // The tile (162, 2) is the ground at the shore, the tile (161, 2) is
+    // the sea on the level 0.
+    renderer.set_player(162.5, 2.5, 2.0, 270.0, jumping_player_sprites(), Some(&map));
+
+    for _ in 0..60 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        if renderer.player().expect("player").is_dead() {
+            break;
+        }
+    }
+    assert!(
+        renderer.player().expect("player").is_dead(),
+        "the player should have drowned in the sea"
+    );
+}
+
+/// The jump into the water kills the player as well.
+#[test]
+fn the_player_drowns_when_they_jump_into_the_water() {
+    let map = pool_map(&[(11, 10), (12, 10), (13, 10), (14, 10)]);
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(10.5, 10.5, 2.0, 90.0, jumping_player_sprites(), Some(&map));
+
+    // The player jumps into the pool and drowns.
+    for _ in 0..60 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                jump: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        if renderer.player().expect("player").is_dead() {
+            break;
+        }
+    }
+    assert!(
+        renderer.player().expect("player").is_dead(),
+        "the player should have drowned in the pool"
+    );
+}
+
+/// A block on the floor of the map that is not water is not water.
+///
+/// The engine gives every tile a surface group and the group 4 is the
+/// water, so the level of the block does not matter - only the tile of its
+/// lid does.
+#[test]
+fn a_block_that_is_not_water_is_not_water() {
+    // The floor of the map is the block of the city: its lid is the tile 5,
+    // and the tile 5 is not in the water group.
+    let map = sea_map(&[], &[(11, 10), (12, 10), (13, 10), (14, 10)]);
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(10.5, 10.5, 2.0, 90.0, jumping_player_sprites(), Some(&map));
+
+    for _ in 0..60 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        assert!(
+            !renderer.player().expect("player").is_dead(),
+            "the player walks on the floor of the map"
+        );
+    }
+}
+
 /// A ped on a bridge over the sea does not drown.
 #[test]
 fn the_player_does_not_drown_on_a_bridge() {
     // The bridge is at the level 1, the sea is on the floor below it.
     let map = sea_map(&[], &[(11, 10), (12, 10), (13, 10), (14, 10)]);
-    let mut renderer = test_renderer();
+    let mut renderer = test_renderer_with_sty();
     renderer.set_player(10.5, 10.5, 2.0, 90.0, jumping_player_sprites(), Some(&map));
 
     for _ in 0..60 {
