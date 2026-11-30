@@ -1506,9 +1506,12 @@ The rebuild now keeps the player's health, armour and money:
 * **Armour** (0..=100) - in the original the armour is a *power-up* with a
   timer (`Player::CollectPowerUp_564D60`: `power_up_indices::Armor_3` sets
   a timer of 10).  The rebuild makes it a pool that absorbs the damage
-  before the health does, like in GTA San Andreas.
+  before the health does, like in GTA San Andreas - but the accident takes
+  it away, like in the original (§28.9).
 * **Money** - the engine's score (`Player::AddScore_41DC40`); the rebuild
   never lets it go below zero.
+* **Power-ups** - the timed power-ups the player has collected
+  (`Player::powerups`, §28.9).
 
 The health and the armour pickups of the level now work:
 `Ped::HandlePickupCollision_45DE80` gives the player the pickup's effect
@@ -1551,13 +1554,24 @@ player to the hospital and puts them back on their feet:
   player does not come back inside a building;
 * the player comes back with a **full health**, **without the weapons**
   (the hospital takes them away) and **on foot**;
-* the armour is a pool in the rebuild (like in GTA San Andreas), so it
-  survives the accident.
+* the **armour and the power-ups are gone** too - in the original the
+  armour is a power-up with a timer, so the accident takes it away
+  (§28.9);
+* the **clock of the day jumps forward by eight hours** - the hospital
+  costs the player eight hours (§28.9);
+* the **cars that were destroyed are back** - the level's parked cars are
+  there again (§28.9).
 
 The rebuild does not show the "WASTED!" message of the original yet, and
 it does not play the sound of the death.  The message and the sound are
 the text `WASTED!` and the sample of the original game - both are still
 missing (see the notes §36.9).
+
+The **missions and the kill frenzies do not fail yet**: the rebuild does
+not run the level scripts (the script VM is not implemented), so there is
+no mission to fail.  When the script VM comes, the death has to fail the
+mission the player is on and the kill frenzy they are in - the two are
+the next things to add (§28.9).
 
 ### 28.5 The fall hurts
 
@@ -1687,6 +1701,83 @@ The rebuild does this like this:
 The **blast does not hurt anything else yet**: the pedestrians next to the
 car and the player who stands beside it are safe.  That is the next thing
 to add.
+
+### 28.9 The death takes the pickups away
+
+The accident takes the **pickups** away from the player.  In the original
+the armour is a power-up with a timer (`Player::CollectPowerUp_564D60`:
+`power_up_indices::Armor_3` sets a timer of 10), so every power-up the
+player has is gone when they come back from the hospital.
+
+The rebuild does this in `Player::revive`:
+
+| Pickup | After the death |
+|---|---|
+| the health | full again (the hospital heals the player) |
+| the armour | **gone** - it was a power-up |
+| the weapons | **gone** - the hospital takes them away |
+| the power-ups | **gone** - their timers are cleared |
+| the money | **stays** - the player did not spend it |
+| the kill frenzies | stay - the rebuild does not have them yet |
+| the GTA2 tokens | stay - the rebuild does not track them yet |
+
+#### The power-ups
+
+The power-ups are the objects **228 to 240**.  The official scripting guide
+of the game (the Word document `notes/GTA2 Scripting.doc`) lists the
+collect types, and the model of a collectable is its type plus 200:
+
+| Model | Collect type | The effect |
+|---|---|---|
+| 228 | `COLLECT_28` - the multiplier | the score multiplier (not in the rebuild yet) |
+| 229 | `COLLECT_29` - the life | an extra life (not in the rebuild yet) |
+| 230 | `COLLECT_30` - the health | the health pool of the player |
+| 231 | `COLLECT_31` - the armour | the armour pool of the player |
+| 232 | `COLLECT_32` - the get out of jail free card | frees the player from the jail (not in the rebuild yet) |
+| 233 | `COLLECT_33` - the police bribe | bribes the police (not in the rebuild yet) |
+| 234 | `COLLECT_34` - the invulnerability | the player cannot be hurt |
+| 235 | `COLLECT_35` - the double damage | the bullets of the player do double damage |
+| 236 | `COLLECT_36` - the double fire rate | the weapons of the player reload twice as fast |
+| 237 | `COLLECT_37` - the electrify | not in the rebuild yet |
+| 238 | `COLLECT_38` - the respect | not in the rebuild yet |
+| 239 | `COLLECT_39` - the invisibility | not in the rebuild yet |
+| 240 | `COLLECT_40` - the temporary gang powerup | the multiplayer only powerup |
+
+The picture of the pickups confirms the list: the model 228 is a gold
+multiplication sign, the model 233 a dollar sign (the bribe), the model
+237 a lightning bolt (the electrify) and the models 241 to 244 are the
+letters of the "collectable" letters.
+
+The rebuild keeps the **timed** power-ups in `Player::powerups`
+(`src/renderer/powerups.rs`): every one of them has a timer that counts
+down, and the power-up is over when the timer is over.  The three effects
+that the rebuild can show are the invulnerability (the damage does
+nothing), the double damage (the bullets of the player do twice the
+damage) and the double fire rate (the reload timer of the weapon is
+halved).
+
+The **duration** is the rebuild's own: the engine keeps the durations in
+its table of the power-up indices and the parameter of the pickup is the
+index in that table.  The table is not in the notes yet, so every
+power-up lasts 30 seconds in the rebuild (`POWERUP_DURATION`).
+
+The power-ups are **not saved**: they wear off in half a minute, so a save
+slot does not keep them.
+
+#### The eight hours
+
+The hospital costs the player **eight hours** of the day: the clock of the
+game jumps forward by eight hours (480 minutes) when the player comes back
+(`DEATH_HOURS`).  The clock wraps around, so a death at 23:00 brings the
+player to 07:00.
+
+#### The cars that were destroyed
+
+A car that was destroyed (§28.8) is gone from the world, but the **level's
+parked cars are back** when the player comes back from the hospital
+(`MapRenderer::restore_destroyed_cars`): the rebuild keeps the destroyed
+cars aside and puts them back with their health.  The **traffic cars are
+not restored** - the traffic brings new ones.
 
 ---
 
@@ -1857,6 +1948,18 @@ icons and the save games stay right.
   `model - 200` and the ammo is the pickup's parameter;
 * the models 228 to 244 are the power-ups (`CollectPowerUp_564D60`), the
   model 266 is the secret token.
+
+The official scripting guide of the game (the Word document
+`notes/GTA2 Scripting.doc`) names the collect types: the model of a
+collectable is its type plus 200, so the model 200 is the pistol
+(`COLLECT_00`), the model 230 is the health pickup (`COLLECT_30`) and the
+model 235 is the double damage power-up (`COLLECT_35`).  The full list of
+the power-ups is in §28.9.
+
+For the **power-ups** the parameter is not the ammo: it is the index in
+the table of the power-up indices of the engine (`power_up_indices`), and
+the table holds the duration of every power-up.  The table is not in the
+notes yet, so the rebuild picks its own duration (§28.9).
 
 The parameter of a pickup is the byte at `+0x1C` of the script command:
 `ScriptThread::SCRCMD_OBJ_DECSET_5038D0` stores it in

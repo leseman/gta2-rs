@@ -6,6 +6,7 @@
 //! `TrafficState`.
 
 use super::peds::ped_blocks_move_index;
+use super::powerups::PowerUp;
 use super::*;
 
 /// The green arrow bits of a road block (`block_arrow`, the low nibble of
@@ -183,6 +184,10 @@ impl MapRenderer {
     /// afterwards: the engine leaves a burning wreck, but the rebuild has
     /// no wreck art yet, so the car is removed from the world.
     ///
+    /// The car's health is restored when the player comes back from the
+    /// hospital (see [`MapRenderer::restore_destroyed_cars`]), so the
+    /// parked cars of the level are there again.
+    ///
     /// The car index of the player shifts when a car in front of it is
     /// removed.
     pub(super) fn damage_car(&mut self, index: usize, damage: u32) {
@@ -199,18 +204,30 @@ impl MapRenderer {
         }
         // The car explodes.
         let (x, y, z) = (car.x, car.y, car.z);
-        // The player that is inside the car dies with it.
+        // The player that is inside the car dies with it.  The
+        // invulnerability power-up is the one thing that saves the player
+        // from it: the scripting guide says the invincible character is
+        // safe from the bullets, the flames, the rockets and the
+        // explosions.
         let player_inside = self
             .player
             .as_ref()
             .is_some_and(|player| player.car_index() == Some(index));
         if player_inside {
             if let Some(player) = self.player.as_mut() {
-                player.kill();
+                if !player.powerups.is_active(PowerUp::Invulnerability) {
+                    player.kill();
+                }
             }
         }
-        // The car is gone.
-        self.parked_cars.remove(index);
+        // The car is gone.  The parked cars of the level script are kept,
+        // so they can come back when the player comes back from the
+        // hospital; the traffic cars are not kept - the traffic brings new
+        // ones.
+        let car = self.parked_cars.remove(index);
+        if car.traffic.is_none() {
+            self.destroyed_cars.push(car);
+        }
         // The player comes out of the car, and the cars behind it move one
         // place to the front.
         if let Some(player) = self.player.as_mut() {
@@ -223,6 +240,18 @@ impl MapRenderer {
             }
         }
         self.spawn_explosion(x, y, z);
+    }
+
+    /// Put the destroyed cars back into the world.
+    ///
+    /// The player comes back from the hospital and the level's parked cars
+    /// are there again - with their health (the notes §28.9).  The traffic
+    /// cars are not restored: the traffic brings new ones.
+    pub(super) fn restore_destroyed_cars(&mut self) {
+        for mut car in self.destroyed_cars.drain(..) {
+            car.health = CAR_MAX_HEALTH;
+            self.parked_cars.push(car);
+        }
     }
 
     /// Traffic cars (cars with AI): (model, x, y, rotation, direction, speed, max_speed, lane_offset)

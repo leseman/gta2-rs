@@ -47,6 +47,7 @@ mod lighting;
 mod mesh;
 mod peds;
 mod player;
+mod powerups;
 mod traffic;
 
 use self::combat::{Bullet, Explosion, ThrownObject, WeaponIcon};
@@ -60,6 +61,8 @@ use self::peds::{
 };
 use self::player::{fall_step, ENGINE_DEFAULT_ZOOM, ENGINE_STREET_CAM_Z, GAME_TICK};
 pub use self::player::{FallState, Player, PlayerSprites, MAX_SCORE};
+pub use self::powerups::PowerUps;
+use self::powerups::{PowerUp, POWERUP_DURATION};
 use self::traffic::{ParkedCarSprite, TrafficModels, CAR_MAX_HEALTH};
 
 /// The engine's angle convention (`Ang16`).
@@ -197,6 +200,12 @@ pub struct MapRenderer {
     pub(in crate::renderer) script_objects: Vec<ScriptObjectSprite>,
     /// The parked cars the level script places.
     pub(in crate::renderer) parked_cars: Vec<ParkedCarSprite>,
+    /// The parked cars that were destroyed.
+    ///
+    /// The explosion of a car takes it out of the world, but the level's
+    /// parked cars are back when the player comes back from the hospital
+    /// (the notes §28.9).
+    pub(in crate::renderer) destroyed_cars: Vec<ParkedCarSprite>,
     /// The HUD icons of the weapons, decoded from the style file's user
     /// sprites (`Hud_PlayerStats::DrawAmmo_5D6060` draws the user sprite
     /// `weapon + 85`).
@@ -278,6 +287,7 @@ impl MapRenderer {
             map_objects: Vec::new(),
             script_objects: Vec::new(),
             parked_cars: Vec::new(),
+            destroyed_cars: Vec::new(),
             weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
                 .map(|_| None)
                 .collect(),
@@ -799,6 +809,16 @@ impl MapRenderer {
                             }
                         } else {
                             shots = player.weapons.fire(player.angle);
+                            // The double fire rate power-up halves the time
+                            // the weapon needs before it fires again.
+                            if !shots.is_empty()
+                                && player.powerups.is_active(PowerUp::DoubleFireRate)
+                            {
+                                if let Some(weapon) = player.weapons.current_mut() {
+                                    let timer = weapon.reload_timer();
+                                    weapon.set_reload_timer(timer / 2);
+                                }
+                            }
                         }
                     } else if player.has_throwable() {
                         // The button was released: the projectile leaves the
@@ -849,6 +869,13 @@ impl MapRenderer {
             self.update_explosions();
             self.tick_peds(gmp_map);
             self.tick_traffic(gmp_map);
+
+            // The power-ups wear off: their timers run down with the clock
+            // of the game.  The timers run while the player is in a car as
+            // well.
+            if let Some(player) = self.player.as_mut() {
+                player.powerups.tick(GAME_TICK);
+            }
 
             // The water kills: the floor of the map is the sea, and the
             // player drowns when they are in it.  The health goes to zero,

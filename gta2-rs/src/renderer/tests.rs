@@ -7,8 +7,8 @@ use super::combat::{bullet_hit_ped, bullet_hits_wall, bullet_ped_damage, Bullet,
 use super::lighting::{FaceShading, LightGrid};
 use super::mesh::{
     atlas_uv, engine_angle, face_uvs, quad_triangle_indices, segment_hit_sprite, sprite_layer,
-    sprite_world_corners, triangle_uv, FaceKind, ATLAS_COLS, ATLAS_HEIGHT, ATLAS_WIDTH, TILE_PX,
-    TILE_UV_HI, TILE_UV_LO,
+    sprite_world_corners, triangle_uv, FaceKind, ScriptObjectSprite, ATLAS_COLS, ATLAS_HEIGHT,
+    ATLAS_WIDTH, TILE_PX, TILE_UV_HI, TILE_UV_LO,
 };
 use super::peds::{
     angle_between, ped_blocks_move_index, ped_ground, set_ped_repulsion, Ped, PedKind, PedRng,
@@ -17,10 +17,11 @@ use super::peds::{
     PED_REPULSION_TIME,
 };
 use super::player::{
-    jump_scale, FrameAnim, JumpAnim, PlayerAnim, PlayerDraw, PlayerFrame, GAME_TICK,
+    jump_scale, FrameAnim, JumpAnim, PlayerAnim, PlayerDraw, PlayerFrame, DEATH_HOURS, GAME_TICK,
     JUMP_SCALE_PEAK, PLAYER_SPEED_ACCEL, PLAYER_STRAFE_SPEED, PLAYER_STRAFE_STEP,
     PLAYER_WALK_SPEED, RUN_FRAMES, STANDING_FRAMES, WALK_FRAMES,
 };
+use super::powerups::{PowerUp, POWERUP_DURATION};
 use super::traffic::{ParkedCarSprite, TrafficModels, BLOCK_ARROW_LEFT, CAR_MAX_HEALTH};
 use super::*;
 use crate::map::SlopeGradient;
@@ -434,6 +435,7 @@ fn test_renderer() -> MapRenderer {
         map_objects: Vec::new(),
         script_objects: Vec::new(),
         parked_cars: Vec::new(),
+        destroyed_cars: Vec::new(),
         weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
             .map(|_| None)
             .collect(),
@@ -2122,6 +2124,143 @@ fn the_player_loses_the_weapons_at_the_hospital() {
     );
 }
 
+/// The death takes the pickups away: the armour, the weapons and the
+/// power-ups.
+///
+/// The health and the armour are power-ups in the original - the armour is
+/// a power-up with a timer (`Player::CollectPowerUp_564D60`) - so the
+/// accident takes them away.  The money stays: the player did not spend it.
+#[test]
+fn the_death_takes_the_pickups_away() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    let player = renderer.player_mut().expect("player");
+    player.add_armour(60);
+    player.add_score(500);
+    assert!(
+        player
+            .weapons
+            .add_weapon_with_ammo(crate::weapons::WeaponType::Pistol, 5),
+        "the pistol is picked up"
+    );
+    player
+        .powerups
+        .start(PowerUp::DoubleDamage, POWERUP_DURATION);
+    player
+        .powerups
+        .start(PowerUp::GetOuttaJail, POWERUP_DURATION);
+
+    // The accident: the armour takes the first of the damage, so the
+    // player needs more than the health to die.
+    player.take_damage(100 + 60);
+    assert!(renderer.player().expect("player").is_dead());
+    renderer.respawn_player(&map);
+
+    let player = renderer.player().expect("player");
+    assert_eq!(player.health(), 100, "the player comes back healthy");
+    assert_eq!(player.armour(), 0, "the armour is gone");
+    assert!(!player.weapons.has_any_ammo(), "the weapons are gone");
+    assert!(
+        !player.powerups.is_active(PowerUp::DoubleDamage),
+        "the double damage is gone"
+    );
+    assert!(
+        !player.powerups.is_active(PowerUp::GetOuttaJail),
+        "the get out of jail card is gone"
+    );
+    assert_eq!(player.score(), 500, "the money stays");
+}
+
+/// The accident costs the player eight hours of the day.
+#[test]
+fn the_death_costs_the_player_eight_hours() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.clock = 600.0;
+
+    renderer.player_mut().expect("player").take_damage(100);
+    renderer.respawn_player(&map);
+
+    assert_eq!(
+        renderer.clock,
+        600.0 + DEATH_HOURS * 60.0,
+        "the clock of the game is eight hours later"
+    );
+}
+
+/// The clock of the day wraps around when the death is late in the day.
+#[test]
+fn the_death_costs_the_player_eight_hours_at_night() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.clock = 23.0 * 60.0;
+
+    renderer.player_mut().expect("player").take_damage(100);
+    renderer.respawn_player(&map);
+
+    assert_eq!(
+        renderer.clock,
+        7.0 * 60.0,
+        "the clock of the game is seven in the morning"
+    );
+}
+
+/// The parked cars that were destroyed are back after the death.
+#[test]
+fn the_destroyed_parked_cars_are_back_after_the_death() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    // The car is destroyed.
+    renderer.damage_car(0, CAR_MAX_HEALTH);
+    assert!(renderer.parked_cars.is_empty(), "the car is gone");
+
+    // The accident and the hospital.
+    renderer.player_mut().expect("player").take_damage(100);
+    renderer.respawn_player(&map);
+
+    assert_eq!(
+        renderer.parked_cars.len(),
+        1,
+        "the parked car is there again"
+    );
+    assert_eq!(
+        renderer.parked_cars[0].health, CAR_MAX_HEALTH,
+        "the car has its health again"
+    );
+}
+
+/// The traffic cars are not restored: the traffic brings new ones.
+#[test]
+fn the_destroyed_traffic_cars_are_not_restored() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), None);
+    let mut car = test_car(40.0, 40.0, 0.45, 0.45);
+    car.traffic = Some(super::traffic::TrafficState {
+        direction: 0,
+        target_angle: 0.0,
+        speed: 1.0,
+        max_speed: 2.0,
+        lane_offset: 0.0,
+    });
+    renderer.parked_cars.push(car);
+
+    renderer.damage_car(0, CAR_MAX_HEALTH);
+    renderer.player_mut().expect("player").take_damage(100);
+    renderer.respawn_player(&map);
+
+    assert!(
+        renderer.parked_cars.is_empty(),
+        "the traffic car stays gone"
+    );
+}
+
 /// A living player is not moved anywhere.
 #[test]
 fn a_living_player_stays_where_they_are() {
@@ -2786,6 +2925,7 @@ fn bare_renderer() -> MapRenderer {
         map_objects: Vec::new(),
         script_objects: Vec::new(),
         parked_cars: Vec::new(),
+        destroyed_cars: Vec::new(),
         weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
             .map(|_| None)
             .collect(),
@@ -4145,6 +4285,24 @@ fn test_ped_sprite_set(width: u16, height: u16) -> PedSpriteSet {
     }
 }
 
+/// An object the level script places, for the pickup tests.
+fn test_script_object(model: u16, x: f32, y: f32) -> ScriptObjectSprite {
+    ScriptObjectSprite {
+        model,
+        x,
+        y,
+        z: 2.0,
+        rotation: 0.0,
+        param: 0,
+        sprite: StySprite {
+            width: 4,
+            height: 4,
+            pixels: vec![255; 4 * 4 * 4],
+        },
+        texture: None,
+    }
+}
+
 /// A bullet at the given spot, for the ped collision tests.
 fn test_ped_bullet(x: f32, y: f32, z: f32, angle: f32, model: u16) -> Bullet {
     Bullet {
@@ -4511,6 +4669,163 @@ fn the_bullet_takes_the_one_it_meets_first() {
     assert_eq!(renderer.bullet_count(), 0, "the bullet is gone");
 }
 
+/// The invulnerability power-up makes the player immune.
+#[test]
+fn the_invulnerability_powerup_makes_the_player_immune() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .start(PowerUp::Invulnerability, POWERUP_DURATION);
+
+    // The bullet flies south over the player.
+    let mut bullet = test_ped_bullet(128.5, 128.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.2;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        100,
+        "the player cannot be hurt"
+    );
+    assert_eq!(renderer.bullet_count(), 0, "the bullet is gone");
+}
+
+/// The double damage power-up doubles the damage of the bullets of the
+/// player.
+#[test]
+fn the_double_damage_powerup_doubles_the_damage_of_the_bullets() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.0, 2.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .start(PowerUp::DoubleDamage, POWERUP_DURATION);
+
+    // The bullet of the player flies south and crosses the pedestrian.
+    let mut bullet = test_ped_bullet(128.5, 127.7, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.8;
+    bullet.from_player = true;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(
+        renderer.peds[0].health, 50,
+        "the pedestrian took 50 damage instead of 25"
+    );
+}
+
+/// The double fire rate power-up halves the time the weapon needs before
+/// it fires again.
+#[test]
+fn the_double_fire_rate_powerup_halves_the_reload_timer() {
+    let map = walkable_flat_map();
+    let input = PlayerInput {
+        attack: true,
+        ..PlayerInput::default()
+    };
+
+    // Without the power-up the machine gun needs two ticks between the
+    // shots.
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    let player = renderer.player_mut().expect("player");
+    assert!(
+        player
+            .weapons
+            .add_weapon_with_ammo(crate::weapons::WeaponType::Smg, 5),
+        "the machine gun is picked up"
+    );
+    renderer.update_player(input, &map, 1.0 / 30.0);
+    let player = renderer.player().expect("player");
+    assert_eq!(
+        player.weapons.current().expect("the weapon").reload_timer(),
+        2,
+        "the weapon is reloading"
+    );
+
+    // With the double fire rate the reload is one tick shorter.
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    let player = renderer.player_mut().expect("player");
+    assert!(
+        player
+            .weapons
+            .add_weapon_with_ammo(crate::weapons::WeaponType::Smg, 5),
+        "the machine gun is picked up"
+    );
+    player
+        .powerups
+        .start(PowerUp::DoubleFireRate, POWERUP_DURATION);
+    renderer.update_player(input, &map, 1.0 / 30.0);
+    let player = renderer.player().expect("player");
+    assert_eq!(
+        player.weapons.current().expect("the weapon").reload_timer(),
+        1,
+        "the weapon reloads twice as fast"
+    );
+}
+
+/// The player collects the power-ups the level script places.
+///
+/// The power-ups are the objects 228 to 240; the model 235 is the double
+/// damage powerup (`COLLECT_35` in the official scripting guide).
+#[test]
+fn the_player_collects_the_powerups() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .script_objects
+        .push(test_script_object(235, 128.5, 128.5));
+
+    renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
+
+    let player = renderer.player().expect("player");
+    assert!(
+        player.powerups.is_active(PowerUp::DoubleDamage),
+        "the player has the double damage"
+    );
+    assert!(renderer.script_objects.is_empty(), "the power-up is gone");
+}
+
+/// A power-up wears off when its timer is over.
+#[test]
+fn a_powerup_wears_off() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .start(PowerUp::DoubleDamage, 0.05);
+
+    // The power-up lasts for a twentieth of a second, so it is over after
+    // the logic ticks of the update.
+    renderer.update_player(PlayerInput::default(), &map, 0.2);
+
+    assert!(
+        !renderer
+            .player()
+            .expect("player")
+            .powerups
+            .is_active(PowerUp::DoubleDamage),
+        "the power-up is over"
+    );
+}
+
 /// A player that is killed by a bullet is taken to the hospital.
 ///
 /// The death of the player is not a special case: the health goes to zero
@@ -4632,6 +4947,30 @@ fn the_explosion_of_the_car_kills_the_player_inside() {
         player.x,
         player.y
     );
+}
+
+/// The invulnerability power-up saves the player from the explosion of the
+/// car they are in.
+///
+/// The scripting guide says the invincible character is safe from the
+/// bullets, the flames, the rockets and the explosions.
+#[test]
+fn the_invulnerability_powerup_saves_the_player_from_the_car_explosion() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    let player = renderer.player_mut().expect("player");
+    player.set_in_car(true, Some(0));
+    player
+        .powerups
+        .start(PowerUp::Invulnerability, POWERUP_DURATION);
+
+    renderer.damage_car(0, CAR_MAX_HEALTH);
+
+    let player = renderer.player().expect("player");
+    assert!(!player.is_dead(), "the player survives the explosion");
+    assert!(!player.in_car(), "the player is not in the car any more");
 }
 
 /// The car index of the player shifts when a car in front of it is gone.

@@ -10,6 +10,7 @@ use super::peds::{
     angle_between, cars_block_move_index, ped_blocks_move_index, ped_repulsion_angle,
     set_ped_repulsion, Ped, PED_HALF_SIZE,
 };
+use super::powerups::{PowerUp, PowerUps};
 use super::traffic::ParkedCarSprite;
 use super::*;
 
@@ -18,6 +19,12 @@ use super::*;
 /// `Game::GetFrameDurationMs_4B8BB0` returns 33 ms, so the game logic (and
 /// with it every animation frame) runs at ~30 Hz.
 pub(super) const GAME_TICK: f32 = 1.0 / 30.0;
+
+/// The hours of the day the death costs the player.
+///
+/// The player comes back from the hospital eight hours later, so the clock
+/// of the game jumps forward by eight hours (the notes §28.9).
+pub(super) const DEATH_HOURS: f32 = 8.0;
 
 /// The player's forward speed in tiles per second.
 ///
@@ -506,6 +513,10 @@ pub struct Player {
     pub armour: u32,
     /// The player's money (`Player::AddScore_41DC40`).
     pub score: u32,
+    /// The power-ups the player has collected.
+    ///
+    /// The death takes them all away (the notes §28.9).
+    pub powerups: PowerUps,
     /// The weapons of the player (`Player::field_718_weapons`).
     pub weapons: crate::weapons::PlayerWeapons,
     /// The throw charge (`Player::field_50_throw_charge`).
@@ -563,6 +574,11 @@ pub(super) enum Pickup {
         /// The number of clips the pickup gives.
         clips: u8,
     },
+    /// A power-up (the models 228 to 240).
+    ///
+    /// The power-up lasts for a while and wears off; the death takes it
+    /// away (the notes §28.9).
+    PowerUp(PowerUp),
 }
 
 /// A sideways step (rebuild extension, the notes §25).
@@ -631,6 +647,7 @@ impl Player {
             health: MAX_HEALTH,
             armour: 0,
             score: 0,
+            powerups: PowerUps::new(),
             weapons: crate::weapons::PlayerWeapons::new(),
             throw_charge: 0,
             attack_edge: false,
@@ -1044,7 +1061,13 @@ impl Player {
     /// The armour absorbs the damage first (like in GTA San Andreas), then
     /// the health takes the rest.  `Ped::TakeDamage` in the original only
     /// knows the health.
+    ///
+    /// The invulnerability power-up makes the player immune: the damage
+    /// does nothing at all.
     pub fn take_damage(&mut self, damage: u32) {
+        if self.powerups.is_active(PowerUp::Invulnerability) {
+            return;
+        }
         let absorbed = damage.min(self.armour);
         self.armour -= absorbed;
         self.health = self.health.saturating_sub(damage - absorbed);
@@ -1085,14 +1108,18 @@ impl Player {
     ///
     /// The hospital puts the player back on their feet with a full health;
     /// the weapons are taken away, so the player comes back unarmed.  The
-    /// armour is a pool in the rebuild (like in GTA San Andreas) and stays.
+    /// armour and the power-ups are gone as well - in the original the
+    /// armour is a power-up with a timer, so the accident takes it away
+    /// (the notes §28.9).  The money stays: the player did not spend it.
     pub fn revive(&mut self, x: f32, y: f32, z: f32, angle: f32) {
         self.x = x;
         self.y = y;
         self.z = z;
         self.angle = angle;
         self.health = MAX_HEALTH;
+        self.armour = 0;
         self.weapons.clear();
+        self.powerups.clear();
         self.fall = None;
         self.step = None;
         self.anim = PlayerAnim::Standing(FrameAnim::new());
@@ -1441,7 +1468,15 @@ impl MapRenderer {
                         },
                     ));
                 }
-                _ => {}
+                // The power-ups: the models 228 to 240.  The health (230)
+                // and the armour (231) are the pools of the player and are
+                // handled above; the rest are timers.
+                _ => {
+                    let Some(powerup) = PowerUp::from_model(object.model) else {
+                        continue;
+                    };
+                    collected.push((index, Pickup::PowerUp(powerup)));
+                }
             }
         }
         if collected.is_empty() {
@@ -1468,6 +1503,11 @@ impl MapRenderer {
                     if !player.weapons.add_weapon_with_ammo(*kind, clips) {
                         continue;
                     }
+                }
+                // `Player::CollectPowerUp_564D60`: the power-up starts its
+                // timer.
+                Pickup::PowerUp(powerup) => {
+                    player.powerups.start(*powerup, POWERUP_DURATION);
                 }
             }
             taken.push(*index);
@@ -1510,6 +1550,11 @@ impl MapRenderer {
     ///
     /// The map without a restart zone is handled by bringing the player back
     /// to life where they are, so a death never leaves the player stuck.
+    ///
+    /// The accident costs the player eight hours of the day: the clock of
+    /// the game jumps forward by eight hours (the notes §28.9).  The cars
+    /// that were destroyed are back, too: the level's parked cars are there
+    /// again.
     pub fn respawn_player(&mut self, gmp_map: &GmpMap) -> bool {
         let Some(player) = self.player.as_ref() else {
             return false;
@@ -1527,6 +1572,10 @@ impl MapRenderer {
         // The camera follows the player, so it has to jump to the hospital.
         self.camera.center_x = x;
         self.camera.center_y = y;
+        // The hospital costs the player eight hours of the day.
+        self.clock = (self.clock + DEATH_HOURS * 60.0).rem_euclid(24.0 * 60.0);
+        // The cars that were destroyed are back (the notes §28.9).
+        self.restore_destroyed_cars();
         true
     }
 

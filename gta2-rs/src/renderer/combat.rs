@@ -600,11 +600,14 @@ impl MapRenderer {
             let ny = bullet.y + cos * bullet.speed;
             let hit_wall = bullet_hits_wall(gmp_map, bullet, nx, ny);
             let hit_object = bullet_hits_object(self, bullet, nx, ny);
+            // The damage the bullet does.  The bullets of the player do
+            // double damage while the double damage power-up is active.
+            let damage = self.bullet_damage(bullet);
             // `Ped::HandlePedHitByObject_45D000`: a bullet that hits a ped
             // damages it and is removed.
             match self.bullet_hit(bullet, nx, ny) {
                 Some(BulletHit::Ped(ped_index)) => {
-                    self.peds[ped_index].take_damage(bullet_ped_damage(bullet.model));
+                    self.peds[ped_index].take_damage(damage);
                     dead.push(index);
                     if bullet.model == crate::weapons::bullet::ROCKET {
                         impacts.push((bullet.x, bullet.y, bullet.z));
@@ -612,7 +615,7 @@ impl MapRenderer {
                 }
                 Some(BulletHit::Player) => {
                     if let Some(player) = self.player.as_mut() {
-                        player.take_damage(bullet_ped_damage(bullet.model));
+                        player.take_damage(damage);
                     }
                     dead.push(index);
                     if bullet.model == crate::weapons::bullet::ROCKET {
@@ -620,7 +623,7 @@ impl MapRenderer {
                     }
                 }
                 Some(BulletHit::Car(car_index)) => {
-                    car_hits.push((car_index, bullet_ped_damage(bullet.model)));
+                    car_hits.push((car_index, damage));
                     dead.push(index);
                     if bullet.model == crate::weapons::bullet::ROCKET {
                         impacts.push((bullet.x, bullet.y, bullet.z));
@@ -672,6 +675,24 @@ impl MapRenderer {
             }
         }
         self.bullets.retain(|bullet| bullet.lifetime > 0);
+    }
+
+    /// The damage a bullet does.
+    ///
+    /// The bullets of the player do double damage while the double damage
+    /// power-up is active (`Player::CollectPowerUp_564D60`).
+    fn bullet_damage(&self, bullet: &Bullet) -> u32 {
+        let damage = bullet_ped_damage(bullet.model);
+        let double = bullet.from_player
+            && self
+                .player
+                .as_ref()
+                .is_some_and(|player| player.powerups.is_active(PowerUp::DoubleDamage));
+        if double {
+            damage * 2
+        } else {
+            damage
+        }
     }
 
     /// Who does the bullet hit, if anybody?
