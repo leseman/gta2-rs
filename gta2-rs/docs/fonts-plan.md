@@ -62,16 +62,95 @@ visually against `wil.sty` font 6 and `fstyle.sty` font 11):
 
 - Glyph 0 is the exclamation mark `!`, glyph 15 is `0`, glyph 32 is `A`,
   glyph 33 is `B` (the glyphs start at `!`, not at the space).
-- The fonts do **not** contain the space: the text system has to insert the
-  space (fixed advance) itself. This is the one part of the mapping that is
-  still open (see the open questions).
 - Font 0/1/6 and the frontend fonts all follow the same `char_code - 33`
   layout in the sampled styles.
+
+The official STY documentation (section 7, FONB) states the general formula as
+
+```
+sprite_index = (character code – first character) + font sprite base + font base
+```
+
+where `first character` is a per-font constant. The document **does not define
+`first character`** anywhere. The user confirmed in `bil.sty` that the big font
+starts at `!`: `font/0` is `!` (17×64, virtual palette `sprite/1366`) and
+`font/32` is `A` (33×64, `sprite/1398`). So for the observed fonts
+`first character = 33`, which gives `glyph_index = char_code - 33`, i.e. the
+same mapping used in the code.
+
+Consequence: with `first character = '!'` (33), a space (char 32) cannot be
+produced by the formula at all — its index would be `-1`. The original engine
+must handle the space separately from the glyph table (see the next section).
 
 Earlier notes in this document used `char_code - 32` (space at glyph 0);
 that was an off-by-one from reading glyph sizes only. Rendering the glyphs
 showed the error: glyph 0 is a vertical bar with a gap (`!`), glyph 1 is the
 double quote, glyph 25 is the colon, and so on.
+
+### The space character / glyph 77
+
+The fonts do not expose a space through the printable mapping. The obvious
+"blank" candidate is **glyph 77** (index 77 under `-33` is the `n` slot), which
+is a different thing in each font. Measured from `wil`/`bil`/`ste` (identical)
+and `fstyle.sty`:
+
+| Font | Glyph 77 sprite | Size | Pixels | What it is |
+|---|---:|---:|---:|---|
+| city font 0 | — | 31×64 | 94 | open-bottom `∩` box (missing-glyph placeholder) |
+| city font 1 | — | 12×25 | 115 | real lowercase `n` |
+| city font 2 | — | 12×30 | 21 | open-bottom `∩` box |
+| city font 5 | — | 15×32 | 23 | open-bottom `∩` box |
+| city font 6 | global sprite 2022 (`1366+579+77`) | 25×42 | 0 | fully transparent blank |
+| fstyle 4/5 | — | 13×22 | 0 | blank |
+| fstyle 6/7 | — | 8×14 | 0 | blank |
+| fstyle 8 | — | 13×22 | 0 | blank |
+| fstyle 9/10 | — | 11×18 | 0 | blank |
+| fstyle 11/12/13 | — | 17×29 | 0 | blank |
+
+Observed facts:
+
+- City font 6 and fstyle fonts 4–13 draw glyph 77 as a real-sized, fully
+  transparent slot (~0.55–0.6 em: 25×42 for the 42px menu font, 17×29 for the
+  29px, 8×14 for the 14px). That is the strongest "dedicated blank slot"
+  candidate.
+- City fonts 0/2/5 draw glyph 77 as an open-bottom `∩` box (a missing-glyph
+  placeholder), and city font 1 draws a real `n`. These fonts are
+  uppercase-only / partially filled, so glyph 77 is not a space there.
+- Glyph 7 is `(` in fonts 0/1/6; in fonts 2/5 it is only a 2px-wide blank
+  placeholder for a missing `(`. So `'` is followed by `(` — there is no space
+  slot between them.
+- Under `-33`, glyph 77 is the `n` slot, and the official formula cannot reach
+  char 32 with `first character = '!'`; there is no evidence that any character
+  code maps to glyph 77.
+
+Independent data: the community text generator (`gtamp.com/text/live/fonts.js`,
+based on the PHP generator by T.M. and Cuban-Pete) stores per-character widths
+indexed by Windows-1252, and its glyph widths match the STY `SPRX` widths
+exactly for the mapped fonts (offset 0). Its **space widths are separate
+constants and do not equal glyph 77's sprite width**:
+
+| Generator font | STY font | Generator space width | Glyph 77 width |
+|---|---|---:|---:|
+| `large` | `wil/bil/ste` 0 | 27 | 31 |
+| `car` | `wil/bil/ste` 2 | 13 | 12 |
+| `street` | `wil/bil/ste` 5 | 14 | 15 |
+| `pcwide` | `wil/bil/ste` 6 | 22 | 25 |
+| `menu4/5` | `fstyle` 4/5 | 11 | 13 |
+| `menu6/7` | `fstyle` 6/7 | 6 | 8 |
+| `menu8` | `fstyle` 8 | 11 | 13 |
+| `menu9/10` | `fstyle` 9/10 | 9 | 11 |
+| `menu11/12/13` | `fstyle` 11–13 | 15 | 17 |
+
+`normal` (space 9) and `ps1` (space 6) match no STY font. The generator's
+images also contain a blank strip at x=0 so layout advances by the stored
+width; a width of 0 would skip the character.
+
+Conclusion for now: glyph 77 is most likely a **per-font blank/placeholder
+slot**, not a universal space glyph. The space is probably a per-font constant
+advance in the engine (roughly `glyph77_width - 2..4`, or a hardcoded value),
+but that is **not confirmed**. Keep the `StyFont` fallback space advance until
+there is engine evidence; do not adopt glyph 77 or the generator's constants as
+the space advance without it.
 
 Gaps (empty/non-rendered slots) are normal. **Do not hardcode extended slots**
 (font 5 indices >= ~95, accented/special characters) without visual confirmation
@@ -128,9 +207,11 @@ module reuses the `StyFile` of a style file and caches one egui texture per
 `has_glyph`, `measure_text` and `draw_text` (painter, position, alignment,
 text, `TextStyle`).  A character the font is missing - `∞`, or an empty glyph
 slot - is drawn with the egui fallback font of the style, and is logged once
-per `(font, char)` in debug builds.  The space is missing from every STY font;
-the fallback font supplies its advance, so set the fallback size to the
-height of the STY glyphs.  The glyphs carry the palette colours of the
+per `(font, char)` in debug builds.  The space has no glyph reachable through
+the printable mapping (see "The space character / glyph 77"); the fallback font
+currently supplies its advance, so set the fallback size to the height of the
+STY glyphs.  Adopt a measured/constant space advance per font only once engine
+behaviour is confirmed.  The glyphs carry the palette colours of the
 original game (a red menu font, for example) and `TextStyle::color` is
 multiplied with them: `WHITE` keeps the original art, other colours darken
 it.  Recolouring a glyph to another hue would need a mask/luminance mode and
@@ -220,6 +301,10 @@ starting with menu font 6 while keeping fallbacks.
 
 - Which STY/font id is the authoritative menu font for the current frontend flow?
   (`fstyle.sty` fonts vs city `wil/bil/ste` fonts.)
+- `first character` in the official formula: its value/source per font, and
+  whether any font uses something other than `!` (33).
+- How the engine advances a space: hardcoded constant vs per-font value vs a
+  glyph reference. Is glyph 77 ever referenced by a character code?
 - Exact extended charset for font 5 (and any extended glyphs in 0/1/2/6).
 - Spacing/kerning/baseline/line-height rules for each font id.
 - Whether original draws STY fonts with recolor/tint/shadow effects in specific
