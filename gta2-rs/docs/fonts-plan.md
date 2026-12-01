@@ -87,6 +87,74 @@ that was an off-by-one from reading glyph sizes only. Rendering the glyphs
 showed the error: glyph 0 is a vertical bar with a gap (`!`), glyph 1 is the
 double quote, glyph 25 is the colon, and so on.
 
+### The accented characters (character set)
+
+The ASCII part of the fonts ends at glyph 94 (`~`).  The accented characters
+follow at glyph 95, and the order is **the same in every font of every style
+file** (verified in `wil`/`bil`/`ste` fonts 0/2/5/6 and in `fstyle.sty` fonts
+4–13):
+
+| glyph | 95 | 96 | 97 | 98 | 99 | 100 | 101 | 102 | 103 | 104 | 105 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| char | `À` | `Á` | `Â` | `Ä` | `Æ` | `Ç` | `È` | `É` | `Ê` | `Ë` | `Ì` |
+
+| glyph | 106 | 107 | 108 | 109 | 110 | 111 | 112 | 113 | 114 | 115 | 116 | 117 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| char | `Í` | `Î` | `Ï` | `Ò` | `Ó` | `Ô` | `Ö` | `Ù` | `Ú` | `Û` | `Ü` | `ß` |
+
+| glyph | 118 | 119 | 120 | 121 | 122 | 123 | 124 | 125 | 126 | 127 | 128 | 129 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| char | `à` | `á` | `â` | `ä` | `æ` | `ç` | `è` | `é` | `ê` | `ë` | `ì` | `í` |
+
+| glyph | 130 | 131 | 132 | 133 | 134 | 135 | 136 | 137 | 138 | 139 | 140 | 141 | 142 | 143 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| char | `î` | `ï` | `ò` | `ó` | `ô` | `ö` | `ù` | `ú` | `û` | `ü` | `Ñ` | `ñ` | `¿` | `¡` |
+
+The table is in the code as `sty::FONT_CHARSET`, with
+`sty::font_charset_char(code)` and `sty::font_charset_glyph(char)`.
+
+The user confirmed the start of the table with a STY viewer on `bil.sty`
+font 6 (base 579, size 144): `!` is `font/579` (`sprite/1945`), `%` is
+`font/583` (`sprite/1949`), `1` is `font/595` (`sprite/1961`), `E` is
+`font/615` (`sprite/1981`) and `Â` is `font/676` (`sprite/2042`).  All five
+match `glyph = code - 33` for the ASCII ones and the table above for `Â`
+(glyph 97).  A test pins these sprite ids.
+
+**Only some fonts have the whole table.**  The menu fonts of the city styles
+(font 6) and of the frontend style (fonts 4–13) have the upper case
+characters (glyphs 95–117, 140, 142, 143) and empty slots for the lower case
+ones (glyphs 118–139 are 1px wide).  The dialogue font (font 1) has the
+lower case characters as well.  So a menu label has to be drawn in upper case;
+`sty::font_uppercase()` does that with one character per character (`ß` stays
+`ß`, unlike `char::to_uppercase`).
+
+### The codes of the translation files
+
+The GXT files store their text as UTF-16, but the characters outside ASCII
+use the code points of the game's character set - the same codes as the
+fonts, `code = glyph + 33`.  The table above therefore also decodes the
+translations, and the codes are the same in every language:
+
+| code | 0x83 | 0x91 | 0x95 | 0x96 | 0x97 | 0x9a | 0x9e | 0xa8 | 0xac | 0xad | 0xaf | 0xb0 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| char | `Ä` | `Ö` | `Ü` | `ß` | `à` | `ä` | `é` | `ö` | `ü` | `Ñ` | `¿` | `¡` |
+
+This was read out of the shipped translation files by their context:
+`g.gxt` writes `SCHÖNEN` with 0x91, `daß` with 0x96 and `Glückwunsch` with
+0xac; `f.gxt` writes `terminé` with 0x9e and `l'hôpital` with 0xa7; `s.gxt`
+writes `PUNT.MÁX.` with 0x81 and `¡PIÉRDETE!` with 0xb0.
+
+The old German-only fix table (`game/state.rs`) had several codes wrong: it
+read 0x91 as `ö`, 0x95 as `ü` and 0x96 as `ü`, while the files use them for
+`Ö`, `Ü` and `ß`, and it left the French, Italian and Spanish codes
+undecoded.  The decoder now uses the character set of the fonts for every
+language.
+
+The menu strings of the translations are harmless: the German ones use `Ö`
+and `Ü` (which the upper case character set has) and the Spanish one uses
+`Á`; the French, Italian and Spanish menu strings have no accented
+characters at all.
+
 ### The space character / glyph 77
 
 The fonts do not expose a space through the printable mapping. The obvious
@@ -176,6 +244,9 @@ practice? verify).
   them yet: menu/HUD/UI text still goes through egui TTF fonts, with `∞`
   handled by the fallback fonts.
 - The space advance is the fallback font's space (see Phase 2).
+- The character set of the fonts and the decoding of the translations are in
+  the code (`sty::FONT_CHARSET`, `game/state.rs`), so the accented characters
+  of the translations can be drawn with the menu font.
 
 ## Recommended plan
 
@@ -240,24 +311,46 @@ Original notes for the phase:
 Goal: replace the lookalike TTF for menu/front-end text with STY bitmap font(s),
 starting with menu font 6 while keeping fallbacks.
 
-1. **Identify the correct source STY + font id**:
-   - Confirm whether menus use `fstyle.sty` fonts or `wil/bil/ste.sty` fonts in the
-     current flow (frontend vs in-game). This is the main “mapping correctness”
-     risk before implementation.
-2. **Load font cache in `GameApp`** (e.g. `menu_font_cache: Option<StyFontCache>`),
-   loaded from `data/fstyle.sty` at startup (or the confirmed source), with
-   graceful fallback if missing.
+Status: **the font side is ready, the menu is not wired up yet.**  What is in
+place:
+
+- `sty::FONT_CHARSET` with the accented characters and the code table of the
+  translations, `sty::font_charset_char`, `sty::font_charset_glyph` and
+  `sty::font_uppercase`.
+- `StyFont::draw_text` / `measure_text` with a `TextStyle::uppercase` flag, so
+  a label of the upper case menu fonts can be drawn as it is.
+- The GXT decoder turns the codes of the translations into the letters of the
+  character set, in every language.
+
+What is still to do:
+
+1. **Pick the source style file and the font id**:
+   - The frontend of the game uses `fstyle.sty` (14 fonts, the menu fonts are
+     the ids 4 to 13; the community generator calls them `menu4` … `menu13`).
+   - The city styles have their own font 6 (42px, the community generator
+     calls it `pcwide`), which is the in-game font.
+   - The character set is the same in both, so the code works with either; the
+     font id only decides the size and the look.
+2. **Load the font cache in `GameApp`** (e.g. `menu_font: Option<StyFont>`),
+   loaded from `data/fstyle.sty` (or the confirmed source) at startup, with a
+   graceful fallback to the egui fonts if the file is missing.
 3. **Add a menu text helper**:
    - `menu_label(...)` / `menu_button_text(...)` that draws STY glyphs, returns
      `Response` for hover/click parity, and applies white/red/gray colors via tint.
+   - egui cannot draw a widget label with a bitmap font, so the buttons have to
+     become custom widgets (`allocate_exact_size` + `painter` + `interact`).
 4. **Incremental replacement in `game/menu.rs`**:
    - Start with `draw_menu` titles, main menu, options headers, and common labels.
    - Keep egui for: text editing fields, multi-line body text that needs wrapping,
      and any controls where bitmap layout is awkward.
-   - Keep TTF fallback global for non-menu screens until parity is validated.
-5. **Character normalization** (optional, menu-only):
-   - Consider mapping `a-z -> A-Z` if a font only has uppercase glyphs (verify
-     visually first). Gate behind a flag/config.
+   - Keep the TTF fallback global for non-menu screens until parity is validated.
+5. **Drop the TTF** once the menu no longer needs it:
+   - `game/fonts.rs` registers `MicrogrammaD-Bold.ttf` as the proportional
+     family.  Without it the default egui fonts (which have the infinity sign
+     and the other missing characters) stay as the fallback family, so the
+     fallback still works.
+6. **Character normalization** (menu only): the labels of the menu are drawn in
+   upper case, which is what the original game does.
 
 ### Phase 4 — In-game font usage (later)
 
@@ -276,21 +369,27 @@ starting with menu font 6 while keeping fallbacks.
 - Optional BMFont/atlas export for external inspection (easier than generating
   TTF/OTF from bitmaps).
 
-## Character mapping policy (proposed)
+## Character mapping policy
 
-- Default: `glyph_index = char_code - 33` for Unicode code points that map into
-  the range used by the font (0..143/144/145 depending on font size, starting
-  at `!`).
+- ASCII: `glyph_index = char_code - 33`, from `!` (glyph 0) to `~` (glyph 94).
+- Accented characters: the character set of the fonts (`sty::FONT_CHARSET`),
+  glyphs 95 to 143.  The codes of the translation files are the codes of the
+  same set, so `code = glyph + 33` holds for them as well.
 - Missing glyph: return `None`, then fallback (egui or `?`) — behavior depends
   on UI context (menu vs HUD vs debug).
-- Extended characters (accented, symbols beyond ASCII block): do **not** guess.
-  Build a mapping table only after extraction/verification.
-- `∞` (U+221E): keep current TTF fallback path (or a HUD-specific sprite) rather
+- Symbols beyond the character set (the infinity sign, arrows, ...): do
+  **not** guess.  They fall back to egui.
+- `∞` (U+221E): keep the egui fallback path (or a HUD-specific sprite) rather
   than forcing it into STY fonts.
+- Upper case: the menu fonts have upper case letters only, so the labels of
+  the menu are drawn in upper case (`sty::font_uppercase`).
 
 ## Tests and validation
 
 - Unit tests: FONB parsing, bounds checks, known glyph indices for `wil.sty`.
+- The sprite ids a STY viewer showed for the menu font of `bil.sty` are pinned
+  in a test, and the character set is tested both ways (character to glyph and
+  code to character).
 - Visual checks: render sample strings (`WASTED`, `PLAY`, `OPTIONS`, `CONTINUE`)
   and compare against original (screenshots/manual).
 - Menu regression: selection colors, hover/click hit areas, disabled state,
@@ -305,11 +404,15 @@ starting with menu font 6 while keeping fallbacks.
   whether any font uses something other than `!` (33).
 - How the engine advances a space: hardcoded constant vs per-font value vs a
   glyph reference. Is glyph 77 ever referenced by a character code?
-- Exact extended charset for font 5 (and any extended glyphs in 0/1/2/6).
+- Whether the engine upper cases the text of the menu itself, or whether the
+  translations were written in upper case (the German menu strings use `Ö`
+  and `Ü`, so the upper case codes are the ones the game uses there).
 - Spacing/kerning/baseline/line-height rules for each font id.
 - Whether original draws STY fonts with recolor/tint/shadow effects in specific
   contexts (menus, HUD, dialogue).
-- Any case conversion or substitution rules (e.g. lowercase → uppercase in menus).
+- Which font the dialogue and the mission texts use, and whether the lower
+  case characters of the character set (glyphs 118 to 143) are the ones the
+  original game shows for the translations.
 
 ## References (in repo)
 

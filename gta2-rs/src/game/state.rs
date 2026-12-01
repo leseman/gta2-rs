@@ -12,8 +12,11 @@ pub(super) struct Gxt {
 }
 
 /// Read a null-terminated UTF-16LE string starting at `at`.
-/// Also fixes German GXT encoding issues where C1 control characters
-/// (U+0080-U+009F) are used instead of proper umlauts (ä, ö, ü, ß).
+///
+/// The characters outside ASCII are the codes of the game's own character
+/// set: the German GXT file writes `Ö` as 0x91 and `ü` as 0xac, the French
+/// one writes `é` as 0x9e.  [`gxt_char`] turns them into the letters the
+/// fonts have a glyph for.
 pub(super) fn read_ustring(data: &[u8], mut at: usize) -> String {
     let mut chars: Vec<u16> = Vec::new();
     while at + 2 <= data.len() {
@@ -22,26 +25,19 @@ pub(super) fn read_ustring(data: &[u8], mut at: usize) -> String {
         if c == 0 {
             break;
         }
-        chars.push(fix_german_char(c) as u16);
+        chars.push(gxt_char(c) as u16);
     }
     String::from_utf16(&chars).unwrap_or_else(|_| String::new())
 }
 
-/// Fix German GXT encoding issues: C1 control characters used instead of umlauts.
-/// The original German GTA2 GXT files store characters like ü as U+0095
-/// instead of U+00FC due to encoding issues in the original data files.
-pub(super) fn fix_german_char(c: u16) -> char {
-    match c {
-        0x0083 => 'ä', // a-umlaut
-        0x0084 => 'ä', // a-umlaut (alt)
-        0x0091 => 'ö', // o-umlaut
-        0x0094 => 'ö', // o-umlaut (alt)
-        0x0095 => 'ü', // u-umlaut
-        0x0096 => 'ü', // u-umlaut (alt)
-        0x0097 => 'Ü', // U-umlaut
-        0x009A => 'ß', // sharp s
-        _ => char::from_u32(c as u32).unwrap_or('\u{FFFD}'),
-    }
+/// The character of a code point of a translation file.
+///
+/// The translation files store their text as UTF-16, but the characters
+/// outside ASCII use the code points of the game's character set - the
+/// same one the fonts use.  The codes are the same in every language.
+pub(super) fn gxt_char(c: u16) -> char {
+    crate::sty::font_charset_char(c)
+        .unwrap_or_else(|| char::from_u32(c as u32).unwrap_or('\u{FFFD}'))
 }
 
 /// Write a UTF-16LE string into `buf`, null-terminated, max `max_chars` chars.

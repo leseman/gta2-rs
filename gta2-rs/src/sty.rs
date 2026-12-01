@@ -120,6 +120,139 @@ pub struct StyFontInfo {
     pub size: u16,
 }
 
+/// The characters of the game's character set and their glyph index.
+///
+/// The fonts hold the printable ASCII characters from `!` (glyph 0) to `~`
+/// (glyph 94) and then the accented characters of the Western European
+/// languages, first in upper case (glyphs 95 to 117), then in lower case
+/// (glyphs 118 to 139), and finally `Ñ`, `ñ`, `¿` and `¡` (glyphs 140 to
+/// 143).
+///
+/// The table is the same in every font of every style file: `bil.sty` font
+/// 6 has `Â` at glyph 97, `fstyle.sty` font 11 has it at glyph 97 as
+/// well, and the German GXT file writes `Ö` as the code 0x91, which is
+/// glyph 112 in both.
+///
+/// Not every font has every character: the menu fonts of the city styles
+/// have the upper case characters only, the dialogue font has the lower
+/// case ones as well.
+pub const FONT_CHARSET: &[(char, u16)] = &[
+    ('À', 95),
+    ('Á', 96),
+    ('Â', 97),
+    ('Ä', 98),
+    ('Æ', 99),
+    ('Ç', 100),
+    ('È', 101),
+    ('É', 102),
+    ('Ê', 103),
+    ('Ë', 104),
+    ('Ì', 105),
+    ('Í', 106),
+    ('Î', 107),
+    ('Ï', 108),
+    ('Ò', 109),
+    ('Ó', 110),
+    ('Ô', 111),
+    ('Ö', 112),
+    ('Ù', 113),
+    ('Ú', 114),
+    ('Û', 115),
+    ('Ü', 116),
+    ('ß', 117),
+    ('à', 118),
+    ('á', 119),
+    ('â', 120),
+    ('ä', 121),
+    ('æ', 122),
+    ('ç', 123),
+    ('è', 124),
+    ('é', 125),
+    ('ê', 126),
+    ('ë', 127),
+    ('ì', 128),
+    ('í', 129),
+    ('î', 130),
+    ('ï', 131),
+    ('ò', 132),
+    ('ó', 133),
+    ('ô', 134),
+    ('ö', 135),
+    ('ù', 136),
+    ('ú', 137),
+    ('û', 138),
+    ('ü', 139),
+    ('Ñ', 140),
+    ('ñ', 141),
+    ('¿', 142),
+    ('¡', 143),
+];
+
+/// The character of a code point in the game's character set.
+///
+/// The translation files of the game store their text as UTF-16, but the
+/// characters outside ASCII use the code points of the game's own character
+/// set: `0x83` is `Ä`, `0x91` is `Ö`, `0x96` is `ß` and `0x9a` is `ä`.
+/// The codes are the same in every language.
+pub fn font_charset_char(code: u16) -> Option<char> {
+    FONT_CHARSET
+        .iter()
+        .find(|(_, glyph)| *glyph as u16 + 33 == code)
+        .map(|(ch, _)| *ch)
+}
+
+/// The glyph of a character of the game's character set.
+///
+/// See [`FONT_CHARSET`] for the table.
+pub fn font_charset_glyph(ch: char) -> Option<usize> {
+    FONT_CHARSET
+        .iter()
+        .find(|(c, _)| *c == ch)
+        .map(|(_, glyph)| *glyph as usize)
+}
+
+/// The upper case of a character, without the special cases of
+/// [`char::to_uppercase`].
+///
+/// `to_uppercase` turns `ß` into `SS`, but the fonts have a glyph for `ß`,
+/// so its upper case stays `ß`.
+pub fn font_uppercase(ch: char) -> char {
+    match ch {
+        'à' => 'À',
+        'á' => 'Á',
+        'â' => 'Â',
+        'ã' => 'Ã',
+        'ä' => 'Ä',
+        'å' => 'Å',
+        'æ' => 'Æ',
+        'ç' => 'Ç',
+        'è' => 'È',
+        'é' => 'É',
+        'ê' => 'Ê',
+        'ë' => 'Ë',
+        'ì' => 'Ì',
+        'í' => 'Í',
+        'î' => 'Î',
+        'ï' => 'Ï',
+        'ð' => 'Ð',
+        'ñ' => 'Ñ',
+        'ò' => 'Ò',
+        'ó' => 'Ó',
+        'ô' => 'Ô',
+        'õ' => 'Õ',
+        'ö' => 'Ö',
+        'ø' => 'Ø',
+        'ù' => 'Ù',
+        'ú' => 'Ú',
+        'û' => 'Û',
+        'ü' => 'Ü',
+        'ý' => 'Ý',
+        'þ' => 'Þ',
+        'ÿ' => 'Ÿ',
+        _ => ch.to_ascii_uppercase(),
+    }
+}
+
 /// Parsed STY file
 #[derive(Debug, Clone)]
 pub struct StyFile {
@@ -569,13 +702,18 @@ impl StyFile {
     ///
     /// The glyphs start at the exclamation mark: the engine indexes them by
     /// `char_code - 33`, so glyph 0 is `!`, glyph 15 is `0` and glyph 32 is
-    /// `A`.  The fonts do **not** contain the space - the text system inserts
-    /// the space itself.
+    /// `A`.  The accented characters follow at glyph 95; see
+    /// [`FONT_CHARSET`] for their order.  The fonts do **not** contain the
+    /// space - the text system inserts the space itself.
     ///
-    /// `None` when the character is before `!` or the font is too small for
-    /// it.
+    /// `None` when the character is before `!`, when the font is too small
+    /// for it, or when the character is not in the character set.
     pub fn font_char_glyph(&self, font: usize, ch: char) -> Option<usize> {
-        let glyph = (ch as u32).checked_sub(33)? as usize;
+        let glyph = if ch.is_ascii() {
+            (ch as u32).checked_sub(33)? as usize
+        } else {
+            font_charset_glyph(ch)?
+        };
         if glyph >= self.fonts().get(font)?.size as usize {
             return None;
         }
@@ -986,6 +1124,83 @@ mod tests {
         assert_eq!(sty.font_char_sprite(0, '\n'), None);
         assert_eq!(sty.font_glyph_sprite_index(0, 144), None);
         assert_eq!(sty.font_glyph_sprite_index(7, 0), None);
+    }
+
+    /// The accented characters of the character set follow the ASCII
+    /// characters at glyph 95.
+    ///
+    /// The sprite ids of the menu font of `bil.sty` were read from a STY
+    /// viewer: the `E` of font 6 is the sprite `font/615` (the virtual
+    /// palette `sprite/1981`), the `Â` is `font/676` (`sprite/2042`).
+    #[test]
+    fn the_accented_characters_follow_the_ascii_ones() {
+        let data = std::fs::read("../data/bil.sty").expect("bil.sty should exist");
+        let sty = StyFile::parse(&data).expect("bil.sty should parse");
+
+        let font = sty.fonts()[6];
+        assert_eq!(font.base, 579);
+        assert_eq!(font.size, 144);
+
+        // The sprites a STY viewer showed for the menu font of `bil.sty`.
+        for (ch, sprite) in [
+            ('!', 1945),
+            ('%', 1949),
+            ('1', 1961),
+            ('E', 1981),
+            ('Â', 2042),
+        ] {
+            assert_eq!(
+                sty.font_char_sprite(6, ch),
+                Some(sprite),
+                "the {ch:?} of font 6 is the sprite {sprite}"
+            );
+        }
+
+        // The ASCII characters are the code minus 33, the accented ones the
+        // character set of the fonts.
+        assert_eq!(sty.font_char_glyph(6, 'E'), Some(36));
+        assert_eq!(sty.font_char_glyph(6, 'Â'), Some(97));
+        assert_eq!(sty.font_char_glyph(6, 'Ö'), Some(112));
+        assert_eq!(sty.font_char_glyph(6, 'é'), Some(125));
+        assert_eq!(sty.font_char_glyph(6, '¡'), Some(143));
+
+        // The character set is the same in the frontend style.
+        let data = std::fs::read("../data/fstyle.sty").expect("fstyle.sty should exist");
+        let sty = StyFile::parse(&data).expect("fstyle.sty should parse");
+        assert_eq!(sty.font_char_glyph(11, 'Â'), Some(97));
+        assert_eq!(sty.font_char_glyph(11, 'Ü'), Some(116));
+    }
+
+    /// The codes of the translation files are the codes of the character
+    /// set: the German GXT file writes `Ö` as 0x91 and `ü` as 0xac.
+    #[test]
+    fn the_character_set_of_the_fonts_codes_the_translations() {
+        assert_eq!(font_charset_char(0x83), Some('Ä'));
+        assert_eq!(font_charset_char(0x91), Some('Ö'));
+        assert_eq!(font_charset_char(0x95), Some('Ü'));
+        assert_eq!(font_charset_char(0x96), Some('ß'));
+        assert_eq!(font_charset_char(0x9a), Some('ä'));
+        assert_eq!(font_charset_char(0xa8), Some('ö'));
+        assert_eq!(font_charset_char(0xac), Some('ü'));
+        assert_eq!(font_charset_char(0x9e), Some('é'));
+        assert_eq!(font_charset_char(0xb0), Some('¡'));
+        assert_eq!(font_charset_char(0x41), None);
+
+        // Every character of the set is at the glyph of its code minus 33.
+        for (ch, glyph) in FONT_CHARSET {
+            assert_eq!(font_charset_glyph(*ch), Some(*glyph as usize));
+            assert_eq!(font_charset_char(*glyph as u16 + 33), Some(*ch));
+        }
+    }
+
+    /// The upper case of a character is one character, and `ß` stays `ß`.
+    #[test]
+    fn the_upper_case_of_a_character_is_one_character() {
+        assert_eq!(font_uppercase('a'), 'A');
+        assert_eq!(font_uppercase('é'), 'É');
+        assert_eq!(font_uppercase('ä'), 'Ä');
+        assert_eq!(font_uppercase('ß'), 'ß');
+        assert_eq!(font_uppercase('∞'), '∞');
     }
 
     /// The glyphs decode to sprites with the same palette as the rest of

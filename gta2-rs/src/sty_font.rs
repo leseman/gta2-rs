@@ -40,6 +40,11 @@ pub struct TextStyle {
     /// space glyph.  Set its size to the height of the `.sty` glyphs, so the
     /// spaces and the fallback characters match the font.
     pub fallback: egui::FontId,
+    /// Draw the text in upper case.
+    ///
+    /// The menu fonts of the game have upper case letters only, so the
+    /// lower case of a label is drawn with the upper case glyph.
+    pub uppercase: bool,
 }
 
 impl TextStyle {
@@ -50,7 +55,14 @@ impl TextStyle {
             scale,
             color,
             fallback: egui::FontId::proportional(fallback_size),
+            uppercase: false,
         }
+    }
+
+    /// Draw the text in upper case.
+    pub fn with_uppercase(mut self, uppercase: bool) -> Self {
+        self.uppercase = uppercase;
+        self
     }
 }
 
@@ -151,6 +163,13 @@ impl StyFont {
     fn layout(&mut self, ctx: &egui::Context, text: &str, style: &TextStyle) -> Vec<Piece> {
         let mut pieces = Vec::with_capacity(text.chars().count());
         for ch in text.chars() {
+            // The fonts of the game have upper case letters only, so the
+            // text is drawn in upper case when the style asks for it.
+            let ch = if style.uppercase {
+                crate::sty::font_uppercase(ch)
+            } else {
+                ch
+            };
             let glyph = self
                 .glyph(ctx, style.font, ch)
                 .map(|glyph| (glyph.texture.clone(), glyph.size * style.scale));
@@ -431,5 +450,42 @@ mod tests {
         // takes its width from the fallback.
         let ab = font.measure_text(&ctx, "AB", &layout).x;
         assert!(rect.width() > ab);
+    }
+
+    /// The menu font has the accented characters in upper case only.
+    #[test]
+    fn the_accented_characters_are_in_the_font() {
+        let ctx = test_ctx();
+        let mut font = wil_font();
+        // The upper case characters of the character set are in the font...
+        assert!(font.has_glyph(&ctx, 6, 'Ö'));
+        assert!(font.has_glyph(&ctx, 6, 'Ü'));
+        assert!(font.has_glyph(&ctx, 6, 'Â'));
+        // ... the lower case ones are not: the menu font is upper case.
+        assert!(!font.has_glyph(&ctx, 6, 'ö'));
+        assert!(!font.has_glyph(&ctx, 6, 'é'));
+    }
+
+    /// The text is drawn in upper case when the style asks for it, so a
+    /// label of the menu keeps the look of the original game.
+    #[test]
+    fn the_text_can_be_drawn_in_upper_case() {
+        let ctx = test_ctx();
+        let mut font = wil_font();
+        let lower = style(6);
+        let upper = style(6).with_uppercase(true);
+
+        // The lower case letters are not in the menu font, so they are
+        // drawn with the fallback...
+        assert!(!font.has_glyph(&ctx, 6, 'a'));
+        let lower_size = font.measure_text(&ctx, "play", &lower);
+        // ... and the upper case text is drawn with the glyphs of the font.
+        let upper_size = font.measure_text(&ctx, "play", &upper);
+        let capitals = font.measure_text(&ctx, "PLAY", &lower);
+        assert!((upper_size.x - capitals.x).abs() < 0.01);
+        assert!(
+            upper_size.y > lower_size.y,
+            "the glyphs are taller than the fallback"
+        );
     }
 }
