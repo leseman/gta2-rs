@@ -669,7 +669,19 @@ else if (pSlope->field_2_gradient_level == 0)
         if (bReportStepUp) *pSlopeZDelta = 1;
         return false;                           // step up: allowed
     }
-    ...
+    pNext = GetEffectiveBlock_4DFE60(x, y + 1, z);
+    if (!pNext)
+    {
+        field_36E_bBlockedByTerrain = true;
+        break;                                  // nothing to step onto
+    }
+    if (IS_AIR_TYPE(pNext->field_B_slope_type))
+    {
+        field_36E_bBlockedByTerrain = true;
+        break;                                  // air below the step
+    }
+    if (bReportStepUp) *pSlopeZDelta = 1;
+    return false;                               // step up: allowed
 }
 if (pBlock->field_6_bottom & block_face::wall)
 {
@@ -680,8 +692,19 @@ if (pBlock->field_6_bottom & block_face::wall)
 So for a slope whose **gradient level is 0** - the top step, the one that
 reaches the full height of its block - the move is decided by the block
 *above the target* (which is where the ped ends up), and the wall bit on
-the slope's high-side face is skipped.  For the lower steps of the same
-slope the bit is still honoured.
+the slope's high-side face is skipped.  When the target has no level above
+it, the ped steps onto the target itself, which then has to exist and must
+not be air.  For the lower steps of the same slope the bit is still
+honoured.
+
+Two details of the engine's lookup matter:
+
+* `GetEffectiveBlock_4DFE60(x, y, z)` returns the block record of every
+  level *inside* the column - the "air" levels (block number 0) included -
+  and `NULL` only outside it.  The rebuild's `GmpMap::has_level` does the
+  same.
+* the slope byte of the "air" block is 0, so `IS_AIR_TYPE` is true for it:
+  a level that exists but holds air is not a target to step onto.
 
 GTA2 stores that wall bit on the high side of a slope to keep peds that
 are *below* it out: the placeholder block under the slope (slope byte
@@ -718,20 +741,20 @@ Two conditions and one consequence:
   of the move** and whose **gradient level is 0** - the top step, the one
   that reaches the full height of its block (`slope.higher == 1.0` in the
   rebuild's `SlopeGradient`);
-* the target cell has a **level at `z + 1`** (the engine looks the block
-  record up; the rebuild's `GmpMap::has_level` does the same, counting the
-  "air" levels the engine also returns);
 * the ped **lands on the level above**, so the faces at its current level
   - the slope's own high-side wall *and* the target's wall - are below its
   new position and cannot block it.  Only the faces of the level above
-  are consulted.
+  are consulted;
+* the target is either a column with a level at `z + 1` (the engine looks
+  the block record up) or - when it has no such level - a block at `z`
+  that exists and is not air.
 
-The rebuild now implements this in `GmpMap::wall_blocks_move` /
-`wall_blocks_crossing` / `is_step_up`: the crossed boundary is checked per
-axis, and for a step up the checks at the ped's current level are skipped
-while the checks at the level above remain.
+The rebuild implements this in `GmpMap::wall_blocks_move` /
+`wall_blocks_crossing` / `step_up_allowed`: the crossed boundary is checked
+per axis, and for a step up the checks at the ped's current level are
+skipped while the checks at the level above remain.
 
-### 18.4 The two map cases
+### 18.4 The three map cases
 
 **The platform at (160,132)** - reached from the north through two
 half-height slopes.  The top slope (level 4, slope byte 0x13) carries a
@@ -747,13 +770,39 @@ its side.  The ped climbing the slope was stopped by that bit.
 Both are the same rule: a wall bit that belongs to the level *below* the
 ped's destination must not block a step up onto the level above.
 
+**The ramp of the bonus stage `lorne2h`** - the third case, and the one
+that needed the full rule.  The player walks north from (118,126) to
+(118,125) to reach the top of the joint block:
+
+```
+(118,127) L3 north slope (0x06), z = 3.0 -> 3.5, no walls
+(118,126) L2 placeholder (0xFC)
+          L3 north slope (0x0A), z = 3.5 -> 4.0, north face WALL
+(118,125) L3 pavement (lid 64), z = 4.0, no walls
+          (the column ends here - there is no level 4)
+```
+
+The slope at (118,126) is the top step of the north slope and carries a
+wall bit on its north face - the face the player has to cross.  The
+target (118,125) has *no* level above its pavement, so the engine's first
+case (the block above the target) does not apply: the second case does -
+the target itself is there and it is not air, so the step up is allowed.
+
+The rebuild used to stop the player at the wall of the ramp, because it
+only knew the first case of the engine's rule: the target had no level
+above it, so the rebuild treated the move as an ordinary one and honoured
+the wall bit of the slope's own face.
+
 ### 18.5 Result
 
 The ped walks up the slopes onto the platform (z = 5) and onto the field
 (z = 6), and the railings and the platform edges still keep it where it
-belongs.  Tests: four unit tests in `src/map.rs` (step up, wall on the
-target above, wall below the step up, lower step of a slope) and two
-against the real `wil` map in `tests/renderer_smoke.rs`.
+belongs.  The player also walks up the ramp of the `lorne2h` bonus stage
+onto the pavement of the joint block (z = 4).  Tests: seven unit tests in
+`src/map.rs` (step up, wall on the target above, wall below the step up,
+lower step of a slope, the top step without a level above the target, a
+step up without a target and the ramp of the bonus stage) and one against
+the real `lorne2h` map in `src/renderer/tests.rs`.
 
 ## 19. Tile animations (the `ANIM` chunk) **[implemented in gta2-manager-rs]**
 

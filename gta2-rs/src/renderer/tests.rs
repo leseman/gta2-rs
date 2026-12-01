@@ -3600,6 +3600,59 @@ fn the_player_drowns_in_the_sea_of_the_first_city() {
     );
 }
 
+/// The ramp of the bonus stage `lorne2h` leads up to the pavement of the
+/// joint block.
+///
+/// The tile (118,126) is the top step of a north slope (0x0A) with a wall on
+/// its north face, and the tile (118,125) is the pavement at the level 3 -
+/// its column has no level above it.  The engine's slope rule lets the ped
+/// step up onto the pavement anyway; the rebuild used to stop it at the wall
+/// of the ramp.
+#[test]
+fn the_player_walks_up_the_ramp_of_the_bonus_stage() {
+    let data = std::fs::read("../data/lorne2h.gmp").expect("lorne2h.gmp");
+    let map = crate::map::parse_gmp(&data).expect("lorne2h.gmp should parse");
+    let mut renderer = test_renderer_with_sty();
+
+    // The player stands on the ramp (its surface is at z = 3.75 in the middle
+    // of the tile) and walks north.
+    renderer.set_player(
+        118.5,
+        126.5,
+        3.75,
+        180.0,
+        jumping_player_sprites(),
+        Some(&map),
+    );
+
+    for _ in 0..60 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        let player = renderer.player().expect("player");
+        if player.y < 126.0 {
+            break;
+        }
+    }
+
+    let player = renderer.player().expect("player");
+    assert!(
+        player.y < 126.0,
+        "the player should have walked north over the ramp, y = {}",
+        player.y
+    );
+    assert!(
+        (player.z - 4.0).abs() < 0.01,
+        "the player should stand on the pavement at z = 4, z = {}",
+        player.z
+    );
+}
+
 /// The jump into the water kills the player as well.
 #[test]
 fn the_player_drowns_when_they_jump_into_the_water() {
