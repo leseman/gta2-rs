@@ -95,6 +95,12 @@ impl StyFont {
         Ok(Self::from_sty(sty))
     }
 
+    /// Load the fonts from the raw data of a parsed `.sty` file.
+    pub fn from_data(sty_data: &[u8]) -> Result<Self, String> {
+        let sty = StyFile::parse(sty_data)?;
+        Ok(Self::from_sty(sty))
+    }
+
     /// Use the fonts of an already parsed style file.
     pub fn from_sty(sty: StyFile) -> Self {
         let pal = sty.extract_palette_data();

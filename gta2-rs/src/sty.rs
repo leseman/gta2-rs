@@ -1203,6 +1203,31 @@ mod tests {
         assert_eq!(font_uppercase('∞'), '∞');
     }
 
+    #[test]
+    fn probe_menu_font_colors() {
+        let data = std::fs::read("../data/fstyle.sty").expect("fstyle.sty");
+        let sty = StyFile::parse(&data).unwrap();
+        let pal = sty.extract_palette_data();
+        for font in [4usize, 6, 11, 13] {
+            for glyph in [0usize, 32] {
+                let s = sty.parse_font_glyph(&pal, font, glyph).unwrap();
+                let mut colors = std::collections::HashSet::new();
+                for p in s.pixels.chunks_exact(4) {
+                    if p[3] != 0 {
+                        colors.insert((p[0], p[1], p[2], p[3]));
+                    }
+                }
+                println!(
+                    "font {font} glyph {glyph} ({}x{}): {} colours {:?}",
+                    s.width,
+                    s.height,
+                    colors.len(),
+                    colors.iter().take(6).collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+
     /// The glyphs decode to sprites with the same palette as the rest of
     /// the style file.
     #[test]

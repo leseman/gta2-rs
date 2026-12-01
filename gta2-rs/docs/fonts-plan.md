@@ -306,51 +306,46 @@ Original notes for the phase:
    - Cache textures (or an atlas) per style+font; `NEAREST` sampling.
    - Prefer drawing whole strings in batches when feasible.
 
-### Phase 3 — Menu font substitution (font 6 focus)
+### Phase 3 — Menu font substitution (font 11 focus)
 
 Goal: replace the lookalike TTF for menu/front-end text with STY bitmap font(s),
-starting with menu font 6 while keeping fallbacks.
+starting with the title screen while keeping fallbacks.
 
-Status: **the font side is ready, the menu is not wired up yet.**  What is in
-place:
+Status: **infrastructure complete, integration pending.**
 
-- `sty::FONT_CHARSET` with the accented characters and the code table of the
-  translations, `sty::font_charset_char`, `sty::font_charset_glyph` and
-  `sty::font_uppercase`.
-- `StyFont::draw_text` / `measure_text` with a `TextStyle::uppercase` flag, so
-  a label of the upper case menu fonts can be drawn as it is.
-- The GXT decoder turns the codes of the translations into the letters of the
-  character set, in every language.
+**Completed:**
 
-What is still to do:
+- `sty_font::StyFont::from_data(sty_data)` to load from bytes.
+- `sty_font::TextStyle::uppercase` for upper-case conversion (menu fonts are
+  upper case only).
+- `sty::FONT_CHARSET` and `sty::font_charset_glyph`/`font_charset_char` for
+  the extended character set.
+- `game/state.rs` uses `sty::font_charset_char` to decode the GXT codes.
 
-1. **Pick the source style file and the font id**:
-   - The frontend of the game uses `fstyle.sty` (14 fonts, the menu fonts are
-     the ids 4 to 13; the community generator calls them `menu4` … `menu13`).
-   - The city styles have their own font 6 (42px, the community generator
-     calls it `pcwide`), which is the in-game font.
-   - The character set is the same in both, so the code works with either; the
-     font id only decides the size and the look.
-2. **Load the font cache in `GameApp`** (e.g. `menu_font: Option<StyFont>`),
-   loaded from `data/fstyle.sty` (or the confirmed source) at startup, with a
-   graceful fallback to the egui fonts if the file is missing.
-3. **Add a menu text helper**:
-   - `menu_label(...)` / `menu_button_text(...)` that draws STY glyphs, returns
-     `Response` for hover/click parity, and applies white/red/gray colors via tint.
-   - egui cannot draw a widget label with a bitmap font, so the buttons have to
-     become custom widgets (`allocate_exact_size` + `painter` + `interact`).
-4. **Incremental replacement in `game/menu.rs`**:
-   - Start with `draw_menu` titles, main menu, options headers, and common labels.
-   - Keep egui for: text editing fields, multi-line body text that needs wrapping,
-     and any controls where bitmap layout is awkward.
-   - Keep the TTF fallback global for non-menu screens until parity is validated.
-5. **Drop the TTF** once the menu no longer needs it:
+**Remaining:**
+
+1. **Add a menu font cache to `GameApp`**: store the `StyFont` with its
+   texture cache, or create it lazily on first use.
+2. **Add a helper to draw STY menu text**: a function that takes a label,
+   draws it with the menu font at the right size and colour, and returns the
+   `Response` for hover/click.
+3. **Replace egui text in `game/menu.rs`**:
+   - Update `draw_menu()` to use the new helper for titles and entries.
+   - Keep egui for buttons (the click handling is complex and the fonts are
+     the same size anyway).
+4. **Drop the TTF** once the menu no longer needs it:
    - `game/fonts.rs` registers `MicrogrammaD-Bold.ttf` as the proportional
-     family.  Without it the default egui fonts (which have the infinity sign
-     and the other missing characters) stay as the fallback family, so the
-     fallback still works.
-6. **Character normalization** (menu only): the labels of the menu are drawn in
-   upper case, which is what the original game does.
+     family.  Remove it, and the default egui fonts stay as the fallback
+     family, so missing characters still work.
+
+**Decision: font 11 of `fstyle.sty`**
+
+The frontend style (`fstyle.sty`) holds 14 fonts, and the menu uses fonts 4–13
+(community calls them `menu4` … `menu13`).  Font 11 is the 29px font that
+appears in the screenshot of `frontend/1.tga` (the game's original frontend
+menu image).  It has a blue-ish palette (not the red of the game fonts) and
+the characters match the title screen text.
+
 
 ### Phase 4 — In-game font usage (later)
 
