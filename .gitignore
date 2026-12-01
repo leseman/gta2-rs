@@ -14,3 +14,6 @@ data/*.002
 data/*.003
 data/*.004
 data/*.auto
+
+# Local research reference (binary/copyrighted).
+notes/GTA2 Scripting.doc
