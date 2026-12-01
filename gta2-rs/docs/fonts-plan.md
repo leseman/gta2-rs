@@ -1,8 +1,9 @@
 # Fonts: STY bitmap fonts vs current TTF (research + plan)
 
 Research notes for using GTA2’s original bitmap fonts from `.sty` files, especially
-for replacing the current egui TTF lookalikes (notably menu font usage). No code
-changes are included here; this is a plan document.
+for replacing the current egui TTF lookalikes (notably menu font usage). This is a
+plan document; phase 1 (STY font metadata/glyph lookup in `sty.rs`) is implemented,
+the later phases are not.
 
 ## Current implementation (rebuild)
 
@@ -56,15 +57,21 @@ changes are included here; this is a plan document.
 
 ### Glyph-to-character mapping
 
-High-confidence default: **`glyph_index = char_code - 32`** for printable ASCII.
+**`glyph_index = char_code - 33`** for printable characters (verified
+visually against `wil.sty` font 6 and `fstyle.sty` font 11):
 
-Evidence (from sampled `wil.sty`):
+- Glyph 0 is the exclamation mark `!`, glyph 15 is `0`, glyph 32 is `A`,
+  glyph 33 is `B` (the glyphs start at `!`, not at the space).
+- The fonts do **not** contain the space: the text system has to insert the
+  space (fixed advance) itself. This is the one part of the mapping that is
+  still open (see the open questions).
+- Font 0/1/6 and the frontend fonts all follow the same `char_code - 33`
+  layout in the sampled styles.
 
-- Font 0: space at 0, `!` at 1, `#` at 3, digits starting around ASCII-mapped slots,
-  letters in expected positions; `WASTED` maps to glyph indices 55,33,51,52,37,36.
-- Font 1: broad ASCII coverage (letters, digits, punctuation) consistent with
-  `char_code - 32`.
-- Font 6: ASCII-like coverage with different sizes/appearance than font 0/1.
+Earlier notes in this document used `char_code - 32` (space at glyph 0);
+that was an off-by-one from reading glyph sizes only. Rendering the glyphs
+showed the error: glyph 0 is a vertical bar with a gap (`!`), glyph 1 is the
+double quote, glyph 25 is the colon, and so on.
 
 Gaps (empty/non-rendered slots) are normal. **Do not hardcode extended slots**
 (font 5 indices >= ~95, accented/special characters) without visual confirmation
@@ -95,14 +102,21 @@ practice? verify).
 
 ### Phase 1 — STY font metadata (foundation)
 
+Status: **implemented** in `sty.rs` (`StyFontInfo`, `fonts`,
+`font_glyph_sprite_index`, `parse_font_glyph`, `font_char_glyph`,
+`font_char_sprite`) with headless tests for `wil`/`bil`/`ste` and `fstyle`.
+
 1. Add to `sty.rs`:
    - `StyFontInfo { base: u16, size: u16 }` (or equivalent).
    - `StyFile::fonts() -> Vec<StyFontInfo>` parsing FONB (`u16 count`, then `count` × `u16 size`, cumulative base).
    - `font_glyph_sprite_index(font_id, glyph_index) -> Option<usize>` =
      `sprite_graphic_bases()[5] + font.base + glyph_index` (bounds-checked).
-   - Convenience helpers: `font_glyph_sprite(pal, font_id, glyph_index)`, `font_char_sprite(pal, font_id, ch)` using `ch as u32 - 32`.
+   - Convenience helpers: `font_glyph_sprite_index(font_id, glyph_index)`,
+     `parse_font_glyph(pal, font_id, glyph_index)`, `font_char_glyph(font_id, ch)`
+     and `font_char_sprite(font_id, ch)` using `ch as u32 - 33`.
 2. Tests:
-   - Parse `wil.sty`: 7 fonts, expected bases/sizes, sum == SPRB font count, known indices (space → base sprite, `'A'` → base+579+33 for font 6).
+   - Parse `wil.sty`: 7 fonts, expected bases/sizes, sum == SPRB font count,
+     known indices (`!` → base sprite, `'A'` → base+579+32 for font 6).
    - Parse `fstyle.sty`: non-empty font list, sensible totals.
 
 ### Phase 2 — Bitmap glyph rendering + cache
@@ -166,8 +180,9 @@ starting with menu font 6 while keeping fallbacks.
 
 ## Character mapping policy (proposed)
 
-- Default: `glyph_index = char_code - 32` for Unicode code points that map into
-  the ASCII range used by the font (0..143/144/145 depending on font size).
+- Default: `glyph_index = char_code - 33` for Unicode code points that map into
+  the range used by the font (0..143/144/145 depending on font size, starting
+  at `!`).
 - Missing glyph: return `None`, then fallback (egui or `?`) — behavior depends
   on UI context (menu vs HUD vs debug).
 - Extended characters (accented, symbols beyond ASCII block): do **not** guess.

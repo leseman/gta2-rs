@@ -106,6 +106,20 @@ impl TileGroups {
     }
 }
 
+/// One font of the `FONB` section.
+///
+/// `FONB` starts with the number of fonts (`u16`), followed by the number
+/// of glyph sprites of every font (`u16` each).  The fonts share the font
+/// sprite range of `SPRB` (category 5) one after the other, so a font's
+/// glyph sprites start at `base` and run for `size` sprites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StyFontInfo {
+    /// First glyph sprite of the font, relative to the font sprite range.
+    pub base: u16,
+    /// Number of glyph sprites of the font.
+    pub size: u16,
+}
+
 /// Parsed STY file
 #[derive(Debug, Clone)]
 pub struct StyFile {
@@ -488,6 +502,94 @@ impl StyFile {
             .unwrap_or(0)
     }
 
+    /// The fonts of the `FONB` section.
+    ///
+    /// The section is a `u16` count followed by that many `u16` glyph
+    /// counts; the fonts are laid out back to back in the font sprite range
+    /// of `SPRB`, so the base of every font is the sum of the sizes before
+    /// it.  Returns an empty list when the style file has no `FONB` section.
+    ///
+    /// The city styles (`wil`, `bil`, `ste`) hold seven fonts of
+    /// `[144, 144, 144, 1, 1, 145, 144]` glyphs, which is the engine's
+    /// font 0 (the big in-game font) through font 6 (the menu font).  The
+    /// frontend style `fstyle` holds fourteen fonts instead.
+    pub fn fonts(&self) -> Vec<StyFontInfo> {
+        let Some(section) = self.get_section(b"FONB") else {
+            return Vec::new();
+        };
+        if section.data.len() < 2 {
+            return Vec::new();
+        }
+        let count = u16::from_le_bytes([section.data[0], section.data[1]]) as usize;
+        let mut fonts = Vec::with_capacity(count);
+        let mut base = 0u16;
+        for i in 0..count {
+            let offset = 2 + i * 2;
+            if offset + 2 > section.data.len() {
+                break;
+            }
+            let size = u16::from_le_bytes([section.data[offset], section.data[offset + 1]]);
+            fonts.push(StyFontInfo { base, size });
+            base = base.saturating_add(size);
+        }
+        fonts
+    }
+
+    /// The font sprite of a glyph.
+    ///
+    /// `glyph` is the index within the font; the result is the global `SPRX`
+    /// index, i.e. the font sprite range of `SPRB` (category 5) plus the
+    /// font's base plus the glyph.
+    ///
+    /// `None` when the style file has no such font, or when the glyph is
+    /// outside the font.
+    pub fn font_glyph_sprite_index(&self, font: usize, glyph: usize) -> Option<usize> {
+        let info = self.fonts().into_iter().nth(font)?;
+        if glyph >= info.size as usize {
+            return None;
+        }
+        let font_base = self.sprite_graphic_bases()?[5] as usize;
+        Some(font_base + info.base as usize + glyph)
+    }
+
+    /// Decode one glyph of a font.
+    ///
+    /// `glyph` is the index within the font, see [`StyFile::font_glyph_sprite_index`].
+    pub fn parse_font_glyph(
+        &self,
+        pal_data: &Option<PaletteData>,
+        font: usize,
+        glyph: usize,
+    ) -> Option<StySprite> {
+        let sprite = self.font_glyph_sprite_index(font, glyph)?;
+        self.parse_sprite(pal_data, sprite, SpritePalette::Own)
+    }
+
+    /// The glyph of the character in a font.
+    ///
+    /// The glyphs start at the exclamation mark: the engine indexes them by
+    /// `char_code - 33`, so glyph 0 is `!`, glyph 15 is `0` and glyph 32 is
+    /// `A`.  The fonts do **not** contain the space - the text system inserts
+    /// the space itself.
+    ///
+    /// `None` when the character is before `!` or the font is too small for
+    /// it.
+    pub fn font_char_glyph(&self, font: usize, ch: char) -> Option<usize> {
+        let glyph = (ch as u32).checked_sub(33)? as usize;
+        if glyph >= self.fonts().get(font)?.size as usize {
+            return None;
+        }
+        Some(glyph)
+    }
+
+    /// The global `SPRX` index of the glyph of a character.
+    ///
+    /// See [`StyFile::font_char_glyph`] for the character-to-glyph mapping.
+    pub fn font_char_sprite(&self, font: usize, ch: char) -> Option<usize> {
+        let glyph = self.font_char_glyph(font, ch)?;
+        self.font_glyph_sprite_index(font, glyph)
+    }
+
     /// The map object info of the `OBJI` section.
     ///
     /// Every entry is two bytes: the object type (the engine's "model") and
@@ -787,6 +889,132 @@ mod tests {
         assert!(section_types.contains(&b"PPAL"), "Should have PPAL section");
         assert!(section_types.contains(&b"PALX"), "Should have PALX section");
         assert!(section_types.contains(&b"SPRB"), "Should have SPRB section");
+    }
+
+    #[test]
+    fn the_fonb_section_holds_the_fonts_of_the_city_styles() {
+        for name in ["wil", "bil", "ste"] {
+            let path = format!("../data/{name}.sty");
+            let data = std::fs::read(&path).expect("the city style should exist");
+            let sty = StyFile::parse(&data).expect("the city style should parse");
+
+            let fonts = sty.fonts();
+            assert_eq!(fonts.len(), 7, "{name} has seven fonts");
+            let layout: Vec<(u16, u16)> = fonts.iter().map(|font| (font.base, font.size)).collect();
+            assert_eq!(
+                layout,
+                [
+                    (0, 144),
+                    (144, 144),
+                    (288, 144),
+                    (432, 1),
+                    (433, 1),
+                    (434, 145),
+                    (579, 144),
+                ]
+            );
+
+            // The fonts fill the font sprite range of `SPRB` exactly.
+            let font_sprites: u16 = fonts.iter().map(|font| font.size).sum();
+            let bases = sty.sprite_graphic_bases().expect("SPRB");
+            let sprx_entries = sty.sprite_index_count();
+            assert_eq!(
+                usize::from(font_sprites),
+                sprx_entries - usize::from(bases[5]),
+                "{name}: the fonts fill the font sprite range"
+            );
+        }
+    }
+
+    #[test]
+    fn the_fonb_section_of_the_frontend_style_holds_its_own_fonts() {
+        let data = std::fs::read("../data/fstyle.sty").expect("fstyle.sty should exist");
+        let sty = StyFile::parse(&data).expect("fstyle.sty should parse");
+
+        let fonts = sty.fonts();
+        assert_eq!(fonts.len(), 14, "fstyle has fourteen fonts");
+        let layout: Vec<(u16, u16)> = fonts.iter().map(|font| (font.base, font.size)).collect();
+        assert_eq!(
+            layout,
+            [
+                (0, 140),
+                (140, 1),
+                (141, 1),
+                (142, 140),
+                (282, 144),
+                (426, 144),
+                (570, 144),
+                (714, 144),
+                (858, 144),
+                (1002, 144),
+                (1146, 144),
+                (1290, 144),
+                (1434, 144),
+                (1578, 144),
+            ]
+        );
+
+        let sizes: Vec<u16> = fonts.iter().map(|font| font.size).collect();
+        assert_eq!(
+            sizes,
+            [140, 1, 1, 140, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144]
+        );
+    }
+
+    /// A glyph points into the font sprite range of `SPRB`: the glyph of
+    /// the exclamation mark of font 0 is the first font sprite, and the `A`
+    /// of font 6 is 32 glyphs after the base of the font (the glyphs start
+    /// at `!`, use `char_code - 33`, and the fonts have no space).
+    #[test]
+    fn a_font_glyph_points_at_the_font_sprite() {
+        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let sty = StyFile::parse(&data).expect("wil.sty should parse");
+
+        let font_base = sty.sprite_graphic_bases().expect("SPRB")[5] as usize;
+        assert_eq!(font_base, 1366);
+        assert_eq!(sty.font_char_sprite(0, '!'), Some(font_base));
+        assert_eq!(
+            sty.font_char_sprite(6, 'A'),
+            Some(font_base + 579 + usize::from(b'A') - 33)
+        );
+        assert_eq!(sty.font_char_sprite(6, '0'), Some(font_base + 579 + 15));
+        assert_eq!(sty.font_char_sprite(0, 'W'), Some(font_base + 87 - 33));
+
+        // The fonts do not contain the space, a character before `!`, and a
+        // glyph past the end of the font does not point at a sprite.
+        assert_eq!(sty.font_char_sprite(0, ' '), None);
+        assert_eq!(sty.font_char_sprite(0, '\n'), None);
+        assert_eq!(sty.font_glyph_sprite_index(0, 144), None);
+        assert_eq!(sty.font_glyph_sprite_index(7, 0), None);
+    }
+
+    /// The glyphs decode to sprites with the same palette as the rest of
+    /// the style file.
+    #[test]
+    fn a_font_glyph_decodes_to_a_sprite() {
+        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let sty = StyFile::parse(&data).expect("wil.sty should parse");
+        let pal = sty.extract_palette_data();
+
+        let a = sty
+            .parse_font_glyph(&pal, 0, sty.font_char_glyph(0, 'A').unwrap())
+            .expect("the A of the big font decodes");
+        assert!(a.width > 0);
+        assert!(a.height > 0);
+        assert_eq!(a.pixels.len(), a.width as usize * a.height as usize * 4);
+        assert!(
+            a.pixels.chunks_exact(4).any(|pixel| pixel[3] != 0),
+            "the A has opaque pixels"
+        );
+
+        // `!` is the first glyph; it is not empty.
+        let bang = sty
+            .parse_font_glyph(&pal, 0, 0)
+            .expect("the exclamation mark of the big font decodes");
+        assert!(
+            bang.pixels.chunks_exact(4).any(|pixel| pixel[3] != 0),
+            "the exclamation mark has opaque pixels"
+        );
     }
 
     /// The `SPEC` section holds the surface groups of the tiles.
