@@ -93,10 +93,10 @@ practice? verify).
 
 ## Current gaps in code
 
-- No `FONB` parsing in `sty.rs`.
-- No API to list fonts, get glyph sprite indices, or render STY glyphs.
-- Menu/HUD/UI text all go through egui TTF fonts; `∞` is handled by fallback fonts.
-- No atlas/cache for STY glyph textures.
+- STY fonts can be measured and drawn (`sty_font.rs`), but no game screen uses
+  them yet: menu/HUD/UI text still goes through egui TTF fonts, with `∞`
+  handled by the fallback fonts.
+- The space advance is the fallback font's space (see Phase 2).
 
 ## Recommended plan
 
@@ -120,6 +120,23 @@ Status: **implemented** in `sty.rs` (`StyFontInfo`, `fonts`,
    - Parse `fstyle.sty`: non-empty font list, sensible totals.
 
 ### Phase 2 — Bitmap glyph rendering + cache
+
+Status: **implemented** in `gta2-rs/src/sty_font.rs`, with headless tests.  The
+module reuses the `StyFile` of a style file and caches one egui texture per
+`(font, glyph)`, loaded with `NEAREST` and tinted when drawn.  The API is
+`StyFont::from_path` / `from_sty`, `font_count`, `glyph_count`,
+`has_glyph`, `measure_text` and `draw_text` (painter, position, alignment,
+text, `TextStyle`).  A character the font is missing - `∞`, or an empty glyph
+slot - is drawn with the egui fallback font of the style, and is logged once
+per `(font, char)` in debug builds.  The space is missing from every STY font;
+the fallback font supplies its advance, so set the fallback size to the
+height of the STY glyphs.  The glyphs carry the palette colours of the
+original game (a red menu font, for example) and `TextStyle::color` is
+multiplied with them: `WHITE` keeps the original art, other colours darken
+it.  Recolouring a glyph to another hue would need a mask/luminance mode and
+is left to Phase 3, once the per-state colours of the original are confirmed.
+
+Original notes for the phase:
 
 1. New module (suggested): `gta2-rs/src/game/sty_font.rs` (or `renderer/sty_font.rs`).
 2. Data model:
