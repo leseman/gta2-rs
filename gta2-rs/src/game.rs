@@ -33,6 +33,7 @@ mod cheats;
 mod fonts;
 mod gameplay;
 mod menu;
+mod menu_font;
 mod paths;
 mod state;
 
@@ -44,6 +45,7 @@ pub(in crate::game) use crate::renderer::{MapRenderer, PlayerInput, PlayerSprite
 pub(in crate::game) use crate::save;
 pub(in crate::game) use crate::scr::{ScrCar, ScrFile, ScrObject};
 pub(in crate::game) use crate::sty::{SpritePalette, StyFile};
+pub(in crate::game) use crate::sty_font::StyFont;
 pub(in crate::game) use eframe::egui;
 pub(in crate::game) use signal_hook::flag;
 pub(in crate::game) use std::collections::HashMap;
@@ -69,6 +71,8 @@ pub(in crate::game) use self::fonts::*;
 pub(in crate::game) use self::gameplay::*;
 #[allow(unused_imports)]
 pub(in crate::game) use self::menu::*;
+#[allow(unused_imports)]
+pub(in crate::game) use self::menu_font::*;
 #[allow(unused_imports)]
 pub(in crate::game) use self::paths::*;
 #[allow(unused_imports)]

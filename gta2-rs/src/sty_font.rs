@@ -22,6 +22,26 @@ struct Glyph {
     size: egui::Vec2,
 }
 
+/// How the colour of a [`TextStyle`] is applied to the glyphs of a font.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ColorMode {
+    /// Multiply the palette colours of the glyphs with the colour of the
+    /// style.
+    ///
+    /// `WHITE` draws the glyphs with the colours of the original game; any
+    /// other colour darkens them towards it.
+    #[default]
+    Multiply,
+    /// Replace the hue of the glyphs with the colour of the style and keep
+    /// their brightness.
+    ///
+    /// The body of the menu font of the game is white and its shadow is a
+    /// red gradient, so a recoloured label is the colour of the style with
+    /// the shadow still a shadow - which is how the selected entry of a menu
+    /// is drawn in red.
+    Recolor,
+}
+
 /// How to draw a piece of text with a `.sty` font.
 #[derive(Clone, Debug)]
 pub struct TextStyle {
@@ -29,22 +49,31 @@ pub struct TextStyle {
     pub font: usize,
     /// Scale of the glyphs (1.0 draws them at their original size).
     pub scale: f32,
-    /// The colour the glyphs are multiplied by.
+    /// The colour the glyphs are drawn with.
     ///
-    /// The glyphs keep the palette colours of the original game, so `WHITE`
-    /// draws them as they are; any other colour darkens them towards it.
+    /// How it is applied depends on [`TextStyle::color_mode`].
     pub color: egui::Color32,
+    /// How the colour of the style is applied to the glyphs.
+    pub color_mode: ColorMode,
     /// The egui font of the characters the `.sty` font does not have.
     ///
-    /// It also gives the width of the space: the original fonts have no
-    /// space glyph.  Set its size to the height of the `.sty` glyphs, so the
-    /// spaces and the fallback characters match the font.
+    /// It also gives the width of the space when [`TextStyle::space_advance`]
+    /// is `None`: the original fonts have no space glyph.  Set its size to
+    /// the height of the `.sty` glyphs, so the fallback characters match the
+    /// font.
     pub fallback: egui::FontId,
     /// Draw the text in upper case.
     ///
     /// The menu fonts of the game have upper case letters only, so the
     /// lower case of a label is drawn with the upper case glyph.
     pub uppercase: bool,
+    /// The width of a space, in the pixels of the unscaled font.
+    ///
+    /// The fonts of the game have no space glyph - the engine advances the
+    /// pen by a fixed amount instead - so the width of the space is a
+    /// constant of the font.  `None` uses the advance of the egui fallback
+    /// font instead.
+    pub space_advance: Option<f32>,
 }
 
 impl TextStyle {
@@ -54,14 +83,31 @@ impl TextStyle {
             font,
             scale,
             color,
+            color_mode: ColorMode::default(),
             fallback: egui::FontId::proportional(fallback_size),
             uppercase: false,
+            space_advance: None,
         }
     }
 
     /// Draw the text in upper case.
     pub fn with_uppercase(mut self, uppercase: bool) -> Self {
         self.uppercase = uppercase;
+        self
+    }
+
+    /// Apply the colour of the style to the glyphs in the given way.
+    pub fn with_color_mode(mut self, color_mode: ColorMode) -> Self {
+        self.color_mode = color_mode;
+        self
+    }
+
+    /// Advance the pen by `advance` pixels for a space.
+    ///
+    /// The advance is in the pixels of the unscaled font, like the width of
+    /// a glyph, so it is scaled with the rest of the text.
+    pub fn with_space_advance(mut self, advance: f32) -> Self {
+        self.space_advance = Some(advance);
         self
     }
 }
@@ -74,14 +120,23 @@ enum Piece {
     },
     /// A character of the egui fallback (or the space between two words).
     Text { galley: Arc<egui::Galley> },
+    /// A space of a fixed advance.
+    Space { width: f32 },
 }
+
+/// The key of a cached glyph.
+///
+/// The colour is part of the key because a recoloured glyph is a different
+/// texture: the hue is baked into the pixels of the texture.
+type GlyphKey = (usize, usize, Option<[u8; 4]>);
 
 /// The glyphs of one `.sty` style file, cached as textures.
 pub struct StyFont {
     sty: StyFile,
     pal: Option<PaletteData>,
-    /// `(font, glyph)` -> the glyph, or `None` when the glyph is empty.
-    glyphs: HashMap<(usize, usize), Option<Glyph>>,
+    /// `(font, glyph, colour)` -> the glyph, or `None` when the glyph is
+    /// empty.
+    glyphs: HashMap<GlyphKey, Option<Glyph>>,
     /// The missing characters that have already been logged, so a frame that
     /// draws the same text does not flood the log.
     logged_missing: HashSet<(usize, char)>,
@@ -128,22 +183,51 @@ impl StyFont {
     /// height but no pixels - count as missing, so they fall back to egui
     /// like the characters outside the font.
     pub fn has_glyph(&mut self, ctx: &egui::Context, font: usize, ch: char) -> bool {
-        self.glyph(ctx, font, ch).is_some()
+        self.glyph(ctx, font, ch, None).is_some()
     }
 
     /// The glyph of a character, decoded and cached on first use.
-    fn glyph(&mut self, ctx: &egui::Context, font: usize, ch: char) -> Option<&Glyph> {
+    ///
+    /// `recolor` is the colour the glyph is drawn in; `None` keeps the
+    /// colours of the original game.
+    fn glyph(
+        &mut self,
+        ctx: &egui::Context,
+        font: usize,
+        ch: char,
+        recolor: Option<egui::Color32>,
+    ) -> Option<&Glyph> {
         let glyph_index = self.sty.font_char_glyph(font, ch)?;
-        let key = (font, glyph_index);
+        let key: GlyphKey = (font, glyph_index, recolor.map(|color| color.to_array()));
         if !self.glyphs.contains_key(&key) {
-            let glyph = self.decode_glyph(ctx, font, glyph_index);
+            let glyph = self.decode_glyph(ctx, font, glyph_index, recolor);
             self.glyphs.insert(key, glyph);
         }
         self.glyphs.get(&key).and_then(|glyph| glyph.as_ref())
     }
 
+    /// The colour of a glyph pixel after the recolour.
+    ///
+    /// The hue of the pixel is replaced with the colour of the style and its
+    /// brightness is kept, so the white body of a glyph becomes the colour
+    /// of the style and its darker shadow stays a shadow.
+    fn recolor(pixel: [u8; 3], color: egui::Color32) -> [u8; 3] {
+        let brightness = pixel[0].max(pixel[1]).max(pixel[2]) as f32 / 255.0;
+        [
+            (color.r() as f32 * brightness).round() as u8,
+            (color.g() as f32 * brightness).round() as u8,
+            (color.b() as f32 * brightness).round() as u8,
+        ]
+    }
+
     /// Decode one glyph and upload it as a texture.
-    fn decode_glyph(&self, ctx: &egui::Context, font: usize, glyph_index: usize) -> Option<Glyph> {
+    fn decode_glyph(
+        &self,
+        ctx: &egui::Context,
+        font: usize,
+        glyph_index: usize,
+        recolor: Option<egui::Color32>,
+    ) -> Option<Glyph> {
         let sprite = self.sty.parse_font_glyph(&self.pal, font, glyph_index)?;
         if sprite.width == 0 || sprite.height == 0 {
             return None;
@@ -153,20 +237,44 @@ impl StyFont {
         if !sprite.pixels.chunks_exact(4).any(|pixel| pixel[3] != 0) {
             return None;
         }
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [sprite.width as usize, sprite.height as usize],
-            &sprite.pixels,
-        );
-        let name = format!("sty_font_{font}_{glyph_index}");
+        let (width, height) = (sprite.width as usize, sprite.height as usize);
+        let mut pixels = sprite.pixels;
+        if let Some(color) = recolor {
+            for pixel in pixels.chunks_exact_mut(4) {
+                if pixel[3] != 0 {
+                    let rgb = Self::recolor([pixel[0], pixel[1], pixel[2]], color);
+                    pixel[0] = rgb[0];
+                    pixel[1] = rgb[1];
+                    pixel[2] = rgb[2];
+                }
+            }
+        }
+        let image = egui::ColorImage::from_rgba_unmultiplied([width, height], &pixels);
+        let name = match recolor {
+            Some(color) => format!(
+                "sty_font_{font}_{glyph_index}_{}_{}_{}_{}",
+                color.r(),
+                color.g(),
+                color.b(),
+                color.a()
+            ),
+            None => format!("sty_font_{font}_{glyph_index}"),
+        };
         let texture = ctx.load_texture(name, image, egui::TextureOptions::NEAREST);
         Some(Glyph {
             texture,
-            size: egui::vec2(sprite.width as f32, sprite.height as f32),
+            size: egui::vec2(width as f32, height as f32),
         })
     }
 
     /// The pieces of a text line, the glyphs and the egui fallbacks.
     fn layout(&mut self, ctx: &egui::Context, text: &str, style: &TextStyle) -> Vec<Piece> {
+        // A recoloured glyph is a texture of its own, so the glyphs are
+        // looked up in the colour they are drawn in.
+        let recolor = match style.color_mode {
+            ColorMode::Multiply => None,
+            ColorMode::Recolor => Some(style.color),
+        };
         let mut pieces = Vec::with_capacity(text.chars().count());
         for ch in text.chars() {
             // The fonts of the game have upper case letters only, so the
@@ -176,8 +284,18 @@ impl StyFont {
             } else {
                 ch
             };
+            // The fonts have no space glyph: the engine advances the pen by
+            // a fixed amount instead.
+            if ch == ' ' {
+                if let Some(advance) = style.space_advance {
+                    pieces.push(Piece::Space {
+                        width: advance * style.scale,
+                    });
+                    continue;
+                }
+            }
             let glyph = self
-                .glyph(ctx, style.font, ch)
+                .glyph(ctx, style.font, ch, recolor)
                 .map(|glyph| (glyph.texture.clone(), glyph.size * style.scale));
             match glyph {
                 Some((texture, size)) => pieces.push(Piece::Glyph { texture, size }),
@@ -224,6 +342,8 @@ impl StyFont {
                     width += galley.size().x;
                     height = height.max(galley.size().y);
                 }
+                // A space is only an advance: it has no height of its own.
+                Piece::Space { width: advance } => width += advance,
             }
         }
         egui::vec2(width, height)
@@ -262,6 +382,12 @@ impl StyFont {
         let line = align.anchor_size(pos, size);
 
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        // A recoloured glyph already has the colour of the style baked into
+        // its texture, so it is not tinted again.
+        let tint = match style.color_mode {
+            ColorMode::Multiply => style.color,
+            ColorMode::Recolor => egui::Color32::WHITE,
+        };
         let mut x = line.left();
         for piece in pieces {
             match piece {
@@ -270,7 +396,7 @@ impl StyFont {
                     // on the same baseline, so a short glyph is moved down.
                     let y = line.top() + (line.height() - size.y);
                     let rect = egui::Rect::from_min_size(egui::pos2(x, y), size);
-                    painter.image(texture.id(), rect, uv, style.color);
+                    painter.image(texture.id(), rect, uv, tint);
                     x += size.x;
                 }
                 Piece::Text { galley } => {
@@ -279,6 +405,7 @@ impl StyFont {
                     painter.galley(egui::pos2(x, y), galley, style.color);
                     x += width;
                 }
+                Piece::Space { width: advance } => x += advance,
             }
         }
 
@@ -365,7 +492,7 @@ mod tests {
         let letters: f32 = ['P', 'L', 'A', 'Y']
             .into_iter()
             .map(|ch| {
-                font.glyph(&ctx, 6, ch)
+                font.glyph(&ctx, 6, ch, None)
                     .expect("the letter is in the font")
                     .size
                     .x
@@ -398,6 +525,86 @@ mod tests {
         let no_space = font.measure_text(&ctx, "AB", &style(6)).x;
         let with_space = font.measure_text(&ctx, "A B", &style(6)).x;
         assert!(with_space > no_space);
+    }
+
+    /// The fonts of the game have no space glyph, so the engine advances the
+    /// pen by a fixed amount.  The advance is a constant of the font and not
+    /// the width of the egui fallback, which is far too narrow for the big
+    /// font of the menu.
+    #[test]
+    fn the_space_advance_is_the_width_of_the_font() {
+        let ctx = test_ctx();
+        let mut font = wil_font();
+        let letters = font.measure_text(&ctx, "AB", &style(6)).x;
+        let fallback = font.measure_text(&ctx, "A B", &style(6)).x - letters;
+
+        let wide = style(6).with_space_advance(22.0);
+        let advance = font.measure_text(&ctx, "A B", &wide).x - letters;
+        assert!((advance - 22.0).abs() < 0.01, "the advance is {advance}");
+        assert!(
+            advance > fallback,
+            "the space of the menu font is wider than the egui fallback"
+        );
+    }
+
+    /// The advance of the space is scaled with the rest of the text.
+    #[test]
+    fn the_space_advance_is_scaled() {
+        let ctx = test_ctx();
+        let mut font = wil_font();
+        let one = style(6).with_space_advance(22.0);
+        let two = {
+            let mut style = style(6).with_space_advance(22.0);
+            style.scale = 2.0;
+            style
+        };
+        let letters = font.measure_text(&ctx, "AB", &one).x;
+        let letters2 = font.measure_text(&ctx, "AB", &two).x;
+        let advance = font.measure_text(&ctx, "A B", &one).x - letters;
+        let advance2 = font.measure_text(&ctx, "A B", &two).x - letters2;
+        assert!((advance2 - advance * 2.0).abs() < 0.01);
+    }
+
+    /// The recolour replaces the hue of a glyph and keeps its brightness: the
+    /// white body of a glyph becomes the colour of the style and the darker
+    /// shadow of the glyph stays a shadow.
+    #[test]
+    fn the_recolour_keeps_the_brightness() {
+        let red = egui::Color32::from_rgb(189, 8, 24);
+        // The white body of the glyph becomes the colour of the style.
+        assert_eq!(
+            StyFont::recolor([255, 255, 255], red),
+            [189, 8, 24],
+            "the white body is not the colour of the style"
+        );
+        // The shadow of the glyph stays a shadow: it is darker, but it has
+        // the same hue.
+        let shadow = StyFont::recolor([163, 7, 7], red);
+        assert!(shadow[0] < 189, "the shadow is not darker than the body");
+        assert!(
+            (shadow[0] as i32 - shadow[1] as i32).abs() > 100,
+            "the shadow has the colour of the style: {shadow:?}"
+        );
+        // A black pixel stays black.
+        assert_eq!(StyFont::recolor([0, 0, 0], red), [0, 0, 0]);
+    }
+
+    /// A recoloured glyph is a texture of its own, so it is cached under its
+    /// own key and the two versions of a glyph can be drawn side by side.
+    #[test]
+    fn a_recoloured_glyph_is_cached_separately() {
+        let ctx = test_ctx();
+        let mut font = wil_font();
+        assert!(font.has_glyph(&ctx, 6, 'A'));
+        assert_eq!(font.glyphs.len(), 1);
+
+        let red = egui::Color32::from_rgb(189, 8, 24);
+        assert!(font.glyph(&ctx, 6, 'A', Some(red)).is_some());
+        assert_eq!(font.glyphs.len(), 2);
+
+        // The plain glyph is still cached and still the same one.
+        assert!(font.glyph(&ctx, 6, 'A', None).is_some());
+        assert_eq!(font.glyphs.len(), 2);
     }
 
     #[test]

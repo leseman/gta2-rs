@@ -2,21 +2,25 @@
 
 Research notes for using GTA2’s original bitmap fonts from `.sty` files, especially
 for replacing the current egui TTF lookalikes (notably menu font usage). This is a
-plan document; phase 1 (STY font metadata/glyph lookup in `sty.rs`) is implemented,
-the later phases are not.
+plan document; phase 1 (STY font metadata/glyph lookup in `sty.rs`), phase 2
+(bitmap glyph rendering) and phase 3 (menu font substitution) are implemented, the
+later phases are not.
 
 ## Current implementation (rebuild)
 
-- UI/menu/HUD text uses **egui with TTF fonts**, not STY bitmap fonts.
+- The **front end menus are drawn with the original bitmap font** of the style
+  file of the city - font 6 of `wil.sty` / `ste.sty` / `bil.sty` - and the
+  selected entry is red (`gta2-rs/src/game/menu.rs`, `gta2-rs/src/game/menu_font.rs`).
+  The font is scaled down when a menu does not fit into the 640x480 window.
+- The remaining screens (HUD, audio setup, display setup, area select, ...) still
+  use **egui with TTF fonts**.
   - `gta2-rs/src/game/fonts.rs` loads `MicrogrammaD-Bold.ttf` (searched near exe
     and in common repo locations), registers it as font `microgramma`, and keeps
     fallback fonts behind it (for missing glyphs like `∞`).
   - HUD `renderer/hud.rs`: `INFINITE_AMMO_TEXT = "∞"`, rendered via egui text
     (falls back to TTF fallback fonts because the game font lacks the glyph).
-- Menu text is drawn with `egui::RichText` in `gta2-rs/src/game/menu.rs` (many
-  `.heading()` calls). There is no STY font renderer or FONB parser in the codebase.
-- `sty.rs` already parses STY structure (sections, SPRB/SPRX/SPRG, palettes) and
-  has `parse_sprite()` for sprite graphics. It does **not** parse `FONB`.
+- `sty.rs` parses the STY structure (sections, SPRB/SPRX/SPRG, FONB, palettes)
+  and `sty_font.rs` decodes the glyphs of the fonts into egui textures.
 
 ## STY font format (findings)
 
@@ -216,9 +220,15 @@ width; a width of 0 would skip the character.
 Conclusion for now: glyph 77 is most likely a **per-font blank/placeholder
 slot**, not a universal space glyph. The space is probably a per-font constant
 advance in the engine (roughly `glyph77_width - 2..4`, or a hardcoded value),
-but that is **not confirmed**. Keep the `StyFont` fallback space advance until
-there is engine evidence; do not adopt glyph 77 or the generator's constants as
-the space advance without it.
+but that is **not confirmed**.
+
+`StyFont` therefore keeps the egui fallback space advance by default
+(`TextStyle::space_advance` is `None`): the engine behaviour is still unknown,
+so the fallback is used everywhere except where a font is known to need
+another advance.  The **menu font is the one exception** (Phase 3): it uses the
+22px advance of the community generator (`pcwide`), because the fallback space
+of the egui font is 9.56px and cramps the words of the menu together.  Glyph 77
+itself is never used as a space.
 
 Gaps (empty/non-rendered slots) are normal. **Do not hardcode extended slots**
 (font 5 indices >= ~95, accented/special characters) without visual confirmation
@@ -235,15 +245,37 @@ The FONB layout differs by STY file:
 
 **Implication:** “font id 6” means different things depending on which `.sty` is
 loaded. Menu substitution must specify the **source style file** and confirm which
-font id is the original menu font in that context (frontend uses `fstyle.sty` in
-practice? verify).
+font id is the original menu font in that context.
+
+### Which font is the menu font (Phase 3 finding)
+
+The glyph artwork of every font of `wil.sty`, `bil.sty` and `ste.sty` was
+compared by hashing the decoded pixels: **the fonts 0-6 are byte-identical in
+the three city styles**, and font 6 is the big white font (42px tall, the
+upper case ASCII only) the menus of the original game are drawn with.
+
+The frontend style `fstyle.sty` holds 14 fonts (the community calls them
+`menu4` … `menu13`).  **None of them matches the city font 6**: the biggest
+fstyle font is 29px tall and its artwork is different.  So the frontend menus
+of the original game are not drawn with a font of `fstyle.sty` - they use the
+font of the style file of the city that is loaded, which is also the file the
+engine loads for the city (`wil.sty` / `ste.sty` / `bil.sty`).
+
+The colour of the menu font is a further hint: the body of the glyphs of font
+6 is palette index 255 (white) and the shadow underneath the letters is a red
+ramp (indices 1-14, from `(163,7,7)` to `(247,231,231)`).  All 16384 physical
+palettes of `wil.sty` and `fstyle.sty` were scanned for a red-bodied variant of
+that palette - **there is none**.  The engine therefore recolours the glyphs at
+runtime (palette write, tint or blit); the exact mechanism is still unknown
+(see the open questions).
 
 ## Current gaps in code
 
-- STY fonts can be measured and drawn (`sty_font.rs`), but no game screen uses
-  them yet: menu/HUD/UI text still goes through egui TTF fonts, with `∞`
-  handled by the fallback fonts.
-- The space advance is the fallback font's space (see Phase 2).
+- The menus of the front end use the bitmap font of the city style file (Phase 3).
+  The **bespoke screens** - audio setup, display setup, area select, the briefs,
+  the high scores, the HUD - still use egui text.
+- The space advance is the fallback font's space by default; only the menu font
+  uses the 22px advance of the font (see "The space character / glyph 77").
 - The character set of the fonts and the decoding of the translations are in
   the code (`sty::FONT_CHARSET`, `game/state.rs`), so the accented characters
   of the translations can be drawn with the menu font.
@@ -285,8 +317,9 @@ STY glyphs.  Adopt a measured/constant space advance per font only once engine
 behaviour is confirmed.  The glyphs carry the palette colours of the
 original game (a red menu font, for example) and `TextStyle::color` is
 multiplied with them: `WHITE` keeps the original art, other colours darken
-it.  Recolouring a glyph to another hue would need a mask/luminance mode and
-is left to Phase 3, once the per-state colours of the original are confirmed.
+it.  Phase 3 added `TextStyle::color_mode` with the second mode `Recolor`,
+which replaces the hue of the glyph and keeps its brightness - that is how the
+selected entry of a menu is drawn in red.
 
 Original notes for the phase:
 
@@ -306,46 +339,67 @@ Original notes for the phase:
    - Cache textures (or an atlas) per style+font; `NEAREST` sampling.
    - Prefer drawing whole strings in batches when feasible.
 
-### Phase 3 — Menu font substitution (font 11 focus)
+### Phase 3 — Menu font substitution
 
 Goal: replace the lookalike TTF for menu/front-end text with STY bitmap font(s),
 starting with the title screen while keeping fallbacks.
 
-Status: **infrastructure complete, integration pending.**
+Status: **implemented.**
 
-**Completed:**
+**Decision: font 6 of the city style file (`wil.sty` / `ste.sty` / `bil.sty`)**
 
-- `sty_font::StyFont::from_data(sty_data)` to load from bytes.
-- `sty_font::TextStyle::uppercase` for upper-case conversion (menu fonts are
-  upper case only).
-- `sty::FONT_CHARSET` and `sty::font_charset_glyph`/`font_charset_char` for
-  the extended character set.
-- `game/state.rs` uses `sty::font_charset_char` to decode the GXT codes.
+The earlier draft of this plan named font 11 of `fstyle.sty`.  That was wrong:
+the glyph artwork of all 14 fonts of `fstyle.sty` was compared with the fonts
+of the city styles, and **no fstyle font matches the menu font** (the fstyle
+fonts are at most 29px tall, the menu font is 42px).  Font 6 of the city
+styles is the big white font with the upper case ASCII only, and it is the
+font the original menus are drawn with.  The font of the menus follows the
+city that is loaded (`current_map.style`), which is also the style file the
+engine loads for that city.
 
-**Remaining:**
+**What was implemented**
 
-1. **Add a menu font cache to `GameApp`**: store the `StyFont` with its
-   texture cache, or create it lazily on first use.
-2. **Add a helper to draw STY menu text**: a function that takes a label,
-   draws it with the menu font at the right size and colour, and returns the
-   `Response` for hover/click.
-3. **Replace egui text in `game/menu.rs`**:
-   - Update `draw_menu()` to use the new helper for titles and entries.
-   - Keep egui for buttons (the click handling is complex and the fonts are
-     the same size anyway).
-4. **Drop the TTF** once the menu no longer needs it:
-   - `game/fonts.rs` registers `MicrogrammaD-Bold.ttf` as the proportional
-     family.  Remove it, and the default egui fonts stay as the fallback
-     family, so missing characters still work.
+- `gta2-rs/src/game/menu_font.rs`: the constants of the menu font
+  (`MENU_FONT = 6`, `MENU_FONT_HEIGHT = 42`, `MENU_SPACE_ADVANCE = 22`,
+  `MENU_SELECTED_COLOR = rgb(189, 8, 24)`, the spacing of the menu), the
+  `menu_text_style()` helper and `load_menu_font()`.
+- `GameApp::menu_font()`: a lazy cache of the `StyFont` of the city, loaded
+  again when the city (and with it the style file) changes.
+- `GameApp::draw_menu()`: the titles and the entries of the menu are drawn
+  with the bitmap font.  The font is scaled **down** (never up) until the menu
+  fits into the 640x480 window - the save list has nine entries, which do not
+  fit at the original size.  The invisible widget behind the text keeps the
+  mouse working.
+- `GameApp::draw_confirm()`: the title and the two entries are drawn with the
+  bitmap font; the question in between stays egui text, because a sentence does
+  not fit into the width of the window in the font of the game.
+- The **selected entry is red**: the white body of a glyph is recoloured to
+  `rgb(189, 8, 24)`, the red of the "2" of the GTA2 logo
+  (`data/frontend/old 1.tga`).  The recolour replaces the hue of the pixel and
+  keeps its brightness, so the shadow underneath the letters stays a shadow.
+  It is baked into the texture of the glyph (`ColorMode::Recolor`), because the
+  egui tint would only darken the glyph towards the colour.
+- The menu falls back to the egui font when the style file is missing, so the
+  game still starts without the data files.
 
-**Decision: font 11 of `fstyle.sty`**
+**Scope**: every menu drawn by `draw_menu()` - title, play, pause, options,
+language setup, the save/load/delete lists and the confirm dialogs - and their
+titles.  The bespoke screens (audio setup, display setup, area select) still
+use egui text.
 
-The frontend style (`fstyle.sty`) holds 14 fonts, and the menu uses fonts 4–13
-(community calls them `menu4` … `menu13`).  Font 11 is the 29px font that
-appears in the screenshot of `frontend/1.tga` (the game's original frontend
-menu image).  It has a blue-ish palette (not the red of the game fonts) and
-the characters match the title screen text.
+**Tests**
 
+- `sty_font.rs`: the recolour keeps the brightness (the white body becomes the
+  colour of the style, the shadow stays a shadow), a recoloured glyph is
+  cached under its own key, and the space advance is the width of the font and
+  is scaled with the rest of the text.
+- `game/tests.rs`: a headless 640x480 frame paints the menu with the bitmap
+  font of the style file (the textures are named `sty_font_...`), the selected
+  entry is red, and the menu of the save slots fits into the window.
+
+**Still open**: the exact space advance of the engine (22px is the value of
+the community font generator), and the mechanism the engine uses to recolour
+the glyphs.
 
 ### Phase 4 — In-game font usage (later)
 
@@ -393,18 +447,23 @@ the characters match the title screen text.
 
 ## Open questions / RE follow-ups
 
-- Which STY/font id is the authoritative menu font for the current frontend flow?
-  (`fstyle.sty` fonts vs city `wil/bil/ste` fonts.)
+- ~~Which STY/font id is the authoritative menu font for the current frontend flow?~~
+  **Answered**: font 6 of the city style file (`wil`/`ste`/`bil`); no font of
+  `fstyle.sty` matches it.
 - `first character` in the official formula: its value/source per font, and
   whether any font uses something other than `!` (33).
 - How the engine advances a space: hardcoded constant vs per-font value vs a
-  glyph reference. Is glyph 77 ever referenced by a character code?
+  glyph reference. Is glyph 77 ever referenced by a character code?  The menu
+  uses 22px (the value of the community generator) until this is answered.
 - Whether the engine upper cases the text of the menu itself, or whether the
   translations were written in upper case (the German menu strings use `Ö`
   and `Ü`, so the upper case codes are the ones the game uses there).
 - Spacing/kerning/baseline/line-height rules for each font id.
-- Whether original draws STY fonts with recolor/tint/shadow effects in specific
-  contexts (menus, HUD, dialogue).
+- **How the engine recolours the selected menu entry red.**  There is no red
+  palette for the font in the style files, so the engine changes the colour of
+  the glyphs at runtime - palette write, tint or blit.  The rebuild uses a
+  luminance preserving hue replacement, which looks the same, but the original
+  mechanism is still unknown.
 - Which font the dialogue and the mission texts use, and whether the lower
   case characters of the character set (glyphs 118 to 143) are the ones the
   original game shows for the translations.

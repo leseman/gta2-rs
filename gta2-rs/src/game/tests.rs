@@ -132,6 +132,8 @@ fn test_app() -> GameApp {
         pending_save_slot: 0,
         pending_load: None,
         briefs: Vec::new(),
+        menu_font: None,
+        menu_font_style: None,
         player_slots: vec![],
         selected_slot: 0,
         areas: vec![],
@@ -226,6 +228,189 @@ fn measure_results(play: PlayMode) -> (f32, f32) {
         });
     });
     measured
+}
+
+/// The size of the window of the original game.
+const VIEWPORT: egui::Vec2 = egui::vec2(640.0, 480.0);
+
+/// Run a screen inside a real 640x480 egui frame and return what it painted.
+///
+/// The app is pointed at the data directory of the repository, so the menus
+/// find the style file with the bitmap font.
+fn render_screen(
+    app: &mut GameApp,
+    draw: fn(&mut GameApp, &mut egui::Ui),
+) -> (egui::Context, egui::FullOutput) {
+    render_screen_in(
+        app,
+        PathBuf::from(DATA).parent().unwrap().to_path_buf(),
+        draw,
+    )
+}
+
+/// The same, but with a game root of our own.
+fn render_screen_in(
+    app: &mut GameApp,
+    game_root: PathBuf,
+    draw: fn(&mut GameApp, &mut egui::Ui),
+) -> (egui::Context, egui::FullOutput) {
+    app.game_root = game_root;
+    app.gxt = Gxt::load(Path::new(&format!("{DATA}/e.gxt"))).unwrap_or_default();
+
+    let ctx = egui::Context::default();
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(egui::Rect::from_min_max(
+        egui::Pos2::ZERO,
+        egui::pos2(VIEWPORT.x, VIEWPORT.y),
+    ));
+    let output = ctx.run(raw, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| draw(app, ui));
+    });
+    (ctx, output)
+}
+
+/// The textures of a frame, by their id.
+///
+/// Only the textures the frame uploaded itself are in here; the atlas of the
+/// egui fonts is in there as well, so the caller has to tell them apart.
+fn frame_textures(output: &egui::FullOutput) -> HashMap<egui::TextureId, &egui::ColorImage> {
+    let mut textures = HashMap::new();
+    for (id, delta) in &output.textures_delta.set {
+        if let egui::epaint::ImageData::Color(image) = &delta.image {
+            textures.insert(*id, image.as_ref());
+        }
+    }
+    textures
+}
+
+/// The names of the textures of the frame.
+///
+/// The bitmap glyphs are uploaded under the name `sty_font_<font>_<glyph>`,
+/// with the colour of the glyph appended when it was recoloured.
+fn texture_names(
+    ctx: &egui::Context,
+    output: &egui::FullOutput,
+) -> HashMap<egui::TextureId, String> {
+    let manager = ctx.tex_manager();
+    let manager = manager.read();
+    frame_textures(output)
+        .keys()
+        .filter_map(|id| manager.meta(*id).map(|meta| (*id, meta.name.clone())))
+        .collect()
+}
+
+/// The brightest pixel of a texture, ignoring the transparent ones.
+fn brightest_pixel(image: &egui::ColorImage) -> Option<[u8; 4]> {
+    image
+        .pixels
+        .iter()
+        .filter(|pixel| pixel[3] != 0)
+        .max_by_key(|pixel| pixel[0].max(pixel[1]).max(pixel[2]))
+        .map(|pixel| pixel.to_array())
+}
+
+/// The rectangle the glyphs of the frame cover.
+fn painted_bounds(output: &egui::FullOutput) -> Option<egui::Rect> {
+    let mut bounds: Option<egui::Rect> = None;
+    for shape in &output.shapes {
+        let egui::epaint::Shape::Mesh(mesh) = &shape.shape else {
+            continue;
+        };
+        for vertex in &mesh.vertices {
+            let point = egui::pos2(vertex.pos.x, vertex.pos.y);
+            bounds = Some(match bounds {
+                Some(rect) => rect.union(egui::Rect::from_min_max(point, point)),
+                None => egui::Rect::from_min_max(point, point),
+            });
+        }
+    }
+    bounds
+}
+
+/// The menus of the game are drawn with the bitmap font of the style file,
+/// not with the egui font.
+#[test]
+fn the_menu_is_drawn_with_the_bitmap_font() {
+    let mut app = test_app();
+    let (ctx, output) = render_screen(&mut app, |app, ui| app.show_title(ui));
+    let textures = frame_textures(&output);
+    let names = texture_names(&ctx, &output);
+
+    // The glyphs of the font are uploaded as textures of their own, under
+    // the name of the font and the glyph.
+    let glyphs: Vec<&egui::ColorImage> = names
+        .iter()
+        .filter(|(_, name)| name.starts_with("sty_font_"))
+        .filter_map(|(id, _)| textures.get(id).copied())
+        .collect();
+    assert!(
+        !glyphs.is_empty(),
+        "the title menu painted no bitmap glyphs at all"
+    );
+
+    // The body of a glyph is white in the original font...
+    assert!(
+        glyphs
+            .iter()
+            .any(|image| brightest_pixel(image) == Some([255, 255, 255, 255])),
+        "no glyph with the white body of the original font was drawn"
+    );
+    // ... and the selected entry is drawn in red.
+    assert!(
+        names.values().any(|name| name.ends_with("_189_8_24_255")),
+        "the selected entry was not drawn in the red of the game"
+    );
+    assert!(
+        glyphs
+            .iter()
+            .any(|image| brightest_pixel(image) == Some([189, 8, 24, 255])),
+        "the red glyph is not the red of the logo of the game"
+    );
+}
+
+/// Without the style file the menu falls back to the egui font, so the game
+/// still starts when the data files are missing.
+#[test]
+fn the_menu_falls_back_to_egui_without_the_style_file() {
+    let mut app = test_app();
+    let (ctx, output) = render_screen_in(
+        &mut app,
+        PathBuf::from("/nonexistent/game/root"),
+        |app, ui| app.show_title(ui),
+    );
+    let names = texture_names(&ctx, &output);
+    assert!(
+        !names.values().any(|name| name.starts_with("sty_font_")),
+        "the menu drew bitmap glyphs although there is no style file"
+    );
+    // The menu is still there: it is drawn with the egui font, which paints
+    // text instead of textured glyphs.
+    let text_shapes = output
+        .shapes
+        .iter()
+        .filter(|shape| matches!(shape.shape, egui::epaint::Shape::Text(_)))
+        .count();
+    assert!(text_shapes > 0, "the menu painted no text at all");
+}
+
+/// The menu of the save slots has nine entries, which do not fit into the
+/// window at the original size of the font.
+#[test]
+fn the_menu_fits_into_the_window() {
+    let mut app = test_app();
+    let (_ctx, output) = render_screen(&mut app, |app, ui| {
+        app.screen = Screen::LoadGame;
+        app.show_load_game(ui)
+    });
+    let bounds = painted_bounds(&output).expect("the menu painted something");
+    assert!(
+        bounds.min.x >= -0.5 && bounds.min.y >= -0.5,
+        "the menu starts outside of the window: {bounds:?}"
+    );
+    assert!(
+        bounds.max.x <= VIEWPORT.x + 0.5 && bounds.max.y <= VIEWPORT.y + 0.5,
+        "the menu does not fit into {VIEWPORT:?}: {bounds:?}"
+    );
 }
 
 #[test]
@@ -1355,6 +1540,8 @@ text_speed = 3
         pending_save_slot: 0,
         pending_load: None,
         briefs: Vec::new(),
+        menu_font: None,
+        menu_font_style: None,
         player_slots: vec![],
         selected_slot: 0,
         areas: vec![],

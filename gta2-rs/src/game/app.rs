@@ -115,6 +115,13 @@ pub struct GameApp {
     pub(super) pending_load: Option<save::SaveGame>,
     /// Mission dialogue available to read back (empty until missions exist).
     pub(super) briefs: Vec<Brief>,
+    /// The bitmap font of the menus, loaded from the style file of the city.
+    pub(super) menu_font: Option<StyFont>,
+    /// The style file the menu font was loaded from.
+    ///
+    /// The font is loaded again when the city - and with it the style file -
+    /// changes.
+    pub(super) menu_font_style: Option<String>,
 }
 
 /// egui key → DirectInput scancode (mirrors manager `controls::egui_key_to_dik`).
@@ -337,6 +344,8 @@ impl GameApp {
             pending_save_slot: 0,
             pending_load: None,
             briefs: Vec::new(),
+            menu_font: None,
+            menu_font_style: None,
             player_slots,
             selected_slot: 0,
             areas,
@@ -395,6 +404,21 @@ impl GameApp {
 
     pub(super) fn label(&self, key: &str, fallback: &str) -> String {
         self.gxt.get(key).unwrap_or(fallback).to_string()
+    }
+
+    /// The bitmap font of the menus.
+    ///
+    /// The menu font is the big white font of the style file of the city
+    /// that is loaded - font 6 of `wil.sty`, `ste.sty` and `bil.sty`, which
+    /// hold the same glyphs.  It is loaded the first time a menu draws a
+    /// label, and again when the city changes.
+    pub(super) fn menu_font(&mut self) -> Option<&mut StyFont> {
+        let style = self.current_map.style;
+        if self.menu_font_style.as_deref() != Some(style) {
+            self.menu_font = load_menu_font(&self.game_root, style);
+            self.menu_font_style = Some(style.to_string());
+        }
+        self.menu_font.as_mut()
     }
 
     /// Display name for a DIK scancode.

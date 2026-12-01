@@ -272,18 +272,132 @@ impl GameApp {
     /// Draw a vertical menu and return what the player picked.  Handles
     /// Up/Down (skipping disabled entries), Enter, Escape, mouse hover and
     /// left click.  Disabled entries are greyed out and cannot be selected.
+    ///
+    /// The labels are drawn with the bitmap font of the game - the big white
+    /// font of the style file - and the selected entry is red.
     pub(super) fn draw_menu(
         &mut self,
         ui: &mut egui::Ui,
         title: Option<&str>,
         entries: &[MenuEntry],
     ) -> MenuNav {
-        ui.add_space(40.0);
+        let lines = entries.len() + usize::from(title.is_some());
+        let scale = self.menu_font_scale(ui, title, entries, lines, 0.0);
+        ui.add_space(MENU_TOP_SPACE);
+        self.draw_menu_scaled(ui, title, entries, scale)
+    }
+
+    /// The size the menu font is drawn with.
+    ///
+    /// The font of the game is big: the menu of the save slots has nine
+    /// entries, which do not fit into 640x480 at their original size.  The
+    /// font is scaled down until the menu fits into the window, and never
+    /// scaled up.
+    fn menu_font_scale(
+        &mut self,
+        ui: &egui::Ui,
+        title: Option<&str>,
+        entries: &[MenuEntry],
+        lines: usize,
+        extra_height: f32,
+    ) -> f32 {
+        let height = ui.available_height()
+            - MENU_TOP_SPACE
+            - MENU_TITLE_SPACE
+            - MENU_BOTTOM_SPACE
+            - MENU_ENTRY_SPACING * lines.saturating_sub(1) as f32
+            - extra_height;
+        let mut scale = if lines == 0 {
+            1.0
+        } else {
+            (height / (lines as f32 * MENU_FONT_HEIGHT)).min(1.0)
+        };
+
+        // The widest label has to fit into the window as well.
+        let widest = self.menu_text_width(ui, title, entries);
+        if widest > 0.0 {
+            scale = scale.min(ui.available_width() / widest);
+        }
+
+        scale.clamp(MENU_MIN_FONT_SCALE, 1.0)
+    }
+
+    /// The width of the widest label of a menu, at the original size.
+    fn menu_text_width(
+        &mut self,
+        ui: &egui::Ui,
+        title: Option<&str>,
+        entries: &[MenuEntry],
+    ) -> f32 {
+        let Some(font) = self.menu_font() else {
+            return 0.0;
+        };
+        let ctx = ui.ctx().clone();
+        let style = menu_text_style(1.0, false, true);
+        let mut widest = 0.0f32;
+        for entry in entries {
+            widest = widest.max(font.measure_text(&ctx, &entry.label, &style).x);
+        }
+        if let Some(title) = title {
+            widest = widest.max(font.measure_text(&ctx, title, &style).x);
+        }
+        widest
+    }
+
+    /// Draw a label of the menu with the bitmap font of the game.
+    ///
+    /// The label is drawn with the big white font of the style file, and the
+    /// selected entry is red.  The response of the invisible widget behind
+    /// the text is returned, so the mouse still works.
+    fn draw_menu_label(
+        &mut self,
+        ui: &mut egui::Ui,
+        text: &str,
+        selected: bool,
+        enabled: bool,
+        scale: f32,
+    ) -> egui::Response {
+        let style = menu_text_style(scale, selected, enabled);
+        let ctx = ui.ctx().clone();
+        let Some(font) = self.menu_font() else {
+            // Without the style file the menu falls back to the egui font.
+            let color = if !enabled {
+                MENU_DISABLED_COLOR
+            } else if selected {
+                MENU_SELECTED_COLOR
+            } else {
+                egui::Color32::WHITE
+            };
+            return ui.add_enabled(
+                enabled,
+                egui::Button::new(egui::RichText::new(text).heading().color(color)).frame(false),
+            );
+        };
+        let size = font.measure_text(&ctx, text, &style);
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        font.draw_text(
+            &ui.painter(),
+            rect.left_top(),
+            egui::Align2::LEFT_TOP,
+            text,
+            &style,
+        );
+        response
+    }
+
+    /// Draw a vertical menu with the menu font at the given size.
+    fn draw_menu_scaled(
+        &mut self,
+        ui: &mut egui::Ui,
+        title: Option<&str>,
+        entries: &[MenuEntry],
+        scale: f32,
+    ) -> MenuNav {
         if let Some(title) = title {
             ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new(title).heading().strong());
+                self.draw_menu_label(ui, title, false, true, scale);
             });
-            ui.add_space(28.0);
+            ui.add_space(MENU_TITLE_SPACE);
         }
 
         let n = entries.len();
@@ -330,24 +444,13 @@ impl GameApp {
         let mut nav = MenuNav::None;
         for (i, entry) in entries.iter().enumerate() {
             let selected = self.menu_selected == i;
-            let color = if !entry.enabled {
-                egui::Color32::from_gray(120)
-            } else if selected {
-                egui::Color32::RED
-            } else {
-                egui::Color32::WHITE
-            };
             let text = entry.label.clone();
 
             let mut clicked = false;
             ui.vertical_centered(|ui| {
-                // A frameless button looks exactly like the original title
-                // screen labels but still reacts to the mouse.
-                let response = ui.add_enabled(
-                    entry.enabled,
-                    egui::Button::new(egui::RichText::new(text).heading().color(color))
-                        .frame(false),
-                );
+                // The label is drawn with the bitmap font of the game; the
+                // invisible widget behind it reacts to the mouse.
+                let response = self.draw_menu_label(ui, &text, selected, entry.enabled, scale);
                 if entry.enabled && response.hovered() {
                     self.menu_selected = i;
                 }
@@ -357,7 +460,7 @@ impl GameApp {
                 self.menu_selected = i;
                 nav = MenuNav::Select(i);
             }
-            ui.add_space(8.0);
+            ui.add_space(MENU_ENTRY_SPACING);
         }
 
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -374,7 +477,7 @@ impl GameApp {
             MenuNav::Back => self.play_sfx("sfx_menu_back.wav"),
             MenuNav::None => {}
         }
-        ui.add_space(40.0);
+        ui.add_space(MENU_BOTTOM_SPACE);
         nav
     }
 
@@ -386,18 +489,22 @@ impl GameApp {
         title: &str,
         question: &str,
     ) -> Option<bool> {
-        ui.add_space(40.0);
+        let entries = [MenuEntry::new("Yes"), MenuEntry::new("No")];
+        // The title and the two entries are lines of the menu font; the
+        // question between them is plain egui text, because a sentence does
+        // not fit into the width of the window in the font of the game.
+        let scale = self.menu_font_scale(ui, Some(title), &entries, 3, MENU_QUESTION_SPACE);
+        ui.add_space(MENU_TOP_SPACE);
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new(title).heading().strong());
+            self.draw_menu_label(ui, title, false, true, scale);
         });
-        ui.add_space(28.0);
+        ui.add_space(MENU_TITLE_SPACE);
         ui.vertical_centered(|ui| {
             ui.label(question);
         });
-        ui.add_space(24.0);
+        ui.add_space(MENU_QUESTION_SPACE);
 
-        let entries = [MenuEntry::new("Yes"), MenuEntry::new("No")];
-        match self.draw_menu(ui, None, &entries) {
+        match self.draw_menu_scaled(ui, None, &entries, scale) {
             MenuNav::Select(0) => Some(true),
             MenuNav::Select(_) | MenuNav::Back => Some(false),
             MenuNav::None => None,
