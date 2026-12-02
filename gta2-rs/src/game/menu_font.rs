@@ -1,38 +1,63 @@
 //! The bitmap font of the front end menus.
 //!
 //! The menus of the original game are drawn with the big white font of the
-//! style file of the city - font 6 of `wil.sty`, `ste.sty` and `bil.sty`,
-//! which hold the very same glyphs.  The selected entry of a menu is drawn
-//! in red.
+//! frontend style file - font 4 of `fstyle.sty` - and the selected entry of a
+//! menu is drawn with **font 5** of the same file, which holds the very same
+//! glyphs in red.
+//!
+//! This is how the original engine does it: the frontend style file
+//! `data\fstyle.sty` is loaded at start-up, and the engine keeps two font
+//! numbers for the menus - the white one and the red one.  When it draws a
+//! menu entry it compares the entry with the selected index of the page and
+//! draws the entry with the red font if they match.  There is no recolouring
+//! at run time: the text is always drawn with the colours of the palette of
+//! the font.
+//!
+//! (Reverse engineered from `gta2.exe`: the frontend style file is loaded at
+//! `0x456bc7`, the loader writes the two font numbers at `0x4bfcf7` and
+//! `0x4bfd00`, and the renderer of the menu pages swaps the font for the
+//! selected entry at `0x457d8f`.)
 
 use super::*;
 use crate::sty_font::{ColorMode, StyFont, TextStyle};
 
-/// The font of the style file the menus are drawn with.
-pub(super) const MENU_FONT: usize = 6;
+/// The white font of the frontend style file the menus are drawn with.
+pub(super) const MENU_FONT: usize = 4;
+
+/// The red font of the frontend style file.
+///
+/// It holds the same glyphs as [`MENU_FONT`], but in red, and the engine draws
+/// the selected entry of a menu with it.
+pub(super) const MENU_SELECTED_FONT: usize = 5;
+
+/// The style file of the front end.
+///
+/// The original game loads `data\fstyle.sty` for the menus of the front end;
+/// the style file of the city (`wil.sty`, `ste.sty`, `bil.sty`) holds the
+/// fonts of the city itself, not the ones of the menus.
+pub(super) const MENU_STYLE_FILE: &str = "fstyle.sty";
 
 /// The height of a line of the menu font, in the pixels of the unscaled font.
 ///
-/// Every glyph of the font is this tall: the box of a glyph includes the
-/// shadow underneath the letters.
-pub(super) const MENU_FONT_HEIGHT: f32 = 42.0;
+/// This is the fallback for when the style file is missing; the real value is
+/// read from the style file (see [`StyFont::line_height`]).
+pub(super) const MENU_FONT_HEIGHT: f32 = 22.0;
 
 /// The width of a space of the menu font, in the pixels of the unscaled font.
 ///
-/// The fonts have no space glyph, so the engine advances the pen by a fixed
-/// amount instead.  This is the width the community font generator uses for
-/// this font (it calls it `pcwide`); the widths it lists for the other
-/// characters are the widths of the sprite data of the style file.
-pub(super) const MENU_SPACE_ADVANCE: f32 = 22.0;
-
-/// The red of the selected entry of a menu.
-///
-/// It is the red of the "2" of the GTA2 logo of the original game
-/// (`data/frontend/old 1.tga`).
-pub(super) const MENU_SELECTED_COLOR: egui::Color32 = egui::Color32::from_rgb(189, 8, 24);
+/// This is the fallback for when the style file is missing; the real value is
+/// read from the style file (see [`StyFont::space_advance`]).
+pub(super) const MENU_SPACE_ADVANCE: f32 = 13.0;
 
 /// The colour of an entry that cannot be chosen.
 pub(super) const MENU_DISABLED_COLOR: egui::Color32 = egui::Color32::from_gray(120);
+
+/// The red of the selected entry, for the egui fallback only.
+///
+/// With the style file the selected entry is drawn with the red font of the
+/// file (font 5), which carries its own red.  This is the red of that font,
+/// used when the style file is missing and the menu falls back to egui.
+pub(super) const MENU_SELECTED_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 16, 0);
 
 /// The space above the title of a menu.
 pub(super) const MENU_TOP_SPACE: f32 = 40.0;
@@ -46,6 +71,12 @@ pub(super) const MENU_ENTRY_SPACING: f32 = 8.0;
 /// The space below the last entry of a menu.
 pub(super) const MENU_BOTTOM_SPACE: f32 = 40.0;
 
+/// The margin on both sides of the menu text.
+///
+/// The longest label of a menu is scaled down until it fits between the
+/// margins, so it does not touch the edge of the window.
+pub(super) const MENU_SIDE_MARGIN: f32 = 12.0;
+
 /// The smallest size the menu font is scaled down to.
 pub(super) const MENU_MIN_FONT_SCALE: f32 = 0.5;
 
@@ -57,33 +88,31 @@ pub(super) const MENU_QUESTION_SPACE: f32 = 24.0;
 
 /// The style of a piece of menu text.
 ///
-/// The menus of the game are written in upper case, and the selected entry
-/// is red: the white body of a glyph becomes red and the red shadow of the
-/// glyph stays a shadow.
+/// The menus of the game are written in upper case, and the selected entry is
+/// drawn with the red font of the style file instead of the white one.
 pub(super) fn menu_text_style(scale: f32, selected: bool, enabled: bool) -> TextStyle {
-    let color = if !enabled {
-        MENU_DISABLED_COLOR
-    } else if selected {
-        MENU_SELECTED_COLOR
+    let font = if selected {
+        MENU_SELECTED_FONT
     } else {
-        egui::Color32::WHITE
+        MENU_FONT
     };
-    TextStyle::new(MENU_FONT, scale, color, MENU_FONT_HEIGHT * scale)
+    let color = if enabled {
+        egui::Color32::WHITE
+    } else {
+        MENU_DISABLED_COLOR
+    };
+    TextStyle::new(font, scale, color, MENU_FONT_HEIGHT * scale)
         .with_uppercase(true)
-        .with_color_mode(if selected {
-            ColorMode::Recolor
-        } else {
-            ColorMode::Multiply
-        })
+        .with_color_mode(ColorMode::Multiply)
         .with_space_advance(MENU_SPACE_ADVANCE)
 }
 
-/// Load the menu font of the style file of a city.
+/// Load the menu font of the front end style file.
 ///
-/// The style files of the three cities hold the same fonts, so the font of
-/// the menu does not change with the city.
-pub(super) fn load_menu_font(game_root: &Path, style: &str) -> Option<StyFont> {
-    let path = data_file(game_root, &format!("{style}.sty"));
+/// The original game always draws its menus with `data\fstyle.sty`, no matter
+/// which city is loaded.
+pub(super) fn load_menu_font(game_root: &Path) -> Option<StyFont> {
+    let path = data_file(game_root, MENU_STYLE_FILE);
     match StyFont::from_path(&path) {
         Ok(font) => Some(font),
         Err(e) => {

@@ -133,7 +133,6 @@ fn test_app() -> GameApp {
         pending_load: None,
         briefs: Vec::new(),
         menu_font: None,
-        menu_font_style: None,
         player_slots: vec![],
         selected_slot: 0,
         areas: vec![],
@@ -355,16 +354,18 @@ fn the_menu_is_drawn_with_the_bitmap_font() {
             .any(|image| brightest_pixel(image) == Some([255, 255, 255, 255])),
         "no glyph with the white body of the original font was drawn"
     );
-    // ... and the selected entry is drawn in red.
+    // ... and the selected entry is drawn with the red font of the style
+    // file, which holds the same glyphs in red.  The engine switches the
+    // font for the selected entry; it does not recolour the white one.
     assert!(
-        names.values().any(|name| name.ends_with("_189_8_24_255")),
-        "the selected entry was not drawn in the red of the game"
+        names.values().any(|name| name.starts_with("sty_font_5_")),
+        "the selected entry was not drawn with the red font of the style file"
     );
     assert!(
         glyphs
             .iter()
-            .any(|image| brightest_pixel(image) == Some([189, 8, 24, 255])),
-        "the red glyph is not the red of the logo of the game"
+            .any(|image| brightest_pixel(image) == Some([255, 16, 0, 255])),
+        "the red glyph is not the red of the font of the game"
     );
 }
 
@@ -411,6 +412,54 @@ fn the_menu_fits_into_the_window() {
         bounds.max.x <= VIEWPORT.x + 0.5 && bounds.max.y <= VIEWPORT.y + 0.5,
         "the menu does not fit into {VIEWPORT:?}: {bounds:?}"
     );
+}
+
+/// The screens of the front end that have a layout of their own are drawn
+/// with the bitmap font as well.
+#[test]
+fn the_front_end_screens_use_the_bitmap_font() {
+    let mut app = test_app();
+    app.player_slots = vec![PlayerSlot {
+        index: 0,
+        name: "JIM".to_string(),
+        active: true,
+    }];
+    app.areas = vec!["DOWNTOWN".to_string(), "PORTLAND".to_string()];
+
+    let screens: Vec<(&str, fn(&mut GameApp, &mut egui::Ui))> = vec![
+        ("area_select", |app, ui| app.show_area_select(ui)),
+        ("intro", |app, ui| app.show_intro(ui)),
+        ("edit_name", |app, ui| app.show_edit_name(ui)),
+        ("high_scores", |app, ui| app.show_high_scores(ui)),
+        ("delete_confirm", |app, ui| app.show_delete_confirm(ui)),
+        ("audio_setup", |app, ui| app.show_audio_setup(ui)),
+        ("display_setup", |app, ui| app.show_display_setup(ui)),
+        ("control_settings", |app, ui| app.show_control_settings(ui)),
+    ];
+
+    for (name, draw) in screens {
+        let mut app = test_app();
+        app.player_slots = vec![PlayerSlot {
+            index: 0,
+            name: "JIM".to_string(),
+            active: true,
+        }];
+        app.areas = vec!["DOWNTOWN".to_string(), "PORTLAND".to_string()];
+        let (ctx, output) = render_screen(&mut app, draw);
+        let names = texture_names(&ctx, &output);
+        assert!(
+            names.values().any(|name| name.starts_with("sty_font_")),
+            "the {name} screen is not drawn with the bitmap font"
+        );
+        let bounds = painted_bounds(&output).expect("the screen painted something");
+        assert!(
+            bounds.min.x >= -0.5
+                && bounds.min.y >= -0.5
+                && bounds.max.x <= VIEWPORT.x + 0.5
+                && bounds.max.y <= VIEWPORT.y + 0.5,
+            "the {name} screen does not fit into {VIEWPORT:?}: {bounds:?}"
+        );
+    }
 }
 
 #[test]
@@ -1541,7 +1590,6 @@ text_speed = 3
         pending_load: None,
         briefs: Vec::new(),
         menu_font: None,
-        menu_font_style: None,
         player_slots: vec![],
         selected_slot: 0,
         areas: vec![],

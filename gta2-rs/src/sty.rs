@@ -685,6 +685,22 @@ impl StyFile {
         Some(font_base + info.base as usize + glyph)
     }
 
+    /// The size of a glyph of a font, in the pixels of the style file.
+    ///
+    /// The engine reads the sizes of the glyphs from the `SPRX` entries, so
+    /// the size is known even for the slots that hold no pixels - the engine
+    /// uses the width of glyph 77 as the advance of a space and the height of
+    /// the glyph of `A` as the height of a line of text.
+    pub fn font_glyph_size(&self, font: usize, glyph: usize) -> Option<(u16, u16)> {
+        let index = self.font_glyph_sprite_index(font, glyph)?;
+        let sprx = self.get_section(b"SPRX")?;
+        let entry = index.checked_mul(8)?;
+        if entry + 8 > sprx.data.len() {
+            return None;
+        }
+        Some((sprx.data[entry + 4] as u16, sprx.data[entry + 5] as u16))
+    }
+
     /// Decode one glyph of a font.
     ///
     /// `glyph` is the index within the font, see [`StyFile::font_glyph_sprite_index`].

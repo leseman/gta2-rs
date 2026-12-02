@@ -4,6 +4,7 @@
 //! Every screen is a method on `GameApp` that draws into an `egui::Ui`.
 
 use super::*;
+use crate::sty_font::TextStyle;
 
 /// Bonus stage letters A..=I (shown underneath START PLAY IN AREA).
 pub(super) const BONUS_LETTERS: &[char] = &['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
@@ -75,6 +76,7 @@ pub(super) fn volume_percent(volume: u32) -> u32 {
 }
 
 /// What a volume slider did this frame.
+#[derive(Default)]
 pub(super) struct SliderOutcome {
     /// The value changed (mouse, keyboard or click-jump).
     pub(super) changed: bool,
@@ -84,48 +86,45 @@ pub(super) struct SliderOutcome {
     pub(super) dragged: bool,
 }
 
-/// One horizontal volume slider with its label and percentage, styled like
-/// the rest of the frontend (white/red heading, red track fill).
-pub(super) fn volume_slider(
-    ui: &mut egui::Ui,
-    label: &str,
-    selected: bool,
-    volume: &mut u32,
-) -> SliderOutcome {
-    let color = if selected {
-        egui::Color32::RED
-    } else {
-        egui::Color32::WHITE
-    };
+/// What a `< value >` selector did this frame.
+#[derive(Default)]
+pub(super) struct SelectorOutcome {
+    /// The left arrow was clicked.
+    pub(super) left_clicked: bool,
+    /// The right arrow was clicked.
+    pub(super) right_clicked: bool,
+    /// The pointer is over the selector.
+    pub(super) hovered: bool,
+}
+
+/// One horizontal volume slider, styled like the rest of the frontend (red
+/// track fill).
+///
+/// The slider stays an egui widget, because it has to be draggable; the
+/// label above it and the readout below it are drawn with the bitmap font of
+/// the game.
+pub(super) fn volume_slider(ui: &mut egui::Ui, volume: &mut u32, max: u32) -> SliderOutcome {
     let mut changed = false;
     let mut hovered = false;
     let mut dragged = false;
 
-    ui.vertical_centered(|ui| {
-        ui.label(egui::RichText::new(label).heading().color(color));
-        ui.add_space(4.0);
+    // Red accent for the filled track and the handle.
+    let visuals = ui.visuals_mut();
+    visuals.selection.bg_fill = egui::Color32::RED;
+    visuals.widgets.hovered.bg_fill = egui::Color32::RED;
+    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(255, 96, 96);
+    visuals.widgets.hovered.fg_stroke.color = egui::Color32::WHITE;
+    visuals.widgets.active.fg_stroke.color = egui::Color32::WHITE;
 
-        // Red accent for the filled track and the handle.
-        let visuals = ui.visuals_mut();
-        visuals.selection.bg_fill = egui::Color32::RED;
-        visuals.widgets.hovered.bg_fill = egui::Color32::RED;
-        visuals.widgets.active.bg_fill = egui::Color32::from_rgb(255, 96, 96);
-        visuals.widgets.hovered.fg_stroke.color = egui::Color32::WHITE;
-        visuals.widgets.active.fg_stroke.color = egui::Color32::WHITE;
-
-        let mut value = (*volume).min(127);
-        let response = ui.add_sized(
-            egui::vec2(320.0, 18.0),
-            egui::Slider::new(&mut value, 0..=127).show_value(false),
-        );
-        *volume = value;
-        changed = response.changed();
-        hovered = response.hovered();
-        dragged = response.dragged();
-
-        ui.add_space(2.0);
-        ui.label(egui::RichText::new(format!("{}%", volume_percent(value))).weak());
-    });
+    let mut value = (*volume).min(max);
+    let response = ui.add_sized(
+        egui::vec2(320.0, 18.0),
+        egui::Slider::new(&mut value, 0..=max).show_value(false),
+    );
+    *volume = value;
+    changed = response.changed();
+    hovered = response.hovered();
+    dragged = response.dragged();
 
     SliderOutcome {
         changed,
@@ -174,6 +173,19 @@ impl MenuEntry {
             enabled: false,
         }
     }
+}
+
+/// All the texts of a menu: the title first, then the entries.
+///
+/// The width of the widest of them decides how far the menu font is scaled
+/// down.
+fn menu_labels(title: Option<&str>, entries: &[MenuEntry]) -> Vec<String> {
+    let mut labels = Vec::with_capacity(entries.len() + 1);
+    if let Some(title) = title {
+        labels.push(title.to_string());
+    }
+    labels.extend(entries.iter().map(|entry| entry.label.clone()));
+    labels
 }
 
 impl GameApp {
@@ -282,7 +294,8 @@ impl GameApp {
         entries: &[MenuEntry],
     ) -> MenuNav {
         let lines = entries.len() + usize::from(title.is_some());
-        let scale = self.menu_font_scale(ui, title, entries, lines, 0.0);
+        let labels = menu_labels(title, entries);
+        let scale = self.menu_font_scale(ui, &labels, lines, 0.0);
         ui.add_space(MENU_TOP_SPACE);
         self.draw_menu_scaled(ui, title, entries, scale)
     }
@@ -293,14 +306,18 @@ impl GameApp {
     /// entries, which do not fit into 640x480 at their original size.  The
     /// font is scaled down until the menu fits into the window, and never
     /// scaled up.
+    ///
+    /// `labels` are all the texts of the screen - they have to fit into the
+    /// width of the window - and `lines` is the number of lines of text, so
+    /// the height of the screen is known.
     fn menu_font_scale(
         &mut self,
         ui: &egui::Ui,
-        title: Option<&str>,
-        entries: &[MenuEntry],
+        labels: &[String],
         lines: usize,
         extra_height: f32,
     ) -> f32 {
+        let line_height = self.menu_line_height();
         let height = ui.available_height()
             - MENU_TOP_SPACE
             - MENU_TITLE_SPACE
@@ -310,45 +327,68 @@ impl GameApp {
         let mut scale = if lines == 0 {
             1.0
         } else {
-            (height / (lines as f32 * MENU_FONT_HEIGHT)).min(1.0)
+            (height / (lines as f32 * line_height)).min(1.0)
         };
 
-        // The widest label has to fit into the window as well.
-        let widest = self.menu_text_width(ui, title, entries);
+        // The widest label has to fit into the window as well, with a margin
+        // on both sides, so the longest label does not touch the edge.
+        let widest = self.menu_text_width(ui, labels);
         if widest > 0.0 {
-            scale = scale.min(ui.available_width() / widest);
+            let room = (ui.available_width() - MENU_SIDE_MARGIN * 2.0).max(1.0);
+            scale = scale.min(room / widest);
         }
 
         scale.clamp(MENU_MIN_FONT_SCALE, 1.0)
     }
 
+    /// The height of a line of the menu font, in the pixels of the font.
+    ///
+    /// The engine reads the height of a line of text from the style file: it
+    /// is the height of the glyph of `A`.  The constant is the fallback for
+    /// when the style file is missing.
+    fn menu_line_height(&mut self) -> f32 {
+        self.menu_font()
+            .and_then(|font| font.line_height(MENU_FONT))
+            .unwrap_or(MENU_FONT_HEIGHT)
+    }
+
+    /// The style of a piece of menu text.
+    ///
+    /// The advance of a space and the height of a line are read from the
+    /// style file, the way the engine reads them.
+    fn menu_style(&mut self, scale: f32, selected: bool, enabled: bool) -> TextStyle {
+        let mut style = menu_text_style(scale, selected, enabled);
+        if let Some(font) = self.menu_font() {
+            if let Some(advance) = font.space_advance(style.font) {
+                style.space_advance = Some(advance);
+            }
+            if let Some(height) = font.line_height(style.font) {
+                // The characters the font does not have are drawn with the
+                // egui fallback, which has to be as tall as the glyphs.
+                style.fallback = egui::FontId::proportional(height * scale);
+            }
+        }
+        style
+    }
+
     /// The width of the widest label of a menu, at the original size.
-    fn menu_text_width(
-        &mut self,
-        ui: &egui::Ui,
-        title: Option<&str>,
-        entries: &[MenuEntry],
-    ) -> f32 {
+    fn menu_text_width(&mut self, ui: &egui::Ui, labels: &[String]) -> f32 {
+        let style = self.menu_style(1.0, false, true);
         let Some(font) = self.menu_font() else {
             return 0.0;
         };
         let ctx = ui.ctx().clone();
-        let style = menu_text_style(1.0, false, true);
-        let mut widest = 0.0f32;
-        for entry in entries {
-            widest = widest.max(font.measure_text(&ctx, &entry.label, &style).x);
-        }
-        if let Some(title) = title {
-            widest = widest.max(font.measure_text(&ctx, title, &style).x);
-        }
-        widest
+        labels
+            .iter()
+            .map(|label| font.measure_text(&ctx, label, &style).x)
+            .fold(0.0f32, f32::max)
     }
 
     /// Draw a label of the menu with the bitmap font of the game.
     ///
-    /// The label is drawn with the big white font of the style file, and the
-    /// selected entry is red.  The response of the invisible widget behind
-    /// the text is returned, so the mouse still works.
+    /// The label is drawn with the white font of the front end style file,
+    /// and the selected entry with its red one.  The response of the invisible
+    /// widget behind the text is returned, so the mouse still works.
     fn draw_menu_label(
         &mut self,
         ui: &mut egui::Ui,
@@ -357,7 +397,7 @@ impl GameApp {
         enabled: bool,
         scale: f32,
     ) -> egui::Response {
-        let style = menu_text_style(scale, selected, enabled);
+        let style = self.menu_style(scale, selected, enabled);
         let ctx = ui.ctx().clone();
         let Some(font) = self.menu_font() else {
             // Without the style file the menu falls back to the egui font.
@@ -383,6 +423,94 @@ impl GameApp {
             &style,
         );
         response
+    }
+
+    /// Draw a centred line of text with the bitmap font of the game.
+    ///
+    /// The text is centred in the `ui`; the response of the invisible widget
+    /// behind the text is returned, so the mouse still works.
+    fn draw_centered_label(
+        &mut self,
+        ui: &mut egui::Ui,
+        text: &str,
+        selected: bool,
+        enabled: bool,
+        scale: f32,
+    ) -> egui::Response {
+        let mut response = None;
+        ui.vertical_centered(|ui| {
+            response = Some(self.draw_menu_label(ui, text, selected, enabled, scale));
+        });
+        response.expect("the label was drawn")
+    }
+
+    /// Draw a `< value >` selector with the bitmap font of the game.
+    ///
+    /// The arrows are the ones of the original game; the value in the middle
+    /// is drawn with the red font when the row is selected.
+    fn draw_selector(
+        &mut self,
+        ui: &mut egui::Ui,
+        value: &str,
+        selected: bool,
+        scale: f32,
+    ) -> SelectorOutcome {
+        let mut outcome = SelectorOutcome::default();
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                let left = self.draw_menu_label(ui, "<", selected, true, scale);
+                if left.hovered() {
+                    outcome.hovered = true;
+                }
+                if left.clicked() {
+                    outcome.left_clicked = true;
+                }
+
+                let middle = self.draw_menu_label(ui, value, selected, true, scale);
+                if middle.hovered() {
+                    outcome.hovered = true;
+                }
+
+                let right = self.draw_menu_label(ui, ">", selected, true, scale);
+                if right.hovered() {
+                    outcome.hovered = true;
+                }
+                if right.clicked() {
+                    outcome.right_clicked = true;
+                }
+            });
+        });
+        outcome
+    }
+
+    /// Draw a volume slider with its label and its readout in the bitmap font
+    /// of the game.
+    ///
+    /// The slider itself stays an egui widget, because it has to be
+    /// draggable; the percentage stands next to it, as in the original game.
+    /// The new value is returned together with what the slider did, so the
+    /// caller can store it.
+    fn draw_volume_slider(
+        &mut self,
+        ui: &mut egui::Ui,
+        label: &str,
+        selected: bool,
+        volume: u32,
+        max: u32,
+        scale: f32,
+    ) -> (u32, SliderOutcome) {
+        self.draw_centered_label(ui, label, selected, true, scale);
+        ui.add_space(4.0);
+        let mut value = volume.min(max);
+        let mut outcome = SliderOutcome::default();
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                outcome = volume_slider(ui, &mut value, max);
+                let percent = format!("{}%", volume_percent(value));
+                self.draw_menu_label(ui, &percent, selected, true, scale);
+            });
+        });
+        (value, outcome)
     }
 
     /// Draw a vertical menu with the menu font at the given size.
@@ -493,7 +621,8 @@ impl GameApp {
         // The title and the two entries are lines of the menu font; the
         // question between them is plain egui text, because a sentence does
         // not fit into the width of the window in the font of the game.
-        let scale = self.menu_font_scale(ui, Some(title), &entries, 3, MENU_QUESTION_SPACE);
+        let labels = menu_labels(Some(title), &entries);
+        let scale = self.menu_font_scale(ui, &labels, 3, MENU_QUESTION_SPACE);
         ui.add_space(MENU_TOP_SPACE);
         ui.vertical_centered(|ui| {
             self.draw_menu_label(ui, title, false, true, scale);
@@ -616,11 +745,15 @@ impl GameApp {
     /// Missions do not exist yet, so the list is empty and the screen shows
     /// a placeholder.  Mission dialogue will be appended to `self.briefs`.
     pub(super) fn show_briefs(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(40.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("BRIEFS").heading().strong());
-        });
-        ui.add_space(24.0);
+        // The title and the back button are drawn with the bitmap font of
+        // the game; the dialogue itself is plain text, because it is a
+        // paragraph and not a menu label.
+        let labels = vec!["BRIEFS".to_string(), "BACK".to_string()];
+        let scale = self.menu_font_scale(ui, &labels, 2, 0.0);
+
+        ui.add_space(MENU_TOP_SPACE);
+        self.draw_centered_label(ui, "BRIEFS", false, true, scale);
+        ui.add_space(MENU_TITLE_SPACE);
 
         if self.briefs.is_empty() {
             ui.vertical_centered(|ui| {
@@ -645,10 +778,8 @@ impl GameApp {
         // Back at the bottom, like the other menus.
         let mut back = false;
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-            if ui
-                .add(egui::Button::new(egui::RichText::new("Back").heading()).frame(false))
-                .clicked()
-            {
+            let response = self.draw_centered_label(ui, "BACK", false, true, scale);
+            if response.clicked() {
                 back = true;
             }
             ui.add_space(16.0);
@@ -672,11 +803,23 @@ impl GameApp {
     /// the menu music, so the player can hear what they are choosing.  Back
     /// stops the preview and the normal menu track resumes.
     pub(super) fn show_audio_setup(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(40.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("AUDIO SETUP").heading().strong());
-        });
-        ui.add_space(24.0);
+        // The screen is drawn with the bitmap font of the game, like the
+        // other menus: the title, the two sliders, the radio station and the
+        // two buttons are all lines of the menu font.
+        let labels = vec![
+            "AUDIO SETUP".to_string(),
+            "MUSIC VOLUME".to_string(),
+            "SOUND EFFECTS".to_string(),
+            "RADIO STATION".to_string(),
+            "RESTORE DEFAULTS".to_string(),
+            "BACK".to_string(),
+        ];
+        // Title, two labels, two readouts, the station, restore and back.
+        let scale = self.menu_font_scale(ui, &labels, 8, 80.0);
+
+        ui.add_space(MENU_TOP_SPACE);
+        self.draw_centered_label(ui, "AUDIO SETUP", false, true, scale);
+        ui.add_space(MENU_TITLE_SPACE);
 
         // Row navigation, like the other menus (0 = music, 1 = SFX,
         // 2 = radio station, 3 = Restore defaults, 4 = Back).
@@ -729,22 +872,28 @@ impl GameApp {
             }
         }
 
-        let music = volume_slider(
+        let (music_value, music) = self.draw_volume_slider(
             ui,
-            "Music volume",
+            "MUSIC VOLUME",
             self.audio_row == 0,
-            &mut self.settings.cd_vol,
+            self.settings.cd_vol,
+            127,
+            scale,
         );
+        self.settings.cd_vol = music_value;
         if music.hovered {
             self.audio_row = 0;
         }
-        ui.add_space(20.0);
-        let sfx = volume_slider(
+        ui.add_space(12.0);
+        let (sfx_value, sfx) = self.draw_volume_slider(
             ui,
-            "Sound effects",
+            "SOUND EFFECTS",
             self.audio_row == 1,
-            &mut self.settings.sfx_vol,
+            self.settings.sfx_vol,
+            127,
+            scale,
         );
+        self.settings.sfx_vol = sfx_value;
         if sfx.hovered {
             self.audio_row = 1;
         }
@@ -757,76 +906,31 @@ impl GameApp {
         }
 
         // Radio station selector, scrolled like the area/bonus selector.
-        ui.add_space(20.0);
-        let radio_color = if self.audio_row == 2 {
-            egui::Color32::RED
-        } else {
-            egui::Color32::WHITE
+        ui.add_space(12.0);
+        let radio = {
+            let name = self.settings.radio_station_name();
+            self.draw_selector(ui, &name, self.audio_row == 2, scale)
         };
-        let mut radio_step = 0;
-        let mut radio_hovered = false;
-        ui.vertical_centered(|ui| {
-            ui.label(
-                egui::RichText::new("Radio station")
-                    .heading()
-                    .color(radio_color),
-            );
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let left =
-                    ui.add(egui::Button::new(egui::RichText::new("<").heading()).frame(false));
-                if left.hovered() {
-                    radio_hovered = true;
-                }
-                if left.clicked() {
-                    radio_step = -1;
-                }
-
-                let name = self.settings.radio_station_name();
-                let response = ui.label(egui::RichText::new(name).heading().color(radio_color));
-                if response.hovered() {
-                    radio_hovered = true;
-                }
-
-                let right =
-                    ui.add(egui::Button::new(egui::RichText::new(">").heading()).frame(false));
-                if right.hovered() {
-                    radio_hovered = true;
-                }
-                if right.clicked() {
-                    radio_step = 1;
-                }
-            });
-        });
-        if radio_hovered {
+        if radio.hovered {
             self.audio_row = 2;
         }
-        if radio_step != 0 {
-            self.cycle_radio_station(radio_step);
+        if radio.left_clicked {
+            self.cycle_radio_station(-1);
+        }
+        if radio.right_clicked {
+            self.cycle_radio_station(1);
         }
 
         // Restore defaults: full volume for both sliders (0x7f = 127).
-        ui.add_space(28.0);
-        let restore_color = if self.audio_row == 3 {
-            egui::Color32::RED
-        } else {
-            egui::Color32::WHITE
-        };
-        let mut restore = false;
-        ui.vertical_centered(|ui| {
-            let response = ui.add(
-                egui::Button::new(
-                    egui::RichText::new("Restore defaults")
-                        .heading()
-                        .color(restore_color),
-                )
-                .frame(false),
-            );
+        ui.add_space(16.0);
+        let mut restore = {
+            let response =
+                self.draw_centered_label(ui, "RESTORE DEFAULTS", self.audio_row == 3, true, scale);
             if response.hovered() {
                 self.audio_row = 3;
             }
-            restore = response.clicked();
-        });
+            response.clicked()
+        };
         if self.audio_row == 3 {
             // Consume Enter so a focused Back button does not also fire.
             restore |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
@@ -870,23 +974,14 @@ impl GameApp {
 
         // Back: a normal row, navigable with the arrow keys and selected with
         // Enter, like every other menu.
-        ui.add_space(20.0);
-        let back_color = if self.audio_row == 4 {
-            egui::Color32::RED
-        } else {
-            egui::Color32::WHITE
-        };
-        let mut back = false;
-        ui.vertical_centered(|ui| {
-            let response = ui.add(
-                egui::Button::new(egui::RichText::new("Back").heading().color(back_color))
-                    .frame(false),
-            );
+        ui.add_space(12.0);
+        let mut back = {
+            let response = self.draw_centered_label(ui, "BACK", self.audio_row == 4, true, scale);
             if response.hovered() {
                 self.audio_row = 4;
             }
-            back = response.clicked();
-        });
+            response.clicked()
+        };
         if self.audio_row == 4 {
             back |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
@@ -940,11 +1035,22 @@ impl GameApp {
     /// Brightness is a gamma-like correction applied to the lighting pass,
     /// allowing finer control than the binary Noon/Dusk switch.
     pub(super) fn show_display_setup(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(40.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("DISPLAY SETUP").heading().strong());
-        });
-        ui.add_space(28.0);
+        // The screen is drawn with the bitmap font of the game, like the
+        // other menus.
+        let labels = vec![
+            "DISPLAY SETUP".to_string(),
+            "LIGHTING".to_string(),
+            "BRIGHTNESS".to_string(),
+            "RESTORE DEFAULTS".to_string(),
+            "BACK".to_string(),
+        ];
+        // Title, the lighting selector, the brightness label and readout,
+        // restore and back.
+        let scale = self.menu_font_scale(ui, &labels, 6, 60.0);
+
+        ui.add_space(MENU_TOP_SPACE);
+        self.draw_centered_label(ui, "DISPLAY SETUP", false, true, scale);
+        ui.add_space(MENU_TITLE_SPACE);
 
         // Four rows: Lighting selector (0), Brightness (1), Restore defaults (2), Back (3).
         let n_rows = 4;
@@ -981,73 +1087,32 @@ impl GameApp {
 
         // Row 0: Lighting selector (like radio stations).
         let row = self.menu_selected;
-        let lighting_color = if row == 0 {
-            egui::Color32::RED
-        } else {
-            egui::Color32::WHITE
+        let selector = {
+            let name = self.settings.lighting_mode.label();
+            self.draw_selector(ui, name, row == 0, scale)
         };
-        let mut selector_step = 0;
-        let mut selector_hovered = false;
-        ui.vertical_centered(|ui| {
-            ui.label(
-                egui::RichText::new("Lighting")
-                    .heading()
-                    .color(lighting_color),
-            );
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let left =
-                    ui.add(egui::Button::new(egui::RichText::new("<").heading()).frame(false));
-                if left.hovered() {
-                    selector_hovered = true;
-                }
-                if left.clicked() {
-                    selector_step = -1;
-                }
-
-                let name = self.settings.lighting_mode.label();
-                let response = ui.label(egui::RichText::new(name).heading().color(lighting_color));
-                if response.hovered() {
-                    selector_hovered = true;
-                }
-
-                let right =
-                    ui.add(egui::Button::new(egui::RichText::new(">").heading()).frame(false));
-                if right.hovered() {
-                    selector_hovered = true;
-                }
-                if right.clicked() {
-                    selector_step = 1;
-                }
-            });
-        });
-        if selector_hovered {
+        if selector.hovered {
             self.menu_selected = 0;
         }
-        if selector_step != 0 {
-            let next = next_lighting_mode(self.settings.lighting_mode, selector_step);
+        if selector.left_clicked {
+            let next = next_lighting_mode(self.settings.lighting_mode, -1);
+            self.set_lighting_mode(next);
+        }
+        if selector.right_clicked {
+            let next = next_lighting_mode(self.settings.lighting_mode, 1);
             self.set_lighting_mode(next);
         }
 
         // Row 1: Brightness slider (horizontal, like the audio sliders).
         // In the original, "gamma" is effectively a brightness control (0=dark, 30=bright).
         // We'll expose it as "Brightness" for clarity, but persist it as "gamma" for compat.
-        let brightness_color = if self.menu_selected == 1 {
-            egui::Color32::RED
-        } else {
-            egui::Color32::WHITE
-        };
+        let brightness_selected = row == 1;
+        self.draw_centered_label(ui, "BRIGHTNESS", brightness_selected, true, scale);
+        ui.add_space(4.0);
+
         let mut hovered = false;
         let mut dragged = false;
-
-        ui.vertical_centered(|ui| {
-            ui.label(
-                egui::RichText::new("Brightness")
-                    .heading()
-                    .color(brightness_color),
-            );
-            ui.add_space(4.0);
-
+        {
             // Red accent for the filled track and the handle.
             let visuals = ui.visuals_mut();
             visuals.selection.bg_fill = egui::Color32::RED;
@@ -1057,10 +1122,9 @@ impl GameApp {
             visuals.widgets.active.fg_stroke.color = egui::Color32::WHITE;
 
             let mut value = self.settings.gamma.clamp(0, 30);
-            let response = ui.add(
-                egui::Slider::new(&mut value, 0..=30)
-                    .show_value(false)
-                    .text(""),
+            let response = ui.add_sized(
+                egui::vec2(320.0, 18.0),
+                egui::Slider::new(&mut value, 0..=30).show_value(false),
             );
             let is_dragged = response.dragged();
             if response.changed() {
@@ -1072,7 +1136,10 @@ impl GameApp {
             }
             hovered = response.hovered();
             dragged = is_dragged;
-        });
+        }
+        ui.add_space(2.0);
+        let percent = format!("{}%", self.settings.gamma * 100 / 30);
+        self.draw_centered_label(ui, &percent, brightness_selected, true, scale);
 
         // Arrow keys for brightness when row 1 is selected.
         if !dragged && self.menu_selected == 1 {
@@ -1099,26 +1166,19 @@ impl GameApp {
         }
 
         // Row 2: Restore defaults.
-        let restore_color = if self.menu_selected == 2 {
-            egui::Color32::RED
-        } else {
-            egui::Color32::WHITE
-        };
-        let mut restore = false;
-        ui.vertical_centered(|ui| {
-            let response = ui.add(
-                egui::Button::new(
-                    egui::RichText::new("Restore defaults")
-                        .heading()
-                        .color(restore_color),
-                )
-                .frame(false),
+        let mut restore = {
+            let response = self.draw_centered_label(
+                ui,
+                "RESTORE DEFAULTS",
+                self.menu_selected == 2,
+                true,
+                scale,
             );
             if response.hovered() {
                 self.menu_selected = 2;
             }
-            restore = response.clicked();
-        });
+            response.clicked()
+        };
         if self.menu_selected == 2 {
             restore |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
@@ -1134,22 +1194,14 @@ impl GameApp {
 
         // Row 3: Back.
         ui.add_space(28.0);
-        let back_color = if self.menu_selected == 3 {
-            egui::Color32::RED
-        } else {
-            egui::Color32::WHITE
-        };
-        let mut back = false;
-        ui.vertical_centered(|ui| {
-            let response = ui.add(
-                egui::Button::new(egui::RichText::new("Back").heading().color(back_color))
-                    .frame(false),
-            );
+        let mut back = {
+            let response =
+                self.draw_centered_label(ui, "BACK", self.menu_selected == 3, true, scale);
             if response.hovered() {
                 self.menu_selected = 3;
             }
-            back = response.clicked();
-        });
+            response.clicked()
+        };
         if self.menu_selected == 3 {
             back |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
@@ -1161,12 +1213,36 @@ impl GameApp {
     }
 
     /// New-game screen: choose an area (1..3) or a bonus stage (A..I).
+    ///
+    /// The screen is drawn with the bitmap font of the game, like the other
+    /// menus: the area and the bonus stage are rows with the arrows of the
+    /// original around them, and the number of the area and the letter of the
+    /// bonus stage are shown underneath, as the original game does.
     pub(super) fn show_area_select(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(40.0);
+        let area_text = self.label("strtlev", "START PLAY IN AREA");
+        let bonus_text = self.bonus_stage_label();
+        let area_num = (self.area_cursor + 1).to_string();
+        let bonus_letter = BONUS_LETTERS[self.bonus_cursor.min(8)].to_string();
+        let labels = vec![
+            "START NEW GAME".to_string(),
+            area_text.clone(),
+            area_num.clone(),
+            bonus_text.clone(),
+            bonus_letter.clone(),
+            "Back".to_string(),
+            // The rows have the arrows of the original game around them, so
+            // they have to fit into the window as well.
+            format!("< {area_text} >"),
+            format!("< {bonus_text} >"),
+        ];
+        // Title, two rows with their value underneath, and the back row.
+        let scale = self.menu_font_scale(ui, &labels, 6, 0.0);
+
+        ui.add_space(MENU_TOP_SPACE);
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("START NEW GAME").heading().strong());
+            self.draw_menu_label(ui, "START NEW GAME", false, true, scale);
         });
-        ui.add_space(24.0);
+        ui.add_space(MENU_TITLE_SPACE);
 
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
             self.menu_selected = if self.menu_selected == 0 {
@@ -1203,85 +1279,64 @@ impl GameApp {
         let mut activate = None;
         let mut step: Option<(usize, isize)> = None;
 
-        let area_color = if self.menu_selected == 0 {
-            egui::Color32::RED
-        } else {
-            egui::Color32::WHITE
-        };
+        // The area row: the arrows of the original game around the label.
+        let area_selected = self.menu_selected == 0;
         ui.vertical_centered(|ui| {
             ui.horizontal(|ui| {
-                if ui
-                    .add(egui::Button::new(egui::RichText::new("<").heading()).frame(false))
-                    .clicked()
-                {
+                let left = self.draw_menu_label(ui, "<", area_selected, true, scale);
+                if left.clicked() {
                     step = Some((0, -1));
                 }
-                let text = format!("Start play in area {}", self.area_cursor + 1);
-                let response = ui.add(
-                    egui::Button::new(egui::RichText::new(text).heading().color(area_color))
-                        .frame(false),
-                );
+                let response = self.draw_menu_label(ui, &area_text, area_selected, true, scale);
                 if response.hovered() {
                     self.menu_selected = 0;
                 }
                 if response.clicked() {
                     activate = Some(0);
                 }
-                if ui
-                    .add(egui::Button::new(egui::RichText::new(">").heading()).frame(false))
-                    .clicked()
-                {
+                let right = self.draw_menu_label(ui, ">", area_selected, true, scale);
+                if right.clicked() {
                     step = Some((0, 1));
                 }
             });
         });
-        ui.add_space(8.0);
+        // The number of the area, underneath its row.
+        ui.vertical_centered(|ui| {
+            self.draw_menu_label(ui, &area_num, area_selected, true, scale);
+        });
+        ui.add_space(MENU_ENTRY_SPACING);
 
-        let bonus_color = if self.menu_selected == 1 {
-            egui::Color32::RED
-        } else {
-            egui::Color32::WHITE
-        };
+        // The bonus stage row, with the letter of the stage underneath.
+        let bonus_selected = self.menu_selected == 1;
         ui.vertical_centered(|ui| {
             ui.horizontal(|ui| {
-                if ui
-                    .add(egui::Button::new(egui::RichText::new("<").heading()).frame(false))
-                    .clicked()
-                {
+                let left = self.draw_menu_label(ui, "<", bonus_selected, true, scale);
+                if left.clicked() {
                     step = Some((1, -1));
                 }
-                let text = format!("Bonus stage {}", BONUS_LETTERS[self.bonus_cursor.min(8)]);
-                let response = ui.add(
-                    egui::Button::new(egui::RichText::new(text).heading().color(bonus_color))
-                        .frame(false),
-                );
+                let response = self.draw_menu_label(ui, &bonus_text, bonus_selected, true, scale);
                 if response.hovered() {
                     self.menu_selected = 1;
                 }
                 if response.clicked() {
                     activate = Some(1);
                 }
-                if ui
-                    .add(egui::Button::new(egui::RichText::new(">").heading()).frame(false))
-                    .clicked()
-                {
+                let right = self.draw_menu_label(ui, ">", bonus_selected, true, scale);
+                if right.clicked() {
                     step = Some((1, 1));
                 }
             });
         });
-        ui.add_space(8.0);
+        ui.vertical_centered(|ui| {
+            self.draw_menu_label(ui, &bonus_letter, bonus_selected, true, scale);
+        });
+        ui.add_space(MENU_ENTRY_SPACING);
 
-        let back_color = if self.menu_selected == 2 {
-            egui::Color32::RED
-        } else {
-            egui::Color32::WHITE
-        };
+        // Back.
+        let back_selected = self.menu_selected == 2;
         let mut back_clicked = false;
         ui.vertical_centered(|ui| {
-            let response = ui.add(
-                egui::Button::new(egui::RichText::new("Back").heading().color(back_color))
-                    .frame(false),
-            );
+            let response = self.draw_menu_label(ui, "Back", back_selected, true, scale);
             if response.hovered() {
                 self.menu_selected = 2;
             }
@@ -1315,6 +1370,7 @@ impl GameApp {
             self.play_sfx("sfx_menu_back.wav");
             self.menu_back();
         }
+        ui.add_space(MENU_BOTTOM_SPACE);
     }
 
     /// Options categories.  Controller, audio, language and display setup are
@@ -1505,12 +1561,6 @@ impl GameApp {
 
     /// Control settings screen — remap keyboard bindings.
     pub(super) fn show_control_settings(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(20.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("CONTROL SETTINGS").heading().strong());
-        });
-        ui.add_space(20.0);
-
         // Available remappable actions mapped to the game's Settings dik fields.
         // Each entry: (display name, field getter, field setter).
         let actions: &[(&str, &dyn Fn(&Settings) -> u16, &dyn Fn(&mut Settings, u16))] = &[
@@ -1565,6 +1615,31 @@ impl GameApp {
                 &|s: &mut Settings, v: u16| s.radio_next_dik = v,
             ),
         ];
+
+        // The screen is drawn with the bitmap font of the game, like the
+        // other menus.  All the texts of the screen have to fit into the
+        // window, so they are collected before the size of the font is
+        // known.
+        let mut labels = vec![
+            "CONTROL SETTINGS".to_string(),
+            "RESTORE DEFAULTS".to_string(),
+            "BACK".to_string(),
+            "ARROW KEYS: NAVIGATE".to_string(),
+            "ENTER: REMAP   ESC: BACK".to_string(),
+            "PRESS A KEY - ESC TO CANCEL".to_string(),
+        ];
+        for (name, getter, _) in actions.iter() {
+            let dik = getter(&self.settings);
+            let key = self.dik_name(dik).unwrap_or_else(|| format!("{dik:#06x}"));
+            labels.push(format!("{name}: {key}"));
+        }
+        // Title, the ten bindings, the two hint lines, restore and back.
+        let scale = self.menu_font_scale(ui, &labels, 15, 0.0);
+
+        ui.add_space(MENU_TOP_SPACE);
+        self.draw_centered_label(ui, "CONTROL SETTINGS", false, true, scale);
+        ui.add_space(MENU_TITLE_SPACE);
+
         let n_actions = actions.len();
         // Navigable rows: the bindings, then Restore defaults, then Back.
         let restore_row = n_actions;
@@ -1593,14 +1668,9 @@ impl GameApp {
 
         // If a capture is armed, poll for key press
         if let Some(slot) = self.options_capture {
-            ui.add_space(10.0);
-            ui.vertical_centered(|ui| {
-                ui.colored_label(
-                    egui::Color32::from_rgb(0xE5, 0xB0, 0x30),
-                    "Press a key… (Esc to cancel)",
-                );
-            });
-            ui.add_space(10.0);
+            ui.add_space(6.0);
+            self.draw_centered_label(ui, "PRESS A KEY - ESC TO CANCEL", false, true, scale);
+            ui.add_space(6.0);
 
             let events: Vec<egui::Event> = ui.input(|i| i.events.clone());
             for event in events {
@@ -1633,8 +1703,10 @@ impl GameApp {
                         if let Some(pos) = all_diks.iter().position(|&d| d == dik) {
                             if pos != slot {
                                 let other_name = actions[pos].0;
+                                // The status line is drawn with the bitmap
+                                // font of the game, which has no em dash.
                                 self.status = format!(
-                                    "Already bound: {} uses {} — rejected",
+                                    "{} is already bound to {} - rejected",
                                     other_name,
                                     self.dik_name(dik).unwrap_or_default(),
                                 );
@@ -1646,7 +1718,7 @@ impl GameApp {
                         self.save_settings();
                         self.play_sfx("sfx_menu_select.wav");
                         self.status = format!(
-                            "bound {} to {}",
+                            "{}: {}",
                             actions[slot].0,
                             self.dik_name(dik).unwrap_or_default(),
                         );
@@ -1656,30 +1728,22 @@ impl GameApp {
                 }
             }
         } else {
-            ui.add_space(10.0);
-            ui.label(
-                egui::RichText::new("Arrow keys: navigate  Enter / Left Click: remap  Esc: back")
-                    .weak(),
-            );
-            ui.add_space(10.0);
+            ui.add_space(6.0);
+            self.draw_centered_label(ui, "ARROW KEYS: NAVIGATE", false, true, scale);
+            self.draw_centered_label(ui, "ENTER: REMAP   ESC: BACK", false, true, scale);
+            ui.add_space(6.0);
         }
 
         // List of actions with current bindings
         for (i, (name, getter, _)) in actions.iter().enumerate() {
             let selected = self.options_row == i;
             let dik = getter(&self.settings);
-            let label = self.dik_name(dik).unwrap_or_else(|| format!("{dik:#06x}"));
-            let label_text = format!("{name: >16}:  [{label}]");
-            let response = ui.add(egui::SelectableLabel::new(
-                selected,
-                egui::RichText::new(&label_text)
-                    .heading()
-                    .color(if selected {
-                        egui::Color32::RED
-                    } else {
-                        egui::Color32::WHITE
-                    }),
-            ));
+            let key = self.dik_name(dik).unwrap_or_else(|| format!("{dik:#06x}"));
+            // The name and the key are drawn with the bitmap font of the
+            // game, like the rest of the frontend.  The font has no square
+            // brackets, so the key follows the name after a colon.
+            let label_text = format!("{name}: {key}");
+            let response = self.draw_centered_label(ui, &label_text, selected, true, scale);
             if response.hovered() {
                 self.options_row = i;
             }
@@ -1699,26 +1763,19 @@ impl GameApp {
         // selected with Enter, styled like the other menus (no divider or
         // framed button).
         ui.add_space(20.0);
-        let restore_color = if self.options_row == restore_row {
-            egui::Color32::RED
-        } else {
-            egui::Color32::WHITE
-        };
-        let mut restore = false;
-        ui.vertical_centered(|ui| {
-            let response = ui.add(
-                egui::Button::new(
-                    egui::RichText::new("Restore defaults")
-                        .heading()
-                        .color(restore_color),
-                )
-                .frame(false),
+        let mut restore = {
+            let response = self.draw_centered_label(
+                ui,
+                "RESTORE DEFAULTS",
+                self.options_row == restore_row,
+                true,
+                scale,
             );
             if response.hovered() {
                 self.options_row = restore_row;
             }
-            restore = response.clicked();
-        });
+            response.clicked()
+        };
         if self.options_row == restore_row {
             restore |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
@@ -1741,22 +1798,14 @@ impl GameApp {
         // Back: a normal row, navigable with the arrow keys and selected with
         // Enter.
         ui.add_space(12.0);
-        let back_color = if self.options_row == back_row {
-            egui::Color32::RED
-        } else {
-            egui::Color32::WHITE
-        };
-        let mut back = false;
-        ui.vertical_centered(|ui| {
-            let response = ui.add(
-                egui::Button::new(egui::RichText::new("Back").heading().color(back_color))
-                    .frame(false),
-            );
+        let mut back = {
+            let response =
+                self.draw_centered_label(ui, "BACK", self.options_row == back_row, true, scale);
             if response.hovered() {
                 self.options_row = back_row;
             }
-            back = response.clicked();
-        });
+            response.clicked()
+        };
         if self.options_row == back_row {
             back |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
@@ -1768,18 +1817,19 @@ impl GameApp {
             self.menu_back();
         }
 
-        ui.add_space(40.0);
+        ui.add_space(20.0);
         if !self.status.is_empty() {
-            ui.label(egui::RichText::new(&self.status).weak());
+            let status = self.status.clone();
+            self.draw_centered_label(ui, &status, false, true, scale);
         }
     }
 
     /// Draw the intro/main menu — vertical list matching the original GTA2.
+    ///
+    /// The rows are drawn with the bitmap font of the game, like the other
+    /// menus: the selected row is red and has the arrows of the original
+    /// around it.
     pub(super) fn show_intro(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(40.0);
-        ui.heading(&self.label("gta2", "GTA2"));
-        ui.add_space(40.0);
-
         // PLAYER — with left/right slot indicators
         let slot = &self.player_slots[self.selected_slot];
         let player_label = if slot.name.is_empty() {
@@ -1792,23 +1842,53 @@ impl GameApp {
             slot.name.clone()
         };
 
+        // RESUME SAVED STATUS — grayed out if no active player
+        let resume_active = slot.active || !slot.name.is_empty();
+        let resume_text = self.label("savepos", "RESUME SAVED STATUS").to_string();
+        let hs_text = self.label("hi_scre", "VIEW HIGH SCORES").to_string();
+        let area_text = self.label("strtlev", "START PLAY IN AREA").to_string();
+        let bonus_text = self.bonus_stage_label();
+        let area_num = (self.area_cursor + 1).to_string();
+        let bonus_letter = BONUS_LETTERS[self.bonus_cursor].to_string();
+
+        // The title, the five rows and the two values under their rows.
+        let labels = vec![
+            "GTA2".to_string(),
+            player_label.clone(),
+            resume_text.clone(),
+            hs_text.clone(),
+            area_text.clone(),
+            area_num.clone(),
+            bonus_text.clone(),
+            bonus_letter.clone(),
+            // The selected row has the arrows of the original around it, so
+            // it has to fit into the window as well.
+            format!("< {resume_text} >"),
+            format!("< {area_text} >"),
+            format!("< {bonus_text} >"),
+        ];
+        let scale = self.menu_font_scale(ui, &labels, 8, 0.0);
+
+        ui.add_space(MENU_TOP_SPACE);
+        ui.vertical_centered(|ui| {
+            self.draw_menu_label(ui, "GTA2", false, true, scale);
+        });
+        ui.add_space(MENU_TITLE_SPACE);
+
         // Highlight the currently selected menu item
         let player_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 0;
 
-        let player_response = ui.add(egui::SelectableLabel::new(
-            player_selected,
-            egui::RichText::new(if player_selected {
-                format!("< {} >", player_label)
+        let player_response = self.draw_menu_label(
+            ui,
+            &if player_selected {
+                format!("< {player_label} >")
             } else {
                 player_label.clone()
-            })
-            .heading()
-            .color(if player_selected {
-                egui::Color32::RED
-            } else {
-                egui::Color32::WHITE
-            }),
-        ));
+            },
+            player_selected,
+            true,
+            scale,
+        );
         if player_response.hovered() {
             self.intro_selected = 0;
         }
@@ -1816,26 +1896,11 @@ impl GameApp {
             self.play_sfx("sfx_menu_select.wav");
         }
 
-        ui.add_space(12.0);
+        ui.add_space(MENU_ENTRY_SPACING);
 
-        // RESUME SAVED STATUS — grayed out if no active player
         let resume_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 1;
-        let resume_active = slot.active || !slot.name.is_empty();
-        let resume_text = self.label("savepos", "RESUME SAVED STATUS");
-        let resume_response = ui.add(egui::SelectableLabel::new(
-            resume_selected,
-            egui::RichText::new(resume_text)
-                .heading()
-                .color(if resume_active {
-                    if resume_selected {
-                        egui::Color32::RED
-                    } else {
-                        egui::Color32::WHITE
-                    }
-                } else {
-                    egui::Color32::GRAY
-                }),
-        ));
+        let resume_response =
+            self.draw_menu_label(ui, &resume_text, resume_selected, resume_active, scale);
         if resume_response.hovered() {
             self.intro_selected = 1;
         }
@@ -1843,20 +1908,11 @@ impl GameApp {
             self.play_sfx("sfx_menu_select.wav");
         }
 
-        ui.add_space(12.0);
+        ui.add_space(MENU_ENTRY_SPACING);
 
         // VIEW HIGH SCORES
         let hs_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 2;
-        let hs_response = ui.add(egui::SelectableLabel::new(
-            hs_selected,
-            egui::RichText::new(self.label("hi_scre", "VIEW HIGH SCORES"))
-                .heading()
-                .color(if hs_selected {
-                    egui::Color32::RED
-                } else {
-                    egui::Color32::WHITE
-                }),
-        ));
+        let hs_response = self.draw_menu_label(ui, &hs_text, hs_selected, true, scale);
         if hs_response.hovered() {
             self.intro_selected = 2;
         }
@@ -1864,25 +1920,22 @@ impl GameApp {
             self.play_sfx("sfx_menu_select.wav");
         }
 
-        ui.add_space(12.0);
+        ui.add_space(MENU_ENTRY_SPACING);
 
         // START PLAY IN AREA — capped to areas 1..=3. Left/right scrolls only
         // between the 3 areas when this item is selected.
         let area_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 3;
-        let area_response = ui.add(egui::SelectableLabel::new(
+        let area_response = self.draw_menu_label(
+            ui,
+            &if area_selected {
+                format!("< {area_text} >")
+            } else {
+                area_text.clone()
+            },
             area_selected,
-            egui::RichText::new(if area_selected {
-                format!("< {} >", self.label("strtlev", "START PLAY IN AREA"))
-            } else {
-                self.label("strtlev", "START PLAY IN AREA")
-            })
-            .heading()
-            .color(if area_selected {
-                egui::Color32::RED
-            } else {
-                egui::Color32::WHITE
-            }),
-        ));
+            true,
+            scale,
+        );
         if area_response.hovered() {
             self.intro_selected = 3;
         }
@@ -1890,58 +1943,37 @@ impl GameApp {
             self.play_sfx("sfx_menu_select.wav");
         }
         // Area number 1..=3. Only 1, 2, 3 are available.
-        let area_num = self.area_cursor + 1;
         ui.vertical_centered(|ui| {
-            ui.label(
-                egui::RichText::new(format!("{}", area_num))
-                    .color(if area_selected {
-                        egui::Color32::RED
-                    } else {
-                        egui::Color32::GRAY
-                    })
-                    .heading(),
-            );
+            self.draw_menu_label(ui, &area_num, area_selected, true, scale);
         });
 
-        ui.add_space(12.0);
+        ui.add_space(MENU_ENTRY_SPACING);
 
         // BONUS STAGE — separate menu item, options A..=I. Left/right scrolls
         // only between the 9 bonus stages when this item is selected.
         let bonus_selected = matches!(self.screen, Screen::Intro) && self.intro_selected == 4;
-        let bonus_response = ui.add(egui::SelectableLabel::new(
+        let bonus_response = self.draw_menu_label(
+            ui,
+            &if bonus_selected {
+                format!("< {bonus_text} >")
+            } else {
+                bonus_text.clone()
+            },
             bonus_selected,
-            egui::RichText::new(if bonus_selected {
-                format!("< {} >", self.bonus_stage_label())
-            } else {
-                self.bonus_stage_label()
-            })
-            .heading()
-            .color(if bonus_selected {
-                egui::Color32::RED
-            } else {
-                egui::Color32::WHITE
-            }),
-        ));
+            true,
+            scale,
+        );
         if bonus_response.hovered() {
             self.intro_selected = 4;
         }
         if bonus_response.clicked() {
             self.play_sfx("sfx_menu_select.wav");
         }
-        let bonus_letter = BONUS_LETTERS[self.bonus_cursor];
         ui.vertical_centered(|ui| {
-            ui.label(
-                egui::RichText::new(bonus_letter.to_string())
-                    .color(if bonus_selected {
-                        egui::Color32::RED
-                    } else {
-                        egui::Color32::GRAY
-                    })
-                    .heading(),
-            );
+            self.draw_menu_label(ui, &bonus_letter, bonus_selected, true, scale);
         });
 
-        ui.add_space(40.0);
+        ui.add_space(MENU_BOTTOM_SPACE);
 
         // Key legend at bottom — only when the player-selection entry is the
         // top/selected option (Enter edits the name, Delete deletes the player).
@@ -2077,20 +2109,40 @@ impl GameApp {
     }
 
     /// Draw the "View High Scores" screen — scrollable area selector.
+    ///
+    /// The title and the heading of the area are drawn with the bitmap font
+    /// of the game; the list of the scores stays plain egui text.
     pub(super) fn show_high_scores(&mut self, ui: &mut egui::Ui) {
-        ui.heading(&self.label("hi_scre", "VIEW HIGH SCORES"));
-        ui.add_space(20.0);
+        let area_name = self.areas[self.selected_high_score_area].clone();
+        let labels = vec![
+            self.label("hi_scre", "VIEW HIGH SCORES"),
+            area_name.clone(),
+            self.label("hi_for", "HIGH SCORES FOR AREA"),
+        ];
+        let scale = self.menu_font_scale(ui, &labels, 3, 0.0);
 
-        let area_name = &self.areas[self.selected_high_score_area];
+        ui.add_space(MENU_TOP_SPACE);
+        ui.vertical_centered(|ui| {
+            self.draw_menu_label(
+                ui,
+                &self.label("hi_scre", "VIEW HIGH SCORES"),
+                false,
+                true,
+                scale,
+            );
+        });
+        ui.add_space(MENU_TITLE_SPACE);
 
         // Area header with "HIGH SCORES FOR AREA" text
         ui.vertical_centered(|ui| {
-            ui.heading(area_name);
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(self.label("hi_for", "HIGH SCORES FOR AREA"))
-                    .color(egui::Color32::RED)
-                    .strong(),
+            self.draw_menu_label(ui, &area_name, false, true, scale);
+            ui.add_space(MENU_ENTRY_SPACING);
+            self.draw_menu_label(
+                ui,
+                &self.label("hi_for", "HIGH SCORES FOR AREA"),
+                false,
+                true,
+                scale,
             );
         });
 
@@ -2133,22 +2185,40 @@ impl GameApp {
     }
 
     /// Draw the edit name screen.
+    ///
+    /// The title and the name that is typed are drawn with the bitmap font
+    /// of the game; the key legend underneath stays plain egui text.
     pub(super) fn show_edit_name(&mut self, ui: &mut egui::Ui) {
-        ui.heading(&self.label("edtnm_i", "EDIT NAME"));
-        ui.add_space(24.0);
-
-        let slot = &self.player_slots[self.selected_slot];
-        ui.label(format!("Editing: {}", slot.label(&self.gxt)));
-        ui.add_space(16.0);
-
+        let slot_label = self.player_slots[self.selected_slot].label(&self.gxt);
         // Show name with underscore cursor
         let display = if self.edit_name.is_empty() {
             "_".to_string()
         } else {
             format!("{}_", self.edit_name)
         };
-        ui.label(egui::RichText::new(display).heading());
-        ui.add_space(24.0);
+        let labels = vec![
+            self.label("edtnm_i", "EDIT NAME"),
+            slot_label.clone(),
+            display.clone(),
+            "Back".to_string(),
+        ];
+        let scale = self.menu_font_scale(ui, &labels, 3, 0.0);
+
+        ui.add_space(MENU_TOP_SPACE);
+        ui.vertical_centered(|ui| {
+            self.draw_menu_label(ui, &self.label("edtnm_i", "EDIT NAME"), false, true, scale);
+        });
+        ui.add_space(MENU_TITLE_SPACE);
+
+        ui.vertical_centered(|ui| {
+            self.draw_menu_label(ui, &slot_label, false, true, scale);
+        });
+        ui.add_space(MENU_ENTRY_SPACING);
+
+        ui.vertical_centered(|ui| {
+            self.draw_menu_label(ui, &display, false, true, scale);
+        });
+        ui.add_space(MENU_ENTRY_SPACING);
 
         ui.label(
             egui::RichText::new(format!(
@@ -2201,7 +2271,13 @@ impl GameApp {
         }
 
         ui.add_space(32.0);
-        if ui.button("Back").clicked() {
+        let mut back = false;
+        ui.vertical_centered(|ui| {
+            back = self
+                .draw_menu_label(ui, "Back", false, true, scale)
+                .clicked();
+        });
+        if back {
             self.edit_name.clear();
             self.screen = Screen::Intro;
         }
@@ -2224,37 +2300,36 @@ impl GameApp {
     /// toggleable options: "YEAH!" (GTA2 key `yes`) deletes the player, while
     /// "NO WAY!" (GTA2 key `no`) simply brings us back to the previous screen.
     pub(super) fn show_delete_confirm(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(40.0);
-        ui.heading(&self.label("clrchar", "DELETE PLAYER"));
-        ui.add_space(20.0);
+        let yes_label = self.label("yes", "YEAH!").to_string();
+        let no_label = self.label("no", "NO WAY!").to_string();
+        let labels = vec![
+            self.label("clrchar", "DELETE PLAYER"),
+            yes_label.clone(),
+            no_label.clone(),
+        ];
+        let scale = self.menu_font_scale(ui, &labels, 3, 0.0);
+
+        ui.add_space(MENU_TOP_SPACE);
+        ui.vertical_centered(|ui| {
+            self.draw_menu_label(
+                ui,
+                &self.label("clrchar", "DELETE PLAYER"),
+                false,
+                true,
+                scale,
+            );
+        });
+        ui.add_space(MENU_TITLE_SPACE);
 
         ui.vertical_centered(|ui| {
             let yes = self.delete_confirm_choice == 0;
-            let yes_label = self.label("yes", "YEAH!");
-            if yes {
-                ui.label(
-                    egui::RichText::new(yes_label)
-                        .color(egui::Color32::RED)
-                        .heading(),
-                );
-            } else {
-                ui.label(egui::RichText::new(yes_label).heading());
-            }
-            ui.add_space(12.0);
+            self.draw_menu_label(ui, &yes_label, yes, true, scale);
+            ui.add_space(MENU_ENTRY_SPACING);
             let no = self.delete_confirm_choice == 1;
-            let no_label = self.label("no", "NO WAY!");
-            if no {
-                ui.label(
-                    egui::RichText::new(no_label)
-                        .color(egui::Color32::RED)
-                        .heading(),
-                );
-            } else {
-                ui.label(egui::RichText::new(no_label).heading());
-            }
+            self.draw_menu_label(ui, &no_label, no, true, scale);
         });
 
-        ui.add_space(40.0);
+        ui.add_space(MENU_BOTTOM_SPACE);
 
         // Toggle between the two options (up/down), Enter picks the highlighted.
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {

@@ -115,13 +115,8 @@ pub struct GameApp {
     pub(super) pending_load: Option<save::SaveGame>,
     /// Mission dialogue available to read back (empty until missions exist).
     pub(super) briefs: Vec<Brief>,
-    /// The bitmap font of the menus, loaded from the style file of the city.
+    /// The bitmap font of the menus, loaded from the front end style file.
     pub(super) menu_font: Option<StyFont>,
-    /// The style file the menu font was loaded from.
-    ///
-    /// The font is loaded again when the city - and with it the style file -
-    /// changes.
-    pub(super) menu_font_style: Option<String>,
 }
 
 /// egui key → DirectInput scancode (mirrors manager `controls::egui_key_to_dik`).
@@ -345,7 +340,6 @@ impl GameApp {
             pending_load: None,
             briefs: Vec::new(),
             menu_font: None,
-            menu_font_style: None,
             player_slots,
             selected_slot: 0,
             areas,
@@ -408,15 +402,13 @@ impl GameApp {
 
     /// The bitmap font of the menus.
     ///
-    /// The menu font is the big white font of the style file of the city
-    /// that is loaded - font 6 of `wil.sty`, `ste.sty` and `bil.sty`, which
-    /// hold the same glyphs.  It is loaded the first time a menu draws a
-    /// label, and again when the city changes.
+    /// The menu font is the font of the front end style file `fstyle.sty`:
+    /// font 4 is white and font 5 holds the same glyphs in red, which the
+    /// engine draws the selected entry of a menu with.  It is loaded the
+    /// first time a menu draws a label.
     pub(super) fn menu_font(&mut self) -> Option<&mut StyFont> {
-        let style = self.current_map.style;
-        if self.menu_font_style.as_deref() != Some(style) {
-            self.menu_font = load_menu_font(&self.game_root, style);
-            self.menu_font_style = Some(style.to_string());
+        if self.menu_font.is_none() {
+            self.menu_font = load_menu_font(&self.game_root);
         }
         self.menu_font.as_mut()
     }

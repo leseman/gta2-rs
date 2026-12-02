@@ -20,6 +20,10 @@ struct Glyph {
     texture: egui::TextureHandle,
     /// The size of the glyph in pixels (before scaling).
     size: egui::Vec2,
+    /// The index of the glyph in its font.
+    ///
+    /// The index is needed to decode the glyph again with another palette.
+    glyph_index: usize,
 }
 
 /// How the colour of a [`TextStyle`] is applied to the glyphs of a font.
@@ -35,11 +39,23 @@ pub enum ColorMode {
     /// Replace the hue of the glyphs with the colour of the style and keep
     /// their brightness.
     ///
-    /// The body of the menu font of the game is white and its shadow is a
-    /// red gradient, so a recoloured label is the colour of the style with
-    /// the shadow still a shadow - which is how the selected entry of a menu
-    /// is drawn in red.
+    /// The body of a glyph is white and its shadow is a red gradient in some
+    /// fonts, so a recoloured label is the colour of the style with the
+    /// shadow still a shadow.
+    ///
+    /// The menus of the original game do **not** use this: the frontend style
+    /// file holds a second font with the red glyphs, and the engine swaps the
+    /// font for the selected entry of a menu.
     Recolor,
+}
+
+impl Glyph {
+    /// The index of the glyph in its font.
+    ///
+    /// The index is needed to decode the glyph again with another palette.
+    fn glyph_index(&self) -> usize {
+        self.glyph_index
+    }
 }
 
 /// How to draw a piece of text with a `.sty` font.
@@ -130,6 +146,17 @@ enum Piece {
 /// texture: the hue is baked into the pixels of the texture.
 type GlyphKey = (usize, usize, Option<[u8; 4]>);
 
+/// The glyph the fonts keep blank for the space.
+///
+/// The engine advances the pen by the width of the sprite of this glyph
+/// instead of drawing it, so the slot has the size of a space but no pixels.
+const SPACE_GLYPH: usize = 77;
+
+/// The glyph the engine takes the height of a line of text from.
+///
+/// It is the glyph of `A`, the tallest letter of the fonts.
+const LINE_HEIGHT_GLYPH: usize = 32;
+
 /// The glyphs of one `.sty` style file, cached as textures.
 pub struct StyFont {
     sty: StyFile,
@@ -175,6 +202,36 @@ impl StyFont {
     /// The number of glyphs of a font.
     pub fn glyph_count(&self, font: usize) -> Option<usize> {
         self.sty.fonts().get(font).map(|info| info.size as usize)
+    }
+
+    /// The advance of a space in a font, in the pixels of the unscaled font.
+    ///
+    /// The fonts have no space glyph, so the engine advances the pen by a
+    /// fixed amount instead.  It reads that amount from the style file: it is
+    /// the width of the sprite of **glyph 77** of the font, which is the
+    /// blank slot the fonts keep for it.  (Reverse engineered from
+    /// `gta2.exe`: the routine at `0x4bf5d0` reads the width byte of the
+    /// `SPRX` entry of glyph 77.)
+    ///
+    /// `None` when the font or the glyph is not in the style file.
+    pub fn space_advance(&self, font: usize) -> Option<f32> {
+        self.sty
+            .font_glyph_size(font, SPACE_GLYPH)
+            .map(|(width, _)| width as f32)
+    }
+
+    /// The height of a line of text in a font, in the pixels of the font.
+    ///
+    /// The engine reads it from the style file as well: it is the height of
+    /// the sprite of the glyph of `A` (glyph 32).  (Reverse engineered from
+    /// `gta2.exe`: the routine at `0x4bf630` reads the height byte of the
+    /// `SPRX` entry of glyph 32.)
+    ///
+    /// `None` when the font or the glyph is not in the style file.
+    pub fn line_height(&self, font: usize) -> Option<f32> {
+        self.sty
+            .font_glyph_size(font, LINE_HEIGHT_GLYPH)
+            .map(|(_, height)| height as f32)
     }
 
     /// Does the font have a glyph for the character?
@@ -264,6 +321,7 @@ impl StyFont {
         Some(Glyph {
             texture,
             size: egui::vec2(width as f32, height as f32),
+            glyph_index,
         })
     }
 
@@ -700,5 +758,89 @@ mod tests {
             upper_size.y > lower_size.y,
             "the glyphs are taller than the fallback"
         );
+    }
+
+    /// The font of the front end style file the menus of the original game
+    /// are drawn with.
+    fn fstyle_font() -> StyFont {
+        StyFont::from_path(Path::new("../data/fstyle.sty")).expect("fstyle.sty loads")
+    }
+
+    /// The advance of a space is the width of the sprite of glyph 77, which
+    /// the engine reads from the style file.
+    ///
+    /// The value is 13 pixels for the menu font of the front end and 25
+    /// pixels for font 6 of the city styles.
+    #[test]
+    fn the_space_advance_is_the_width_of_glyph_77() {
+        let font = fstyle_font();
+        assert_eq!(font.space_advance(4), Some(13.0));
+        assert_eq!(font.space_advance(5), Some(13.0));
+
+        let font = wil_font();
+        assert_eq!(font.space_advance(6), Some(25.0));
+
+        // A font that is not in the file has no advance.
+        assert_eq!(font.space_advance(99), None);
+    }
+
+    /// The height of a line of text is the height of the glyph of `A`.
+    #[test]
+    fn the_line_height_is_the_height_of_the_a() {
+        let font = fstyle_font();
+        assert_eq!(font.line_height(4), Some(22.0));
+        assert_eq!(font.line_height(5), Some(22.0));
+
+        let font = wil_font();
+        assert_eq!(font.line_height(6), Some(42.0));
+    }
+
+    /// The front end style file holds a white font and a red one with the
+    /// very same glyphs, and the engine draws the selected entry of a menu
+    /// with the red one.
+    ///
+    /// (Reverse engineered from `gta2.exe`: the renderer swaps the font for
+    /// the selected entry at `0x457d8f`.)
+    #[test]
+    fn the_red_font_has_the_same_glyphs_as_the_white_one() {
+        let ctx = test_ctx();
+        let mut font = fstyle_font();
+
+        for ch in ['A', 'P', 'L', 'O', 'Y', '0', '!', '<', '>'] {
+            let (white_size, white_index) = {
+                let glyph = font
+                    .glyph(&ctx, 4, ch, None)
+                    .expect("the white font has the glyph");
+                (glyph.size, glyph.glyph_index())
+            };
+            let (red_size, red_index) = {
+                let glyph = font
+                    .glyph(&ctx, 5, ch, None)
+                    .expect("the red font has the glyph");
+                (glyph.size, glyph.glyph_index())
+            };
+            assert_eq!(white_size, red_size, "the glyphs of {ch:?} differ in size");
+
+            // The white font draws a white body...
+            let body = brightest_body(&font, 4, white_index);
+            assert_eq!(body, [255, 255, 255], "the body of {ch:?} is not white");
+
+            // ... and the red font the same glyph in red.
+            let body = brightest_body(&font, 5, red_index);
+            assert_eq!(body, [255, 16, 0], "the body of {ch:?} is not red");
+        }
+    }
+
+    /// The brightest colour of a glyph, ignoring the transparent pixels.
+    fn brightest_body(font: &StyFont, font_id: usize, glyph: usize) -> [u8; 3] {
+        font.sty
+            .parse_font_glyph(&font.pal, font_id, glyph)
+            .expect("the glyph decodes")
+            .pixels
+            .chunks_exact(4)
+            .filter(|pixel| pixel[3] != 0)
+            .max_by_key(|pixel| pixel[0].max(pixel[1]).max(pixel[2]))
+            .map(|pixel| [pixel[0], pixel[1], pixel[2]])
+            .expect("the glyph has pixels")
     }
 }
