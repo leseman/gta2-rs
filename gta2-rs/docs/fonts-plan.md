@@ -387,6 +387,10 @@ language setup, the save/load/delete lists and the confirm dialogs - and their
 titles.  The bespoke screens (audio setup, display setup, area select) still
 use egui text.
 
+The TTF of `game/fonts.rs` (`MicrogrammaD-Bold.ttf`) stays: the HUD and the
+bespoke screens still draw their text with egui, and the egui fonts are also
+the fallback for the characters the bitmap font does not have.
+
 **Tests**
 
 - `sty_font.rs`: the recolour keeps the brightness (the white body becomes the
