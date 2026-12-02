@@ -32,6 +32,7 @@ mod audio;
 mod cheats;
 mod fonts;
 mod gameplay;
+mod icon;
 mod menu;
 mod menu_font;
 mod paths;
@@ -90,6 +91,11 @@ pub use self::paths::probe_game_root;
 ///
 /// See [`fonts::load_font`].
 pub use self::fonts::load_font;
+
+/// The icon of the window and of the dock.
+///
+/// See [`icon::app_icon`].
+pub use self::icon::app_icon;
 
 #[cfg(test)]
 mod tests;

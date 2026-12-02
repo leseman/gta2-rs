@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use eframe::egui;
-use gta2_rs::game::{load_font, GameApp};
+use gta2_rs::game::{app_icon, load_font, GameApp};
 
 fn main() {
     let mut settings_path: Option<PathBuf> = None;
@@ -36,10 +36,19 @@ fn main() {
     eprintln!("gta2: game_root = {}", game_root.display());
 
     let app = GameApp::new(&settings_path, &game_root);
+    // The window starts maximized - the same as the zoom of the green button
+    // of a macOS window - so the game fills the screen.  Un-maximizing it
+    // brings it back to the 640x480 of the original game.
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("GTA2")
+        .with_inner_size([640.0, 480.0])
+        .with_maximized(true);
+    // The artwork of the GTA2 box is the icon of the window and of the dock.
+    if let Some(icon) = app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("GTA2")
-            .with_inner_size([640.0, 480.0]),
+        viewport,
         ..Default::default()
     };
 
