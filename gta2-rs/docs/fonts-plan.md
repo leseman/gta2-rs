@@ -16,9 +16,8 @@ later phases are not.
 - The **credits roll is drawn with the fonts of the same file**: font 13
   (white) for the text, font 11 (blue) for the names of the team and font 12
   (red) for the headings of the sections.
-- The remaining screens (the HUD, the score table of the results screen) still
-  use **egui with TTF fonts**.  The results screen is obsolete - no menu item
-  leads to it - and was removed.
+- The **HUD** still uses **egui with TTF fonts**.  The results screen with its
+  score table is obsolete - no menu item leads to it - and was removed.
   - `gta2-rs/src/game/fonts.rs` loads `MicrogrammaD-Bold.ttf` (searched near exe
     and in common repo locations), registers it as font `microgramma`, and keeps
     fallback fonts behind it (for missing glyphs like `∞`).
@@ -304,9 +303,9 @@ and the rebuild now matches it.
 ## Current gaps in code
 
 - The menus of the front end use the bitmap font of the frontend style file
-  (Phase 3), and so does the credits roll.  The **bespoke screens** - the
-  results screen with its score table and the HUD - still use egui text.  The
-  results screen is obsolete (no menu item leads to it) and was removed.
+  (Phase 3), and so does the credits roll.  The **HUD** still uses egui text.
+  The results screen with its score table is obsolete (no menu item leads to
+  it) and was removed.
 - The space advance and the height of a line are read from the style file at
   run time (see "The space character / glyph 77").  Where no style file is
   available, the egui fallback font supplies both.

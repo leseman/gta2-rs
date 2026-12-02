@@ -1,5 +1,5 @@
 //! The front end: the title screen, the player and save menus, the
-//! options screens, the high scores, the credits and the results.
+//! options screens, the high scores and the credits.
 //!
 //! Every screen is a method on `GameApp` that draws into an `egui::Ui`.
 
