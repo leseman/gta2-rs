@@ -1011,14 +1011,25 @@ fn credits_data_has_colored_categories_and_text() {
 fn credits_roll_paints_visible_text() {
     let mut app = test_app();
     app.credits_lines = GameApp::credits_data();
-    // Scroll far enough that the first lines are on screen.
-    let (ctx, output) = render_screen(&mut app, |app, ui| app.paint_credits(ui, 100.0));
+    // Scroll far enough that the heading and the first names are on screen.
+    let (ctx, output) = render_screen(&mut app, |app, ui| app.paint_credits(ui, 400.0));
 
     let names = texture_names(&ctx, &output);
     assert!(
         names.values().any(|name| name.starts_with("sty_font_")),
         "the credits roll is not drawn with the bitmap font"
     );
+    // The roll is drawn with three fonts of the style file: the white one
+    // for the text, the blue one for the names and the red one for the
+    // headings.
+    for font in [13, 12, 11] {
+        assert!(
+            names
+                .values()
+                .any(|name| name.starts_with(&format!("sty_font_{font}_"))),
+            "the credits roll does not use the font {font} of the style file"
+        );
+    }
 }
 
 #[test]
