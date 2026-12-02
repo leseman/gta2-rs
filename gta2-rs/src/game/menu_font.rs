@@ -37,6 +37,19 @@ pub(super) const MENU_SELECTED_FONT: usize = 5;
 /// fonts of the city itself, not the ones of the menus.
 pub(super) const MENU_STYLE_FILE: &str = "fstyle.sty";
 
+/// The white font of the credits roll.
+///
+/// The credits of the original game are drawn with three fonts of the front
+/// end style file: the white one for the text, the blue one for the names of
+/// the team and the red one for the headings of the sections.
+pub(super) const CREDITS_FONT: usize = 13;
+
+/// The blue font of the credits roll - the names of the team.
+pub(super) const CREDITS_NAME_FONT: usize = 11;
+
+/// The red font of the credits roll - the headings of the sections.
+pub(super) const CREDITS_HEADING_FONT: usize = 12;
+
 /// The height of a line of the menu font, in the pixels of the unscaled font.
 ///
 /// This is the fallback for when the style file is missing; the real value is

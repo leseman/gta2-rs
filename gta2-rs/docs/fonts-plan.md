@@ -13,8 +13,12 @@ later phases are not.
   and the selected entry is drawn with the red font
   (`gta2-rs/src/game/menu.rs`, `gta2-rs/src/game/menu_font.rs`).
   The font is scaled down when a menu does not fit into the 640x480 window.
-- The remaining screens (the HUD, the credits roll, the score table of the
-  results screen, the dialogue of the briefs) still use **egui with TTF fonts**.
+- The **credits roll is drawn with the fonts of the same file**: font 13
+  (white) for the text, font 11 (blue) for the names of the team and font 12
+  (red) for the headings of the sections.
+- The remaining screens (the HUD, the score table of the results screen) still
+  use **egui with TTF fonts**.  The results screen is obsolete - no menu item
+  leads to it - and was removed.
   - `gta2-rs/src/game/fonts.rs` loads `MicrogrammaD-Bold.ttf` (searched near exe
     and in common repo locations), registers it as font `microgramma`, and keeps
     fallback fonts behind it (for missing glyphs like `∞`).
@@ -300,9 +304,9 @@ and the rebuild now matches it.
 ## Current gaps in code
 
 - The menus of the front end use the bitmap font of the frontend style file
-  (Phase 3).  The **bespoke screens** - the results screen with its score
-  table, the credits roll, the HUD and the dialogue of the briefs - still use
-  egui text.
+  (Phase 3), and so does the credits roll.  The **bespoke screens** - the
+  results screen with its score table and the HUD - still use egui text.  The
+  results screen is obsolete (no menu item leads to it) and was removed.
 - The space advance and the height of a line are read from the style file at
   run time (see "The space character / glyph 77").  Where no style file is
   available, the egui fallback font supplies both.
@@ -415,25 +419,29 @@ the same glyphs in red.  See "Which font is the menu font" above.
   the area select, the intro, the name entry, the high scores, the delete
   confirmation, the audio setup, the display setup, the control settings and
   the briefs.
+- The **credits roll** is drawn with the fonts 11 (blue), 12 (red) and 13
+  (white) of the same file: the names of the team are blue, the headings of
+  the sections are red, the rest is white.  The yellow font 0 of the file is
+  a different face without any digits, so it is not used.
 - The menu falls back to the egui font when the style file is missing, so the
   game still starts without the data files.
 
 **Scope**: every menu drawn by `draw_menu()` - title, play, pause, options,
 language setup, the save/load/delete lists and the confirm dialogs - their
-titles and the bespoke front end screens listed above.
+titles, the bespoke front end screens listed above and the credits roll.
 
-The TTF of `game/fonts.rs` (`MicrogrammaD-Bold.ttf`) stays: the HUD, the
-credits roll and the results screen still draw their text with egui, and the
-egui fonts are also the fallback for the characters the bitmap font does not
-have.
+The TTF of `game/fonts.rs` (`MicrogrammaD-Bold.ttf`) stays: the HUD still
+draws its text with egui, and the egui fonts are also the fallback for the
+characters the bitmap font does not have.
 
 **Tests**
 
 - `sty_font.rs`: the space advance is the width of glyph 77 (13 px for the
   menu fonts of `fstyle.sty`, 25 px for font 6 of the city styles), the height
-  of a line is the height of the glyph of `A` (22 px / 42 px), and the red
-  font holds the same glyphs as the white one - white body `[255,255,255]`,
-  red body `[255,16,0]`.
+  of a line is the height of the glyph of `A` (22 px / 42 px), the red font
+  holds the same glyphs as the white one - white body `[255,255,255]`, red
+  body `[255,16,0]` - and the credits fonts have their colours (white
+  `[255,255,255]`, blue `[59,167,247]`, red `[183,35,35]`).
 - `game/tests.rs`: a headless 640x480 frame paints the menu with the bitmap
   font of the style file (the textures are named `sty_font_...`), the selected
   entry is drawn with the red font (`sty_font_5_...`), the menu of the save

@@ -178,55 +178,10 @@ fn test_app() -> GameApp {
         player_start: None,
         credits_lines: Vec::new(),
         credits_scroll: 0.0,
-        results_scores: Vec::new(),
-        results_selected: 0,
-        stats_last: GameStats::default(),
-        stats_best: GameStats::default(),
-        current_score: 0,
         last_frame: Instant::now(),
         frame_dt: 1.0 / 60.0,
         cheat_buffer: CheatBuffer::default(),
     }
-}
-
-/// Run the whole results screen inside a real 640x480 egui frame (with
-/// the default fonts) and return (content height, available height).
-fn measure_results(play: PlayMode) -> (f32, f32) {
-    let mut app = test_app();
-    app.current_play = play;
-    app.results_scores = vec![
-        HighScore {
-            name: "ALISDAIR".to_string(),
-            score: 50000,
-        },
-        HighScore {
-            name: "JIM".to_string(),
-            score: 1234,
-        },
-        HighScore {
-            name: "BOB".to_string(),
-            score: 17,
-        },
-    ];
-    let app = std::cell::RefCell::new(app);
-
-    let ctx = egui::Context::default();
-    let mut input = egui::RawInput::default();
-    input.screen_rect = Some(egui::Rect::from_min_size(
-        egui::Pos2::ZERO,
-        egui::vec2(640.0, 480.0),
-    ));
-
-    let mut measured = (0.0f32, 0.0f32);
-    let _ = ctx.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let available = ui.available_height();
-            let top = ui.cursor().top();
-            app.borrow_mut().show_results(ui);
-            measured = (ui.cursor().top() - top, available);
-        });
-    });
-    measured
 }
 
 /// The size of the window of the original game.
@@ -463,18 +418,6 @@ fn the_front_end_screens_use_the_bitmap_font() {
 }
 
 #[test]
-fn results_screen_fits_640x480() {
-    for play in [PlayMode::Area(0), PlayMode::Area(2), PlayMode::Bonus(0)] {
-        let (used, available) = measure_results(play);
-        assert!(used > 150.0, "{play:?} results rendered almost nothing");
-        assert!(
-            used <= available,
-            "{play:?} results need {used} pt but only {available} pt are available"
-        );
-    }
-}
-
-#[test]
 fn screen_transitions() {
     let settings = Settings::load(Path::new("gta2.toml"));
     let _ = settings;
@@ -483,32 +426,6 @@ fn screen_transitions() {
     let playing = Screen::Playing;
     assert_ne!(playing, Screen::Intro);
     assert_eq!(playing, Screen::Playing);
-
-    app.results_scores = vec![
-        HighScore {
-            name: "ALISDAIR".to_string(),
-            score: 50000,
-        },
-        HighScore {
-            name: "JIM".to_string(),
-            score: 1234,
-        },
-    ];
-
-    // __run_test_ui takes an `Fn`, so wrap the app to call &mut methods.
-    let app = std::cell::RefCell::new(app);
-
-    // Area results: title, top-3 scores and the LAST/BEST stats table.
-    app.borrow_mut().current_play = PlayMode::Area(1);
-    egui::__run_test_ui(|ui| {
-        app.borrow_mut().show_results(ui);
-    });
-
-    // Bonus results: stage title, scores and the SCORE line.
-    app.borrow_mut().current_play = PlayMode::Bonus(2);
-    egui::__run_test_ui(|ui| {
-        app.borrow_mut().show_results(ui);
-    });
 }
 
 #[test]
@@ -539,13 +456,12 @@ fn music_track_switches_between_menu_credits_and_ambient() {
     // The credits roll must use A.wav, never the menu track (D.wav).
     assert_eq!(music_track(Screen::Credits, false), MusicTrack::Credits);
     assert_eq!(music_track(Screen::Title, false), MusicTrack::Menu);
-    assert_eq!(music_track(Screen::Results, false), MusicTrack::Menu);
     assert_eq!(music_track(Screen::AudioSetup, false), MusicTrack::Menu);
     assert_eq!(music_track(Screen::LanguageSetup, false), MusicTrack::Menu);
     assert_eq!(music_track(Screen::DisplaySetup, false), MusicTrack::Menu);
 
     // Areas and bonus stages run the city ambience, including behind the
-    // quit-confirmation overlay; results/menus switch back to D.wav.
+    // quit-confirmation overlay; the menus switch back to D.wav.
     assert_eq!(music_track(Screen::Playing, false), MusicTrack::Ambient);
     assert_eq!(music_track(Screen::Pause, false), MusicTrack::Ambient);
 
@@ -1093,42 +1009,16 @@ fn credits_data_has_colored_categories_and_text() {
 
 #[test]
 fn credits_roll_paints_visible_text() {
-    let ctx = egui::Context::default();
-    let lines = GameApp::credits_data();
-    let mut raw = egui::RawInput::default();
-    raw.screen_rect = Some(egui::Rect::from_min_size(
-        egui::Pos2::ZERO,
-        egui::vec2(640.0, 480.0),
-    ));
+    let mut app = test_app();
+    app.credits_lines = GameApp::credits_data();
     // Scroll far enough that the first lines are on screen.
-    let output = ctx.run(raw, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            GameApp::paint_credits(ui, &lines, 100.0);
-        });
-    });
+    let (ctx, output) = render_screen(&mut app, |app, ui| app.paint_credits(ui, 100.0));
 
-    let text_shapes = output
-        .shapes
-        .iter()
-        .filter(|s| matches!(s.shape, egui::epaint::Shape::Text(_)))
-        .count();
-    assert!(text_shapes > 0, "credits roll should paint text lines");
-}
-
-#[test]
-fn previous_area_steps_back_and_area_one_repeats() {
-    assert_eq!(previous_area(0), 0); // area 1 -> area 1
-    assert_eq!(previous_area(1), 0); // area 2 -> area 1
-    assert_eq!(previous_area(2), 1); // area 3 -> area 2
-}
-
-#[test]
-fn play_mode_high_score_blocks() {
-    assert_eq!(high_score_area(PlayMode::Area(0)), 0);
-    assert_eq!(high_score_area(PlayMode::Area(1)), 1);
-    assert_eq!(high_score_area(PlayMode::Area(2)), 2);
-    assert_eq!(high_score_area(PlayMode::Bonus(0)), 3); // stage A
-    assert_eq!(high_score_area(PlayMode::Bonus(8)), 11); // stage I
+    let names = texture_names(&ctx, &output);
+    assert!(
+        names.values().any(|name| name.starts_with("sty_font_")),
+        "the credits roll is not drawn with the bitmap font"
+    );
 }
 
 #[test]
@@ -1635,11 +1525,6 @@ text_speed = 3
         player_start: None,
         credits_lines: Vec::new(),
         credits_scroll: 0.0,
-        results_scores: Vec::new(),
-        results_selected: 0,
-        stats_last: GameStats::default(),
-        stats_best: GameStats::default(),
-        current_score: 0,
         last_frame: Instant::now(),
         frame_dt: 1.0 / 60.0,
         cheat_buffer: CheatBuffer::default(),

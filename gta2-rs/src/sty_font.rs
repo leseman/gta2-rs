@@ -843,4 +843,55 @@ mod tests {
             .map(|pixel| [pixel[0], pixel[1], pixel[2]])
             .expect("the glyph has pixels")
     }
+
+    /// The colour most of the pixels of a glyph have - the body of the
+    /// letter, as opposed to its shadow.
+    fn dominant_body(font: &StyFont, font_id: usize, glyph: usize) -> [u8; 3] {
+        let pixels = font
+            .sty
+            .parse_font_glyph(&font.pal, font_id, glyph)
+            .expect("the glyph decodes")
+            .pixels;
+        let mut counts: std::collections::HashMap<[u8; 3], usize> =
+            std::collections::HashMap::new();
+        for pixel in pixels.chunks_exact(4) {
+            if pixel[3] != 0 {
+                *counts.entry([pixel[0], pixel[1], pixel[2]]).or_default() += 1;
+            }
+        }
+        counts
+            .into_iter()
+            .max_by_key(|(_, count)| *count)
+            .map(|(colour, _)| colour)
+            .expect("the glyph has pixels")
+    }
+
+    /// The credits of the original game are drawn with three fonts of the
+    /// front end style file: the white one for the text, the blue one for
+    /// the names of the team and the red one for the headings.
+    ///
+    /// The blue and the red font are the same artwork with the colours of
+    /// the palette swapped: the body of one is the shadow of the other.
+    #[test]
+    fn the_credits_fonts_have_their_colours() {
+        let font = fstyle_font();
+        // The body of the `A` of every credits font.
+        assert_eq!(dominant_body(&font, 13, 32), [255, 255, 255], "not white");
+        assert_eq!(dominant_body(&font, 11, 32), [59, 167, 247], "not blue");
+        assert_eq!(dominant_body(&font, 12, 32), [183, 35, 35], "not red");
+
+        // The yellow font of the original game is a different face without
+        // any digits, so it is not used for the credits.
+        assert_eq!(dominant_body(&font, 0, 32), [255, 247, 0], "not yellow");
+    }
+
+    /// The credits fonts are 29 pixels tall and advance a space by 17 pixels.
+    #[test]
+    fn the_credits_fonts_have_their_metrics() {
+        let font = fstyle_font();
+        for font_id in [11, 12, 13] {
+            assert_eq!(font.space_advance(font_id), Some(17.0));
+            assert_eq!(font.line_height(font_id), Some(29.0));
+        }
+    }
 }

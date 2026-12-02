@@ -258,8 +258,6 @@ impl GameApp {
 
     /// Reset the per-run state shared by areas and bonus stages.
     pub(super) fn begin_run(&mut self) {
-        self.current_score = 0;
-        self.stats_last = GameStats::default();
         self.map_renderer = None;
         self.gmp_map = None;
         self.map_load_attempted = false;
@@ -292,91 +290,10 @@ impl GameApp {
         self.menu_selected = 0;
     }
 
-    /// Switch to the post-game results screen, loading the top high scores
-    /// for the area or bonus stage that was just played.
-    pub(super) fn enter_results(&mut self) {
-        self.stop_ambient_music();
-        self.stop_car_radio();
-        self.results_scores = load_high_scores(&self.game_root, high_score_area(self.current_play));
-        self.results_selected = self.first_enabled_result_option();
-        self.screen = Screen::Results;
-    }
-
     /// Whether a saved game exists that "RESUME SAVED STATUS" could load.
     /// Saving is not implemented yet, so there is never a saved status.
     pub(super) fn has_saved_status(&self) -> bool {
         false
-    }
-
-    pub(super) fn result_option_count(&self) -> usize {
-        match self.current_play {
-            PlayMode::Area(_) => 3,
-            PlayMode::Bonus(_) => 2,
-        }
-    }
-
-    pub(super) fn result_option_enabled(&self, index: usize) -> bool {
-        match self.current_play {
-            PlayMode::Area(_) => match index {
-                0 => self.has_saved_status(),
-                1 | 2 => true,
-                _ => false,
-            },
-            PlayMode::Bonus(_) => index < 2,
-        }
-    }
-
-    pub(super) fn first_enabled_result_option(&self) -> usize {
-        (0..self.result_option_count())
-            .find(|&i| self.result_option_enabled(i))
-            .unwrap_or(0)
-    }
-
-    pub(super) fn result_option_label(&self, index: usize) -> String {
-        match self.current_play {
-            PlayMode::Area(_) => match index {
-                0 => self.label("savepos", "RESUME SAVED STATUS"),
-                1 => self.label("replay", "REPLAY PREVIOUS AREA"),
-                _ => self.label("mainmen", "BACK TO MAIN MENU"),
-            },
-            PlayMode::Bonus(_) => match index {
-                0 => self.label("repbons", "REPLAY BONUS STAGE"),
-                _ => self.label("mainmen", "BACK TO MAIN MENU"),
-            },
-        }
-    }
-
-    /// Move the results selection by one enabled option, wrapping around.
-    pub(super) fn move_results_selection(&mut self, delta: isize) {
-        let count = self.result_option_count();
-        if count == 0 {
-            return;
-        }
-        let mut index = self.results_selected % count;
-        for _ in 0..count {
-            index = (index as isize + delta).rem_euclid(count as isize) as usize;
-            if self.result_option_enabled(index) {
-                self.results_selected = index;
-                return;
-            }
-        }
-    }
-
-    pub(super) fn activate_result_option(&mut self, index: usize) {
-        if !self.result_option_enabled(index) {
-            return;
-        }
-        match self.current_play {
-            PlayMode::Area(area) => match index {
-                0 => {} // RESUME SAVED STATUS (disabled while there is no save)
-                1 => self.start_area(previous_area(area)),
-                _ => self.back_to_main_menu(),
-            },
-            PlayMode::Bonus(stage) => match index {
-                0 => self.start_bonus(stage),
-                _ => self.back_to_main_menu(),
-            },
-        }
     }
 
     /// Write the current player progress into a save slot.

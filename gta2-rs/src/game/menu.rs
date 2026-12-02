@@ -4,7 +4,7 @@
 //! Every screen is a method on `GameApp` that draws into an `egui::Ui`.
 
 use super::*;
-use crate::sty_font::TextStyle;
+use crate::sty_font::{ColorMode, TextStyle};
 
 /// Bonus stage letters A..=I (shown underneath START PLAY IN AREA).
 pub(super) const BONUS_LETTERS: &[char] = &['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
@@ -245,10 +245,7 @@ impl GameApp {
             (Self::CREDIT_NORMAL, "".to_string()),
             (Self::CREDIT_GAME, "GTA2".to_string()),
             (Self::CREDIT_NORMAL, "".to_string()),
-            (
-                Self::CREDIT_NORMAL,
-                "\u{a9} 1999 Rockstar Games".to_string(),
-            ),
+            (Self::CREDIT_NORMAL, "(C) 1999 ROCKSTAR GAMES".to_string()),
         ]
     }
 
@@ -2366,7 +2363,7 @@ impl GameApp {
         let dt = self.frame_dt;
         self.credits_scroll += CREDITS_SCROLL_SPEED * dt;
 
-        Self::paint_credits(ui, &self.credits_lines, self.credits_scroll);
+        self.paint_credits(ui, self.credits_scroll);
 
         // Any key, mouse button or touch skips the rest of the roll and
         // quits the game.
@@ -2391,9 +2388,41 @@ impl GameApp {
         ctx.request_repaint();
     }
 
+    /// The font of a line of the credits roll.
+    ///
+    /// The original game draws the roll with three fonts of the front end
+    /// style file: the white one for the text, the blue one for the names of
+    /// the team and the red one for the headings of the sections.
+    fn credits_font(category: u8) -> usize {
+        match category {
+            Self::CREDIT_DEV => CREDITS_NAME_FONT,
+            Self::CREDIT_DEPT => CREDITS_HEADING_FONT,
+            _ => CREDITS_FONT,
+        }
+    }
+
+    /// The style of a line of the credits roll.
+    ///
+    /// The advance of a space and the height of a line are read from the
+    /// style file, the way the engine reads them.
+    fn credits_style(&mut self, font_id: usize) -> TextStyle {
+        let mut style = TextStyle::new(font_id, 1.0, egui::Color32::WHITE, CREDITS_LINE_HEIGHT)
+            .with_uppercase(true)
+            .with_color_mode(ColorMode::Multiply);
+        if let Some(font) = self.menu_font() {
+            if let Some(advance) = font.space_advance(font_id) {
+                style.space_advance = Some(advance);
+            }
+            if let Some(height) = font.line_height(font_id) {
+                style.fallback = egui::FontId::proportional(height);
+            }
+        }
+        style
+    }
+
     /// Paint the credits lines for the given scroll offset.  Split out from
     /// `show_credits` so it can be exercised headlessly in tests.
-    pub(super) fn paint_credits(ui: &mut egui::Ui, lines: &[(u8, String)], scroll: f32) {
+    pub(super) fn paint_credits(&mut self, ui: &mut egui::Ui, scroll: f32) {
         let screen_rect = ui.available_rect_before_wrap();
         let painter = ui.painter_at(screen_rect);
         painter.rect_filled(screen_rect, 0.0, egui::Color32::BLACK);
@@ -2401,6 +2430,9 @@ impl GameApp {
         let first_y = credits_first_line_y(scroll, screen_rect.bottom());
         let line_height = CREDITS_LINE_HEIGHT;
 
+        // The lines are copied out, so the font of the style file can be
+        // borrowed while the roll is drawn.
+        let lines = self.credits_lines.clone();
         for (i, (category, text)) in lines.iter().enumerate() {
             // Empty entries are spacers: they advance the roll but draw nothing.
             if text.is_empty() {
@@ -2410,194 +2442,33 @@ impl GameApp {
             if y < screen_rect.top() - line_height || y > screen_rect.bottom() + line_height {
                 continue;
             }
-            let color = match *category {
-                Self::CREDIT_DEV => egui::Color32::from_rgb(120, 160, 255), // blue
-                Self::CREDIT_DEPT => egui::Color32::from_rgb(120, 255, 120), // green
-                Self::CREDIT_GAME => egui::Color32::YELLOW,
-                _ => egui::Color32::WHITE,
+            let font_id = Self::credits_font(*category);
+            let style = self.credits_style(font_id);
+            let position = egui::pos2(screen_rect.center().x, y);
+            let Some(font) = self.menu_font() else {
+                // Without the style file the roll falls back to the egui font.
+                let color = match *category {
+                    Self::CREDIT_DEV => egui::Color32::from_rgb(120, 160, 255), // blue
+                    Self::CREDIT_DEPT => egui::Color32::from_rgb(120, 255, 120), // green
+                    Self::CREDIT_GAME => egui::Color32::YELLOW,
+                    _ => egui::Color32::WHITE,
+                };
+                painter.text(
+                    position,
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    egui::FontId::proportional(16.0),
+                    color,
+                );
+                continue;
             };
-            painter.text(
-                egui::pos2(screen_rect.center().x, y),
+            font.draw_text(
+                &painter,
+                position,
                 egui::Align2::CENTER_CENTER,
                 text,
-                egui::FontId::proportional(16.0),
-                color,
+                &style,
             );
         }
-    }
-
-    /// Draw the post-game results screen.  Areas show "PLAYER QUIT!", the
-    /// area's top 3 high scores, a LAST/BEST statistics table, and three
-    /// options.  Bonus stages show the stage letter, high scores, the score,
-    /// and two options.
-    pub(super) fn show_results(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(10.0);
-
-        // Title.
-        ui.vertical_centered(|ui| {
-            let title = match self.current_play {
-                PlayMode::Area(_) => self.label("plr_qut", "PLAYER QUIT!"),
-                PlayMode::Bonus(stage) => format!(
-                    "{} {}",
-                    self.label("bonslev", "BONUS STAGE"),
-                    BONUS_LETTERS[stage.min(8)]
-                ),
-            };
-            ui.heading(egui::RichText::new(title).strong());
-        });
-
-        ui.add_space(12.0);
-
-        // Top 3 high scores for this area/bonus stage.
-        ui.vertical_centered(|ui| {
-            ui.label(
-                egui::RichText::new(self.label("hi_for", "HIGH SCORES FOR AREA"))
-                    .color(egui::Color32::RED)
-                    .strong(),
-            );
-        });
-        ui.add_space(8.0);
-
-        for rank in 0..3 {
-            ui.horizontal(|ui| {
-                ui.label(format!("{}.", rank + 1));
-                match self.results_scores.get(rank) {
-                    Some(score) => {
-                        ui.label(&score.name);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(format!("{}", score.score)).monospace());
-                        });
-                    }
-                    None => {
-                        ui.label("-");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new("0").monospace());
-                        });
-                    }
-                }
-            });
-        }
-
-        ui.add_space(14.0);
-        ui.separator();
-        ui.add_space(10.0);
-
-        // Statistics table for areas, score line for bonus stages.
-        match self.current_play {
-            PlayMode::Area(_) => self.show_stats_table(ui),
-            PlayMode::Bonus(_) => {
-                let text = format!("{} {}", self.label("score", "SCORE"), self.current_score);
-                ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new(text).heading());
-                });
-            }
-        }
-
-        ui.add_space(14.0);
-
-        // Options.  Sized to fit the 640x480 frontend window along with the
-        // high-score list and statistics table.
-        for index in 0..self.result_option_count() {
-            let enabled = self.result_option_enabled(index);
-            let color = if !enabled {
-                egui::Color32::DARK_GRAY
-            } else if self.results_selected == index {
-                egui::Color32::RED
-            } else {
-                egui::Color32::WHITE
-            };
-            let text = self.result_option_label(index);
-            ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new(text).color(color).size(18.0));
-            });
-            ui.add_space(4.0);
-        }
-
-        // Keyboard input.
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            self.move_results_selection(-1);
-            self.play_sfx("sfx_menu_up.wav");
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            self.move_results_selection(1);
-            self.play_sfx("sfx_menu_down.wav");
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::Enter))
-            && self.result_option_enabled(self.results_selected)
-        {
-            self.play_sfx("sfx_menu_select.wav");
-            let selected = self.results_selected;
-            self.activate_result_option(selected);
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.back_to_main_menu();
-        }
-    }
-
-    /// LAST/BEST statistics table shown on the area results screen.
-    pub(super) fn show_stats_table(&self, ui: &mut egui::Ui) {
-        ui.vertical_centered(|ui| {
-            egui::Grid::new("results_stats")
-                .num_columns(3)
-                .spacing([32.0, 2.0])
-                .show(ui, |ui| {
-                    ui.label("");
-                    ui.label(egui::RichText::new(self.label("last", "LAST")).strong());
-                    ui.label(egui::RichText::new(self.label("best", "BEST")).strong());
-                    ui.end_row();
-
-                    let rows = [
-                        (
-                            "carjack",
-                            "VEHICLES HIJACKED",
-                            self.stats_last.vehicles_hijacked,
-                            self.stats_best.vehicles_hijacked,
-                        ),
-                        (
-                            "car_cst",
-                            "AUTO DAMAGE COST",
-                            self.stats_last.auto_damage_cost,
-                            self.stats_best.auto_damage_cost,
-                        ),
-                        (
-                            "run_ovr",
-                            "CIVILIANS RUN DOWN",
-                            self.stats_last.civilians_run_down,
-                            self.stats_best.civilians_run_down,
-                        ),
-                        (
-                            "murder",
-                            "CIVILIANS MURDERED",
-                            self.stats_last.civilians_murdered,
-                            self.stats_best.civilians_murdered,
-                        ),
-                        (
-                            "cop_kl",
-                            "LAWMEN KILLED",
-                            self.stats_last.lawmen_killed,
-                            self.stats_best.lawmen_killed,
-                        ),
-                        (
-                            "gng_kl",
-                            "GANG MEMBERS KILLED",
-                            self.stats_last.gang_members_killed,
-                            self.stats_best.gang_members_killed,
-                        ),
-                        (
-                            "evsnrtg",
-                            "FUGITIVE FACTOR",
-                            self.stats_last.fugitive_factor,
-                            self.stats_best.fugitive_factor,
-                        ),
-                    ];
-
-                    for (key, fallback, last, best) in rows {
-                        ui.label(self.label(key, fallback));
-                        ui.label(egui::RichText::new(format!("{last}")).monospace());
-                        ui.label(egui::RichText::new(format!("{best}")).monospace());
-                        ui.end_row();
-                    }
-                });
-        });
     }
 }

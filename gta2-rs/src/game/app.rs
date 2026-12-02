@@ -79,16 +79,6 @@ pub struct GameApp {
     pub(super) credits_lines: Vec<(u8, String)>, // (category, text)
     /// Distance the roll has scrolled upward, in points.
     pub(super) credits_scroll: f32,
-    /// High scores for the area/bonus stage shown on the results screen.
-    pub(super) results_scores: Vec<HighScore>,
-    /// Currently highlighted results-screen option.
-    pub(super) results_selected: usize,
-    /// Statistics from the run that was just quit (shown under "LAST").
-    pub(super) stats_last: GameStats,
-    /// Best statistics for this area/stage (shown under "BEST").
-    pub(super) stats_best: GameStats,
-    /// Score for the current run (bonus stage results).
-    pub(super) current_score: u32,
     /// Wall-clock time of the previous frame.
     pub(super) last_frame: Instant,
     /// Seconds elapsed since the previous frame.
@@ -385,11 +375,6 @@ impl GameApp {
             player_start: None,
             credits_lines: Vec::new(),
             credits_scroll: 0.0,
-            results_scores: Vec::new(),
-            results_selected: 0,
-            stats_last: GameStats::default(),
-            stats_best: GameStats::default(),
-            current_score: 0,
             last_frame: Instant::now(),
             frame_dt: 1.0 / 60.0,
             cheat_buffer: CheatBuffer::default(),
@@ -837,7 +822,6 @@ impl eframe::App for GameApp {
                     Screen::Briefs => self.show_briefs(ui),
                     Screen::DeleteConfirm => self.show_delete_confirm(ui),
                     Screen::Credits => self.show_credits(ui, ctx),
-                    Screen::Results => self.show_results(ui),
                 }
             }
         });

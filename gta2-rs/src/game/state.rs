@@ -201,7 +201,6 @@ pub(super) enum Screen {
     SaveDeleteConfirm,
     Briefs,
     Credits,
-    Results,
 }
 
 /// One mission's briefing dialogue, shown on the Briefs screen.
@@ -260,18 +259,6 @@ pub(super) fn restore_weapons(save: &save::SaveGame) -> crate::weapons::PlayerWe
     }
     weapons.set_current_index(save.current_weapon);
     weapons
-}
-
-/// Per-run statistics shown on the results screen.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub(super) struct GameStats {
-    pub(super) vehicles_hijacked: u32,
-    pub(super) auto_damage_cost: u32,
-    pub(super) civilians_run_down: u32,
-    pub(super) civilians_murdered: u32,
-    pub(super) lawmen_killed: u32,
-    pub(super) gang_members_killed: u32,
-    pub(super) fugitive_factor: u32,
 }
 
 /// High score entry.
@@ -344,10 +331,13 @@ pub(super) fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> 
 }
 
 /// Height of a single credits line, in points.
-pub(super) const CREDITS_LINE_HEIGHT: f32 = 22.0;
+///
+/// The credits fonts of the front end style file are 29 pixels tall, so a
+/// line of the roll is a little taller than the glyphs.
+pub(super) const CREDITS_LINE_HEIGHT: f32 = 30.0;
 
 /// Scroll speed of the credits roll, in points per second.
-pub(super) const CREDITS_SCROLL_SPEED: f32 = 40.0;
+pub(super) const CREDITS_SCROLL_SPEED: f32 = 50.0;
 
 /// Which style/map pair to load when a game starts.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -356,21 +346,6 @@ pub(super) struct MapSelection {
     pub(super) style: &'static str,
     /// Map file stem → `data/<map>.gmp`.
     pub(super) map: &'static str,
-}
-
-/// High-score table index for a play mode.  The table has 12 blocks:
-/// areas 1-3 are 0-2, bonus stages A-I are 3-11.
-pub(super) fn high_score_area(play: PlayMode) -> usize {
-    match play {
-        PlayMode::Area(area) => area.min(2),
-        PlayMode::Bonus(stage) => 3 + stage.min(8),
-    }
-}
-
-/// Area to load for "REPLAY PREVIOUS AREA": area 1 repeats itself, areas 2
-/// and 3 step back one area.
-pub(super) fn previous_area(area: usize) -> usize {
-    area.saturating_sub(1).min(2)
 }
 
 impl Gxt {

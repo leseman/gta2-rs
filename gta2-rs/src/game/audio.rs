@@ -162,8 +162,7 @@ pub(super) fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
         | Screen::Intro
         | Screen::EditName
         | Screen::ViewHighScores
-        | Screen::DeleteConfirm
-        | Screen::Results => MusicTrack::Menu,
+        | Screen::DeleteConfirm => MusicTrack::Menu,
         // The city ambience plays during gameplay and the pause menu until
         // the player actually leaves the level.
         Screen::Playing | Screen::Pause => MusicTrack::Ambient,
