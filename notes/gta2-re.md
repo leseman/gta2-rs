@@ -24,13 +24,12 @@ reasoning on top of reads.
 | `WinMain` | `FUN_00428d72` |
 
 File provenance (2026-11-03): the analyzed `gta2manager.exe` lives in the
-original install (`/Users/leseman/Documents/GTA 2`, mounted read-only as
-`/target` in the REA docker); `gta2.exe` there (v11.44 Vike patch) has SHA-256
+original install (`~/Documents/GTA2`, mounted read-only as `/target` in the
+REA docker); `gta2.exe` there (v11.44 Vike patch) has SHA-256
 `dd5381c7297bc13151bed8d129fa04a267114f92707c096772ebdd5a6cdca5a2`. The
-project tree also keeps a **full copy** of an install at
-`GTA2-RE/data/` (a real directory, not a symlink — the user broke
-the Wine-run game once by editing through a symlinked install; original
-stays untouched for analysis, experiments happen on the copy).
+install is **not** part of this repository — the data of the original game is
+copyrighted and is never committed.  It is used read-only: the game and the
+tests find it through `GTA2_GAME_ROOT` or the `game_root` key of `gta2.toml`.
 
 Sections (VA / size):
 
