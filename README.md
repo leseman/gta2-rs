@@ -27,7 +27,6 @@ gta2-rs/
 │   └── frontend-backgrounds-plan.md, fonts-plan.md, sfx-plan.md
 ├── examples/                # Small tools that poke at the game data
 ├── tools/                   # Helper scripts
-├── notes/                   # Notes of the reverse engineering of the manager
 ├── Cargo.toml  Cargo.lock
 └── target/                  # Cargo build output (not committed)
 ```
@@ -37,8 +36,7 @@ The game data of an install of GTA2 lives outside this repository:
 ```
 GTA2/                        # the install of the original game
 ├── data/                    # wil.gmp, wil.sty, wil.scr, e.gxt, frontend/, ...
-├── player/                  # The save slots and the high scores
-└── MicrogrammaD-Bold.ttf    # The font of the game (optional)
+└── player/                  # The save slots and the high scores
 ```
 
 ## Running the game

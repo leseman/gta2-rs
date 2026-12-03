@@ -16,13 +16,16 @@ later phases are not.
 - The **credits roll is drawn with the fonts of the same file**: font 13
   (white) for the text, font 11 (blue) for the names of the team and font 12
   (red) for the headings of the sections.
-- The **HUD** still uses **egui with TTF fonts**.  The results screen with its
-  score table is obsolete - no menu item leads to it - and was removed.
-  - `src/game/fonts.rs` loads `MicrogrammaD-Bold.ttf` (searched near exe
-    and in common repo locations), registers it as font `microgramma`, and keeps
-    fallback fonts behind it (for missing glyphs like `∞`).
+- The **HUD** uses **egui with the standard font** of egui.  The results
+  screen with its score table is obsolete - no menu item leads to it - and
+  was removed.
+  - The TrueType font of the original game (`MicrogrammaD-Bold.ttf`) is not
+    used any more: it is not ours to publish, and the bitmap font of the
+    game is the one that counts.  The characters the bitmap font does not
+    have are drawn with the standard font of egui.
   - HUD `renderer/hud.rs`: `INFINITE_AMMO_TEXT = "∞"`, rendered via egui text
-    (falls back to TTF fallback fonts because the game font lacks the glyph).
+    (the bitmap font of the game does not have the sign, so the standard
+    font draws it).
 - `sty.rs` parses the STY structure (sections, SPRB/SPRX/SPRG, FONB, palettes)
   and `sty_font.rs` decodes the glyphs of the fonts into egui textures.
 
@@ -429,8 +432,8 @@ the same glyphs in red.  See "Which font is the menu font" above.
 language setup, the save/load/delete lists and the confirm dialogs - their
 titles, the bespoke front end screens listed above and the credits roll.
 
-The TTF of `game/fonts.rs` (`MicrogrammaD-Bold.ttf`) stays: the HUD still
-draws its text with egui, and the egui fonts are also the fallback for the
+The TrueType font of the original game is not used: the HUD draws its text
+with egui, and the standard egui font is also the fallback for the
 characters the bitmap font does not have.
 
 **Tests**
@@ -521,7 +524,8 @@ the pen by the width of the glyph, like the community generator does).
 ## References (in repo)
 
 - `src/sty.rs` — STY parsing, SPRB/SPRX/SPRG, `parse_sprite`, palettes.
-- `src/game/fonts.rs` — current TTF loading + fallback fonts.
+- `src/sty_font.rs` — the bitmap font of the game and the egui fallback for
+  the characters it does not have.
 - `src/game/menu.rs` — menu rendering (current egui text usage).
 - `src/renderer/hud.rs` — HUD text (clock, money, `∞` handling).
 - `docs/game-re.md` — notes mentioning fonts/HUD.
