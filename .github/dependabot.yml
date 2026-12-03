@@ -1,0 +1,18 @@
+# The versions of the dependencies are checked by Dependabot.  The security
+# updates of the dependencies of Cargo are enabled in the settings of the
+# repository; this file adds the version updates of the crates and of the
+# GitHub Actions.
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
