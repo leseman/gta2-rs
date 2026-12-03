@@ -37,4 +37,4 @@ rfd = { version = "0.18", default-features = false }
 opt-level = 2
 
 [dev-dependencies]
-egui = "0.31"
+egui = "0.37"
