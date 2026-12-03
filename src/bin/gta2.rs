@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use gta2_rs::game::{app_icon, load_font, resolve_game_root, GameApp};
+use gta2_rs::game::{app_icon, resolve_game_root, GameApp};
 
 fn main() {
     let mut settings_path: Option<PathBuf> = None;
@@ -54,18 +54,9 @@ fn main() {
         ..Default::default()
     };
 
-    let font_data = load_font(&game_root);
-    let result = eframe::run_native(
-        "GTA2",
-        native,
-        Box::new(move |cc| {
-            if let Some(fonts) = font_data {
-                cc.egui_ctx.set_fonts(fonts);
-            }
-            Ok(Box::new(app))
-        }),
-    );
-
+    // The fonts of egui are the standard ones; the front end is drawn with
+    // the bitmap font of the original game.
+    let result = eframe::run_native("GTA2", native, Box::new(move |_cc| Ok(Box::new(app))));
     let _ = result;
 }
 

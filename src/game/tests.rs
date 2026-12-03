@@ -128,6 +128,7 @@ fn test_app() -> GameApp {
         settings: Settings::load(Path::new("gta2.toml")),
         settings_path: PathBuf::from("gta2.toml"),
         game_root: PathBuf::from("."),
+        save_root: PathBuf::from("."),
         screen: Screen::Title,
         title_selected: 0,
         options_view: OptionsView::CategorySelect,
@@ -569,6 +570,32 @@ fn the_game_asks_for_the_folder_when_the_data_is_missing() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The saves live in the folder of the game, not in the install of the
+/// original game.
+///
+/// The saves belong to the player of the rebuild, so they are written next
+/// to the settings file - in the folder of the game itself.
+#[test]
+fn the_saves_live_next_to_the_settings_file() {
+    let base = std::env::temp_dir().join(format!("gta2-save-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("the folder");
+    let settings_path = base.join("gta2.toml");
+
+    // The install of the original game is somewhere else.
+    let install = base.join("GTA2");
+    std::fs::create_dir_all(install.join("data")).expect("the install");
+    let app = GameApp::new(&settings_path, &install);
+    assert_eq!(app.save_root, base);
+
+    // The slot is in the folder of the game, not in the install.
+    let path = save::slot_path(&app.save_root, 0);
+    assert!(path.starts_with(&base), "{path:?}");
+    assert!(!path.starts_with(&install), "{path:?}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// The folder the player picks is remembered in the settings file, so the
 /// game does not ask for it again.
 #[test]
@@ -581,10 +608,10 @@ fn the_chosen_folder_is_remembered() {
 
     let mut app = test_app();
     app.settings_path = settings_path.clone();
+    app.save_root = base.clone();
     app.game_root = PathBuf::from("/nowhere");
     app.screen = Screen::FindGame;
-    let ctx = egui::Context::default();
-    app.apply_game_root(install.clone(), &ctx);
+    app.apply_game_root(install.clone());
 
     // The game uses the folder and goes on with the title screen.
     assert_eq!(app.game_root, install);
@@ -1757,6 +1784,7 @@ text_speed = 3
         settings: Settings::load(&tmp),
         settings_path: tmp.clone(),
         game_root: game_root(),
+        save_root: tmp.parent().unwrap_or(Path::new(".")).to_path_buf(),
         screen: Screen::Title,
         title_selected: 0,
         options_view: OptionsView::CategorySelect,
@@ -2729,23 +2757,13 @@ fn collect_scripts(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The font of the game has the infinity sign of the infinite ammo.
+/// The infinity sign of the infinite ammo is drawn with the standard font.
 ///
-/// The game font does not have the character itself - the fallback fonts
-/// behind it draw it.
+/// The bitmap font of the original game does not have the character, so
+/// the characters it is missing are drawn with the standard font of egui.
 #[test]
-fn the_font_has_the_infinity_sign() {
-    // The font of the game is not part of the repository; without it the
-    // game falls back to the fonts of egui.
-    let Some(path) = font_path(&game_root()) else {
-        eprintln!("the font of the game is not there; the test is skipped");
-        return;
-    };
-    let bytes = std::fs::read(path).expect("the font of the game");
-    let fonts = font_definitions(bytes.clone());
-
+fn the_standard_font_has_the_infinity_sign() {
     let ctx = egui::Context::default();
-    ctx.set_fonts(fonts);
     let font_id = egui::FontId::proportional(20.0);
     // The fonts are built in the first frame.
     let mut has_sign = false;
@@ -2755,28 +2773,21 @@ fn the_font_has_the_infinity_sign() {
     output.textures_delta.clear();
     assert!(
         has_sign,
-        "the infinity sign can be drawn with the fallback font"
+        "the infinity sign can be drawn with the standard font"
     );
-    // The game font is the first one, so the game keeps its own look.
-    let family = ctx.fonts(|f| f.families());
-    assert!(family.contains(&egui::FontFamily::Proportional));
 
-    // Without the fallback fonts the game font alone cannot draw the sign -
-    // that is why the fallback fonts are behind it.
-    let mut fonts = font_definitions(bytes);
-    fonts
-        .families
-        .insert(egui::FontFamily::Proportional, vec![GAME_FONT.to_string()]);
-    let ctx = egui::Context::default();
-    ctx.set_fonts(fonts);
-    let mut has_sign = false;
-    let mut output = ctx.run_ui(egui::RawInput::default(), |ctx| {
-        has_sign = ctx.fonts_mut(|f| f.has_glyph(&font_id, '\u{221e}'));
-    });
-    output.textures_delta.clear();
+    // The bitmap font of the game does not have the sign itself - that is
+    // why the standard font is needed behind it.  The style file of the
+    // original game is not part of the repository, so the test is skipped
+    // when the game is not installed.
+    let root = game_root();
+    let Some(mut font) = load_menu_font(&root) else {
+        eprintln!("the game is not installed; the test is skipped");
+        return;
+    };
     assert!(
-        !has_sign,
-        "the game font does not have the infinity sign itself"
+        !font.has_glyph(&ctx, 0, '\u{221e}'),
+        "the bitmap font of the game has the infinity sign after all"
     );
 }
 

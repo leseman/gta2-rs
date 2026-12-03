@@ -1451,7 +1451,7 @@ impl GameApp {
         let mut states: Vec<(bool, bool, String)> = Vec::with_capacity(save::SAVE_SLOT_COUNT);
         let mut entries: Vec<MenuEntry> = Vec::with_capacity(save::SAVE_SLOT_COUNT + 1);
         for slot in 0..save::SAVE_SLOT_COUNT {
-            let state = match save::read_slot(&self.game_root, slot) {
+            let state = match save::read_slot(&self.save_root, slot) {
                 Ok(Some(save)) => (true, true, save.title()),
                 Ok(None) => (false, false, "Empty".to_string()),
                 Err(save::SaveError::UnsupportedFormat(_)) => {

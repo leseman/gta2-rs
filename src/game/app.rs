@@ -11,6 +11,13 @@ pub struct GameApp {
     pub(super) settings: Settings,
     pub(super) settings_path: PathBuf,
     pub(super) game_root: PathBuf,
+    /// The folder where the rebuild keeps its own data: the saves of the
+    /// player.
+    ///
+    /// The saves belong to the rebuild, not to the install of the original
+    /// game, so they live next to the settings file - in the folder of the
+    /// game itself.
+    pub(super) save_root: PathBuf,
     pub(super) screen: Screen,
     pub(super) title_selected: usize, // 0=PLAY, 1=OPTIONS, 2=QUIT
     pub(super) options_view: OptionsView,
@@ -314,6 +321,15 @@ impl GameApp {
         )
         .expect("failed to register SIGUSR1 handler");
 
+        // The saves of the rebuild live next to the settings file, so they
+        // are in the folder of the game itself and not in the install of
+        // the original game.
+        let save_root = settings_path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+
         let selected_high_score_area = 0;
         let high_scores = load_high_scores(game_root, selected_high_score_area);
 
@@ -322,6 +338,7 @@ impl GameApp {
             settings,
             settings_path: settings_path.to_path_buf(),
             game_root: game_root.to_path_buf(),
+            save_root,
             screen: if data_found {
                 Screen::Title
             } else {

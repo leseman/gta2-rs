@@ -333,7 +333,7 @@ impl GameApp {
             current_weapon,
         };
 
-        if let Err(e) = save::write_slot(&self.game_root, slot, &save) {
+        if let Err(e) = save::write_slot(&self.save_root, slot, &save) {
             eprintln!("gta2: could not save slot {}: {e}", slot + 1);
             self.status = format!("Could not save: {e}");
         }
@@ -342,7 +342,7 @@ impl GameApp {
     /// Start the area/bonus stage stored in a save slot and queue the player
     /// state to be restored once the map has loaded.
     pub(super) fn load_save_slot(&mut self, slot: usize) {
-        match save::read_slot(&self.game_root, slot) {
+        match save::read_slot(&self.save_root, slot) {
             Ok(Some(save)) => {
                 self.pending_load = Some(save.clone());
                 match save.play {
@@ -359,7 +359,7 @@ impl GameApp {
     }
 
     pub(super) fn delete_save_slot(&mut self, slot: usize) {
-        if let Err(e) = save::delete_slot(&self.game_root, slot) {
+        if let Err(e) = save::delete_slot(&self.save_root, slot) {
             eprintln!("gta2: could not delete slot {}: {e}", slot + 1);
             self.status = format!("Could not delete: {e}");
         }

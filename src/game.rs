@@ -24,14 +24,12 @@
 //! The game is split into the subsystems below: the app itself and the
 //! input plumbing ([`app`]), the data the screens work with ([`state`]),
 //! the front end ([`menu`]), the running game ([`gameplay`]), the cheat
-//! codes ([`cheats`]), the music, the radio and the movie ([`audio`]) and
-//! the fonts ([`fonts`]).
+//! codes ([`cheats`]), the music, the radio and the movie ([`audio`]).
 
 mod app;
 mod audio;
 mod cheats;
 mod find_game;
-mod fonts;
 mod frontend;
 mod frontend_tga;
 mod gameplay;
@@ -72,8 +70,6 @@ pub(in crate::game) use self::cheats::*;
 #[allow(unused_imports)]
 pub(in crate::game) use self::find_game::*;
 #[allow(unused_imports)]
-pub(in crate::game) use self::fonts::*;
-#[allow(unused_imports)]
 pub(in crate::game) use self::frontend::*;
 #[allow(unused_imports)]
 pub(in crate::game) use self::frontend_tga::*;
@@ -102,11 +98,6 @@ pub use self::paths::probe_game_root;
 /// looks for it in the environment, in the settings file and in the usual
 /// install directories.  See [`paths::resolve_game_root`].
 pub use self::paths::resolve_game_root;
-
-/// Load the font of the game.
-///
-/// See [`fonts::load_font`].
-pub use self::fonts::load_font;
 
 /// The icon of the window and of the dock.
 ///

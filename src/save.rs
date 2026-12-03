@@ -147,15 +147,16 @@ impl From<serde_json::Error> for SaveError {
 }
 
 /// Path of one slot, e.g. `<root>/saves/slot3.g2save`.
-pub fn slot_path(game_root: &Path, slot: usize) -> PathBuf {
-    game_root
-        .join("saves")
-        .join(format!("slot{}.g2save", slot + 1))
+///
+/// The `root` is the folder of the rebuild, not the install of the original
+/// game: the saves belong to the player of the rebuild.
+pub fn slot_path(root: &Path, slot: usize) -> PathBuf {
+    root.join("saves").join(format!("slot{}.g2save", slot + 1))
 }
 
 /// Read a slot.  `Ok(None)` means the slot is empty.
-pub fn read_slot(game_root: &Path, slot: usize) -> Result<Option<SaveGame>, SaveError> {
-    let path = slot_path(game_root, slot);
+pub fn read_slot(root: &Path, slot: usize) -> Result<Option<SaveGame>, SaveError> {
+    let path = slot_path(root, slot);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -171,10 +172,10 @@ pub fn read_slot(game_root: &Path, slot: usize) -> Result<Option<SaveGame>, Save
 /// Write a slot atomically: the JSON goes to a temporary file in the same
 /// directory first and is then renamed over the target, so a crash cannot
 /// leave a half-written save behind.
-pub fn write_slot(game_root: &Path, slot: usize, save: &SaveGame) -> Result<(), SaveError> {
-    let dir = game_root.join("saves");
+pub fn write_slot(root: &Path, slot: usize, save: &SaveGame) -> Result<(), SaveError> {
+    let dir = root.join("saves");
     std::fs::create_dir_all(&dir)?;
-    let path = slot_path(game_root, slot);
+    let path = slot_path(root, slot);
     let tmp = path.with_extension("g2save.tmp");
     let text = serde_json::to_string_pretty(save)?;
     std::fs::write(&tmp, text)?;
@@ -183,8 +184,8 @@ pub fn write_slot(game_root: &Path, slot: usize, save: &SaveGame) -> Result<(), 
 }
 
 /// Delete a slot.  Missing files are ignored.
-pub fn delete_slot(game_root: &Path, slot: usize) -> Result<(), SaveError> {
-    match std::fs::remove_file(slot_path(game_root, slot)) {
+pub fn delete_slot(root: &Path, slot: usize) -> Result<(), SaveError> {
+    match std::fs::remove_file(slot_path(root, slot)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(SaveError::Io(e)),

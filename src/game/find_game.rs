@@ -234,7 +234,7 @@ impl GameApp {
         }
         if use_folder {
             match check_game_root(&self.find_game_path) {
-                Ok(root) => self.apply_game_root(root, &ctx),
+                Ok(root) => self.apply_game_root(root),
                 Err(reason) => self.find_game_status = reason,
             }
         }
@@ -248,7 +248,7 @@ impl GameApp {
     /// The folder is remembered in the settings file, so the game does not
     /// ask for it again, and everything that was read from the old folder is
     /// read again from the new one.
-    pub(super) fn apply_game_root(&mut self, root: PathBuf, ctx: &egui::Context) {
+    pub(super) fn apply_game_root(&mut self, root: PathBuf) {
         eprintln!("gta2: game_root = {}", root.display());
         self.game_root = root.clone();
         self.find_game_path = root.display().to_string();
@@ -267,6 +267,13 @@ impl GameApp {
                     Some(path) if path != self.settings_path => match self.settings.save(&path) {
                         Ok(()) => {
                             self.settings_path = path.clone();
+                            // The saves live next to the settings, so they
+                            // move with them.
+                            self.save_root = path
+                                .parent()
+                                .filter(|dir| !dir.as_os_str().is_empty())
+                                .unwrap_or_else(|| Path::new("."))
+                                .to_path_buf();
                             self.status = format!("the settings are now in {}", path.display());
                         }
                         Err(e) => self.status = format!("the folder could not be saved: {e}"),
@@ -284,11 +291,6 @@ impl GameApp {
         self.menu_font = None;
         self.frontend_textures = FrontendTextures::new();
         self.movie.path = data_file(&self.game_root, "movie/intro.mp4");
-
-        // The font of the game lives in the install too.
-        if let Some(fonts) = load_font(&self.game_root) {
-            ctx.set_fonts(fonts);
-        }
 
         self.screen = Screen::Title;
         self.menu_selected = 0;
