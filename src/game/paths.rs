@@ -12,8 +12,8 @@
 //! 1. the `GTA2_GAME_ROOT` environment variable,
 //! 2. the `game_root` key of the settings file (`gta2.toml`),
 //! 3. the directory the game was started in,
-//! 4. `~/Documents/GTA2` and `~/GTA2`, the places the original game is
-//!    usually installed in.
+//! 4. `~/Documents/GTA2`, `~/Games/GTA2` and `~/GTA2`, the places the
+//!    original game is usually installed in.
 
 use super::*;
 
@@ -70,7 +70,11 @@ pub fn resolve_game_root(base: &Path, settings_path: &Path) -> PathBuf {
     // The usual install directories of the original game.
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         for name in INSTALL_DIR_NAMES {
-            for candidate in [home.join("Documents").join(name), home.join(name)] {
+            for candidate in [
+                home.join("Documents").join(name),
+                home.join("Games").join(name),
+                home.join(name),
+            ] {
                 if candidate.join("data").is_dir() {
                     return candidate;
                 }

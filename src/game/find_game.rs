@@ -90,6 +90,7 @@ pub(super) fn usual_install_dirs() -> Vec<PathBuf> {
     };
     for name in INSTALL_DIR_NAMES {
         dirs.push(home.join("Documents").join(name));
+        dirs.push(home.join("Games").join(name));
         dirs.push(home.join(name));
     }
     dirs
@@ -169,7 +170,7 @@ impl GameApp {
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.find_game_path)
                         .desired_width(f32::INFINITY)
-                        .hint_text("~/Documents/GTA2"),
+                        .hint_text("~/Games/GTA2"),
                 );
                 // The enter key in the text field uses the folder as well.
                 if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -370,5 +371,21 @@ mod tests {
             expand_home("~/Documents"),
             PathBuf::from(&home).join("Documents")
         );
+    }
+
+    /// The usual install directories are offered as a guess.
+    #[test]
+    fn the_usual_install_directories_are_offered() {
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            return;
+        };
+        let dirs = usual_install_dirs();
+        for wanted in [
+            home.join("Documents").join("GTA2"),
+            home.join("Games").join("GTA2"),
+            home.join("GTA2"),
+        ] {
+            assert!(dirs.contains(&wanted), "{wanted:?} is not offered");
+        }
     }
 }
