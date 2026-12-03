@@ -83,7 +83,9 @@ pub fn resolve_game_root(base: &Path, settings_path: &Path) -> PathBuf {
 /// The install named in the settings file.
 fn game_root_from_settings(settings_path: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(settings_path).ok()?;
-    let doc: toml::Value = text.parse().ok()?;
+    // `toml::from_str` reads a whole document; `Value::from_str` reads a
+    // single value (since toml 1.0).
+    let doc: toml::Value = toml::from_str(&text).ok()?;
     let game = doc.get("game")?.as_table()?;
     let root = game.get("game_root")?.as_str()?;
     if root.is_empty() {

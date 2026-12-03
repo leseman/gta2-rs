@@ -514,9 +514,10 @@ impl Settings {
 
     pub(super) fn load(path: &Path) -> Self {
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        let doc: toml::Value = text
-            .parse()
-            .unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new()));
+        // `toml::from_str` reads a whole document; `Value::from_str` reads a
+        // single value (since toml 1.0).
+        let doc: toml::Value =
+            toml::from_str(&text).unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new()));
         let table = doc.as_table().cloned().unwrap_or_default();
         let option = table
             .get("option")
