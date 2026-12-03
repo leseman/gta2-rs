@@ -158,6 +158,8 @@ pub(super) fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
     }
     match screen {
         Screen::Credits => MusicTrack::Credits,
+        // Without the data of the game there is no music to play.
+        Screen::FindGame => MusicTrack::None,
         Screen::Title
         | Screen::Intro
         | Screen::EditName
@@ -176,7 +178,6 @@ pub(super) fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
         | Screen::QuitConfirm
         | Screen::NewGameConfirm
         | Screen::LoadConfirm
-        | Screen::DeleteConfirm
         | Screen::PlayMenu
         | Screen::PausePlayMenu
         | Screen::AreaSelect

@@ -196,6 +196,8 @@ fn test_app() -> GameApp {
         frame_dt: 1.0 / 60.0,
         cheat_buffer: CheatBuffer::default(),
         frontend_textures: FrontendTextures::new(),
+        find_game_path: String::new(),
+        find_game_status: String::new(),
     }
 }
 
@@ -494,6 +496,65 @@ fn screen_transitions() {
     let playing = Screen::Playing;
     assert_ne!(playing, Screen::Intro);
     assert_eq!(playing, Screen::Playing);
+}
+
+/// The game asks for the install of the original game when it cannot find
+/// the data, and starts normally when it can.
+#[test]
+fn the_game_asks_for_the_folder_when_the_data_is_missing() {
+    let base = std::env::temp_dir().join(format!("gta2-ask-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("the base directory");
+    let settings_path = base.join("gta2.toml");
+
+    // Without the data the game asks where the game is.
+    let app = GameApp::new(&settings_path, &base);
+    assert_eq!(app.screen, Screen::FindGame);
+
+    // With the data it starts at the title screen.
+    let install = base.join("GTA2");
+    std::fs::create_dir_all(install.join("data")).expect("the install");
+    let app = GameApp::new(&settings_path, &install);
+    assert_eq!(app.screen, Screen::Title);
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The folder the player picks is remembered in the settings file, so the
+/// game does not ask for it again.
+#[test]
+fn the_chosen_folder_is_remembered() {
+    let base = std::env::temp_dir().join(format!("gta2-remember-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let install = base.join("GTA2");
+    std::fs::create_dir_all(install.join("data")).expect("the install");
+    let settings_path = base.join("gta2.toml");
+
+    let mut app = test_app();
+    app.settings_path = settings_path.clone();
+    app.game_root = PathBuf::from("/nowhere");
+    app.screen = Screen::FindGame;
+    let ctx = egui::Context::default();
+    app.apply_game_root(install.clone(), &ctx);
+
+    // The game uses the folder and goes on with the title screen.
+    assert_eq!(app.game_root, install);
+    assert_eq!(app.screen, Screen::Title);
+
+    // The folder is in the settings file and is read again.
+    let text = std::fs::read_to_string(&settings_path).expect("the settings");
+    assert!(
+        text.contains(&format!("game_root = \"{}\"", install.display())),
+        "{text}"
+    );
+    let settings = Settings::load(&settings_path);
+    assert_eq!(
+        settings.game_root,
+        Some(install.display().to_string()),
+        "the folder is not remembered"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -1670,6 +1731,8 @@ text_speed = 3
         frame_dt: 1.0 / 60.0,
         cheat_buffer: CheatBuffer::default(),
         frontend_textures: FrontendTextures::new(),
+        find_game_path: String::new(),
+        find_game_status: String::new(),
     };
     let language = app.settings.language;
     let gxt_path = data_file(&app.game_root, &format!("{}.gxt", language));
@@ -3095,11 +3158,15 @@ fn write_the_previews_of_the_front_end() {
             app.paint_credits(ui, 400.0);
             app.paint_credits_mask(ui);
         }),
+        ("find_game", Screen::FindGame, |app, ui| {
+            app.show_find_game(ui)
+        }),
     ];
 
     for (name, screen, draw) in screens {
         let mut app = test_app();
         app.screen = screen;
+        app.find_game_path = "~/Documents/GTA2".to_string();
         app.player_slots = vec![PlayerSlot {
             index: 0,
             name: "JIM".to_string(),

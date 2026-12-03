@@ -66,18 +66,28 @@ or, with the path spelled out:
 cargo run --release --bin gta2 -- --game-root ~/Documents/GTA2
 ```
 
-The settings of the game are written to `gta2.toml` in the working directory;
-the `game_root` key in it names the install:
+The settings of the game are written to `gta2.toml` in the working directory
+(or next to the game when the game was started from somewhere else); the
+`game_root` key in it names the install:
 
 ```toml
 [game]
 game_root = "/Users/you/Documents/GTA2"
 ```
 
-### Game Controls
-- **Title screen**: Enter on **PLAY** → Intro → **START PLAY IN AREA** → Enter
-- **In-game**: WASD/Arrow keys to move, Mouse to aim, Enter to enter car, ESC for settings
-- **ESC in-game**: Opens integrated settings (Text/Language, Video, Audio, Controls with key rebinding)
+### When the game cannot find the data
+
+If none of the places above has the data of the original game - the game
+was downloaded and the install is somewhere else, or the install was moved
+since the last start - the game asks where GTA2 is installed:
+
+* the path can be typed into the field (a `~` stands for the home
+  directory),
+* **Browse…** opens the folder dialog of the system,
+* the usual install directories are offered as shortcuts.
+
+The folder is checked for the `data/` directory, written to `gta2.toml` and
+remembered, so the question is asked only once.
 
 ### Game Controls
 - **Title screen**: Enter on **PLAY** → Intro → **START PLAY IN AREA** → Enter
@@ -116,7 +126,8 @@ there.
 
 ## Settings File (`gta2.toml`)
 
-The game uses `gta2.toml` in the game root directory for persistent settings:
+The game uses `gta2.toml` for persistent settings - in the working
+directory, or next to the game when it was started from somewhere else:
 
 ```toml
 [option]
@@ -147,9 +158,14 @@ gamma = 10           # Screen\gamma: REG_DWORD gamma value (0..=30, default 10)
 max_frame_rate = true # limiter on ⇒ ~30 FPS cap
 start_mode = true    # true = Window, false = Full Screen
 do_play_movie = true # intro movie enabled
+
+[game]
+game_root = "/Users/you/Documents/GTA2"  # the install of the original game
 ```
 
 Settings are **auto-saved** immediately when changed in the in-game settings menu (ESC during gameplay).
+The `game_root` key is written when the player names the install on the
+screen that asks for it.
 
 ## Cheat Codes
 

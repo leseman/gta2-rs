@@ -208,6 +208,11 @@ pub(super) enum Screen {
     SaveDeleteConfirm,
     Briefs,
     Credits,
+    /// The screen that asks for the install of the original game.
+    ///
+    /// It is shown when the data of the game cannot be found; the answer is
+    /// remembered in the settings file.
+    FindGame,
 }
 
 /// One mission's briefing dialogue, shown on the Briefs screen.

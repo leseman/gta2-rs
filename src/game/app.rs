@@ -109,6 +109,10 @@ pub struct GameApp {
     pub(super) menu_font: Option<StyFont>,
     /// The pictures of the front end, read once and then kept.
     pub(super) frontend_textures: FrontendTextures,
+    /// The path that was typed on the "find the game" screen.
+    pub(super) find_game_path: String,
+    /// What the last attempt to use that path said.
+    pub(super) find_game_status: String,
 }
 
 /// egui key → DirectInput scancode (mirrors manager `controls::egui_key_to_dik`).
@@ -276,6 +280,11 @@ impl GameApp {
         let settings = Settings::load(settings_path);
         let language = settings.language;
 
+        // The data of the original game is not part of this repository: when
+        // it cannot be found, the game asks where the game is installed.
+        let data_found = has_game_data(game_root);
+        let find_game_path = first_guess(game_root);
+
         let gxt_path = data_file(game_root, &format!("{}.gxt", language));
         let gxt = Gxt::load(&gxt_path)
             .or_else(|| Gxt::load(&data_file(game_root, "e.gxt")))
@@ -313,7 +322,11 @@ impl GameApp {
             settings,
             settings_path: settings_path.to_path_buf(),
             game_root: game_root.to_path_buf(),
-            screen: Screen::Title,
+            screen: if data_found {
+                Screen::Title
+            } else {
+                Screen::FindGame
+            },
             title_selected: 0,
             options_view: OptionsView::CategorySelect,
             options_row: 0,
@@ -381,6 +394,8 @@ impl GameApp {
             frame_dt: 1.0 / 60.0,
             cheat_buffer: CheatBuffer::default(),
             frontend_textures: FrontendTextures::new(),
+            find_game_path,
+            find_game_status: String::new(),
         }
     }
 
@@ -865,6 +880,7 @@ impl GameApp {
             Screen::Briefs => self.show_briefs(ui),
             Screen::DeleteConfirm => self.show_delete_confirm(ui),
             Screen::Credits => self.show_credits(ui, ctx),
+            Screen::FindGame => self.show_find_game(ui),
         }
     }
 }

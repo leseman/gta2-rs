@@ -296,6 +296,9 @@ impl super::app::GameApp {
             Screen::Credits => Some(FrontendBackground::Full("credits.tga")),
             // The game and the pause screen keep the frame of the game.
             Screen::Playing | Screen::Pause => None,
+            // The screen that asks for the install has no picture: the
+            // pictures of the front end are in the data that is missing.
+            Screen::FindGame => None,
             // The dialogs are handled by `frontend_background` above.
             Screen::QuitConfirm
             | Screen::NewGameConfirm

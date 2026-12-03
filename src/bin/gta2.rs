@@ -28,7 +28,7 @@ fn main() {
             _ => {}
         }
     }
-    let settings_path = settings_path.unwrap_or_else(|| PathBuf::from("gta2.toml"));
+    let settings_path = settings_path.unwrap_or_else(default_settings_path);
     let game_root = game_root.unwrap_or_else(|| {
         // The data of the original game is not part of this repository: look
         // for it in the environment, in the settings file and in the usual
@@ -67,4 +67,27 @@ fn main() {
     );
 
     let _ = result;
+}
+
+/// Where the settings of the game live.
+///
+/// The settings of the working directory are used when they are there; the
+/// settings next to the game are used when the game was started from
+/// somewhere else - a game that was downloaded and started from the desktop
+/// keeps its settings in its own folder.
+fn default_settings_path() -> PathBuf {
+    let local = PathBuf::from("gta2.toml");
+    if local.exists() {
+        return local;
+    }
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        let next_to_game = dir.join("gta2.toml");
+        if next_to_game.exists() {
+            return next_to_game;
+        }
+    }
+    local
 }

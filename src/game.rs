@@ -30,6 +30,7 @@
 mod app;
 mod audio;
 mod cheats;
+mod find_game;
 mod fonts;
 mod frontend;
 mod frontend_tga;
@@ -68,6 +69,8 @@ pub(in crate::game) use self::app::*;
 pub(in crate::game) use self::audio::*;
 #[allow(unused_imports)]
 pub(in crate::game) use self::cheats::*;
+#[allow(unused_imports)]
+pub(in crate::game) use self::find_game::*;
 #[allow(unused_imports)]
 pub(in crate::game) use self::fonts::*;
 #[allow(unused_imports)]
