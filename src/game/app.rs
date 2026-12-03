@@ -97,6 +97,8 @@ pub struct GameApp {
     pub(super) frame_dt: f32,
     /// The letters of the cheat code that is being typed.
     pub(super) cheat_buffer: CheatBuffer,
+    /// The cheat codes that are on.
+    pub(super) cheats: CheatState,
     /// Status message shown at bottom of options screen.
     pub(super) status: String,
     /// Menu navigation stack - ESC pops back one level
@@ -410,6 +412,7 @@ impl GameApp {
             last_frame: Instant::now(),
             frame_dt: 1.0 / 60.0,
             cheat_buffer: CheatBuffer::default(),
+            cheats: CheatState::default(),
             frontend_textures: FrontendTextures::new(),
             find_game_path,
             find_game_status: String::new(),

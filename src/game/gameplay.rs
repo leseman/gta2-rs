@@ -386,6 +386,9 @@ impl GameApp {
                     // Set initial brightness from settings.
                     if let Some(renderer) = self.map_renderer.as_mut() {
                         renderer.brightness = 0.5 + (self.settings.gamma as f32 / 30.0) * 0.5;
+                        // The cheat codes stay on when the player goes to
+                        // another area.
+                        renderer.set_dummy_look(self.cheats.dummy_look());
                     }
                 }
                 Err(e) => eprintln!("{e}"),
@@ -500,7 +503,8 @@ impl GameApp {
 
         // The cheat codes are typed on the keyboard.  The letters are read
         // from the egui key and text events and matched against the codes in
-        // order; a code that completes gives its effect to the player.
+        // order; a code that completes gives its effect to the player and to
+        // the world.
         let typed_chars = typed_chars_this_frame(ui);
         for ch in typed_chars {
             let Some(cheat) = self.cheat_buffer.push(ch) else {
@@ -508,8 +512,11 @@ impl GameApp {
             };
             if let Some(renderer) = self.map_renderer.as_mut() {
                 if let Some(player) = renderer.player_mut() {
-                    cheat.apply(player);
+                    self.cheats.apply(cheat, player);
                 }
+                // The dummy peds that come after get the look of the cheat
+                // code; the ones that are already on the screen keep theirs.
+                renderer.set_dummy_look(self.cheats.dummy_look());
             }
         }
 

@@ -163,7 +163,8 @@ Notes:
 ### Cheats (important)
 - `game/cheats.rs`: buffers typed alphabetic chars, matches codes
   (`GODOFGTA`, `DANISGOD`, `MUCHCASH`, `IAMDAVEJ`, `DAVEMOON`, `VOLTFEST`,
-  `FLAMEON`), applies effects to the player via `Cheat::apply()`.
+  `FLAMEON`, `BUCKFAST`, `NEKKID`, `LASVEGAS`, `NOMORECHEATING`), applies
+  the effects via `CheatState::apply()`.
 - `game/gameplay.rs`: during gameplay reads typed chars via
   `typed_chars_this_frame(ui)`, feeds `cheat_buffer.push(ch)`, on match
   applies to `renderer.player_mut()`. **No SFX is played here today.**
@@ -345,7 +346,7 @@ Tasks:
 1. Choose trigger:
    - **Recommended:** play the cheat SFX when a full cheat code is
      recognised and applied (`CheatBuffer::push` returns `Some(_)`) in
-     `game/gameplay.rs`, right after `cheat.apply(player)`. This is the
+     `game/gameplay.rs`, right after `cheats.apply(cheat, player)`. This is the
      clearest “cheat activated” feedback and matches user expectation
      (“sound effect for the cheats works differently in our game…” so play
      it during gameplay).

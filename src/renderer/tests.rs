@@ -11,10 +11,10 @@ use super::mesh::{
     ATLAS_WIDTH, TILE_PX, TILE_UV_HI, TILE_UV_LO,
 };
 use super::peds::{
-    angle_between, ped_blocks_move_index, ped_ground, set_ped_repulsion, Ped, PedKind, PedRng,
-    PedSpriteSet, ELVIS_FOLLOWERS, ELVIS_FOLLOW_OFFSET, PED_BODY_TIME, PED_GRAPHIC_CHARACTER,
-    PED_GRAPHIC_CIVILIAN, PED_GRAPHIC_COP, PED_OFFSCREEN_DESPAWN, PED_REPULSION_SPEED,
-    PED_REPULSION_TIME,
+    angle_between, ped_blocks_move_index, ped_ground, set_ped_repulsion, DummyLook, Ped, PedKind,
+    PedRng, PedSpriteSet, ELVIS_FOLLOWERS, ELVIS_FOLLOW_OFFSET, PED_BODY_TIME,
+    PED_GRAPHIC_CHARACTER, PED_GRAPHIC_CIVILIAN, PED_GRAPHIC_COP, PED_OFFSCREEN_DESPAWN,
+    PED_REMAP_ELVIS, PED_REMAP_MUGGER, PED_REMAP_NAKED, PED_REPULSION_SPEED, PED_REPULSION_TIME,
 };
 use super::player::{
     jump_scale, FrameAnim, JumpAnim, PlayerAnim, PlayerDraw, PlayerFrame, DEATH_HOURS, GAME_TICK,
@@ -452,6 +452,7 @@ fn test_renderer() -> MapRenderer {
         ped_spawn_side: 0,
         ped_spawn_index: 0,
         ped_rng: PedRng(0x2545_F491),
+        dummy_look: None,
         traffic_counter: 0,
         traffic_models: TrafficModels::default(),
         brightness: 1.0,
@@ -3056,6 +3057,7 @@ fn bare_renderer() -> MapRenderer {
         ped_spawn_side: 0,
         ped_spawn_index: 0,
         ped_rng: PedRng(0x2545_F491),
+        dummy_look: None,
         traffic_counter: 0,
         traffic_models: TrafficModels::default(),
         brightness: 1.0,
@@ -4410,6 +4412,92 @@ fn the_peds_despawn_when_they_stay_off_screen() {
         renderer.peds.is_empty(),
         "the off-screen ped should have been deallocated"
     );
+}
+
+/// A cheat code gives the dummy peds another look.
+///
+/// The original game has the codes `BUCKFAST` (the dummy peds are muggers),
+/// `NEKKID` (they are naked) and `LASVEGAS` (they are elvises); the rebuild
+/// types them during the game.
+#[test]
+fn a_cheat_code_gives_the_dummy_peds_another_look() {
+    let map = walkable_flat_map();
+    for (look, graphic, remap) in [
+        (DummyLook::Mugger, PED_GRAPHIC_CIVILIAN, PED_REMAP_MUGGER),
+        (DummyLook::Naked, PED_GRAPHIC_CIVILIAN, PED_REMAP_NAKED),
+        (DummyLook::Elvis, PED_GRAPHIC_CHARACTER, PED_REMAP_ELVIS),
+    ] {
+        let mut renderer = test_renderer();
+        renderer.set_dummy_look(Some(look));
+        renderer.spawn_pedestrian(&map, 128.5, 128.5, 2.0, 0.0);
+
+        let ped = renderer.peds.first().expect("the ped is spawned");
+        assert_eq!(ped.kind, PedKind::Dummy, "the ped is still a dummy");
+        assert_eq!(ped.graphic, graphic, "the ped uses the right graphic");
+        assert_eq!(ped.remap, remap, "the ped uses the right remap");
+    }
+}
+
+/// The peds that are already on the screen keep their own look; only the
+/// ones that come after get the look of the cheat code.
+#[test]
+fn the_peds_that_are_already_there_keep_their_look() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.spawn_pedestrian(&map, 128.5, 128.5, 2.0, 0.0);
+    let before = renderer.peds.first().expect("the ped is spawned");
+    let (graphic, remap) = (before.graphic, before.remap);
+
+    // The cheat code comes after the ped was spawned.
+    renderer.set_dummy_look(Some(DummyLook::Mugger));
+    renderer.spawn_pedestrian(&map, 129.5, 128.5, 2.0, 0.0);
+
+    let first = renderer.peds.first().expect("the first ped");
+    assert_eq!(
+        (first.graphic, first.remap),
+        (graphic, remap),
+        "the ped keeps the look it was spawned with"
+    );
+    let second = renderer.peds.get(1).expect("the second ped");
+    assert_eq!(second.remap, PED_REMAP_MUGGER, "the new ped is a mugger");
+}
+
+/// Without a cheat code the dummy peds get a random look of their own.
+#[test]
+fn the_dummy_peds_are_ordinary_without_a_cheat_code() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.spawn_pedestrian(&map, 128.5, 128.5, 2.0, 0.0);
+
+    let ped = renderer.peds.first().expect("the ped is spawned");
+    assert_eq!(ped.graphic, PED_GRAPHIC_CIVILIAN, "the ped is a civilian");
+    assert!(
+        (18..=21).contains(&ped.remap) || (31..=51).contains(&ped.remap),
+        "the ped has one of the dummy remaps, not {}",
+        ped.remap
+    );
+}
+
+/// The peds of a cheat code are drawn: their sprite set is decoded.
+#[test]
+fn the_peds_of_a_cheat_code_have_a_sprite() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    if renderer.sty_file.sections.is_empty() {
+        // The game is not installed; the test is skipped.
+        return;
+    }
+    for look in [DummyLook::Mugger, DummyLook::Naked, DummyLook::Elvis] {
+        renderer.set_dummy_look(Some(look));
+        renderer.spawn_pedestrian(&map, 128.5, 128.5, 2.0, 0.0);
+
+        let ped = renderer.peds.last().expect("the ped is spawned");
+        let sprite = renderer.ped_sprite(ped).expect("the ped has a sprite");
+        assert!(
+            sprite.width > 0 && sprite.height > 0,
+            "the sprite of {look:?} is not empty"
+        );
+    }
 }
 
 /// Only one mugger and one car thief are alive at a time

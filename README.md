@@ -180,10 +180,18 @@ menu).  They are not case sensitive.
 | `DAVEMOON` | the pistol, the dual pistol and the machine gun with the maximum ammo (99 clips) |
 | `VOLTFEST` | the electro gun with infinite ammo |
 | `FLAMEON` | the flamethrower with infinite ammo |
+| `BUCKFAST` | the dummy peds are muggers (red shirt, white sleeves) |
+| `NEKKID` | the dummy peds are naked (light skin) |
+| `LASVEGAS` | the dummy peds are elvises (white suit) |
+| `NOMORECHEATING` | undo the cheat codes that were entered before |
 
 A weapon with infinite ammo shows the infinity sign (∞) under its icon in
 the HUD instead of the number of clips.  The money never goes past
 $9,999,999.
+
+The codes that change the world stay on until `NOMORECHEATING` undoes them:
+the dummy peds that come after get the new look, the peds that are already
+on the screen keep theirs.  The money the player has earned stays.
 
 The codes are the rebuild's own - the original game has none (see
 `docs/game-re.md` §33.5).

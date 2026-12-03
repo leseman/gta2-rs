@@ -841,6 +841,19 @@ impl PlayerWeapons {
         true
     }
 
+    /// Take the infinite ammo away: every weapon is full again.
+    ///
+    /// The cheat code `NOMORECHEATING` undoes the infinite ammo of
+    /// `VOLTFEST` and `FLAMEON`; the weapon keeps its place in the list and
+    /// gets the maximum amount of ammo it can hold.
+    pub fn clear_infinite_ammo(&mut self) {
+        for weapon in self.weapons.iter_mut().flatten() {
+            if weapon.is_infinite_ammo() {
+                weapon.set_ammo_clips(weapon.max_ammo_capacity());
+            }
+        }
+    }
+
     /// Select the next weapon with ammo
     /// (`Player::SelectNextOrPrevWeapon_5649D0`).
     pub fn select_next(&mut self) {

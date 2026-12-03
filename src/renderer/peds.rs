@@ -28,10 +28,52 @@ pub(super) const SPAWN_JITTER_SCALE: f32 = 1.0 / 64.0;
 /// sets: the civilians (0), the named characters (158) and the cops (316).
 pub(super) const PED_GRAPHIC_CIVILIAN: u16 = 0;
 
-#[allow(dead_code)]
 pub(super) const PED_GRAPHIC_CHARACTER: u16 = 158;
 
 pub(super) const PED_GRAPHIC_COP: u16 = 316;
+
+/// The remap of the mugger (`ped_remap_mugger`): the red shirt with the
+/// white sleeves.
+pub(super) const PED_REMAP_MUGGER: u8 = 17;
+
+/// The remap of the naked ped: the whole body is one light skin tone.
+///
+/// The remap is the only thing that makes a ped naked: the shirt of the
+/// sprite is drawn with the colour of the skin in this palette.
+pub(super) const PED_REMAP_NAKED: u8 = 26;
+
+/// The remap of the elvis (`ped_remap_elvis`): the white suit.
+pub(super) const PED_REMAP_ELVIS: u8 = 12;
+
+/// The remap of the car thief (`ped_remap_green_shorts`).
+pub(super) const PED_REMAP_CAR_THIEF: u8 = 15;
+
+/// How the dummy peds are drawn because of a cheat code.
+///
+/// The original game has the codes `BUCKFAST` (the dummy peds are muggers),
+/// `NEKKID` (they are naked) and `LASVEGAS` (they are elvises).  There they
+/// are entered before the game starts; the rebuild types them during the
+/// game, so they change the peds that come after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DummyLook {
+    /// `BUCKFAST` - the dummy peds are muggers: red shirt, white sleeves.
+    Mugger,
+    /// `NEKKID` - the dummy peds are naked: light skin.
+    Naked,
+    /// `LASVEGAS` - the dummy peds are elvises: white suit.
+    Elvis,
+}
+
+impl DummyLook {
+    /// The sprite set (graphic and remap) the peds get.
+    pub fn sprite(self) -> (u16, u8) {
+        match self {
+            DummyLook::Mugger => (PED_GRAPHIC_CIVILIAN, PED_REMAP_MUGGER),
+            DummyLook::Naked => (PED_GRAPHIC_CIVILIAN, PED_REMAP_NAKED),
+            DummyLook::Elvis => (PED_GRAPHIC_CHARACTER, PED_REMAP_ELVIS),
+        }
+    }
+}
 
 /// The local sprite index of the walking animation within a ped set
 /// (`Char_Anim_state::Walking_0`: `baseId + weapon_ofs + frame`).
@@ -922,21 +964,29 @@ impl MapRenderer {
             return;
         }
         let (graphic, remap, leader) = match kind {
-            PedKind::Dummy => {
-                // `SpawnPedestrianAt_46E380`: a random civilian remap; the
-                // first four values are the dummy colours at 18..21 and the
-                // rest the dummy shirts at 31..51.
-                let mut remap = self.ped_rng.int(25) as u8;
-                if remap < 4 {
-                    remap += 18;
-                } else {
-                    remap += 27;
+            PedKind::Dummy => match self.dummy_look {
+                // A cheat code gives the dummy peds another look; the peds
+                // that are already on the screen keep theirs.
+                Some(look) => {
+                    let (graphic, remap) = look.sprite();
+                    (graphic, remap, false)
                 }
-                (PED_GRAPHIC_CIVILIAN, remap, false)
-            }
-            PedKind::Mugger => (PED_GRAPHIC_CIVILIAN, 17, false),
-            PedKind::CarThief => (PED_GRAPHIC_CIVILIAN, 15, false),
-            PedKind::Elvis => (PED_GRAPHIC_CHARACTER, 12, true),
+                None => {
+                    // `SpawnPedestrianAt_46E380`: a random civilian remap; the
+                    // first four values are the dummy colours at 18..21 and the
+                    // rest the dummy shirts at 31..51.
+                    let mut remap = self.ped_rng.int(25) as u8;
+                    if remap < 4 {
+                        remap += 18;
+                    } else {
+                        remap += 27;
+                    }
+                    (PED_GRAPHIC_CIVILIAN, remap, false)
+                }
+            },
+            PedKind::Mugger => (PED_GRAPHIC_CIVILIAN, PED_REMAP_MUGGER, false),
+            PedKind::CarThief => (PED_GRAPHIC_CIVILIAN, PED_REMAP_CAR_THIEF, false),
+            PedKind::Elvis => (PED_GRAPHIC_CHARACTER, PED_REMAP_ELVIS, true),
             PedKind::Cop => (PED_GRAPHIC_COP, 0, false),
         };
         self.ensure_ped_sprites(graphic, remap);

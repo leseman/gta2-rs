@@ -8,8 +8,13 @@
 //! letters of a code have to follow each other, but a letter that does not
 //! fit any code only starts the code over - the letters that follow it are
 //! matched again from the start.
+//!
+//! Some of the codes change the game until they are undone: the dummy peds
+//! get another look, the weapons get infinite ammo.  The code
+//! `NOMORECHEATING` undoes them.
 
 use super::*;
+use crate::renderer::DummyLook;
 
 /// A cheat code the player can type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +34,15 @@ pub(super) enum Cheat {
     VoltFest,
     /// `FLAMEON` - the flamethrower with infinite ammo.
     FlameOn,
+    /// `BUCKFAST` - the dummy peds are muggers: red shirt, white sleeves.
+    BuckFast,
+    /// `NEKKID` - the dummy peds are naked: light skin.
+    Nekkid,
+    /// `LASVEGAS` - the dummy peds are elvises: white suit.
+    LasVegas,
+    /// `NOMORECHEATING` - the cheat codes that were entered before are
+    /// undone.
+    NoMoreCheating,
 }
 
 impl Cheat {
@@ -42,11 +56,36 @@ impl Cheat {
         ("davemoon", Cheat::DaveMoon),
         ("voltfest", Cheat::VoltFest),
         ("flameon", Cheat::FlameOn),
+        ("buckfast", Cheat::BuckFast),
+        ("nekkid", Cheat::Nekkid),
+        ("lasvegas", Cheat::LasVegas),
+        ("nomorecheating", Cheat::NoMoreCheating),
     ];
+}
 
-    /// Apply the effect of the cheat to the player.
-    pub(super) fn apply(self, player: &mut crate::renderer::Player) {
-        match self {
+/// The cheat codes that are on.
+///
+/// Some of the codes change the game until they are undone: the dummy peds
+/// get another look, the weapons get infinite ammo.  The code
+/// `NOMORECHEATING` undoes them.
+#[derive(Debug, Default, Clone)]
+pub(super) struct CheatState {
+    /// How the dummy peds are drawn, while a cheat code says so.
+    dummy_look: Option<DummyLook>,
+}
+
+impl CheatState {
+    /// How the dummy peds are drawn.
+    pub(super) fn dummy_look(&self) -> Option<DummyLook> {
+        self.dummy_look
+    }
+
+    /// Apply the effect of the cheat code.
+    ///
+    /// The codes that change the player are applied to the player; the codes
+    /// that change the world stay on until `NOMORECHEATING` undoes them.
+    pub(super) fn apply(&mut self, cheat: Cheat, player: &mut crate::renderer::Player) {
+        match cheat {
             Cheat::GodOfGta => {
                 for index in 0..crate::weapons::PlayerWeapons::ped_weapon_count() as u8 {
                     let Some(kind) = crate::weapons::WeaponType::from_index(index) else {
@@ -87,6 +126,22 @@ impl Cheat {
                 player
                     .weapons
                     .set_infinite_ammo(crate::weapons::WeaponType::Flamethrower);
+            }
+            Cheat::BuckFast => {
+                self.dummy_look = Some(DummyLook::Mugger);
+            }
+            Cheat::Nekkid => {
+                self.dummy_look = Some(DummyLook::Naked);
+            }
+            Cheat::LasVegas => {
+                self.dummy_look = Some(DummyLook::Elvis);
+            }
+            Cheat::NoMoreCheating => {
+                // The dummy peds are ordinary again and the weapons are full
+                // instead of infinite.  The money the player has already
+                // earned stays - it may have been spent already.
+                self.dummy_look = None;
+                player.weapons.clear_infinite_ammo();
             }
         }
     }

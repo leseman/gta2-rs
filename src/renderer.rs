@@ -56,6 +56,7 @@ pub use self::mesh::TileTextureCache;
 use self::mesh::{
     engine_angle, MapObjectSprite, ScriptObjectSprite, CAR_INFO_FLAG_TRAILER, VOID_COLOR,
 };
+pub use self::peds::DummyLook;
 use self::peds::{
     camera_view_bounds, cars_block_move_index, Ped, PedRng, PedSpriteSet, PED_HALF_SIZE,
 };
@@ -240,6 +241,11 @@ pub struct MapRenderer {
     pub(in crate::renderer) ped_spawn_index: i32,
     /// The pedestrian RNG (`gRng_6F6784`).
     pub(in crate::renderer) ped_rng: PedRng,
+    /// How the dummy peds are drawn because of a cheat code.
+    ///
+    /// The peds that are already on the screen keep their own look; the
+    /// ones that come after get this one.
+    pub(in crate::renderer) dummy_look: Option<DummyLook>,
     /// The traffic spawn counter (`Player::field_680_traffic_spawn_counter`).
     ///
     /// The engine counts up to the zone's traffic density and spends one car
@@ -303,6 +309,7 @@ impl MapRenderer {
             ped_spawn_side: 0,
             ped_spawn_index: 0,
             ped_rng: PedRng(0x2545_F491),
+            dummy_look: None,
             traffic_counter: 0,
             traffic_models,
             brightness: 1.0,
@@ -310,6 +317,19 @@ impl MapRenderer {
             radio_station_name: None,
             frame_dt: 1.0 / 60.0,
         })
+    }
+
+    /// Give the dummy peds another look, or take the cheat code away.
+    ///
+    /// The peds that are already on the screen keep their own look; the ones
+    /// that come after are drawn with the new one.
+    pub fn set_dummy_look(&mut self, look: Option<DummyLook>) {
+        self.dummy_look = look;
+    }
+
+    /// How the dummy peds are drawn because of a cheat code.
+    pub fn dummy_look(&self) -> Option<DummyLook> {
+        self.dummy_look
     }
 
     /// Load the map's objects (`MOBJ` chunk) and decode their sprites.

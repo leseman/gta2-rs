@@ -2334,6 +2334,10 @@ starts the code over.
 | `DAVEMOON` | the pistol, the dual pistol and the machine gun with the maximum ammo (99 clips) |
 | `VOLTFEST` | the electro gun with infinite ammo |
 | `FLAMEON` | the flamethrower with infinite ammo |
+| `BUCKFAST` | the dummy peds are muggers (red shirt, white sleeves) |
+| `NEKKID` | the dummy peds are naked (light skin) |
+| `LASVEGAS` | the dummy peds are elvises (white suit) |
+| `NOMORECHEATING` | undo the cheat codes that were entered before |
 
 The maximum ammo is the capacity of the weapon (`max_ammo_capacity_5FF75C`):
 99 clips for every weapon the ped can hold.  The weapons the engine never
@@ -2345,6 +2349,34 @@ infinity sign for such a weapon; the engine writes "K.F." there (§31.5).
 
 The score is capped at $9,999,999 (`Player::score`): neither a cheat nor a
 pickup can push it past the maximum.
+
+#### The codes that change the world
+
+Three of the codes change the dummy peds - the ordinary civilians that
+spawn on the edges of the view (§34.4).  They are the codes of the original
+game: the PC version of GTA2 expects them as the name of the player, so
+they are not in the executable either - the strings of the other codes
+(`GODOFGTA`, `IAMDAVEJ`, ...) are not in `gta2.exe` as well.  The rebuild
+takes them from the manual of the game.
+
+| code | graphic | remap | look |
+|---|---|---|---|
+| `BUCKFAST` | `civilian_0` (0) | 17 (`ped_remap_mugger`) | red shirt, white sleeves |
+| `NEKKID` | `civilian_0` (0) | 26 | light skin, no clothes |
+| `LASVEGAS` | `character_1` (158) | 12 (`ped_remap_elvis`) | white suit |
+
+The remap is the palette of the ped, so it is the only thing that has to
+change: the sprite of the ped is drawn with the palette of the remap.  The
+remap 26 is the only one of the ped palettes that has no other colour
+besides the skin tones - the shirt of the sprite is drawn with the colour
+of the skin in it, so the ped looks naked.
+
+The rebuild types the codes during the game, so they change the peds that
+come after: the peds that are already on the screen keep their own look.
+The code `NOMORECHEATING` undoes the codes that were entered before: the
+dummy peds are ordinary again and the infinite ammo of `VOLTFEST` and
+`FLAMEON` is taken away (the weapon is full instead).  The money the player
+has earned stays - it may have been spent already.
 
 ### 33.6 The throwing: the distance, the fuse and the fire **[rebuild extension]**
 
@@ -2719,6 +2751,10 @@ The player is a ped too: `PLAYER_WALK_PED = 158`, `PLAYER_STANDING_PED = 211`
   leader snapped to the tile centre with `ped_remap_elvis` (12) and
   `graphic_type::character_1`, followed by 5 elvises trailing north-west at
   0.1-tile intervals; only one elvis leader is alive at a time.
+* A cheat code can give the dummy peds another look (`BUCKFAST`, `NEKKID`,
+  `LASVEGAS`, §33.5): the remap of the ped is taken from the cheat instead
+  of the random one.  The kind of the ped stays a dummy, so the "one at a
+  time" limits of the special peds are not affected.
 * The dummies walk with the engine's velocities (1/64, 1/32, 3/64 of a tile
   per tick), turn with the ±45 degree jitter and veer a quarter circle when
   a wall blocks them.  The idle behaviour mix is drawn from the RNG instead

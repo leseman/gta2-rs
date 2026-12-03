@@ -196,6 +196,7 @@ fn test_app() -> GameApp {
         last_frame: Instant::now(),
         frame_dt: 1.0 / 60.0,
         cheat_buffer: CheatBuffer::default(),
+        cheats: CheatState::default(),
         frontend_textures: FrontendTextures::new(),
         find_game_path: String::new(),
         find_game_status: String::new(),
@@ -1852,6 +1853,7 @@ text_speed = 3
         last_frame: Instant::now(),
         frame_dt: 1.0 / 60.0,
         cheat_buffer: CheatBuffer::default(),
+        cheats: CheatState::default(),
         frontend_textures: FrontendTextures::new(),
         find_game_path: String::new(),
         find_game_status: String::new(),
@@ -2501,6 +2503,14 @@ fn test_player() -> crate::renderer::Player {
     )
 }
 
+/// Apply a cheat code to a player.
+///
+/// The codes that change the world get a state of their own here; the tests
+/// that care about them use the state directly.
+fn apply_cheat(cheat: Cheat, player: &mut crate::renderer::Player) {
+    CheatState::default().apply(cheat, player);
+}
+
 /// Type a word into a cheat buffer; returns the code that completed.
 fn type_cheat(buffer: &mut CheatBuffer, word: &str) -> Option<Cheat> {
     let mut cheat = None;
@@ -2601,7 +2611,7 @@ fn godofgta_gives_every_weapon_the_maximum_ammo() {
     use crate::weapons::{PlayerWeapons, WeaponType};
 
     let mut player = test_player();
-    Cheat::GodOfGta.apply(&mut player);
+    apply_cheat(Cheat::GodOfGta, &mut player);
 
     for index in 0..PlayerWeapons::ped_weapon_count() as u8 {
         let Some(kind) = WeaponType::from_index(index) else {
@@ -2628,9 +2638,9 @@ fn godofgta_gives_every_weapon_the_maximum_ammo() {
 #[test]
 fn the_money_cheats_add_money() {
     let mut player = test_player();
-    Cheat::DanisGod.apply(&mut player);
+    apply_cheat(Cheat::DanisGod, &mut player);
     assert_eq!(player.score(), 200_000);
-    Cheat::MuchCash.apply(&mut player);
+    apply_cheat(Cheat::MuchCash, &mut player);
     assert_eq!(player.score(), 700_000);
 }
 
@@ -2638,7 +2648,7 @@ fn the_money_cheats_add_money() {
 #[test]
 fn iamdavej_sets_the_maximum_score() {
     let mut player = test_player();
-    Cheat::IamDaveJ.apply(&mut player);
+    apply_cheat(Cheat::IamDaveJ, &mut player);
     assert_eq!(player.score(), crate::renderer::MAX_SCORE);
     assert_eq!(player.score(), 9_999_999);
 }
@@ -2647,8 +2657,8 @@ fn iamdavej_sets_the_maximum_score() {
 #[test]
 fn the_money_never_goes_past_the_maximum() {
     let mut player = test_player();
-    Cheat::IamDaveJ.apply(&mut player);
-    Cheat::MuchCash.apply(&mut player);
+    apply_cheat(Cheat::IamDaveJ, &mut player);
+    apply_cheat(Cheat::MuchCash, &mut player);
     assert_eq!(player.score(), crate::renderer::MAX_SCORE);
 }
 
@@ -2659,7 +2669,7 @@ fn davemoon_gives_three_weapons_the_maximum_ammo() {
     use crate::weapons::WeaponType;
 
     let mut player = test_player();
-    Cheat::DaveMoon.apply(&mut player);
+    apply_cheat(Cheat::DaveMoon, &mut player);
 
     for kind in [WeaponType::Pistol, WeaponType::DualPistol, WeaponType::Smg] {
         let weapon = player.weapons.weapon(kind).expect("the weapon");
@@ -2685,7 +2695,7 @@ fn the_infinite_ammo_cheats_give_infinite_ammo() {
     use crate::weapons::WeaponType;
 
     let mut player = test_player();
-    Cheat::VoltFest.apply(&mut player);
+    apply_cheat(Cheat::VoltFest, &mut player);
     let gun = player
         .weapons
         .weapon(WeaponType::ElectroGun)
@@ -2693,7 +2703,7 @@ fn the_infinite_ammo_cheats_give_infinite_ammo() {
     assert!(gun.is_infinite_ammo());
     assert_eq!(gun.clips(), 0xFF);
 
-    Cheat::FlameOn.apply(&mut player);
+    apply_cheat(Cheat::FlameOn, &mut player);
     let flamethrower = player
         .weapons
         .weapon(WeaponType::Flamethrower)
@@ -2707,13 +2717,147 @@ fn a_full_ammo_cheat_keeps_the_infinite_ammo() {
     use crate::weapons::WeaponType;
 
     let mut player = test_player();
-    Cheat::VoltFest.apply(&mut player);
-    Cheat::GodOfGta.apply(&mut player);
+    apply_cheat(Cheat::VoltFest, &mut player);
+    apply_cheat(Cheat::GodOfGta, &mut player);
     let gun = player
         .weapons
         .weapon(WeaponType::ElectroGun)
         .expect("the weapon");
     assert!(gun.is_infinite_ammo(), "infinite is more than the maximum");
+}
+
+/// The codes that change the dummy peds.
+///
+/// `BUCKFAST` makes them muggers, `NEKKID` naked and `LASVEGAS` elvises.
+#[test]
+fn the_cheat_codes_change_the_look_of_the_dummy_peds() {
+    use crate::renderer::DummyLook;
+
+    let mut player = test_player();
+    let mut cheats = CheatState::default();
+    assert_eq!(cheats.dummy_look(), None, "there is no cheat at the start");
+
+    cheats.apply(Cheat::BuckFast, &mut player);
+    assert_eq!(cheats.dummy_look(), Some(DummyLook::Mugger));
+
+    cheats.apply(Cheat::Nekkid, &mut player);
+    assert_eq!(
+        cheats.dummy_look(),
+        Some(DummyLook::Naked),
+        "the last code wins"
+    );
+
+    cheats.apply(Cheat::LasVegas, &mut player);
+    assert_eq!(cheats.dummy_look(), Some(DummyLook::Elvis));
+}
+
+/// `NOMORECHEATING` undoes the codes that were entered before.
+#[test]
+fn nomorecheating_undoes_the_cheat_codes() {
+    use crate::weapons::WeaponType;
+
+    let mut player = test_player();
+    let mut cheats = CheatState::default();
+    cheats.apply(Cheat::BuckFast, &mut player);
+    cheats.apply(Cheat::VoltFest, &mut player);
+
+    {
+        let gun = player
+            .weapons
+            .weapon(WeaponType::ElectroGun)
+            .expect("the weapon");
+        assert!(gun.is_infinite_ammo(), "the electro gun has infinite ammo");
+    }
+
+    cheats.apply(Cheat::NoMoreCheating, &mut player);
+
+    assert_eq!(
+        cheats.dummy_look(),
+        None,
+        "the dummy peds are ordinary again"
+    );
+    let gun = player
+        .weapons
+        .weapon(WeaponType::ElectroGun)
+        .expect("the weapon");
+    assert!(!gun.is_infinite_ammo(), "the infinite ammo is taken away");
+    assert_eq!(
+        gun.clips(),
+        crate::weapons::MAX_PED_AMMO_CLIPS,
+        "the weapon is full instead of infinite"
+    );
+}
+
+/// The money the player has earned stays when the cheats are undone.
+#[test]
+fn the_money_stays_when_the_cheats_are_undone() {
+    let mut player = test_player();
+    let mut cheats = CheatState::default();
+    cheats.apply(Cheat::MuchCash, &mut player);
+    cheats.apply(Cheat::NoMoreCheating, &mut player);
+    assert_eq!(player.score(), 500_000);
+}
+
+/// A cheat code typed during the game reaches the peds.
+///
+/// The letters are typed as key events, the way a player types them.
+#[test]
+fn a_cheat_code_typed_in_the_game_changes_the_peds() {
+    use crate::renderer::DummyLook;
+
+    let mut app = test_app();
+    app.map_renderer = Some(renderer_in_car(3));
+    // The map is not loaded in the test, so the game does not try to load it.
+    app.map_load_attempted = true;
+
+    let ctx = egui::Context::default();
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(egui::Rect::from_min_max(
+        egui::Pos2::ZERO,
+        egui::pos2(VIEWPORT.x, VIEWPORT.y),
+    ));
+    for key in [
+        egui::Key::B,
+        egui::Key::U,
+        egui::Key::C,
+        egui::Key::K,
+        egui::Key::F,
+        egui::Key::A,
+        egui::Key::S,
+        egui::Key::T,
+    ] {
+        raw.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+        raw.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+    }
+
+    let mut output = ctx.run_ui(raw, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| app.show_playing(ui));
+    });
+    output.textures_delta.clear();
+
+    assert_eq!(
+        app.cheats.dummy_look(),
+        Some(DummyLook::Mugger),
+        "the code changes the look of the dummy peds"
+    );
+    let renderer = app.map_renderer.as_ref().expect("the renderer");
+    assert_eq!(
+        renderer.dummy_look(),
+        Some(DummyLook::Mugger),
+        "the renderer gives the new look to the peds that come after"
+    );
 }
 
 /// The electro baton is a legacy weapon: no level places its pickup.
