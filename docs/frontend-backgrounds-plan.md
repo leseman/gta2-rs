@@ -42,7 +42,7 @@ The pictures are written into `target/frontend-preview`.
 ## Current implementation (rebuild)
 
 - Every front-end screen is drawn with egui text/buttons in
-  `gta2-rs/src/game/menu.rs` (`draw_menu`, `show_title`, `show_play_menu`,
+  `src/game/menu.rs` (`draw_menu`, `show_title`, `show_play_menu`,
   `show_high_scores`, `show_results`, `show_credits`, ...).
 - No `data/frontend/*.tga` is loaded anywhere in the rebuild.
 - There is already a working pattern for painting a full-window texture:
@@ -634,9 +634,9 @@ screen still fits into the window.
   - `tgaArray_61F0C8` — the 25-entry table
 - `CriminalRETeam/gta2_re` — `Source/winmain.cpp`:
   - `ReadScreenSettings_5D8F70` — forces 640×480 while `bDoFrontEnd_626B68`
-- `gta2-rs/data/frontend/` — the 26 TGAs.
-- `gta2-rs/src/game/menu.rs` — current front end and `movie_display_size`.
-- `gta2-rs/src/game/app.rs` — `CentralPanel` dispatch and movie painting.
-- `gta2-rs/src/game/state.rs` — `Screen` enum.
-- `gta2-rs/src/game/audio.rs` — `data_file()`.
-- `gta2-rs/docs/fonts-plan.md` — bitmap font work (Phase 6 coordination).
+- `../data/frontend/` — the 26 TGAs.
+- `src/game/menu.rs` — current front end and `movie_display_size`.
+- `src/game/app.rs` — `CentralPanel` dispatch and movie painting.
+- `src/game/state.rs` — `Screen` enum.
+- `src/game/audio.rs` — `data_file()`.
+- `docs/fonts-plan.md` — bitmap font work (Phase 6 coordination).

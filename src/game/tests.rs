@@ -5,11 +5,25 @@
 
 use super::*;
 
-// The game data lives next to the `gta2-rs` crate.  Deriving the path
-// from the crate directory keeps the tests runnable on any machine
-// instead of hard-coding one developer's home directory.
-const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../data");
-const PLAYER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../player");
+/// The directory with the game data.
+///
+/// The data of the original game is not part of this repository - it is
+/// copyrighted and cannot be published - so the tests have to be pointed at
+/// an install of the game.  The game finds it the same way the game itself
+/// does: the `GTA2_GAME_ROOT` environment variable, the `game_root` key of
+/// the settings file, the directory of the repository and the usual install
+/// directories.
+fn game_root() -> PathBuf {
+    resolve_game_root(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        Path::new("gta2.toml"),
+    )
+}
+
+/// The `data` directory of the game.
+fn data_dir() -> PathBuf {
+    game_root().join("data")
+}
 
 #[test]
 fn weapons_round_trip_through_save() {
@@ -56,7 +70,7 @@ fn weapons_round_trip_through_save() {
 
 #[test]
 fn gxt_parses_english_menu_keys() {
-    let gxt = Gxt::load(Path::new(&format!("{DATA}/e.gxt"))).expect("e.gxt loads");
+    let gxt = Gxt::load(data_dir().join("e.gxt").as_path()).expect("e.gxt loads");
     assert_eq!(gxt.get("play"), Some("PLAY"));
     assert_eq!(gxt.get("options"), Some("OPTIONS"));
     assert_eq!(gxt.get("quit"), Some("QUIT"));
@@ -64,7 +78,7 @@ fn gxt_parses_english_menu_keys() {
 
 #[test]
 fn gxt_french_translations() {
-    let fr = Gxt::load(Path::new(&format!("{DATA}/f.gxt"))).expect("f.gxt loads");
+    let fr = Gxt::load(data_dir().join("f.gxt").as_path()).expect("f.gxt loads");
     assert_eq!(fr.get("play"), Some("JOUER"));
     assert_eq!(fr.get("options"), Some("OPTIONS"));
     assert_eq!(fr.get("quit"), Some("QUITTER"));
@@ -72,7 +86,7 @@ fn gxt_french_translations() {
 
 #[test]
 fn gxt_player_menu_keys() {
-    let gxt = Gxt::load(Path::new(&format!("{DATA}/e.gxt"))).expect("e.gxt loads");
+    let gxt = Gxt::load(data_dir().join("e.gxt").as_path()).expect("e.gxt loads");
     assert_eq!(gxt.get("charctr"), Some("PLAYER"));
     assert_eq!(gxt.get("clrchar"), Some("DELETE PLAYER"));
     assert_eq!(gxt.get("contnue"), Some("CONTINUE"));
@@ -89,7 +103,7 @@ fn gxt_player_menu_keys() {
 
 #[test]
 fn gxt_bob_e_frontend_keys() {
-    let gxt = Gxt::load(Path::new(&format!("{DATA}/bob_e.gxt"))).expect("bob_e.gxt loads");
+    let gxt = Gxt::load(data_dir().join("bob_e.gxt").as_path()).expect("bob_e.gxt loads");
     assert_eq!(gxt.get("quit"), Some("Quit"));
     assert_eq!(gxt.get("welcome"), Some("Welcome"));
     assert_eq!(gxt.get("domovie"), Some("Play Movie"));
@@ -103,7 +117,7 @@ fn gxt_missing_file_is_none() {
 
 #[test]
 fn gxt_unknown_magic_is_none() {
-    let gxt = Gxt::load(Path::new(&format!("{DATA}/downtown-6p.mmp")));
+    let gxt = Gxt::load(data_dir().join("downtown-6p.mmp").as_path());
     assert!(gxt.is_none());
 }
 
@@ -196,11 +210,7 @@ fn render_screen(
     app: &mut GameApp,
     draw: fn(&mut GameApp, &mut egui::Ui),
 ) -> (egui::Context, egui::FullOutput) {
-    render_screen_in(
-        app,
-        PathBuf::from(DATA).parent().unwrap().to_path_buf(),
-        draw,
-    )
+    render_screen_in(app, game_root(), draw)
 }
 
 /// The same, but with a game root of our own.
@@ -210,7 +220,7 @@ fn render_screen_in(
     draw: fn(&mut GameApp, &mut egui::Ui),
 ) -> (egui::Context, egui::FullOutput) {
     app.game_root = game_root;
-    app.gxt = Gxt::load(Path::new(&format!("{DATA}/e.gxt"))).unwrap_or_default();
+    app.gxt = Gxt::load(data_dir().join("e.gxt").as_path()).unwrap_or_default();
 
     let ctx = egui::Context::default();
     let mut raw = egui::RawInput::default();
@@ -230,8 +240,8 @@ fn render_frontend(
     app: &mut GameApp,
     draw: fn(&mut GameApp, &mut egui::Ui),
 ) -> (egui::Context, egui::FullOutput) {
-    app.game_root = PathBuf::from(DATA).parent().unwrap().to_path_buf();
-    app.gxt = Gxt::load(Path::new(&format!("{DATA}/e.gxt"))).unwrap_or_default();
+    app.game_root = game_root();
+    app.gxt = Gxt::load(data_dir().join("e.gxt").as_path()).unwrap_or_default();
 
     let ctx = egui::Context::default();
     let mut raw = egui::RawInput::default();
@@ -530,14 +540,14 @@ fn music_track_switches_between_menu_credits_and_ambient() {
 
 #[test]
 fn ambient_track_is_present() {
-    let path = Path::new(DATA).join("GTAudio").join(AMBIENT_MUSIC);
+    let path = data_dir().as_path().join("GTAudio").join(AMBIENT_MUSIC);
     assert!(path.exists(), "missing {}", path.display());
 }
 
 #[test]
 fn every_radio_station_track_is_present() {
     for (file, name) in RADIO_STATIONS {
-        let path = Path::new(DATA).join("GTAudio").join(file);
+        let path = data_dir().as_path().join("GTAudio").join(file);
         assert!(path.exists(), "missing {} for {}", path.display(), name);
     }
 }
@@ -546,18 +556,18 @@ fn every_radio_station_track_is_present() {
 fn audio_is_found_for_both_game_root_layouts() {
     // The game root may be the GTA2 install (with a "data" folder) or the
     // data folder itself.  Both must resolve to the same tracks.
-    let data_dir = Path::new(DATA);
-    let install_root = data_dir.parent().expect("GTA2 root");
+    let data = data_dir();
+    let install_root = data.parent().expect("GTA2 root");
 
     let via_install = gtaudio_dir(install_root).join("1.wav");
-    let via_data = gtaudio_dir(data_dir).join("1.wav");
+    let via_data = gtaudio_dir(&data).join("1.wav");
     assert!(via_install.exists(), "missing {}", via_install.display());
     assert!(via_data.exists(), "missing {}", via_data.display());
     assert_eq!(via_install, via_data);
 
     // The same goes for the sound effects.
     let sfx_via_install = sfx_dir(install_root).join("sfx_menu_back.wav");
-    let sfx_via_data = sfx_dir(data_dir).join("sfx_menu_back.wav");
+    let sfx_via_data = sfx_dir(&data).join("sfx_menu_back.wav");
     assert!(
         sfx_via_install.exists(),
         "missing {}",
@@ -570,9 +580,9 @@ fn audio_is_found_for_both_game_root_layouts() {
 fn level_files_are_found_for_both_game_root_layouts() {
     // The level script holds the parked cars, so it must be found in
     // either layout.
-    let data_dir = Path::new(DATA);
-    let install_root = data_dir.parent().expect("GTA2 root");
-    for root in [install_root, data_dir] {
+    let data = data_dir();
+    let install_root = data.parent().expect("GTA2 root");
+    for root in [install_root, data.as_path()] {
         for name in ["ste.sty", "ste.gmp", "ste.scr", "e.gxt", "movie/intro.mp4"] {
             let path = data_file(root, name);
             assert!(
@@ -641,7 +651,7 @@ fn cycling_the_car_radio_wraps_around() {
 
 /// Build a renderer whose player sits in the parked car `car_index`.
 fn renderer_in_car(car_index: usize) -> MapRenderer {
-    let sty_bytes = std::fs::read(Path::new(DATA).join("ste.sty")).expect("ste.sty");
+    let sty_bytes = std::fs::read(data_dir().as_path().join("ste.sty")).expect("ste.sty");
     let sty = StyFile::parse(&sty_bytes).expect("style file");
     let mut renderer = MapRenderer::new(sty, None).expect("renderer");
     renderer.set_player(0.0, 0.0, 0.0, 0.0, PlayerSprites::default(), None);
@@ -678,7 +688,7 @@ fn entering_a_car_assigns_a_station_and_starts_the_radio() {
     let mut app = test_app();
     app.map_renderer = Some(renderer_in_car(3));
     // The game root as the game is usually started: the data folder.
-    app.game_root = PathBuf::from(DATA);
+    app.game_root = game_root();
 
     // The car is known, but no station has been picked yet.
     assert_eq!(app.current_car_index(), Some(3));
@@ -706,7 +716,7 @@ fn entering_a_car_assigns_a_station_and_starts_the_radio() {
 fn the_car_radio_replaces_the_city_ambience() {
     let mut app = test_app();
     app.map_renderer = Some(renderer_in_car(0));
-    app.game_root = PathBuf::from(DATA);
+    app.game_root = game_root();
 
     // The city ambience plays while the player is on foot.
     app.start_ambient_music();
@@ -734,7 +744,7 @@ fn the_car_radio_replaces_the_city_ambience() {
 fn closing_the_window_stops_every_audio_child() {
     let mut app = test_app();
     app.map_renderer = Some(renderer_in_car(0));
-    app.game_root = PathBuf::from(DATA);
+    app.game_root = game_root();
 
     app.start_menu_music();
     app.start_ambient_music();
@@ -761,7 +771,7 @@ fn closing_the_window_stops_every_audio_child() {
 fn cycling_stations_in_a_car_changes_the_playing_track() {
     let mut app = test_app();
     app.map_renderer = Some(renderer_in_car(0));
-    app.game_root = PathBuf::from(DATA);
+    app.game_root = game_root();
     // Start from a known playable station so the next one is playable too.
     app.car_radio_stations.insert(0, 0);
 
@@ -830,7 +840,7 @@ fn changing_the_car_radio_restarts_the_name_timer() {
 fn the_car_radio_starts_in_the_middle_of_the_track() {
     let mut app = test_app();
     app.map_renderer = Some(renderer_in_car(0));
-    app.game_root = PathBuf::from(DATA);
+    app.game_root = game_root();
     app.car_radio_stations.insert(0, 0);
 
     let track = gtaudio_dir(&app.game_root).join("1.wav");
@@ -851,7 +861,7 @@ fn the_car_radio_starts_in_the_middle_of_the_track() {
 fn the_station_keeps_playing_while_the_player_is_out_of_the_car() {
     let mut app = test_app();
     app.map_renderer = Some(renderer_in_car(0));
-    app.game_root = PathBuf::from(DATA);
+    app.game_root = game_root();
     app.car_radio_stations.insert(0, 0);
     let track = gtaudio_dir(&app.game_root).join("1.wav");
 
@@ -877,7 +887,7 @@ fn the_station_keeps_playing_while_the_player_is_out_of_the_car() {
 fn switching_back_to_a_station_continues_where_it_stopped() {
     let mut app = test_app();
     app.map_renderer = Some(renderer_in_car(0));
-    app.game_root = PathBuf::from(DATA);
+    app.game_root = game_root();
     app.car_radio_stations.insert(0, 0);
     let track = gtaudio_dir(&app.game_root).join("1.wav");
 
@@ -902,7 +912,7 @@ fn switching_back_to_a_station_continues_where_it_stopped() {
 #[test]
 fn each_car_gets_its_own_station() {
     let mut app = test_app();
-    app.game_root = PathBuf::from(DATA);
+    app.game_root = game_root();
 
     // Two different cars get their own station assignment.
     app.map_renderer = Some(renderer_in_car(0));
@@ -923,7 +933,7 @@ fn each_car_gets_its_own_station() {
 /// the station can be changed and that the car keeps it.
 #[test]
 fn the_real_level_plays_the_car_radio() {
-    let game_root = PathBuf::from(DATA);
+    let game_root = game_root();
     let (mut renderer, _gmp_map, _start) =
         load_map(&game_root, MapSelection::area(1), false).expect("ste map");
     let cars = renderer.parked_cars_debug();
@@ -1096,8 +1106,8 @@ fn the_first_sentence_of_the_credits_is_broken_into_three_lines() {
 fn the_credits_lines_fit_between_the_artwork() {
     use crate::sty_font::{ColorMode, TextStyle};
 
-    let root = Path::new(DATA).parent().expect("game root");
-    let mut font = load_menu_font(root).expect("the font of the style file");
+    let root = game_root();
+    let mut font = load_menu_font(&root).expect("the font of the style file");
     let ctx = egui::Context::default();
     // The first frame loads the fonts of egui, which draw the characters
     // the fonts of the style file do not have.
@@ -1156,7 +1166,7 @@ fn credits_roll_paints_visible_text() {
 fn bonus_stage_high_scores_have_entries() {
     // Every area/bonus block in hiscores.hsc should be populated.
     for stage in 0..9 {
-        let scores = load_high_scores(Path::new(PLAYER).parent().unwrap(), 3 + stage);
+        let scores = load_high_scores(game_root().as_path(), 3 + stage);
         assert!(!scores.is_empty(), "bonus stage {stage} has no scores");
     }
 }
@@ -1181,7 +1191,7 @@ fn area_selection_maps_to_expected_map_assets() {
 /// unprojected onto the ground and the ped turns towards it.
 #[test]
 fn the_mouse_steers_the_player() {
-    let root = Path::new(DATA).parent().expect("game root");
+    let root = game_root();
     let sty_data = std::fs::read(root.join("data/wil.sty")).expect("wil.sty");
     let gmp_data = std::fs::read(root.join("data/wil.gmp")).expect("wil.gmp");
     let sty = StyFile::parse(&sty_data).expect("wil.sty parses");
@@ -1272,12 +1282,12 @@ fn bonus_selection_maps_to_expected_map_assets() {
 
 #[test]
 fn all_area_and_bonus_maps_load() {
-    let game_root = Path::new(DATA).parent().expect("GTA2 root");
+    let game_root = game_root();
     let selections = (0..3)
         .map(MapSelection::area)
         .chain((0..9).map(MapSelection::bonus));
     for sel in selections {
-        let (renderer, map, start) = load_map(game_root, sel, true)
+        let (renderer, map, start) = load_map(&game_root, sel, true)
             .unwrap_or_else(|e| panic!("{} / {}: {e}", sel.style, sel.map));
         assert!(!renderer.tiles.is_empty(), "{}: no tiles parsed", sel.style);
         assert!(
@@ -1591,7 +1601,7 @@ text_speed = 3
         gxt: Gxt::default(),
         settings: Settings::load(&tmp),
         settings_path: tmp.clone(),
-        game_root: PathBuf::from(DATA).parent().unwrap().to_path_buf(),
+        game_root: game_root(),
         screen: Screen::Title,
         title_selected: 0,
         options_view: OptionsView::CategorySelect,
@@ -1703,7 +1713,7 @@ fn every_offered_language_has_a_loadable_gxt() {
     // Each language in the menu must map to a real, parseable GXT file
     // that carries the standard menu strings.
     for (code, name) in LANGUAGES {
-        let path = Path::new(DATA).join(format!("{}.gxt", code));
+        let path = data_dir().as_path().join(format!("{}.gxt", code));
         assert!(path.exists(), "missing {} for {}", path.display(), name);
         let gxt = Gxt::load(&path)
             .unwrap_or_else(|| panic!("{} ({}) did not parse", path.display(), name));
@@ -1733,7 +1743,7 @@ fn language_index_finds_the_active_language() {
 
 #[test]
 fn player_slot_load_from_dat() {
-    let slots = load_player_slots(Path::new(PLAYER).parent().unwrap());
+    let slots = load_player_slots(game_root().as_path());
     assert_eq!(slots.len(), 8);
     assert_eq!(slots[0].index, 0);
     assert_eq!(slots[0].name, "PLAYER");
@@ -1750,7 +1760,7 @@ fn player_slot_load_from_dat() {
 
 #[test]
 fn player_slot_label() {
-    let gxt = Gxt::load(Path::new(&format!("{DATA}/e.gxt"))).expect("e.gxt loads");
+    let gxt = Gxt::load(data_dir().join("e.gxt").as_path()).expect("e.gxt loads");
     let slot0 = PlayerSlot {
         index: 0,
         name: "PLAYER".into(),
@@ -1820,7 +1830,7 @@ fn write_ustring_pads_correctly() {
 
 #[test]
 fn load_high_scores_from_hsc() {
-    let scores = load_high_scores(Path::new(PLAYER).parent().unwrap(), 0);
+    let scores = load_high_scores(game_root().as_path(), 0);
     assert!(!scores.is_empty());
     // First entry should be ALISDAIR with 50000
     assert_eq!(scores[0].name, "ALISDAIR");
@@ -2528,7 +2538,7 @@ fn a_full_ammo_cheat_keeps_the_infinite_ammo() {
 #[test]
 fn no_level_places_the_electro_baton() {
     let mut scripts = Vec::new();
-    collect_scripts(Path::new(DATA), &mut scripts);
+    collect_scripts(data_dir().as_path(), &mut scripts);
     assert!(!scripts.is_empty(), "the levels are there");
     for path in scripts {
         let data = std::fs::read(&path).expect("the level script");
@@ -2567,11 +2577,13 @@ fn collect_scripts(dir: &Path, out: &mut Vec<PathBuf>) {
 /// behind it draw it.
 #[test]
 fn the_font_has_the_infinity_sign() {
-    let bytes = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/MicrogrammaD-Bold.ttf"
-    ))
-    .expect("the font of the game");
+    // The font of the game is not part of the repository; without it the
+    // game falls back to the fonts of egui.
+    let Some(path) = font_path(&game_root()) else {
+        eprintln!("the font of the game is not there; the test is skipped");
+        return;
+    };
+    let bytes = std::fs::read(path).expect("the font of the game");
     let fonts = font_definitions(bytes.clone());
 
     let ctx = egui::Context::default();

@@ -4,6 +4,9 @@
 //! The font does not have every character of the game - the infinity sign
 //! of the infinite ammo, for example - so the default egui fonts are kept
 //! as the fallback behind it.
+//!
+//! The font file is not part of this repository (it is not ours to publish),
+//! so it is looked for in the game data and next to the executable.
 
 use super::*;
 
@@ -21,29 +24,35 @@ pub(super) const FONT_FILE: &str = "MicrogrammaD-Bold.ttf";
 pub(super) const FALLBACK_FONTS: &[&str] =
     &["Ubuntu-Light", "NotoEmoji-Regular", "emoji-icon-font"];
 
-/// Load the font of the game.
-///
-/// The font is looked for next to the executable, in the `gta2-rs`
-/// directory and in the working directory.  Returns the egui font
-/// definitions with the font registered as "microgramma".
-pub fn load_font() -> Option<egui::FontDefinitions> {
-    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let candidates: Vec<PathBuf> = vec![
-        exe_dir.join(FONT_FILE),
-        exe_dir.join("gta2-rs").join(FONT_FILE),
-        PathBuf::from(FONT_FILE),
-        PathBuf::from("gta2-rs").join(FONT_FILE),
-    ];
-
-    for path in &candidates {
-        if path.exists() {
-            if let Ok(font_bytes) = std::fs::read(path) {
-                eprintln!("gta2: loaded font from {}", path.display());
-                return Some(font_definitions(font_bytes));
-            }
+/// The places the font of the game is looked for.
+fn font_candidates(game_root: &Path) -> Vec<PathBuf> {
+    let mut candidates = vec![game_root.join(FONT_FILE)];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(FONT_FILE));
         }
     }
-    None
+    candidates.push(PathBuf::from(FONT_FILE));
+    candidates
+}
+
+/// Load the font of the game.
+///
+/// The font is looked for in the game data, next to the executable and in
+/// the working directory.  Returns the egui font definitions with the font
+/// registered as "microgramma".
+pub fn load_font(game_root: &Path) -> Option<egui::FontDefinitions> {
+    let path = font_path(game_root)?;
+    let font_bytes = std::fs::read(&path).ok()?;
+    eprintln!("gta2: loaded font from {}", path.display());
+    Some(font_definitions(font_bytes))
+}
+
+/// The font file of the game, if it is there.
+pub(super) fn font_path(game_root: &Path) -> Option<PathBuf> {
+    font_candidates(game_root)
+        .into_iter()
+        .find(|path| path.is_file())
 }
 
 /// The egui font definitions with the game font and the fallbacks behind it.

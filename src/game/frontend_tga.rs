@@ -291,18 +291,14 @@ mod tests {
 
     /// The pictures of the game, if the game data is there.
     fn frontend_dir() -> Option<std::path::PathBuf> {
-        // The game data sits next to the crate in the repository and in the
-        // install folder of the game.
-        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut candidates = vec![manifest.to_path_buf(), manifest.join("..").to_path_buf()];
-        if let Ok(current) = std::env::current_dir() {
-            candidates.push(current.clone());
-            candidates.push(current.join(".."));
-        }
-        candidates
-            .into_iter()
-            .map(|root| root.join("data").join("frontend"))
-            .find(|dir| dir.is_dir())
+        // The game data is not part of the repository: the game finds it the
+        // same way the tests do.
+        let root = crate::game::resolve_game_root(
+            &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            std::path::Path::new("gta2.toml"),
+        );
+        let dir = root.join("data").join("frontend");
+        dir.is_dir().then_some(dir)
     }
 
     #[test]

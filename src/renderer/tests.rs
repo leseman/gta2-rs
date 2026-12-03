@@ -467,7 +467,7 @@ fn test_renderer() -> MapRenderer {
 /// the tests has no explosion without the style file.
 fn test_renderer_with_sty() -> MapRenderer {
     let mut renderer = test_renderer();
-    let Ok(data) = std::fs::read("../data/wil.sty") else {
+    let Ok(data) = std::fs::read(crate::test_data::data_file("wil.sty")) else {
         return renderer;
     };
     renderer.sty_file = crate::sty::StyFile::parse(&data).unwrap();
@@ -3533,7 +3533,7 @@ fn the_player_drowns_in_the_water_on_the_level_one() {
 /// first city (`test1.seq`), so the tile 608 is the water there as well.
 #[test]
 fn the_player_drowns_in_the_water_of_the_bonus_stage() {
-    let data = std::fs::read("../data/lorne2h.gmp").expect("lorne2h.gmp");
+    let data = std::fs::read(crate::test_data::data_file("lorne2h.gmp")).expect("lorne2h.gmp");
     let map = crate::map::parse_gmp(&data).expect("lorne2h.gmp should parse");
     let mut renderer = test_renderer_with_sty();
 
@@ -3573,7 +3573,7 @@ fn the_player_drowns_in_the_water_of_the_bonus_stage() {
 /// The player walks off the shore and falls one block into the sea.
 #[test]
 fn the_player_drowns_in_the_sea_of_the_first_city() {
-    let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
+    let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
     let map = crate::map::parse_gmp(&data).expect("wil.gmp should parse");
     let mut renderer = test_renderer_with_sty();
 
@@ -3610,7 +3610,7 @@ fn the_player_drowns_in_the_sea_of_the_first_city() {
 /// of the ramp.
 #[test]
 fn the_player_walks_up_the_ramp_of_the_bonus_stage() {
-    let data = std::fs::read("../data/lorne2h.gmp").expect("lorne2h.gmp");
+    let data = std::fs::read(crate::test_data::data_file("lorne2h.gmp")).expect("lorne2h.gmp");
     let map = crate::map::parse_gmp(&data).expect("lorne2h.gmp should parse");
     let mut renderer = test_renderer_with_sty();
 
@@ -3981,7 +3981,7 @@ fn partial_block_faces_are_inset_and_cropped() {
 /// slope dispatch is covered by more than the synthetic unit tests.
 #[test]
 fn wil_diagonal_blocks_render() {
-    let data = match std::fs::read("../data/wil.gmp") {
+    let data = match std::fs::read(crate::test_data::data_file("wil.gmp")) {
         Ok(d) => d,
         Err(_) => return,
     };
@@ -4529,7 +4529,7 @@ fn there_is_only_one_elvis_leader_at_a_time() {
 /// animations from the shipped `wil.sty`.
 #[test]
 fn the_ped_sprite_sets_decode() {
-    let data = match std::fs::read("../data/wil.sty") {
+    let data = match std::fs::read(crate::test_data::data_file("wil.sty")) {
         Ok(data) => data,
         Err(_) => return,
     };
@@ -4571,7 +4571,7 @@ fn the_ped_sprite_sets_decode() {
 /// picture of the pedestrian and nothing else.
 #[test]
 fn the_bullets_hit_the_real_ped_sprites() {
-    let data = match std::fs::read("../data/wil.sty") {
+    let data = match std::fs::read(crate::test_data::data_file("wil.sty")) {
         Ok(data) => data,
         Err(_) => return,
     };

@@ -1,2 +1,32 @@
+[package]
+name = "gta2-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Rust rebuild of GTA2 (1999) — gameplay, rendering, and engine-faithful mechanics"
+# The game is `src/bin/gta2.rs` and is declared explicitly below.  Cargo
+# would otherwise also build `src/main.rs`, which was the retired GTA2
+# Manager and has been removed.
+autobins = false
+
+# The package is the root of the repository.  The workspace is declared here
+# as well, so the build output lands in `target/` next to the sources.
 [workspace]
-members = ["gta2-rs"]
+members = []
+resolver = "2"
+
+[[bin]]
+name = "gta2"
+path = "src/bin/gta2.rs"
+
+[dependencies]
+eframe = "0.31"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+signal-hook = "0.4"
+toml = "0.8"
+
+[profile.release]
+opt-level = 2
+
+[dev-dependencies]
+egui = "0.31"

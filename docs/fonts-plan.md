@@ -11,14 +11,14 @@ later phases are not.
 - The **front end menus are drawn with the original bitmap font** of the
   frontend style file - font 4 (white) and font 5 (red) of `data/fstyle.sty` -
   and the selected entry is drawn with the red font
-  (`gta2-rs/src/game/menu.rs`, `gta2-rs/src/game/menu_font.rs`).
+  (`src/game/menu.rs`, `src/game/menu_font.rs`).
   The font is scaled down when a menu does not fit into the 640x480 window.
 - The **credits roll is drawn with the fonts of the same file**: font 13
   (white) for the text, font 11 (blue) for the names of the team and font 12
   (red) for the headings of the sections.
 - The **HUD** still uses **egui with TTF fonts**.  The results screen with its
   score table is obsolete - no menu item leads to it - and was removed.
-  - `gta2-rs/src/game/fonts.rs` loads `MicrogrammaD-Bold.ttf` (searched near exe
+  - `src/game/fonts.rs` loads `MicrogrammaD-Bold.ttf` (searched near exe
     and in common repo locations), registers it as font `microgramma`, and keeps
     fallback fonts behind it (for missing glyphs like `∞`).
   - HUD `renderer/hud.rs`: `INFINITE_AMMO_TEXT = "∞"`, rendered via egui text
@@ -336,7 +336,7 @@ Status: **implemented** in `sty.rs` (`StyFontInfo`, `fonts`,
 
 ### Phase 2 — Bitmap glyph rendering + cache
 
-Status: **implemented** in `gta2-rs/src/sty_font.rs`, with headless tests.  The
+Status: **implemented** in `src/sty_font.rs`, with headless tests.  The
 module reuses the `StyFile` of a style file and caches one egui texture per
 `(font, glyph)`, loaded with `NEAREST` and tinted when drawn.  The API is
 `StyFont::from_path` / `from_sty`, `font_count`, `glyph_count`,
@@ -355,7 +355,7 @@ style file holds the red glyphs in a font of its own.
 
 Original notes for the phase:
 
-1. New module (suggested): `gta2-rs/src/game/sty_font.rs` (or `renderer/sty_font.rs`).
+1. New module (suggested): `src/game/sty_font.rs` (or `renderer/sty_font.rs`).
 2. Data model:
    - Load `StyFile` + `PaletteData` for the chosen style (e.g. `fstyle.sty` for menu).
    - Cache decoded glyphs as egui textures: key by `(font_id, glyph_index, tint)` or
@@ -392,7 +392,7 @@ the same glyphs in red.  See "Which font is the menu font" above.
 
 **What was implemented**
 
-- `gta2-rs/src/game/menu_font.rs`: the constants of the menu font
+- `src/game/menu_font.rs`: the constants of the menu font
   (`MENU_FONT = 4`, `MENU_SELECTED_FONT = 5`, `MENU_STYLE_FILE = "fstyle.sty"`,
   `MENU_FONT_HEIGHT = 22`, `MENU_SPACE_ADVANCE = 13`, the spacing of the menu),
   the `menu_text_style()` helper and `load_menu_font()`.
@@ -520,9 +520,9 @@ the pen by the width of the glyph, like the community generator does).
 
 ## References (in repo)
 
-- `gta2-rs/src/sty.rs` — STY parsing, SPRB/SPRX/SPRG, `parse_sprite`, palettes.
-- `gta2-rs/src/game/fonts.rs` — current TTF loading + fallback fonts.
-- `gta2-rs/src/game/menu.rs` — menu rendering (current egui text usage).
-- `gta2-rs/src/renderer/hud.rs` — HUD text (clock, money, `∞` handling).
-- `gta2-rs/docs/game-re.md` — notes mentioning fonts/HUD.
+- `src/sty.rs` — STY parsing, SPRB/SPRX/SPRG, `parse_sprite`, palettes.
+- `src/game/fonts.rs` — current TTF loading + fallback fonts.
+- `src/game/menu.rs` — menu rendering (current egui text usage).
+- `src/renderer/hud.rs` — HUD text (clock, money, `∞` handling).
+- `docs/game-re.md` — notes mentioning fonts/HUD.
 - `data/*.sty` — `wil/bil/ste/fstyle` font data.

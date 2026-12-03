@@ -336,7 +336,10 @@ pub struct ScrLighting {
 mod tests {
     use super::*;
 
-    const BASE: &str = "../data";
+    /// The data of the original game; it is not part of the repository.
+    fn base() -> std::path::PathBuf {
+        crate::test_data::data_dir()
+    }
 
     /// The level scripts place the objects, the phones, the powerups and the
     /// secret tokens.
@@ -345,7 +348,7 @@ mod tests {
         // (script, objects, health powerups, secret tokens)
         let cases = [("wil", 273usize, 2usize, 49usize), ("ste", 129, 1, 5)];
         for (name, objects, health, tokens) in cases {
-            let data = std::fs::read(format!("{BASE}/{name}.scr"))
+            let data = std::fs::read(base().join(format!("{name}.scr")))
                 .unwrap_or_else(|e| panic!("{name}.scr: {e}"));
             let scr = ScrFile::parse(&data).expect("the script must parse");
             let placed = scr.objects();
@@ -366,7 +369,7 @@ mod tests {
     /// The objects sit on the map and their rotation is in degrees.
     #[test]
     fn the_placed_objects_sit_on_the_map() {
-        let data = std::fs::read(format!("{BASE}/wil.scr")).unwrap();
+        let data = std::fs::read(base().join("wil.scr")).unwrap();
         let scr = ScrFile::parse(&data).unwrap();
         for object in scr.objects() {
             assert!(
@@ -389,7 +392,7 @@ mod tests {
     /// The player's spawn and the lighting come from the script too.
     #[test]
     fn the_script_has_the_player_start_and_the_lighting() {
-        let data = std::fs::read(format!("{BASE}/wil.scr")).unwrap();
+        let data = std::fs::read(base().join("wil.scr")).unwrap();
         let scr = ScrFile::parse(&data).unwrap();
         let start = scr.player_start().expect("the script must have a player");
         assert_eq!((start.x, start.y), (159.5, 139.5));

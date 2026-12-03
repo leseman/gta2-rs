@@ -2204,7 +2204,8 @@ mod tests {
     /// joint block: the player walks north from (118,126) to (118,125).
     #[test]
     fn the_ramp_of_the_bonus_stage_walks_up_to_the_pavement() {
-        let data = std::fs::read("../data/lorne2h.gmp").expect("lorne2h.gmp should exist");
+        let data = std::fs::read(crate::test_data::data_file("lorne2h.gmp"))
+            .expect("lorne2h.gmp should exist");
         let map = parse_gmp(&data).expect("lorne2h.gmp should parse");
 
         // The ramp at (118,126) is the top step of a north slope (0x0A) with
@@ -2282,7 +2283,8 @@ mod tests {
 
     #[test]
     fn test_wil_uses_dmap_with_full_coverage() {
-        let data = std::fs::read("../data/wil.gmp").expect("wil.gmp should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp should exist");
         let map = parse_gmp(&data).expect("wil.gmp should parse");
 
         // The legacy CMAP chunk is truncated for large PC maps; the DMAP block
@@ -2309,7 +2311,8 @@ mod tests {
 
     #[test]
     fn test_parse_lorne2e_gmp() {
-        let data = std::fs::read("../data/lorne2e.gmp").expect("lorne2e.gmp should exist");
+        let data = std::fs::read(crate::test_data::data_file("lorne2e.gmp"))
+            .expect("lorne2e.gmp should exist");
         let map = parse_gmp(&data).expect("lorne2e.gmp should parse");
 
         // Map should be 256x256
@@ -2339,7 +2342,7 @@ mod tests {
     #[test]
     fn test_lght_chunk_parses_area_lights() {
         for (area, expected) in [("wil", 1982usize), ("ste", 1743), ("bil", 1646)] {
-            let path = format!("../data/{area}.gmp");
+            let path = crate::test_data::data_file(&format!("{area}.gmp"));
             let data = std::fs::read(&path).expect("area gmp should exist");
             let map = parse_gmp(&data).expect("area gmp should parse");
             assert_eq!(map.lights.len(), expected, "{area}: LGHT light count");
@@ -2352,7 +2355,7 @@ mod tests {
 
     #[test]
     fn test_scr_lighting_matches_level_scripts() {
-        let base = "../data";
+        let base = crate::test_data::data_dir();
         // (script, ambient, shading level)
         let cases = [
             ("wil", 0.30, 15),
@@ -2369,7 +2372,7 @@ mod tests {
             ("mike2h", 0.30, 15),
         ];
         for (name, ambient, shading_level) in cases {
-            let data = std::fs::read(format!("{base}/{name}.scr"))
+            let data = std::fs::read(base.join(format!("{name}.scr")))
                 .unwrap_or_else(|e| panic!("{name}.scr: {e}"));
             let lighting =
                 parse_scr_lighting(&data).unwrap_or_else(|| panic!("{name}.scr: no SET_AMBIENT"));
@@ -2387,7 +2390,7 @@ mod tests {
 
     #[test]
     fn test_scr_player_starts_match_scripts() {
-        let base = "../data";
+        let base = crate::test_data::data_dir();
         // (script, x, y, z, rotation) — z None means the 255.0 ground sentinel.
         let cases = [
             ("wil", 159.5, 139.5, Some(2.0), 45.0),
@@ -2404,7 +2407,7 @@ mod tests {
             ("mike2h", 105.5, 121.0, Some(3.0), 45.0),
         ];
         for (name, x, y, z, rotation) in cases {
-            let data = std::fs::read(format!("{base}/{name}.scr"))
+            let data = std::fs::read(base.join(format!("{name}.scr")))
                 .unwrap_or_else(|e| panic!("{name}.scr: {e}"));
             let start = parse_scr_player_start(&data)
                 .unwrap_or_else(|| panic!("{name}.scr: no PLAYER_PED"));
@@ -2426,7 +2429,7 @@ mod tests {
 
     #[test]
     fn test_ground_z_at_area_player_starts() {
-        let base = "../data";
+        let base = crate::test_data::data_dir();
         // All three area starts are on flat level-1 ground, so the walkable
         // surface is z = 2.0. ste uses the 255 sentinel and must resolve to
         // the same height.
@@ -2435,7 +2438,7 @@ mod tests {
             ("ste", 113.5, 124.7),
             ("bil", 44.5, 102.0),
         ] {
-            let data = std::fs::read(format!("{base}/{name}.gmp"))
+            let data = std::fs::read(base.join(format!("{name}.gmp")))
                 .unwrap_or_else(|e| panic!("{name}.gmp: {e}"));
             let map = parse_gmp(&data).expect("gmp should parse");
             let z = map
@@ -2448,7 +2451,7 @@ mod tests {
     /// The `ZONE` chunk holds the variable-length zone records.
     #[test]
     fn the_zones_parse_from_the_area_gmp() {
-        let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
+        let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
         let map = parse_gmp(&data).expect("wil.gmp should parse");
         assert_eq!(map.zones.len(), 175, "wil.gmp zone count");
 
@@ -2477,7 +2480,7 @@ mod tests {
     /// deduplicated by name (`do_process_loaded_zone_data_4E8E30`).
     #[test]
     fn the_zone_infos_are_deduplicated_by_name() {
-        let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
+        let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
         let map = parse_gmp(&data).expect("wil.gmp should parse");
 
         let nav = map
@@ -2523,7 +2526,7 @@ mod tests {
     /// and falls back to the default record elsewhere.
     #[test]
     fn the_zone_info_at_a_point_uses_the_navigation_zone() {
-        let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
+        let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
         let map = parse_gmp(&data).expect("wil.gmp should parse");
 
         let zone = map
@@ -2576,14 +2579,14 @@ mod tests {
     /// districts.
     #[test]
     fn the_maps_have_the_restart_zones() {
-        let base = "../data";
+        let base = crate::test_data::data_dir();
         let cases = [
             ("wil", 6, "restart2", (48, 177), (5, 3)),
             ("ste", 4, "restart1", (7, 121), (4, 3)),
             ("bil", 4, "restart_game1", (42, 190), (4, 3)),
         ];
         for (name, count, zone_name, (x, y), (w, h)) in cases {
-            let data = std::fs::read(format!("{base}/{name}.gmp"))
+            let data = std::fs::read(base.join(format!("{name}.gmp")))
                 .unwrap_or_else(|e| panic!("{name}.gmp: {e}"));
             let map = parse_gmp(&data).expect("the map should parse");
             let zones: Vec<&GmpZone> = map
@@ -2604,7 +2607,7 @@ mod tests {
     /// The player is taken to the restart zone nearest to the accident.
     #[test]
     fn the_nearest_restart_zone_is_the_closest_hospital() {
-        let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
+        let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
         let map = parse_gmp(&data).expect("wil.gmp should parse");
 
         // The player start of `wil` is at (159.5, 139.5); the nearest
@@ -2628,7 +2631,7 @@ mod tests {
     /// The player comes back to life on the ground of the hospital.
     #[test]
     fn the_restart_point_is_on_the_ground_of_the_hospital() {
-        let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
+        let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
         let map = parse_gmp(&data).expect("wil.gmp should parse");
 
         let (x, y) = map
@@ -2660,7 +2663,7 @@ mod tests {
         /// The tile of the water in the styles of the game.
         const WATER_TILE: u16 = 608;
 
-        let data = std::fs::read("../data/wil.gmp").expect("wil.gmp");
+        let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
         let map = parse_gmp(&data).expect("wil.gmp should parse");
 
         // The player start is on the level 1: the block under the ped is

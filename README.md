@@ -2,46 +2,82 @@
 
 Rust rebuild of GTA2 (1999) — gameplay, rendering, and engine-faithful mechanics.
 
+> **This repository contains the code only.**  The data of the original game
+> (the maps, the music, the pictures of the front end) is copyrighted by
+> DMA Design / Rockstar Games and is *not* part of this repository.  The game
+> needs an install of GTA2 to run; see [Running the game](#running-the-game).
+
 ## Project Structure
 
 ```
-GTA2-RE/
-├── gta2-rs/                 # Source code (Cargo package)
-│   ├── src/                 # All Rust source
-│   ├── tests/               # Integration tests
-│   ├── examples/
-│   ├── Cargo.toml
-│   ├── MicrogrammaD-Bold.ttf
-│   └── docs/                # Documentation
-│       ├── game-re.md           # GTA2 game engine RE notes (active)
-│       ├── manager-re.md        # GTA2 Manager RE notes (archived)
-│       └── development-practices.md # Project conventions
-├── target/                 # Cargo build output (workspace root)
-├── data/                    # Game data (wil.gmp, wil.sty, wil.scr, etc.)
-├── player/                  # Player saves
-├── gta2                     # Built game binary (run this)
-├── gta2.toml                # Settings (persists to game root)
-└── Cargo.toml               # Workspace manifest
+gta2-rs/
+├── src/                     # All Rust source
+│   ├── bin/gta2.rs          # The entry point of the game
+│   ├── game/                # The game itself, split by subsystem
+│   ├── renderer/            # The map renderer, split by subsystem
+│   ├── map.rs  sty.rs  ...  # The parsers of the original formats
+│   └── ...
+├── assets/
+│   └── icon.png             # The artwork of the window and of the dock
+├── docs/                    # Documentation
+│   ├── game-re.md           # GTA2 game engine RE notes
+│   ├── manager-re.md        # GTA2 Manager RE notes (archived)
+│   ├── development-practices.md # Project conventions
+│   └── frontend-backgrounds-plan.md, fonts-plan.md, sfx-plan.md
+├── examples/                # Small tools that poke at the game data
+├── tools/                   # Helper scripts
+├── notes/                   # Notes of the reverse engineering of the manager
+├── Cargo.toml  Cargo.lock
+└── target/                  # Cargo build output (not committed)
 ```
 
-## Run the Game
+The game data of an install of GTA2 lives outside this repository:
+
+```
+GTA2/                        # the install of the original game
+├── data/                    # wil.gmp, wil.sty, wil.scr, e.gxt, frontend/, ...
+├── player/                  # The save slots and the high scores
+└── MicrogrammaD-Bold.ttf    # The font of the game (optional)
+```
+
+## Running the game
+
+The game needs an install of GTA2 - the `data/` directory with `wil.gmp`,
+`wil.sty`, `wil.scr`, the `.gxt` files and the pictures of the front end.
+It is found in this order:
+
+1. `--game-root DIR` - an explicit path on the command line
+2. the `GTA2_GAME_ROOT` environment variable
+3. the `game_root` key of `gta2.toml`
+4. the directory the game was started in (with `data/`, `GTA2/` or `GTA 2/`
+   inside)
+5. `~/Documents/GTA2` and `~/GTA2` - the places the original game is usually
+   installed in
+
+So, with the game data in `~/Documents/GTA2`:
 
 ```sh
-cd /Users/leseman/Documents/GTA2-RE
-./gta2
+cargo run --release --bin gta2
 ```
 
-Or from the source folder (always uses latest build):
+or, with the path spelled out:
+
 ```sh
-cd /Users/leseman/Documents/GTA2-RE/gta2-rs
-cargo run --release --bin gta2 -- --game-root /Users/leseman/Documents/GTA2-RE
+cargo run --release --bin gta2 -- --game-root ~/Documents/GTA2
 ```
 
-The game finds its data directory (`data/` with `wil.gmp`, `wil.sty`, `wil.scr`, etc.) by probing:
-1. `--game-root DIR` — explicit path
-2. Current working directory
-3. `GTA2` subdirectory
-4. `GTA 2` subdirectory
+The settings of the game are written to `gta2.toml` in the working directory;
+the `game_root` key in it names the install:
+
+```toml
+[game]
+game_root = "/Users/you/Documents/GTA2"
+```
+
+### Game Controls
+- **Title screen**: Enter on **PLAY** → Intro → **START PLAY IN AREA** → Enter
+- **In-game**: WASD/Arrow keys to move, Mouse to aim, Enter to enter car, ESC for settings
+- **ESC in-game**: Opens integrated settings (Text/Language, Video, Audio, Controls with key rebinding)
 
 ### Game Controls
 - **Title screen**: Enter on **PLAY** → Intro → **START PLAY IN AREA** → Enter
@@ -50,25 +86,33 @@ The game finds its data directory (`data/` with `wil.gmp`, `wil.sty`, `wil.scr`,
 
 ## Build
 
-The Cargo workspace root is the repository root, so the release build lands in
-`target/release/gta2` — **not** in `gta2-rs/target/`.
-
 ```sh
-cd /Users/leseman/Documents/GTA2-RE
 cargo build --release --bin gta2        # builds to target/release/gta2
-
-# Put the game where it finds its data (the repository root):
-cp target/release/gta2 gta2.new && chmod +x gta2.new && mv -f gta2.new gta2
 ```
+
+The built game is copied to the root of the repository as `gta2` (the file is
+not committed), or installed somewhere else with `./install.sh <dir>`.
 
 > The copy goes through a temporary name on purpose: a plain `cp` writes into
 > the existing inode and macOS may then refuse to execute the file with
 > *SIGKILL (Code Signature Invalid)*. Renaming gives the file a fresh inode.
 
-All 352 tests pass:
+## Tests
+
 ```sh
-cargo test
+cargo test                    # everything
+cargo test --lib              # the unit tests of the library
 ```
+
+The tests of the game read the data of the original game, so they need an
+install of GTA2 - the same one the game itself uses:
+
+```sh
+GTA2_GAME_ROOT=~/Documents/GTA2 cargo test
+```
+
+The tests of the parsers and of the renderer are skipped when the data is not
+there.
 
 ## Settings File (`gta2.toml`)
 
@@ -129,22 +173,12 @@ $9,999,999.
 The codes are the rebuild's own - the original game has none (see
 `docs/game-re.md` §33.5).
 
-## Testing
-
-```sh
-cd /Users/leseman/Documents/GTA2-RE
-cargo test                    # all 352 tests
-cargo test --lib              # library unit tests (352: 245 engine + 107 game)
-```
-
-The game tests run against the real game data in `data/`, so they need the
-full game installation next to the repository.
-
 ## Architecture
 
-- **`gta2-rs` crate** — Core library with renderer, map parser, physics, etc.
-- **`src/bin/gta2.rs`** — Thin entry point (60 lines): command line, game-root
-  probing and `eframe::run_native`.  The game itself lives in the library.
+- **The `gta2-rs` crate** — Core library with renderer, map parser, physics, etc.
+- **`src/bin/gta2.rs`** — Thin entry point: the command line, the search for
+  the game data and `eframe::run_native`.  The game itself lives in the
+  library.
 - **`src/game.rs` + `src/game/`** — The game, split by subsystem: `app` (the
   `GameApp` state, its construction and the `eframe::App` implementation),
   `state` (settings, player slots, high scores and the other plain types),
@@ -444,9 +478,24 @@ Direct3D / software reachable). Network tab remains placeholder.
 ## Development
 
 ```sh
-cargo test                    # 352 tests: the gta2.toml settings, the control
+cargo test                    # the gta2.toml settings, the control
                               # bindings, the key mapping, the game-root probe
                               # order, the cheat codes, map collision, the
                               # renderer, radio transmitters and the game
 cargo run -- --dump
 ```
+
+## Legal
+
+The code of this repository is released under the MIT license; see
+[LICENSE](LICENSE).
+
+This project is a fan reimplementation of *Grand Theft Auto 2* (1999) by DMA
+Design / Rockstar Games.  It is not affiliated with, endorsed by or connected
+to DMA Design, Rockstar Games or Take-Two Interactive.  No original game
+asset is included here: the maps, the music, the sounds, the movies and the
+pictures of the front end are part of an install of the original game and
+remain the property of their owners.  Please support the original games.
+"""
+
+text = p.read_text() if False else None

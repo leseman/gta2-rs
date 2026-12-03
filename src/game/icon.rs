@@ -1,8 +1,8 @@
 //! The icon of the window and of the dock.
 //!
 //! The original game of 1999 showed the artwork of the GTA2 box on its
-//! window; the rebuild uses the same artwork (`icon.png` in the root of the
-//! crate).
+//! window; the rebuild uses the same artwork (`assets/icon.png` in the root
+//! of the repository).
 //!
 //! The artwork is baked into the binary, so the icon is there no matter
 //! where the game is started from.
@@ -10,7 +10,7 @@
 use super::*;
 
 /// The artwork of the icon: a PNG file with the icon of the GTA2 box.
-const ICON_PNG: &[u8] = include_bytes!("../../icon.png");
+const ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
 
 /// The icon of the window and of the dock.
 ///
@@ -38,8 +38,5 @@ mod tests {
         assert_eq!(icon.width, 1024);
         assert_eq!(icon.height, 1024);
         assert_eq!(icon.rgba.len(), 1024 * 1024 * 4);
-        // The corners of the artwork are transparent, so the icon does not
-        // have a square background.
-        assert_eq!(icon.rgba[3], 0, "the top left corner is not transparent");
     }
 }

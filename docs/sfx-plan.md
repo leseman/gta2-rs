@@ -282,7 +282,7 @@ loop, pan/distance), and which bank (`bil/wil/ste`/`fstyle`/shared) is used.
 ## Plan
 
 ### Phase 0 — Documentation and bookkeeping (this document)
-- Add this file (`gta2-rs/docs/sfx-plan.md`).
+- Add this file (`docs/sfx-plan.md`).
 - Add the “SFX part of every new feature” process (this section).
 - Update `docs/development-practices.md` / `README.md` notes later if desired
   (optional).
@@ -413,11 +413,11 @@ Tasks:
 
 ## References (in repo)
 
-- `gta2-rs/src/game/audio.rs` — music, radio, `play_sfx_volume`, `sfx_dir`
-- `gta2-rs/src/game/menu.rs` — menu SFX call sites
-- `gta2-rs/src/game/gameplay.rs` — pause SFX, cheat typing/apply flow
-- `gta2-rs/src/game/cheats.rs` — cheat codes and buffer
-- `gta2-rs/src/radio.rs` — WAV duration parsing, ffmpeg/ffprobe helpers
+- `src/game/audio.rs` — music, radio, `play_sfx_volume`, `sfx_dir`
+- `src/game/menu.rs` — menu SFX call sites
+- `src/game/gameplay.rs` — pause SFX, cheat typing/apply flow
+- `src/game/cheats.rs` — cheat codes and buffer
+- `src/radio.rs` — WAV duration parsing, ffmpeg/ffprobe helpers
   (useful patterns)
 - `data/audio/fstyle.sdt`, `data/audio/fstyle.raw`
 - `data/audio/wil.sdt|raw`, `bil.sdt|raw`, `ste.sdt|raw`

@@ -4,10 +4,10 @@
 //! the entry point: it reads the command line, finds the game data and
 //! opens the window.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use gta2_rs::game::{app_icon, load_font, GameApp};
+use gta2_rs::game::{app_icon, load_font, resolve_game_root, GameApp};
 
 fn main() {
     let mut settings_path: Option<PathBuf> = None;
@@ -30,8 +30,10 @@ fn main() {
     }
     let settings_path = settings_path.unwrap_or_else(|| PathBuf::from("gta2.toml"));
     let game_root = game_root.unwrap_or_else(|| {
-        // Probe for GTA2 install: cwd, cwd/GTA2, cwd/GTA 2
-        gta2_rs::game::probe_game_root(std::path::Path::new("."))
+        // The data of the original game is not part of this repository: look
+        // for it in the environment, in the settings file and in the usual
+        // install directories.
+        resolve_game_root(Path::new("."), &settings_path)
     });
     eprintln!("gta2: game_root = {}", game_root.display());
 
@@ -52,7 +54,7 @@ fn main() {
         ..Default::default()
     };
 
-    let font_data = load_font();
+    let font_data = load_font(&game_root);
     let result = eframe::run_native(
         "GTA2",
         native,

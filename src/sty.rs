@@ -1032,7 +1032,8 @@ mod tests {
 
     #[test]
     fn test_parse_fstyle_sty() {
-        let data = std::fs::read("../data/fstyle.sty").expect("fstyle.sty should exist");
+        let data = std::fs::read(crate::test_data::data_file("fstyle.sty"))
+            .expect("fstyle.sty should exist");
         let sty = StyFile::parse(&data).expect("fstyle.sty should parse");
 
         assert_eq!(sty.version, 700);
@@ -1048,7 +1049,7 @@ mod tests {
     #[test]
     fn the_fonb_section_holds_the_fonts_of_the_city_styles() {
         for name in ["wil", "bil", "ste"] {
-            let path = format!("../data/{name}.sty");
+            let path = crate::test_data::data_file(&format!("{name}.sty"));
             let data = std::fs::read(&path).expect("the city style should exist");
             let sty = StyFile::parse(&data).expect("the city style should parse");
 
@@ -1082,7 +1083,8 @@ mod tests {
 
     #[test]
     fn the_fonb_section_of_the_frontend_style_holds_its_own_fonts() {
-        let data = std::fs::read("../data/fstyle.sty").expect("fstyle.sty should exist");
+        let data = std::fs::read(crate::test_data::data_file("fstyle.sty"))
+            .expect("fstyle.sty should exist");
         let sty = StyFile::parse(&data).expect("fstyle.sty should parse");
 
         let fonts = sty.fonts();
@@ -1121,7 +1123,8 @@ mod tests {
     /// at `!`, use `char_code - 33`, and the fonts have no space).
     #[test]
     fn a_font_glyph_points_at_the_font_sprite() {
-        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
         let font_base = sty.sprite_graphic_bases().expect("SPRB")[5] as usize;
@@ -1150,7 +1153,8 @@ mod tests {
     /// palette `sprite/1981`), the `Â` is `font/676` (`sprite/2042`).
     #[test]
     fn the_accented_characters_follow_the_ascii_ones() {
-        let data = std::fs::read("../data/bil.sty").expect("bil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("bil.sty")).expect("bil.sty should exist");
         let sty = StyFile::parse(&data).expect("bil.sty should parse");
 
         let font = sty.fonts()[6];
@@ -1181,7 +1185,8 @@ mod tests {
         assert_eq!(sty.font_char_glyph(6, '¡'), Some(143));
 
         // The character set is the same in the frontend style.
-        let data = std::fs::read("../data/fstyle.sty").expect("fstyle.sty should exist");
+        let data = std::fs::read(crate::test_data::data_file("fstyle.sty"))
+            .expect("fstyle.sty should exist");
         let sty = StyFile::parse(&data).expect("fstyle.sty should parse");
         assert_eq!(sty.font_char_glyph(11, 'Â'), Some(97));
         assert_eq!(sty.font_char_glyph(11, 'Ü'), Some(116));
@@ -1221,7 +1226,7 @@ mod tests {
 
     #[test]
     fn probe_menu_font_colors() {
-        let data = std::fs::read("../data/fstyle.sty").expect("fstyle.sty");
+        let data = std::fs::read(crate::test_data::data_file("fstyle.sty")).expect("fstyle.sty");
         let sty = StyFile::parse(&data).unwrap();
         let pal = sty.extract_palette_data();
         for font in [4usize, 6, 11, 13] {
@@ -1248,7 +1253,8 @@ mod tests {
     /// the style file.
     #[test]
     fn a_font_glyph_decodes_to_a_sprite() {
-        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data();
 
@@ -1280,7 +1286,8 @@ mod tests {
     /// the water in every style of the game.
     #[test]
     fn the_spec_section_holds_the_surface_groups_of_the_tiles() {
-        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
         // The groups 2 to 10, in this order.
@@ -1312,7 +1319,8 @@ mod tests {
     /// The style of the second city has two more tiles of water.
     #[test]
     fn the_water_of_the_second_city_has_two_more_tiles() {
-        let data = std::fs::read("../data/ste.sty").expect("ste.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("ste.sty")).expect("ste.sty should exist");
         let sty = StyFile::parse(&data).expect("ste.sty should parse");
 
         let mut expected = (608..=619).collect::<Vec<u16>>();
@@ -1326,7 +1334,8 @@ mod tests {
     /// The style of the third city has the same water as the first one.
     #[test]
     fn the_water_of_the_third_city_is_the_water_of_the_first_one() {
-        let data = std::fs::read("../data/bil.sty").expect("bil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("bil.sty")).expect("bil.sty should exist");
         let sty = StyFile::parse(&data).expect("bil.sty should parse");
 
         assert_eq!(
@@ -1339,7 +1348,8 @@ mod tests {
     /// A style without a `SPEC` section has no groups at all.
     #[test]
     fn a_style_without_a_spec_section_has_no_water() {
-        let data = std::fs::read("../data/fstyle.sty").expect("fstyle.sty should exist");
+        let data = std::fs::read(crate::test_data::data_file("fstyle.sty"))
+            .expect("fstyle.sty should exist");
         let sty = StyFile::parse(&data).expect("fstyle.sty should parse");
 
         assert!(sty.spec_groups().is_empty());
@@ -1351,7 +1361,8 @@ mod tests {
     /// map object sprites (`ObjectDefinitions::CreateMapObjectDefinitions_533300`).
     #[test]
     fn map_object_info_gives_every_type_a_sprite_range() {
-        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
         let info = sty.map_object_info();
@@ -1379,7 +1390,8 @@ mod tests {
 
     #[test]
     fn test_parse_wil_sty() {
-        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
         assert_eq!(sty.version, 700);
@@ -1402,7 +1414,8 @@ mod tests {
 
     #[test]
     fn test_parse_ste_sty() {
-        let data = std::fs::read("../data/ste.sty").expect("ste.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("ste.sty")).expect("ste.sty should exist");
         let sty = StyFile::parse(&data).expect("ste.sty should parse");
 
         assert_eq!(sty.version, 700);
@@ -1411,7 +1424,8 @@ mod tests {
 
     #[test]
     fn test_parse_bil_sty() {
-        let data = std::fs::read("../data/bil.sty").expect("bil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("bil.sty")).expect("bil.sty should exist");
         let sty = StyFile::parse(&data).expect("bil.sty should parse");
 
         assert_eq!(sty.version, 700);
@@ -1420,7 +1434,8 @@ mod tests {
 
     #[test]
     fn test_parse_tiles() {
-        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
         // Get palette data from PALX/PPAL/PALB
@@ -1445,7 +1460,8 @@ mod tests {
 
     #[test]
     fn test_parse_tiles_ste() {
-        let data = std::fs::read("../data/ste.sty").expect("ste.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("ste.sty")).expect("ste.sty should exist");
         let sty = StyFile::parse(&data).expect("ste.sty should parse");
         let pal_data = sty
             .extract_palette_data()
@@ -1458,7 +1474,8 @@ mod tests {
 
     #[test]
     fn test_parse_tiles_bil() {
-        let data = std::fs::read("../data/bil.sty").expect("bil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("bil.sty")).expect("bil.sty should exist");
         let sty = StyFile::parse(&data).expect("bil.sty should parse");
         let pal_data = sty
             .extract_palette_data()
@@ -1471,7 +1488,8 @@ mod tests {
 
     #[test]
     fn test_palette_bases_are_cumulative() {
-        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data().expect("palette data");
 
@@ -1488,7 +1506,8 @@ mod tests {
 
     #[test]
     fn test_sprite_graphic_bases() {
-        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
 
         // SPRB counts (77 car, 474 ped, 552 code object, ...) become the
@@ -1502,7 +1521,8 @@ mod tests {
 
     #[test]
     fn test_parse_ped_sprites() {
-        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data();
 
@@ -1539,7 +1559,8 @@ mod tests {
     /// the models 13, 36, 50 and 65 - they must not share one sprite.
     #[test]
     fn the_car_models_use_different_sprites() {
-        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data();
 
@@ -1595,7 +1616,8 @@ mod tests {
 
     #[test]
     fn test_physical_palettes_are_column_major() {
-        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data().expect("palette data");
 
@@ -1614,7 +1636,8 @@ mod tests {
 
     #[test]
     fn test_tiles_are_paged() {
-        let data = std::fs::read("../data/wil.sty").expect("wil.sty should exist");
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty should exist");
         let sty = StyFile::parse(&data).expect("wil.sty should parse");
         let pal = sty.extract_palette_data();
 
@@ -1632,7 +1655,8 @@ mod tests {
 
     #[test]
     fn test_section_sizes() {
-        let data = std::fs::read("../data/fstyle.sty").expect("fstyle.sty should exist");
+        let data = std::fs::read(crate::test_data::data_file("fstyle.sty"))
+            .expect("fstyle.sty should exist");
         let sty = StyFile::parse(&data).expect("fstyle.sty should parse");
 
         // PALX should be 32768 bytes

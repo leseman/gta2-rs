@@ -14,6 +14,7 @@ src/
 ├── bin/
 │   └── gta2.rs          # Thin entry point: args, game root, font, run_native
 ├── lib.rs               # Library module list
+├── test_data.rs         # The game data of the tests (it is not in the repo)
 ├── game.rs              # The game: the shared imports and the re-exports
 ├── game/
 │   ├── app.rs           # GameApp: the state, its construction, the eframe::App impl
@@ -45,6 +46,12 @@ src/
 ├── save.rs              # Save/load
 └── tile_anim.rs         # Tile animations
 ```
+
+The repository is the crate: the sources are in `src/`, the documentation in
+`docs/` and the artwork of the window in `assets/`.  The data of the original
+game is **not** part of the repository - the tests and the game find it
+through `GTA2_GAME_ROOT`, the `game_root` key of `gta2.toml` or the usual
+install directories (`src/test_data.rs`, `src/game/paths.rs`).
 
 The Manager's own modules (`settings.rs`, `controls.rs`, `launcher.rs`,
 `video.rs` and the `main.rs` binary) were removed in Phase D: the game had

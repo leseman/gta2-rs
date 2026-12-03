@@ -9,3 +9,6 @@ pub mod sty;
 pub mod sty_font;
 pub mod tile_anim;
 pub mod weapons;
+
+#[cfg(test)]
+mod test_data;

@@ -476,7 +476,7 @@ mod tests {
     use super::*;
 
     fn wil_font() -> StyFont {
-        StyFont::from_path(Path::new("../data/wil.sty")).expect("wil.sty loads")
+        StyFont::from_path(&crate::test_data::data_file("wil.sty")).expect("wil.sty loads")
     }
 
     fn style(font: usize) -> TextStyle {
@@ -763,7 +763,7 @@ mod tests {
     /// The font of the front end style file the menus of the original game
     /// are drawn with.
     fn fstyle_font() -> StyFont {
-        StyFont::from_path(Path::new("../data/fstyle.sty")).expect("fstyle.sty loads")
+        StyFont::from_path(&crate::test_data::data_file("fstyle.sty")).expect("fstyle.sty loads")
     }
 
     /// The advance of a space is the width of the sprite of glyph 77, which

@@ -169,6 +169,13 @@ pub(super) struct Settings {
     /// `[control] "8"` — DirectInput scancode for the "next weapon" button
     /// (configured in the Manager Control tab). Defaults: X.
     pub(super) next_weapon_dik: u16,
+    /// `[game] game_root` — the directory with the data of the original game.
+    ///
+    /// The data is not part of this repository, so the install has to be
+    /// named somewhere.  The game looks at this key, at the
+    /// `GTA2_GAME_ROOT` environment variable and at the usual install
+    /// directories; see `game::paths`.
+    pub(super) game_root: Option<String>,
 }
 
 /// Which screen of the placeholder game is currently shown.
@@ -613,6 +620,14 @@ impl Settings {
             // GNU binding slots 7 and 8 (the weapon buttons).
             prev_weapon_dik: get_dik("7", 0x002C), // DIK_Z
             next_weapon_dik: get_dik("8", 0x002D), // DIK_X
+            // The install of the original game, when the settings name it.
+            game_root: table
+                .get("game")
+                .and_then(|v| v.as_table())
+                .and_then(|game| game.get("game_root"))
+                .and_then(|v| v.as_str())
+                .filter(|root| !root.is_empty())
+                .map(|root| root.to_string()),
         }
     }
 
@@ -661,6 +676,13 @@ impl Settings {
         wl!("\"8\" = {}", self.next_weapon_dik);
         wl!("\"12\" = {}", self.radio_prev_dik);
         wl!("\"13\" = {}", self.radio_next_dik);
+        // The install of the original game is kept, so the game finds its
+        // data again after the settings were written.
+        if let Some(root) = &self.game_root {
+            wl!();
+            wl!("[game]");
+            wl!("game_root = \"{}\"", root);
+        }
         result?;
         std::fs::write(path, out)
     }

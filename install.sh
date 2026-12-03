@@ -21,9 +21,9 @@ cd "$(dirname "$0")"
 UNIFIED="${1:-gta2-unified}"
 mkdir -p "$UNIFIED"
 
-# The Cargo workspace root is the parent directory, so the release build
-# lands in ../target/release - not in gta2-rs/target/release.
-BUILD_DIR="${CARGO_TARGET_DIR:-../target}/release"
+# The Cargo workspace root is the repository itself, so the release build
+# lands in target/release.
+BUILD_DIR="${CARGO_TARGET_DIR:-target}/release"
 
 install_binary() {
     local src="$1" name="$2"

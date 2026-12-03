@@ -93,6 +93,13 @@ pub use self::app::GameApp;
 /// See [`paths::probe_game_root`].
 pub use self::paths::probe_game_root;
 
+/// Find the game data of the rebuild.
+///
+/// The data of the original game is not part of this repository; the game
+/// looks for it in the environment, in the settings file and in the usual
+/// install directories.  See [`paths::resolve_game_root`].
+pub use self::paths::resolve_game_root;
+
 /// Load the font of the game.
 ///
 /// See [`fonts::load_font`].

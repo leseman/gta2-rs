@@ -1,19 +1,26 @@
-.DS_Store
+# The build output of Cargo.
 target/
-.reva/
-gta2.toml
-gta2-manager-rs/GTA2/
-# Native save slots (user data, never committed).
-saves/
-# Old/experimental sources kept for reference but not part of the build.
-gta2-rs/src/old/
-# Map-editor output, regenerated from the source maps.
-data/*.000
-data/*.001
-data/*.002
-data/*.003
-data/*.004
-data/*.auto
 
-# Local research reference (binary/copyrighted).
+# The settings of the game (they name the install of the original game).
+gta2.toml
+
+# The built game and the save slots (user data, never committed).
+gta2
+saves/
+
+# The data of the original game is copyrighted and is not part of this
+# repository; it lives in an install of the game (see the README).
+data/
+player/
+
+# The notes of the reverse engineering of the original game, and the
+# research files that are not ours to publish.
 notes/GTA2 Scripting.doc
+
+# Old/experimental sources kept for reference but not part of the build.
+src/old/
+
+# The caches of the reverse-engineering tools.
+.reva/
+
+.DS_Store

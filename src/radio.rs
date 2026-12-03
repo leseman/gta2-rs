@@ -668,14 +668,15 @@ mod tests {
 
     #[test]
     fn wav_duration_reads_the_real_radio_track() {
-        let path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../data/GTAudio/2.wav"
-        ));
+        let root = crate::game::resolve_game_root(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            Path::new("gta2.toml"),
+        );
+        let path = root.join("data").join("GTAudio").join("2.wav");
         if !path.exists() {
             return; // The game data is not there.
         }
-        let duration = wav_duration(path).expect("a duration");
+        let duration = wav_duration(&path).expect("a duration");
         assert!(
             (duration - 720.0).abs() < 1.0,
             "2.wav is twelve minutes long, got {duration}"
@@ -760,15 +761,12 @@ mod tests {
     /// of the track, not the whole track.
     #[test]
     fn the_segment_starts_where_the_transmitter_is() {
-        let path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../data/GTAudio/2.wav"
-        ));
+        let path = crate::test_data::data_file("GTAudio/2.wav");
         if !path.exists() {
             return; // The game data is not there.
         }
         let mut radio = RadioPlayer::new(5);
-        radio.tune(2, path, 0.5);
+        radio.tune(2, &path, 0.5);
 
         // Wait for the track to be cut and the player to start.
         for _ in 0..300 {
@@ -780,8 +778,8 @@ mod tests {
         }
         assert_eq!(radio.playing(), Some(2), "the radio must play");
 
-        let position = radio.position(2, path);
-        let duration = wav_duration(path).expect("the track length");
+        let position = radio.position(2, &path);
+        let duration = wav_duration(&path).expect("the track length");
         let segment = radio.segment().expect("a cut segment").to_path_buf();
         let segment_duration = wav_duration(&segment).expect("the segment length");
         assert!(
