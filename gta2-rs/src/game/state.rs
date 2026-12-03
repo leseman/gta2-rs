@@ -336,6 +336,14 @@ pub(super) fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> 
 /// line of the roll is a little taller than the glyphs.
 pub(super) const CREDITS_LINE_HEIGHT: f32 = 30.0;
 
+/// The width of the black column of `credits.tga`, in points.
+///
+/// The picture of the credits has its artwork on the left (up to `x = 120`)
+/// and on the right (from `x = 520`); between them is a black column of 400
+/// pixels the roll is drawn in.  The lines are centred in it, so a line that
+/// is wider than this runs over the artwork.
+pub(super) const CREDITS_TEXT_WIDTH: f32 = 400.0;
+
 /// Scroll speed of the credits roll, in points per second.
 pub(super) const CREDITS_SCROLL_SPEED: f32 = 50.0;
 

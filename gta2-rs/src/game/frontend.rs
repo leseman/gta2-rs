@@ -261,7 +261,15 @@ impl super::app::GameApp {
                 right: "2.tga",
             }),
             Screen::AreaSelect => Some(FrontendBackground::Two {
-                left: self.area_left_panel(),
+                // The screen has three rows: the area, the bonus stage and
+                // the way back.  The area shows the picture of its city and
+                // the bonus stage the picture of its group of stages, the
+                // way back wears the picture of the restart of the game.
+                left: match self.menu_selected {
+                    1 => self.bonus_left_panel(),
+                    2 => "2_restart.tga",
+                    _ => self.area_left_panel(),
+                },
                 right: "2.tga",
             }),
             Screen::EditName => Some(FrontendBackground::Two {

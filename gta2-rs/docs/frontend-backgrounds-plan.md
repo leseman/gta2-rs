@@ -231,7 +231,7 @@ the game does now (`src/game/frontend.rs`).
 |---|---|---|
 | `Title` | start menu | `1.tga` right + `1_play`/`1_options`/`1_quit` left by selection |
 | `PlayMenu`, `Intro` | play page | `2.tga` right + `2_name`/`2_restart`/`2_league`/`2_level1..3`/`2_bonus1..3` left by selection |
-| `AreaSelect` | play page (area arrows) | `2.tga` + `2_level1..3` by area |
+| `AreaSelect` | play page (area arrows) | `2.tga` + `2_level1..3` by area, `2_bonus1..3` by bonus stage, `2_restart` for back |
 | `OptionsMenu` and its sub-pages | start-menu OPTIONS / manager | `1.tga` + `1_options` (static) |
 | `LoadGame` / `SaveGame` / `DeleteGame` | resume saved status / save list | `2.tga` + `2_restart` |
 | `ViewHighScores` | `HiScoresDisplay` | `3_tables.tga` full, the texts on the black right half |
@@ -448,6 +448,11 @@ decode (cache hit); the seam at `x = 278` stays aligned.
 selected. The bonus stages share three pictures, the way the original does:
 A to C get `2_bonus1`, D to F `2_bonus2` and G to I `2_bonus3`.
 
+The screen that starts a new game (`AreaSelect`) has three rows and wears the
+picture of the row that is selected: the area row wears `2_level1..3` (by the
+area), the row of the bonus stages wears `2_bonus1..3` (by the stage) and the
+row of the way back wears `2_restart`, like the other screens that go back.
+
 ### Phase 5 — Full-screen screens
 
 **Goal:** high scores, results and credits.
@@ -474,6 +479,17 @@ with `mask3.tga` (451×144 at design `(85, 0)`) on top of the scrolling text.
 The results screen of the rebuild was removed with the score table, so
 `playerdead.tga`, `levelcomplete.tga` and `gamecomplete.tga` are not used; a
 screen that needs them can pick them up from the same place.
+
+The roll of the credits is drawn in the black column of `credits.tga`: the
+artwork of the picture ends at `x = 120` on the left and starts at `x = 520`
+on the right, so the column is 400 pixels wide and the lines are centred in
+it. The sentences of the roll that are wider than that are broken into
+several lines, the way the original game wrote them: "A ROCKSTAR PRODUCTION OF
+A DMA DESIGN GAME" is 911 pixels wide in the red font of the style file and
+is written on three lines now, the copyright is written on two lines and the
+name of the publisher on two lines as well. The test
+`the_credits_lines_fit_between_the_artwork` measures every line with the
+fonts of the style file and keeps them inside the column.
 
 ### Phase 6 — Align text and overlays to the 640×480 design space
 
@@ -559,8 +575,9 @@ cargo test --lib write_the_previews -- --ignored
 
 The tests of the game check that every screen paints the picture it should,
 that moving the cursor swaps the panel, that a dialog keeps the picture of
-its screen, that the header of the credits is drawn on top of the roll and
-that every screen still fits into the window.
+its screen, that the header of the credits is drawn on top of the roll, that
+every line of the roll fits between the artwork of the picture and that every
+screen still fits into the window.
 
 ## Risks and mitigations
 

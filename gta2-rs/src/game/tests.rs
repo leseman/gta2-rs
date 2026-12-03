@@ -1065,6 +1065,68 @@ fn credits_data_has_colored_categories_and_text() {
     assert!(lines.iter().any(|(_, t)| t.contains("1999")));
 }
 
+/// The first sentence of the roll is written on three lines.
+///
+/// The whole sentence is 911 pixels wide in the red font of the style file,
+/// while the black column of `credits.tga` is only 400 pixels wide, so the
+/// sentence has to be broken up.
+#[test]
+fn the_first_sentence_of_the_credits_is_broken_into_three_lines() {
+    let lines = GameApp::credits_data();
+    let start = lines
+        .iter()
+        .position(|(_, text)| text == "A ROCKSTAR")
+        .expect("the roll starts with the sentence of Rockstar");
+    assert_eq!(
+        lines[start..start + 3]
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>(),
+        ["A ROCKSTAR", "PRODUCTION OF A", "DMA DESIGN GAME"],
+        "the sentence is not written on three lines"
+    );
+}
+
+/// Every line of the credits roll fits between the artwork.
+///
+/// The picture of the credits has its artwork on the left (up to `x = 120`)
+/// and on the right (from `x = 520`); the lines are centred in the black
+/// column between them, so a wider line runs over the artwork.
+#[test]
+fn the_credits_lines_fit_between_the_artwork() {
+    use crate::sty_font::{ColorMode, TextStyle};
+
+    let root = Path::new(DATA).parent().expect("game root");
+    let mut font = load_menu_font(root).expect("the font of the style file");
+    let ctx = egui::Context::default();
+    // The first frame loads the fonts of egui, which draw the characters
+    // the fonts of the style file do not have.
+    ctx.run(egui::RawInput::default(), |_ctx| {});
+
+    for (category, text) in GameApp::credits_data() {
+        if text.is_empty() {
+            continue;
+        }
+        // The roll has a font for every kind of line.
+        let font_id = match category {
+            GameApp::CREDIT_DEV => CREDITS_NAME_FONT,
+            GameApp::CREDIT_DEPT => CREDITS_HEADING_FONT,
+            _ => CREDITS_FONT,
+        };
+        let mut style = TextStyle::new(font_id, 1.0, egui::Color32::WHITE, CREDITS_LINE_HEIGHT)
+            .with_uppercase(true)
+            .with_color_mode(ColorMode::Multiply);
+        if let Some(advance) = font.space_advance(font_id) {
+            style.space_advance = Some(advance);
+        }
+        let width = font.measure_text(&ctx, &text, &style).x;
+        assert!(
+            width <= CREDITS_TEXT_WIDTH,
+            "the line {text:?} is {width} pixels wide, the black column is {CREDITS_TEXT_WIDTH}"
+        );
+    }
+}
+
 #[test]
 fn credits_roll_paints_visible_text() {
     let mut app = test_app();
@@ -2718,6 +2780,67 @@ fn the_bonus_stages_share_three_pictures() {
     }
 }
 
+/// The screen that starts a new game wears the picture of the row that is
+/// selected: the area, the bonus stage or the way back.
+#[test]
+fn the_area_select_screen_wears_the_picture_of_its_row() {
+    // The area row wears the picture of the area.
+    for (area, panel) in ["2_level1.tga", "2_level2.tga", "2_level3.tga"]
+        .iter()
+        .enumerate()
+    {
+        let mut app = test_app();
+        app.screen = Screen::AreaSelect;
+        app.menu_selected = 0;
+        app.area_cursor = area;
+        let (ctx, output) = render_frontend(&mut app, |_app, _ui| {});
+        let pictures = frontend_pictures(&ctx, &output);
+        assert!(
+            pictures.contains(&format!("frontend/{panel}")),
+            "area {area} does not paint {panel}, it paints {pictures:?}"
+        );
+    }
+
+    // The bonus row wears the picture of the group of the stage: the stages
+    // A to C share the first one, D to F the second and G to I the third.
+    for (stage, panel) in [
+        "2_bonus1.tga",
+        "2_bonus1.tga",
+        "2_bonus1.tga",
+        "2_bonus2.tga",
+        "2_bonus2.tga",
+        "2_bonus2.tga",
+        "2_bonus3.tga",
+        "2_bonus3.tga",
+        "2_bonus3.tga",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut app = test_app();
+        app.screen = Screen::AreaSelect;
+        app.menu_selected = 1;
+        app.bonus_cursor = stage;
+        let (ctx, output) = render_frontend(&mut app, |_app, _ui| {});
+        let pictures = frontend_pictures(&ctx, &output);
+        assert!(
+            pictures.contains(&format!("frontend/{panel}")),
+            "bonus stage {stage} does not paint {panel}, it paints {pictures:?}"
+        );
+    }
+
+    // The way back wears the picture of the restart of the game.
+    let mut app = test_app();
+    app.screen = Screen::AreaSelect;
+    app.menu_selected = 2;
+    let (ctx, output) = render_frontend(&mut app, |_app, _ui| {});
+    let pictures = frontend_pictures(&ctx, &output);
+    assert!(
+        pictures.contains(&"frontend/2_restart.tga".to_string()),
+        "the way back does not paint the picture of the restart: {pictures:?}"
+    );
+}
+
 /// A dialog is drawn on the picture of the screen it was opened from.
 #[test]
 fn a_dialog_keeps_the_picture_of_its_screen() {
@@ -2977,6 +3100,30 @@ fn write_the_previews_of_the_front_end() {
         ];
         app.credits_lines = GameApp::credits_data();
         let (ctx, output) = render_frontend(&mut app, draw);
+        let pixels = preview::render_frame(&ctx, &output, VIEWPORT.x as usize, VIEWPORT.y as usize);
+        let path = folder.join(format!("{name}.png"));
+        preview::write_png(&path, VIEWPORT.x as usize, VIEWPORT.y as usize, &pixels);
+        println!("wrote {}", path.display());
+    }
+
+    // The row of the bonus stages of the screen that starts a new game wears
+    // the picture of the group of the stage: the stages A to C share the
+    // first one, D to F the second and G to I the third.
+    for (stage, name) in [
+        (0usize, "area_select_bonus_a"),
+        (3, "area_select_bonus_d"),
+        (6, "area_select_bonus_g"),
+    ] {
+        let mut app = test_app();
+        app.screen = Screen::AreaSelect;
+        app.menu_selected = 1;
+        app.bonus_cursor = stage;
+        app.areas = vec![
+            "DOWNTOWN".to_string(),
+            "PORTLAND".to_string(),
+            "FINALE".to_string(),
+        ];
+        let (ctx, output) = render_frontend(&mut app, |app, ui| app.show_area_select(ui));
         let pixels = preview::render_frame(&ctx, &output, VIEWPORT.x as usize, VIEWPORT.y as usize);
         let path = folder.join(format!("{name}.png"));
         preview::write_png(&path, VIEWPORT.x as usize, VIEWPORT.y as usize, &pixels);

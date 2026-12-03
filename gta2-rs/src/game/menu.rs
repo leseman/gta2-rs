@@ -206,12 +206,19 @@ impl GameApp {
     }
 
     /// Build the credits roll text lines.
+    ///
+    /// The lines are written the way the original game wrote them: the
+    /// sentences that are too wide for the black column of `credits.tga` are
+    /// broken into several lines, so the roll never runs over the artwork
+    /// on the left and on the right of the picture.
     pub(super) fn credits_data() -> Vec<(u8, String)> {
         vec![
-            (
-                Self::CREDIT_DEPT,
-                "A ROCKSTAR PRODUCTION OF A DMA DESIGN GAME".to_string(),
-            ),
+            // One sentence on three lines: the whole text is 911 pixels
+            // wide in the red font of the style file, the black column of
+            // the picture is 400 pixels wide.
+            (Self::CREDIT_DEPT, "A ROCKSTAR".to_string()),
+            (Self::CREDIT_DEPT, "PRODUCTION OF A".to_string()),
+            (Self::CREDIT_DEPT, "DMA DESIGN GAME".to_string()),
             (Self::CREDIT_NORMAL, "".to_string()),
             (Self::CREDIT_GAME, "GTA2".to_string()),
             (Self::CREDIT_NORMAL, "".to_string()),
@@ -241,11 +248,17 @@ impl GameApp {
             (Self::CREDIT_NORMAL, "".to_string()),
             (Self::CREDIT_DEPT, "SPECIAL THANKS".to_string()),
             (Self::CREDIT_DEV, "Rockstar Games".to_string()),
-            (Self::CREDIT_DEV, "Take-Two Interactive".to_string()),
+            // The name of the publisher is 419 pixels wide in the blue font
+            // of the style file, so it is written on two lines.
+            (Self::CREDIT_DEV, "Take-Two".to_string()),
+            (Self::CREDIT_DEV, "Interactive".to_string()),
             (Self::CREDIT_NORMAL, "".to_string()),
             (Self::CREDIT_GAME, "GTA2".to_string()),
             (Self::CREDIT_NORMAL, "".to_string()),
-            (Self::CREDIT_NORMAL, "(C) 1999 ROCKSTAR GAMES".to_string()),
+            // The copyright is 478 pixels wide as one line, so it is broken
+            // into two lines as well.
+            (Self::CREDIT_NORMAL, "(C) 1999".to_string()),
+            (Self::CREDIT_NORMAL, "ROCKSTAR GAMES".to_string()),
         ]
     }
 
