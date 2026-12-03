@@ -1,6 +1,7 @@
 # gta2-rs
 
 Rust rebuild of GTA2 (1999) — gameplay, rendering, and engine-faithful mechanics.
+Some new features, like mouse support, added.
 
 > **This repository contains the code only.**  The data of the original game
 > (the maps, the music, the pictures of the front end) is copyrighted by
@@ -51,10 +52,10 @@ It is found in this order:
 3. the `game_root` key of `gta2.toml`
 4. the directory the game was started in (with `data/`, `GTA2/` or `GTA 2/`
    inside)
-5. `~/Documents/GTA2` and `~/GTA2` - the places the original game is usually
+5. `~/Games/GTA2` and `~/GTA2` - the places the original game is usually
    installed in
 
-So, with the game data in `~/Documents/GTA2`:
+So, with the game data in `~/Games/GTA2`:
 
 ```sh
 cargo run --release --bin gta2
@@ -63,7 +64,7 @@ cargo run --release --bin gta2
 or, with the path spelled out:
 
 ```sh
-cargo run --release --bin gta2 -- --game-root ~/Documents/GTA2
+cargo run --release --bin gta2 -- --game-root ~/Games/GTA2
 ```
 
 The settings of the game are written to `gta2.toml` in the working directory
@@ -72,7 +73,7 @@ The settings of the game are written to `gta2.toml` in the working directory
 
 ```toml
 [game]
-game_root = "/Users/you/Documents/GTA2"
+game_root = "/Users/you/Games/GTA2"
 ```
 
 ### When the game cannot find the data
@@ -118,7 +119,7 @@ The tests of the game read the data of the original game, so they need an
 install of GTA2 - the same one the game itself uses:
 
 ```sh
-GTA2_GAME_ROOT=~/Documents/GTA2 cargo test
+GTA2_GAME_ROOT=~/Games/GTA2 cargo test
 ```
 
 The tests of the parsers and of the renderer are skipped when the data is not
@@ -160,7 +161,7 @@ start_mode = true    # true = Window, false = Full Screen
 do_play_movie = true # intro movie enabled
 
 [game]
-game_root = "/Users/you/Documents/GTA2"  # the install of the original game
+game_root = "/Users/you/Games/GTA2"  # the install of the original game
 ```
 
 Settings are **auto-saved** immediately when changed in the in-game settings menu (ESC during gameplay).
