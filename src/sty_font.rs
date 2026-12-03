@@ -359,7 +359,7 @@ impl StyFont {
                 Some((texture, size)) => pieces.push(Piece::Glyph { texture, size }),
                 None => {
                     self.log_missing(style.font, ch);
-                    let galley = ctx.fonts(|fonts| {
+                    let galley = ctx.fonts_mut(|fonts| {
                         fonts.layout_no_wrap(ch.to_string(), style.fallback.clone(), style.color)
                     });
                     pieces.push(Piece::Text { galley });
@@ -490,7 +490,10 @@ mod tests {
     /// context runs one empty frame, which builds the default fonts.
     fn test_ctx() -> egui::Context {
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        // The pictures of a frame are applied by the renderer; this frame is
+        // only run to build the fonts, so its pictures are dropped with it.
+        output.textures_delta.clear();
         ctx
     }
 

@@ -1578,11 +1578,15 @@ fn player_sprite_is_drawn_between_its_layer_and_the_layer_above() {
         )),
         ..Default::default()
     };
-    let output = ctx.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let output = ctx.run_ui(input, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             renderer.render(ui, &map);
         });
     });
+    let mut output = output;
+    // The pictures of a frame are applied by the renderer; the tests only
+    // look at the shapes, so the pictures are dropped with the frame.
+    output.textures_delta.clear();
 
     // Map meshes carry atlas UVs, so the pavement (tile 1) and roof
     // (tile 2) can be told apart; the player quad is the only four-vertex
@@ -2469,8 +2473,11 @@ fn the_parts_of_the_hud_do_not_overlap() {
     // The default egui font is wider than the font of the game, so this is
     // the worst case.
     let ctx = egui::Context::default();
-    let _ = ctx.run(egui::RawInput::default(), |_| {});
-    let galley = ctx.fonts(|f| {
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    // The pictures of a frame are applied by the renderer; this frame is
+    // only run to build the fonts, so its pictures are dropped with it.
+    output.textures_delta.clear();
+    let galley = ctx.fonts_mut(|f| {
         f.layout_no_wrap(
             "$9,999,999".to_string(),
             egui::FontId::proportional(MONEY_SIZE),

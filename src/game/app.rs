@@ -662,7 +662,11 @@ impl GameApp {
 }
 
 impl eframe::App for GameApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // The context is a handle that can be cloned, so the ui can be
+        // borrowed while the screen is drawn.
+        let ctx = ui.ctx().clone();
+
         // The game logic advances with real time.  egui's `stable_dt` cannot
         // be used for that: it falls back to 1/60 s whenever the previous
         // frame is more than 1/15 s old, so a game that repaints only a few
@@ -778,14 +782,8 @@ impl eframe::App for GameApp {
         // design space of the front end and the pictures of the background
         // and the text of the menus line up.  The game and the movie keep
         // their own frame.
-        let front_end =
-            self.screen != Screen::Playing && !(self.movie.playing && self.movie.frame.is_some());
-        let frame = if front_end {
-            egui::Frame::NONE.fill(egui::Color32::BLACK)
-        } else {
-            egui::Frame::central_panel(&ctx.style())
-        };
-        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+        let frame = self.panel_frame(&ctx);
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             if self.movie.playing && self.movie.frame.is_some() {
                 let frame = self.movie.frame.clone().unwrap();
                 if self.movie.tex.is_none() {
@@ -815,7 +813,7 @@ impl eframe::App for GameApp {
                 self.paint_frontend_background(ui);
                 // The original draws the texts of a menu on the black
                 // right half of the picture behind them.
-                self.with_menu_ui(ui, |app, ui| app.show_screen(ui, ctx));
+                self.with_menu_ui(ui, |app, ui| app.show_screen(ui, &ctx));
             }
         });
     }
@@ -837,6 +835,25 @@ impl eframe::App for GameApp {
 }
 
 impl GameApp {
+    /// The frame of the panel the screen is drawn in.
+    ///
+    /// The front end has no margin, so the whole window is the 640x480
+    /// design space of the front end and the pictures of the background and
+    /// the text of the menus line up.  The game fills the window as well,
+    /// so the panel of the map inside it gets the same room as the window.
+    /// The movie keeps the frame of egui.
+    pub(super) fn panel_frame(&self, ctx: &egui::Context) -> egui::Frame {
+        let front_end =
+            self.screen != Screen::Playing && !(self.movie.playing && self.movie.frame.is_some());
+        if front_end {
+            egui::Frame::NONE.fill(egui::Color32::BLACK)
+        } else if self.screen == Screen::Playing && !self.movie.playing {
+            egui::Frame::NONE
+        } else {
+            egui::Frame::central_panel(&ctx.global_style())
+        }
+    }
+
     /// Draw the screen that is shown.
     fn show_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         match self.screen {

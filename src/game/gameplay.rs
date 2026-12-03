@@ -551,7 +551,7 @@ impl GameApp {
                     renderer.radio_station_name = None;
                 }
 
-                egui::CentralPanel::default().show(ui.ctx(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     renderer.render(ui, gmp_map);
                     renderer.draw_hud(ui);
                 });

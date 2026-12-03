@@ -204,6 +204,64 @@ fn test_app() -> GameApp {
 /// The size of the window of the original game.
 const VIEWPORT: egui::Vec2 = egui::vec2(640.0, 480.0);
 
+/// The output of a frame, with the pictures of the frame kept aside.
+///
+/// The pictures of a frame are applied by the renderer.  The tests only
+/// look at them, so they are kept here and the delta of the textures is
+/// emptied, like the renderer does when it applies them.
+pub(super) struct Frame {
+    output: egui::FullOutput,
+    pictures: HashMap<egui::TextureId, Arc<egui::ColorImage>>,
+}
+
+impl std::ops::Deref for Frame {
+    type Target = egui::FullOutput;
+
+    fn deref(&self) -> &egui::FullOutput {
+        &self.output
+    }
+}
+
+impl Frame {
+    /// Keep the pictures of the frame and empty the delta of the textures.
+    fn new(mut output: egui::FullOutput) -> Self {
+        let mut pictures = HashMap::new();
+        for (id, deltas) in &output.textures_delta.set {
+            for delta in deltas {
+                match &delta.image {
+                    egui::epaint::ImageData::Color(image) => {
+                        // A patch is only a part of a picture, so it cannot
+                        // be looked at as a whole.
+                        if delta.pos.is_none() {
+                            pictures.insert(*id, image.clone());
+                        }
+                    }
+                }
+            }
+        }
+        output.textures_delta.clear();
+        Self { output, pictures }
+    }
+
+    /// The pictures of the frame, by their id.
+    pub(super) fn pictures(&self) -> HashMap<egui::TextureId, &egui::ColorImage> {
+        self.pictures
+            .iter()
+            .map(|(id, image)| (*id, image.as_ref()))
+            .collect()
+    }
+}
+
+/// Run a frame and throw the result away.
+///
+/// The pictures of a frame are applied by the renderer; the frames that are
+/// only run to warm the fonts up are thrown away, so their pictures are
+/// dropped with them.
+pub(super) fn run_a_frame(ctx: &egui::Context, input: egui::RawInput) {
+    let mut output = ctx.run_ui(input, |_ui| {});
+    output.textures_delta.clear();
+}
+
 /// Run a screen inside a real 640x480 egui frame and return what it painted.
 ///
 /// The app is pointed at the data directory of the repository, so the menus
@@ -211,7 +269,7 @@ const VIEWPORT: egui::Vec2 = egui::vec2(640.0, 480.0);
 fn render_screen(
     app: &mut GameApp,
     draw: fn(&mut GameApp, &mut egui::Ui),
-) -> (egui::Context, egui::FullOutput) {
+) -> (egui::Context, Frame) {
     render_screen_in(app, game_root(), draw)
 }
 
@@ -220,7 +278,7 @@ fn render_screen_in(
     app: &mut GameApp,
     game_root: PathBuf,
     draw: fn(&mut GameApp, &mut egui::Ui),
-) -> (egui::Context, egui::FullOutput) {
+) -> (egui::Context, Frame) {
     app.game_root = game_root;
     app.gxt = Gxt::load(data_dir().join("e.gxt").as_path()).unwrap_or_default();
 
@@ -230,10 +288,10 @@ fn render_screen_in(
         egui::Pos2::ZERO,
         egui::pos2(VIEWPORT.x, VIEWPORT.y),
     ));
-    let output = ctx.run(raw, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| draw(app, ui));
+    let output = ctx.run_ui(raw, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| draw(app, ui));
     });
-    (ctx, output)
+    (ctx, Frame::new(output))
 }
 
 /// Run a screen with the picture of the front end behind it, the way the
@@ -241,7 +299,7 @@ fn render_screen_in(
 fn render_frontend(
     app: &mut GameApp,
     draw: fn(&mut GameApp, &mut egui::Ui),
-) -> (egui::Context, egui::FullOutput) {
+) -> (egui::Context, Frame) {
     app.game_root = game_root();
     app.gxt = Gxt::load(data_dir().join("e.gxt").as_path()).unwrap_or_default();
 
@@ -251,21 +309,21 @@ fn render_frontend(
         egui::Pos2::ZERO,
         egui::pos2(VIEWPORT.x, VIEWPORT.y),
     ));
-    let output = ctx.run(raw, |ctx| {
+    let output = ctx.run_ui(raw, |ui| {
         // The panel has no margin, like in the app, so the whole window is
         // the design space of the front end.
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 app.paint_frontend_background(ui);
                 app.with_menu_ui(ui, |app, ui| draw(app, ui));
             });
     });
-    (ctx, output)
+    (ctx, Frame::new(output))
 }
 
 /// The names of the pictures of the front end that a frame painted.
-fn frontend_pictures(ctx: &egui::Context, output: &egui::FullOutput) -> Vec<String> {
+fn frontend_pictures(ctx: &egui::Context, output: &Frame) -> Vec<String> {
     texture_names(ctx, output)
         .values()
         .filter(|name| name.starts_with("frontend/"))
@@ -277,7 +335,7 @@ fn frontend_pictures(ctx: &egui::Context, output: &egui::FullOutput) -> Vec<Stri
 ///
 /// The shapes are painted in the order they are in the list, so this says
 /// what was drawn on top of what.
-fn shape_order(ctx: &egui::Context, output: &egui::FullOutput, name: &str) -> Option<usize> {
+fn shape_order(ctx: &egui::Context, output: &Frame, name: &str) -> Option<usize> {
     let names = texture_names(ctx, output);
     let id = names
         .iter()
@@ -297,24 +355,15 @@ fn shape_order(ctx: &egui::Context, output: &egui::FullOutput, name: &str) -> Op
 ///
 /// Only the textures the frame uploaded itself are in here; the atlas of the
 /// egui fonts is in there as well, so the caller has to tell them apart.
-fn frame_textures(output: &egui::FullOutput) -> HashMap<egui::TextureId, &egui::ColorImage> {
-    let mut textures = HashMap::new();
-    for (id, delta) in &output.textures_delta.set {
-        if let egui::epaint::ImageData::Color(image) = &delta.image {
-            textures.insert(*id, image.as_ref());
-        }
-    }
-    textures
+fn frame_textures(output: &Frame) -> HashMap<egui::TextureId, &egui::ColorImage> {
+    output.pictures()
 }
 
 /// The names of the textures of the frame.
 ///
 /// The bitmap glyphs are uploaded under the name `sty_font_<font>_<glyph>`,
 /// with the colour of the glyph appended when it was recoloured.
-fn texture_names(
-    ctx: &egui::Context,
-    output: &egui::FullOutput,
-) -> HashMap<egui::TextureId, String> {
+fn texture_names(ctx: &egui::Context, output: &Frame) -> HashMap<egui::TextureId, String> {
     let manager = ctx.tex_manager();
     let manager = manager.read();
     frame_textures(output)
@@ -1172,7 +1221,7 @@ fn the_credits_lines_fit_between_the_artwork() {
     let ctx = egui::Context::default();
     // The first frame loads the fonts of egui, which draw the characters
     // the fonts of the style file do not have.
-    ctx.run(egui::RawInput::default(), |_ctx| {});
+    run_a_frame(&ctx, egui::RawInput::default());
 
     for (category, text) in GameApp::credits_data() {
         if text.is_empty() {
@@ -1248,6 +1297,49 @@ fn area_selection_maps_to_expected_map_assets() {
     );
 }
 
+/// The game fills the window, like the original game.
+///
+/// The panel of the game screen has no margin, so the panel of the map
+/// inside it gets the whole window - less the margin of the panel of egui,
+/// which is the frame around the game.
+#[test]
+fn the_game_fills_the_window() {
+    let root = game_root();
+    let (renderer, gmp_map, _start) =
+        load_map(&root, MapSelection::area(1), false).expect("the map of the first area");
+
+    let mut app = test_app();
+    app.map_renderer = Some(renderer);
+    app.gmp_map = Some(gmp_map);
+    app.screen = Screen::Playing;
+    app.game_active = true;
+    // The game is not found in this folder, so no music is played and no
+    // pictures are read while the frame is drawn.
+    app.game_root = PathBuf::from("/nonexistent");
+
+    let ctx = egui::Context::default();
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(egui::Rect::from_min_max(
+        egui::Pos2::ZERO,
+        egui::pos2(VIEWPORT.x, VIEWPORT.y),
+    ));
+    let mut output = ctx.run_ui(raw, |ui| {
+        let mut frame = eframe::Frame::_new_kittest();
+        <GameApp as eframe::App>::ui(&mut app, ui, &mut frame);
+    });
+    output.textures_delta.clear();
+
+    // The map is drawn in the whole window, less the margin of the panel of
+    // egui around it.
+    let screen = app
+        .map_renderer
+        .as_ref()
+        .expect("the map is still there")
+        .screen_rect();
+    assert_eq!(screen.width(), VIEWPORT.x - 16.0, "{screen:?}");
+    assert_eq!(screen.height(), VIEWPORT.y - 16.0, "{screen:?}");
+}
+
 /// The mouse steers the player: the pointer position on the map is
 /// unprojected onto the ground and the ped turns towards it.
 #[test]
@@ -1274,12 +1366,13 @@ fn the_mouse_steers_the_player() {
     // The first frame draws the map, so the renderer knows the rectangle
     // of the panel it was drawn into.
     let mut panel = egui::Rect::NOTHING;
-    ctx.run(base_input.clone(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let mut output = ctx.run_ui(base_input.clone(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             renderer.render(ui, &gmp);
             panel = renderer.screen_rect();
         });
     });
+    output.textures_delta.clear();
     assert!(panel.width() > 0.0, "the map should have been drawn");
 
     // The pointer 100 points west of the middle of the panel (which is
@@ -1291,12 +1384,13 @@ fn the_mouse_steers_the_player() {
     };
 
     let mut aim = None;
-    ctx.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let mut output = ctx.run_ui(input, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             renderer.render(ui, &gmp);
             aim = mouse_aim(ui, &renderer);
         });
     });
+    output.textures_delta.clear();
 
     let aim = aim.expect("the pointer should give an aim");
     // West of the ped is `Ang16` 270 degrees (the engine counts from
@@ -2460,8 +2554,8 @@ fn a_cheat_code_typed_in_the_game_fires() {
 
     let mut buffer = CheatBuffer::default();
     let mut fired = None;
-    let _ = ctx.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let mut output = ctx.run_ui(input, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             for ch in typed_chars_this_frame(ui) {
                 if let Some(cheat) = buffer.push(ch) {
                     fired = Some(cheat);
@@ -2469,6 +2563,7 @@ fn a_cheat_code_typed_in_the_game_fires() {
             }
         });
     });
+    output.textures_delta.clear();
     assert_eq!(fired, Some(Cheat::GodOfGta));
 }
 
@@ -2654,9 +2749,10 @@ fn the_font_has_the_infinity_sign() {
     let font_id = egui::FontId::proportional(20.0);
     // The fonts are built in the first frame.
     let mut has_sign = false;
-    let _ = ctx.run(egui::RawInput::default(), |ctx| {
-        has_sign = ctx.fonts(|f| f.has_glyph(&font_id, '\u{221e}'));
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        has_sign = ctx.fonts_mut(|f| f.has_glyph(&font_id, '\u{221e}'));
     });
+    output.textures_delta.clear();
     assert!(
         has_sign,
         "the infinity sign can be drawn with the fallback font"
@@ -2674,9 +2770,10 @@ fn the_font_has_the_infinity_sign() {
     let ctx = egui::Context::default();
     ctx.set_fonts(fonts);
     let mut has_sign = false;
-    let _ = ctx.run(egui::RawInput::default(), |ctx| {
-        has_sign = ctx.fonts(|f| f.has_glyph(&font_id, '\u{221e}'));
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+        has_sign = ctx.fonts_mut(|f| f.has_glyph(&font_id, '\u{221e}'));
     });
+    output.textures_delta.clear();
     assert!(
         !has_sign,
         "the game font does not have the infinity sign itself"
@@ -2985,12 +3082,13 @@ fn the_menus_work_without_the_pictures() {
         egui::Pos2::ZERO,
         egui::pos2(VIEWPORT.x, VIEWPORT.y),
     ));
-    let output = ctx.run(raw, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let output = ctx.run_ui(raw, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             app.paint_frontend_background(ui);
             app.show_title(ui);
         });
     });
+    let output = Frame::new(output);
     let names = texture_names(&ctx, &output);
     assert!(
         !names.values().any(|name| name.starts_with("frontend/")),

@@ -19,11 +19,28 @@ name = "gta2"
 path = "src/bin/gta2.rs"
 
 [dependencies]
-eframe = "0.31"
+# The game is drawn with OpenGL, so the `glow` backend of eframe is used.
+# The default features of eframe 0.37 would pull in the `wgpu` backend as
+# well, which is not needed here, so they are named one by one.
+eframe = { version = "0.37", default-features = false, features = [
+    "glow",
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "links",
+    "system_fonts",
+    "wayland",
+    "x11",
+] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 signal-hook = "0.4"
 toml = "1.2"
+
+# The egui of eframe, with the fonts the game needs behind its own font:
+# the infinity sign of the infinite ammo and the emoji icons.  The game
+# uses the egui of eframe itself, so this is the same crate.
+egui = { version = "0.37", features = ["default_fonts", "monochrome_emoji_fonts"] }
 
 # The dialog of the system to pick the folder of the game.  On Linux the
 # portal of the desktop is used, so no GTK libraries are needed to build it.
@@ -35,6 +52,3 @@ rfd = { version = "0.18", default-features = false }
 
 [profile.release]
 opt-level = 2
-
-[dev-dependencies]
-egui = "0.31"

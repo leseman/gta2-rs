@@ -90,12 +90,12 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ui, |ui| {
             self.renderer.render(ui, &self.map);
             self.renderer.draw_hud(ui);
         });
-        ctx.request_repaint();
+        ui.ctx().request_repaint();
         // Charge the throw for a second, then let it go - twice, to see
         // that the weapon can throw again after the reload.
         self.ticks += 1;

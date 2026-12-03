@@ -22,39 +22,22 @@ use super::*;
 /// used as the transparency of the text.
 pub(super) fn render_frame(
     ctx: &egui::Context,
-    output: &egui::FullOutput,
+    frame: &super::tests::Frame,
     width: usize,
     height: usize,
 ) -> Vec<u8> {
     let mut pixels = vec![0u8; width * height * 4];
 
     // The pictures of the frame.
-    let mut images: HashMap<egui::TextureId, &egui::ColorImage> = HashMap::new();
-    for (id, delta) in &output.textures_delta.set {
-        if let egui::epaint::ImageData::Color(image) = &delta.image {
-            images.insert(*id, image.as_ref());
-        }
-    }
+    let images = frame.pictures();
 
     // The font of egui is not a picture of the frame but a picture of the
-    // fonts, which holds the coverage of every glyph.
-    let atlas = ctx
-        .fonts(|fonts| fonts.texture_atlas())
-        .lock()
-        .image()
-        .clone();
+    // fonts, which holds the coverage of every glyph.  It is the first
+    // texture of the egui context.
+    let atlas = ctx.fonts(|fonts| fonts.image());
+    let font_texture = egui::TextureId::default();
 
-    // The picture of the font is the first one of the egui context.
-    let font_texture = {
-        let manager = ctx.tex_manager();
-        let manager = manager.read();
-        manager
-            .meta(egui::TextureId::Managed(0))
-            .filter(|meta| meta.name == "egui_font_texture")
-            .map(|_| egui::TextureId::Managed(0))
-    };
-
-    let primitives = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
+    let primitives = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
     for primitive in primitives {
         let egui::epaint::ClippedPrimitive {
             clip_rect,
@@ -83,9 +66,9 @@ struct Pictures<'a> {
     /// The pictures of the frame, by their id.
     images: &'a HashMap<egui::TextureId, &'a egui::ColorImage>,
     /// The coverage of the glyphs of the egui font.
-    atlas: &'a egui::epaint::image::FontImage,
+    atlas: &'a egui::ColorImage,
     /// The picture of the font of egui.
-    font_texture: Option<egui::TextureId>,
+    font_texture: egui::TextureId,
 }
 
 impl Pictures<'_> {
@@ -94,19 +77,17 @@ impl Pictures<'_> {
     /// The four numbers are the red, green, blue and alpha of the colour,
     /// all between 0 and 1.
     fn sample(&self, texture: egui::TextureId, u: f32, v: f32) -> [f32; 4] {
-        if Some(texture) == self.font_texture {
-            // The font is a picture of the coverage of the glyphs.
-            let width = self.atlas.size[0];
-            let height = self.atlas.size[1];
-            let x = (u * width as f32).floor().clamp(0.0, width as f32 - 1.0) as usize;
-            let y = (v * height as f32).floor().clamp(0.0, height as f32 - 1.0) as usize;
-            let coverage = self.atlas.pixels[y * width + x];
-            return [1.0, 1.0, 1.0, coverage];
-        }
-        let Some(image) = self.images.get(&texture) else {
-            // A picture that is not there is drawn in magenta, so it is
-            // noticed.
-            return [1.0, 0.0, 1.0, 1.0];
+        let image = if texture == self.font_texture {
+            // The font is a picture of the coverage of the glyphs: the
+            // glyphs are white, the alpha is the coverage.
+            self.atlas
+        } else {
+            let Some(image) = self.images.get(&texture) else {
+                // A picture that is not there is drawn in magenta, so it is
+                // noticed.
+                return [1.0, 0.0, 1.0, 1.0];
+            };
+            image
         };
         let width = image.width();
         let height = image.height();
@@ -130,8 +111,8 @@ fn draw_mesh(
     clip_rect: egui::Rect,
     mesh: &egui::epaint::Mesh,
     images: &HashMap<egui::TextureId, &egui::ColorImage>,
-    atlas: &egui::epaint::image::FontImage,
-    font_texture: Option<egui::TextureId>,
+    atlas: &egui::ColorImage,
+    font_texture: egui::TextureId,
 ) {
     let pictures = Pictures {
         images,
