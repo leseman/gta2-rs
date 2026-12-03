@@ -107,6 +107,8 @@ pub struct GameApp {
     pub(super) briefs: Vec<Brief>,
     /// The bitmap font of the menus, loaded from the front end style file.
     pub(super) menu_font: Option<StyFont>,
+    /// The pictures of the front end, read once and then kept.
+    pub(super) frontend_textures: FrontendTextures,
 }
 
 /// egui key → DirectInput scancode (mirrors manager `controls::egui_key_to_dik`).
@@ -378,6 +380,7 @@ impl GameApp {
             last_frame: Instant::now(),
             frame_dt: 1.0 / 60.0,
             cheat_buffer: CheatBuffer::default(),
+            frontend_textures: FrontendTextures::new(),
         }
     }
 
@@ -756,7 +759,18 @@ impl eframe::App for GameApp {
             }
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        // The front end has no margin, so the whole window is the 640x480
+        // design space of the front end and the pictures of the background
+        // and the text of the menus line up.  The game and the movie keep
+        // their own frame.
+        let front_end =
+            self.screen != Screen::Playing && !(self.movie.playing && self.movie.frame.is_some());
+        let frame = if front_end {
+            egui::Frame::NONE.fill(egui::Color32::BLACK)
+        } else {
+            egui::Frame::central_panel(&ctx.style())
+        };
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             if self.movie.playing && self.movie.frame.is_some() {
                 let frame = self.movie.frame.clone().unwrap();
                 if self.movie.tex.is_none() {
@@ -781,48 +795,12 @@ impl eframe::App for GameApp {
                     .rect_filled(available, 0.0, egui::Color32::BLACK);
                 egui::Image::new((tex.id(), size)).paint_at(ui, rect);
             } else {
-                match self.screen {
-                    Screen::Title => self.show_title(ui),
-                    Screen::Intro => self.show_intro(ui),
-                    Screen::EditName => self.show_edit_name(ui),
-                    Screen::ViewHighScores => self.show_high_scores(ui),
-                    Screen::Playing => {
-                        if self.game_active {
-                            self.show_playing(ui);
-                        } else {
-                            // Never show a level that was not started: fall
-                            // back to the startup menu instead.
-                            self.menu_stack.clear();
-                            self.screen = Screen::Title;
-                            self.menu_selected = 0;
-                            self.show_title(ui);
-                        }
-                    }
-                    Screen::Pause => {
-                        self.show_pause_menu(ui);
-                    }
-                    Screen::PauseMenu => self.show_pause_menu(ui),
-                    Screen::MainMenu => self.show_play_menu(ui),
-                    Screen::PlayMenu => self.show_play_menu(ui),
-                    Screen::PausePlayMenu => self.show_pause_play_menu(ui),
-                    Screen::AreaSelect => self.show_area_select(ui),
-                    Screen::OptionsMenu => self.show_options_menu(ui),
-                    Screen::ControlSettings => self.show_control_settings(ui),
-                    Screen::AudioSetup => self.show_audio_setup(ui),
-                    Screen::LanguageSetup => self.show_language_setup(ui),
-                    Screen::DisplaySetup => self.show_display_setup(ui),
-                    Screen::LoadGame => self.show_load_game(ui),
-                    Screen::SaveGame => self.show_save_game(ui),
-                    Screen::DeleteGame => self.show_delete_game(ui),
-                    Screen::QuitConfirm => self.show_quit_confirm(ui),
-                    Screen::NewGameConfirm => self.show_new_game_confirm(ui),
-                    Screen::LoadConfirm => self.show_load_confirm(ui),
-                    Screen::OverwriteConfirm => self.show_overwrite_confirm(ui),
-                    Screen::SaveDeleteConfirm => self.show_save_delete_confirm(ui),
-                    Screen::Briefs => self.show_briefs(ui),
-                    Screen::DeleteConfirm => self.show_delete_confirm(ui),
-                    Screen::Credits => self.show_credits(ui, ctx),
-                }
+                // The picture of the front end is drawn first, so the menus
+                // and the dialogs are on top of it.
+                self.paint_frontend_background(ui);
+                // The original draws the texts of a menu on the black
+                // right half of the picture behind them.
+                self.with_menu_ui(ui, |app, ui| app.show_screen(ui, ctx));
             }
         });
     }
@@ -840,5 +818,53 @@ impl eframe::App for GameApp {
         self.stop_radio_preview();
         self.stop_car_radio();
         self.movie_skip();
+    }
+}
+
+impl GameApp {
+    /// Draw the screen that is shown.
+    fn show_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        match self.screen {
+            Screen::Title => self.show_title(ui),
+            Screen::Intro => self.show_intro(ui),
+            Screen::EditName => self.show_edit_name(ui),
+            Screen::ViewHighScores => self.show_high_scores(ui),
+            Screen::Playing => {
+                if self.game_active {
+                    self.show_playing(ui);
+                } else {
+                    // Never show a level that was not started: fall
+                    // back to the startup menu instead.
+                    self.menu_stack.clear();
+                    self.screen = Screen::Title;
+                    self.menu_selected = 0;
+                    self.show_title(ui);
+                }
+            }
+            Screen::Pause => {
+                self.show_pause_menu(ui);
+            }
+            Screen::PauseMenu => self.show_pause_menu(ui),
+            Screen::MainMenu => self.show_play_menu(ui),
+            Screen::PlayMenu => self.show_play_menu(ui),
+            Screen::PausePlayMenu => self.show_pause_play_menu(ui),
+            Screen::AreaSelect => self.show_area_select(ui),
+            Screen::OptionsMenu => self.show_options_menu(ui),
+            Screen::ControlSettings => self.show_control_settings(ui),
+            Screen::AudioSetup => self.show_audio_setup(ui),
+            Screen::LanguageSetup => self.show_language_setup(ui),
+            Screen::DisplaySetup => self.show_display_setup(ui),
+            Screen::LoadGame => self.show_load_game(ui),
+            Screen::SaveGame => self.show_save_game(ui),
+            Screen::DeleteGame => self.show_delete_game(ui),
+            Screen::QuitConfirm => self.show_quit_confirm(ui),
+            Screen::NewGameConfirm => self.show_new_game_confirm(ui),
+            Screen::LoadConfirm => self.show_load_confirm(ui),
+            Screen::OverwriteConfirm => self.show_overwrite_confirm(ui),
+            Screen::SaveDeleteConfirm => self.show_save_delete_confirm(ui),
+            Screen::Briefs => self.show_briefs(ui),
+            Screen::DeleteConfirm => self.show_delete_confirm(ui),
+            Screen::Credits => self.show_credits(ui, ctx),
+        }
     }
 }

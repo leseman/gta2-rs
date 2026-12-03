@@ -644,7 +644,14 @@ impl GameApp {
             MenuEntry::new(self.label("options", "Options")),
             MenuEntry::new(self.label("quit", "Quit game")),
         ];
-        match self.draw_menu(ui, Some("GTA2"), &entries) {
+        // The logo of the game is part of the picture behind the menu, so
+        // it is only written when that picture is missing.
+        let title = if self.frontend_picture_loaded(ui, "1.tga") {
+            None
+        } else {
+            Some("GTA2")
+        };
+        match self.draw_menu(ui, title, &entries) {
             MenuNav::Select(0) => {
                 self.menu_stack.clear();
                 self.menu_stack.push(Screen::Title);
@@ -2365,6 +2372,10 @@ impl GameApp {
 
         self.paint_credits(ui, self.credits_scroll);
 
+        // The header of the credits is drawn on top of the roll, like the
+        // original does.
+        self.paint_credits_mask(ui);
+
         // Any key, mouse button or touch skips the rest of the roll and
         // quits the game.
         if ctx.input(skip_pressed) {
@@ -2423,9 +2434,16 @@ impl GameApp {
     /// Paint the credits lines for the given scroll offset.  Split out from
     /// `show_credits` so it can be exercised headlessly in tests.
     pub(super) fn paint_credits(&mut self, ui: &mut egui::Ui, scroll: f32) {
-        let screen_rect = ui.available_rect_before_wrap();
+        // The roll stays inside the 640x480 design space of the front end,
+        // so it does not run over the black bars of a window that has a
+        // different shape.
+        let screen_rect = frontend_rect(ui.available_rect_before_wrap());
         let painter = ui.painter_at(screen_rect);
-        painter.rect_filled(screen_rect, 0.0, egui::Color32::BLACK);
+        // The picture of the credits is the background of the roll; the
+        // black is only needed when that picture is missing.
+        if !self.frontend_picture_loaded(ui, "credits.tga") {
+            painter.rect_filled(screen_rect, 0.0, egui::Color32::BLACK);
+        }
 
         let first_y = credits_first_line_y(scroll, screen_rect.bottom());
         let line_height = CREDITS_LINE_HEIGHT;

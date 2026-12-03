@@ -181,6 +181,7 @@ fn test_app() -> GameApp {
         last_frame: Instant::now(),
         frame_dt: 1.0 / 60.0,
         cheat_buffer: CheatBuffer::default(),
+        frontend_textures: FrontendTextures::new(),
     }
 }
 
@@ -221,6 +222,63 @@ fn render_screen_in(
         egui::CentralPanel::default().show(ctx, |ui| draw(app, ui));
     });
     (ctx, output)
+}
+
+/// Run a screen with the picture of the front end behind it, the way the
+/// app does it.
+fn render_frontend(
+    app: &mut GameApp,
+    draw: fn(&mut GameApp, &mut egui::Ui),
+) -> (egui::Context, egui::FullOutput) {
+    app.game_root = PathBuf::from(DATA).parent().unwrap().to_path_buf();
+    app.gxt = Gxt::load(Path::new(&format!("{DATA}/e.gxt"))).unwrap_or_default();
+
+    let ctx = egui::Context::default();
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(egui::Rect::from_min_max(
+        egui::Pos2::ZERO,
+        egui::pos2(VIEWPORT.x, VIEWPORT.y),
+    ));
+    let output = ctx.run(raw, |ctx| {
+        // The panel has no margin, like in the app, so the whole window is
+        // the design space of the front end.
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
+            .show(ctx, |ui| {
+                app.paint_frontend_background(ui);
+                app.with_menu_ui(ui, |app, ui| draw(app, ui));
+            });
+    });
+    (ctx, output)
+}
+
+/// The names of the pictures of the front end that a frame painted.
+fn frontend_pictures(ctx: &egui::Context, output: &egui::FullOutput) -> Vec<String> {
+    texture_names(ctx, output)
+        .values()
+        .filter(|name| name.starts_with("frontend/"))
+        .cloned()
+        .collect()
+}
+
+/// The place of a texture in the list of shapes of a frame.
+///
+/// The shapes are painted in the order they are in the list, so this says
+/// what was drawn on top of what.
+fn shape_order(ctx: &egui::Context, output: &egui::FullOutput, name: &str) -> Option<usize> {
+    let names = texture_names(ctx, output);
+    let id = names
+        .iter()
+        .find(|(_, texture_name)| *texture_name == name)
+        .map(|(id, _)| *id)?;
+    output.shapes.iter().position(|shape| match &shape.shape {
+        egui::epaint::Shape::Mesh(mesh) => mesh.texture_id == id,
+        egui::epaint::Shape::Rect(rect) => rect
+            .brush
+            .as_ref()
+            .is_some_and(|brush| brush.fill_texture_id == id),
+        _ => false,
+    })
 }
 
 /// The textures of a frame, by their id.
@@ -1539,6 +1597,7 @@ text_speed = 3
         last_frame: Instant::now(),
         frame_dt: 1.0 / 60.0,
         cheat_buffer: CheatBuffer::default(),
+        frontend_textures: FrontendTextures::new(),
     };
     let language = app.settings.language;
     let gxt_path = data_file(&app.game_root, &format!("{}.gxt", language));
@@ -2485,4 +2544,442 @@ fn the_font_has_the_infinity_sign() {
         !has_sign,
         "the game font does not have the infinity sign itself"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The pictures of the front end
+// ---------------------------------------------------------------------------
+
+/// Every screen of the rebuild and the pictures of the original it uses.
+///
+/// The rebuild has more screens than the original had; the ones the
+/// original did not have wear the picture of the screen they belong to.
+#[test]
+fn every_screen_paints_the_picture_of_the_original() {
+    let cases: Vec<(Screen, &[&str])> = vec![
+        // The start menu: the right background and the panel of the row
+        // that is selected.
+        (Screen::Title, &["1.tga", "1_play.tga"]),
+        // The play page.
+        (Screen::Intro, &["2.tga", "2_name.tga"]),
+        (Screen::PlayMenu, &["2.tga", "2_name.tga"]),
+        (Screen::MainMenu, &["2.tga", "2_name.tga"]),
+        (Screen::PausePlayMenu, &["2.tga", "2_restart.tga"]),
+        (Screen::PauseMenu, &["2.tga", "2_restart.tga"]),
+        (Screen::Briefs, &["2.tga", "2_league.tga"]),
+        (Screen::AreaSelect, &["2.tga", "2_level1.tga"]),
+        (Screen::EditName, &["2.tga", "2_name.tga"]),
+        // The list of the saved games.
+        (Screen::LoadGame, &["2.tga", "2_restart.tga"]),
+        (Screen::SaveGame, &["2.tga", "2_restart.tga"]),
+        (Screen::DeleteGame, &["2.tga", "2_restart.tga"]),
+        // The options, which the original left to the manager of the game.
+        (Screen::OptionsMenu, &["1.tga", "1_options.tga"]),
+        (Screen::ControlSettings, &["1.tga", "1_options.tga"]),
+        (Screen::AudioSetup, &["1.tga", "1_options.tga"]),
+        (Screen::LanguageSetup, &["1.tga", "1_options.tga"]),
+        (Screen::DisplaySetup, &["1.tga", "1_options.tga"]),
+        // The screens with one picture over the whole window.
+        (Screen::ViewHighScores, &["3_tables.tga"]),
+        (Screen::Credits, &["credits.tga"]),
+    ];
+
+    for (screen, expected) in cases {
+        let mut app = test_app();
+        app.screen = screen;
+        let (ctx, output) = render_frontend(&mut app, |_app, _ui| {});
+        let pictures = frontend_pictures(&ctx, &output);
+        for name in expected {
+            assert!(
+                pictures.contains(&format!("frontend/{name}")),
+                "the {screen:?} screen does not paint {name}, it paints {pictures:?}"
+            );
+        }
+    }
+}
+
+/// The game and the pause screen keep the frame of the game.
+#[test]
+fn the_game_keeps_the_frame_of_the_game() {
+    for screen in [Screen::Playing, Screen::Pause] {
+        let mut app = test_app();
+        app.screen = screen;
+        let (ctx, output) = render_frontend(&mut app, |_app, _ui| {});
+        let pictures = frontend_pictures(&ctx, &output);
+        assert!(
+            pictures.is_empty(),
+            "the {screen:?} screen paints {pictures:?}"
+        );
+    }
+}
+
+/// Moving the cursor swaps the picture of the left panel.
+#[test]
+fn moving_the_cursor_swaps_the_left_panel() {
+    let panels = ["1_play.tga", "1_options.tga", "1_quit.tga"];
+    for (row, panel) in panels.iter().enumerate() {
+        let mut app = test_app();
+        app.menu_selected = row;
+        let (ctx, output) = render_frontend(&mut app, |app, ui| app.show_title(ui));
+        let pictures = frontend_pictures(&ctx, &output);
+        assert!(
+            pictures.contains(&format!("frontend/{panel}")),
+            "row {row} does not paint {panel}, it paints {pictures:?}"
+        );
+        // The right background stays the same.
+        assert!(
+            pictures.contains(&"frontend/1.tga".to_string()),
+            "row {row} does not paint the right background"
+        );
+        // Only one panel is painted.
+        let painted_panels = pictures
+            .iter()
+            .filter(|name| name.ends_with(".tga") && name.contains("1_"))
+            .count();
+        assert_eq!(painted_panels, 1, "row {row} paints more than one panel");
+    }
+}
+
+/// The five rows of the play page have their own pictures.
+#[test]
+fn the_rows_of_the_play_page_have_their_own_pictures() {
+    let panels = [
+        "2_name.tga",
+        "2_restart.tga",
+        "2_league.tga",
+        "2_level1.tga",
+        "2_bonus1.tga",
+    ];
+    for (row, panel) in panels.iter().enumerate() {
+        let mut app = test_app();
+        app.screen = Screen::Intro;
+        app.player_slots = vec![PlayerSlot {
+            index: 0,
+            name: "JIM".to_string(),
+            active: true,
+        }];
+        app.areas = vec!["DOWNTOWN".to_string(), "PORTLAND".to_string()];
+        app.intro_selected = row;
+        let (ctx, output) = render_frontend(&mut app, |app, ui| app.show_intro(ui));
+        let pictures = frontend_pictures(&ctx, &output);
+        assert!(
+            pictures.contains(&format!("frontend/{panel}")),
+            "row {row} does not paint {panel}, it paints {pictures:?}"
+        );
+    }
+}
+
+/// The three areas have their own pictures.
+#[test]
+fn the_areas_have_their_own_pictures() {
+    for (area, panel) in ["2_level1.tga", "2_level2.tga", "2_level3.tga"]
+        .iter()
+        .enumerate()
+    {
+        let mut app = test_app();
+        app.screen = Screen::AreaSelect;
+        app.area_cursor = area;
+        let (ctx, output) = render_frontend(&mut app, |_app, _ui| {});
+        let pictures = frontend_pictures(&ctx, &output);
+        assert!(
+            pictures.contains(&format!("frontend/{panel}")),
+            "area {area} does not paint {panel}, it paints {pictures:?}"
+        );
+    }
+}
+
+/// The nine bonus stages share three pictures.
+#[test]
+fn the_bonus_stages_share_three_pictures() {
+    for (stage, panel) in [
+        "2_bonus1.tga",
+        "2_bonus1.tga",
+        "2_bonus1.tga",
+        "2_bonus2.tga",
+        "2_bonus2.tga",
+        "2_bonus2.tga",
+        "2_bonus3.tga",
+        "2_bonus3.tga",
+        "2_bonus3.tga",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut app = test_app();
+        app.screen = Screen::Intro;
+        app.intro_selected = 4;
+        app.bonus_cursor = stage;
+        let (ctx, output) = render_frontend(&mut app, |_app, _ui| {});
+        let pictures = frontend_pictures(&ctx, &output);
+        assert!(
+            pictures.contains(&format!("frontend/{panel}")),
+            "bonus stage {stage} does not paint {panel}, it paints {pictures:?}"
+        );
+    }
+}
+
+/// A dialog is drawn on the picture of the screen it was opened from.
+#[test]
+fn a_dialog_keeps_the_picture_of_its_screen() {
+    let mut app = test_app();
+    app.screen = Screen::QuitConfirm;
+    app.menu_stack = vec![Screen::PauseMenu];
+    let (ctx, output) = render_frontend(&mut app, |_app, _ui| {});
+    let pictures = frontend_pictures(&ctx, &output);
+    assert!(
+        pictures.contains(&"frontend/2.tga".to_string()),
+        "the dialog does not keep the picture of the pause menu: {pictures:?}"
+    );
+
+    // The delete dialog remembers its screen, because it does not go
+    // through the menu stack.
+    let mut app = test_app();
+    app.screen = Screen::DeleteConfirm;
+    app.delete_confirm_back = Screen::Intro;
+    let (ctx, output) = render_frontend(&mut app, |_app, _ui| {});
+    let pictures = frontend_pictures(&ctx, &output);
+    assert!(
+        pictures.contains(&"frontend/2.tga".to_string()),
+        "the delete dialog does not keep the picture of the play page: {pictures:?}"
+    );
+}
+
+/// The credits are drawn on their picture, and the header of the roll is
+/// drawn on top of the text.
+#[test]
+fn the_header_of_the_credits_is_drawn_on_top_of_the_roll() {
+    let mut app = test_app();
+    app.screen = Screen::Credits;
+    app.credits_lines = GameApp::credits_data();
+    let (ctx, output) = render_frontend(&mut app, |app, ui| {
+        app.paint_credits(ui, 400.0);
+        app.paint_credits_mask(ui);
+    });
+
+    let pictures = frontend_pictures(&ctx, &output);
+    assert!(
+        pictures.contains(&"frontend/credits.tga".to_string()),
+        "the credits have no picture: {pictures:?}"
+    );
+    assert!(
+        pictures.contains(&"frontend/mask3.tga".to_string()),
+        "the header of the credits is missing: {pictures:?}"
+    );
+
+    // The picture of the credits is behind the header.
+    let background = shape_order(&ctx, &output, "frontend/credits.tga")
+        .expect("the picture of the credits was painted");
+    let mask = shape_order(&ctx, &output, "frontend/mask3.tga").expect("the header was painted");
+    assert!(
+        background < mask,
+        "the header of the credits is not on top of the roll"
+    );
+}
+
+/// Without the pictures of the front end the menus still work.
+#[test]
+fn the_menus_work_without_the_pictures() {
+    let mut app = test_app();
+    app.game_root = PathBuf::from("/nonexistent");
+    let ctx = egui::Context::default();
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(egui::Rect::from_min_max(
+        egui::Pos2::ZERO,
+        egui::pos2(VIEWPORT.x, VIEWPORT.y),
+    ));
+    let output = ctx.run(raw, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.paint_frontend_background(ui);
+            app.show_title(ui);
+        });
+    });
+    let names = texture_names(&ctx, &output);
+    assert!(
+        !names.values().any(|name| name.starts_with("frontend/")),
+        "a picture was painted although there is none"
+    );
+}
+
+/// The texts of a menu are drawn on the black right half of the picture
+/// behind them, not on the artwork on the left.
+#[test]
+fn the_texts_of_a_menu_are_on_the_black_half() {
+    let mut app = test_app();
+    let (_ctx, output) = render_frontend(&mut app, |app, ui| app.show_title(ui));
+    let bounds = painted_bounds(&output).expect("the menu painted something");
+    assert!(
+        bounds.min.x >= MENU_TEXT_X - 0.5,
+        "the texts of the menu start on the picture on the left: {bounds:?}"
+    );
+    assert!(
+        bounds.max.x <= VIEWPORT.x + 0.5,
+        "the texts of the menu do not fit into the window: {bounds:?}"
+    );
+    // The logo of the game is at the top of the picture, so the texts
+    // start below it.
+    assert!(
+        bounds.min.y >= MENU_TEXT_TOP - 0.5,
+        "the texts of the menu are on the logo: {bounds:?}"
+    );
+}
+
+/// The texts of the high scores are drawn on the black half of the
+/// picture too, not on the logo of the game.
+#[test]
+fn the_texts_of_the_high_scores_are_on_the_black_half() {
+    let mut app = test_app();
+    app.screen = Screen::ViewHighScores;
+    app.areas = vec!["DOWNTOWN".to_string(), "PORTLAND".to_string()];
+    app.selected_high_score_area = 0;
+    let (_ctx, output) = render_frontend(&mut app, |app, ui| app.show_high_scores(ui));
+    let bounds = painted_bounds(&output).expect("the screen painted something");
+    assert!(
+        bounds.min.x >= MENU_TEXT_X - 0.5,
+        "the texts of the high scores start on the picture on the left: {bounds:?}"
+    );
+    assert!(
+        bounds.min.y >= MENU_TEXT_TOP - 0.5,
+        "the texts of the high scores are on the logo: {bounds:?}"
+    );
+    assert!(
+        bounds.max.x <= VIEWPORT.x + 0.5 && bounds.max.y <= VIEWPORT.y + 0.5,
+        "the texts of the high scores do not fit into the window: {bounds:?}"
+    );
+}
+
+/// Every screen of the front end still fits into the window when it is
+/// drawn on the picture of the original.
+#[test]
+fn the_screens_fit_into_the_window_with_the_picture() {
+    let screens: Vec<(&str, Screen, fn(&mut GameApp, &mut egui::Ui))> = vec![
+        ("title", Screen::Title, |app, ui| app.show_title(ui)),
+        ("play_menu", Screen::PlayMenu, |app, ui| {
+            app.show_play_menu(ui)
+        }),
+        ("pause_menu", Screen::PauseMenu, |app, ui| {
+            app.show_pause_menu(ui)
+        }),
+        ("pause_play_menu", Screen::PausePlayMenu, |app, ui| {
+            app.show_pause_play_menu(ui)
+        }),
+        ("intro", Screen::Intro, |app, ui| app.show_intro(ui)),
+        ("area_select", Screen::AreaSelect, |app, ui| {
+            app.show_area_select(ui)
+        }),
+        ("options", Screen::OptionsMenu, |app, ui| {
+            app.show_options_menu(ui)
+        }),
+        ("audio_setup", Screen::AudioSetup, |app, ui| {
+            app.show_audio_setup(ui)
+        }),
+        ("display_setup", Screen::DisplaySetup, |app, ui| {
+            app.show_display_setup(ui)
+        }),
+        ("control_settings", Screen::ControlSettings, |app, ui| {
+            app.show_control_settings(ui)
+        }),
+        ("language_setup", Screen::LanguageSetup, |app, ui| {
+            app.show_language_setup(ui)
+        }),
+        ("load_game", Screen::LoadGame, |app, ui| {
+            app.show_load_game(ui)
+        }),
+        ("save_game", Screen::SaveGame, |app, ui| {
+            app.show_save_game(ui)
+        }),
+        ("delete_game", Screen::DeleteGame, |app, ui| {
+            app.show_delete_game(ui)
+        }),
+        ("briefs", Screen::Briefs, |app, ui| app.show_briefs(ui)),
+        ("edit_name", Screen::EditName, |app, ui| {
+            app.show_edit_name(ui)
+        }),
+        ("high_scores", Screen::ViewHighScores, |app, ui| {
+            app.show_high_scores(ui)
+        }),
+        ("quit_confirm", Screen::QuitConfirm, |app, ui| {
+            app.show_quit_confirm(ui)
+        }),
+    ];
+
+    for (name, screen, draw) in screens {
+        let mut app = test_app();
+        app.screen = screen;
+        app.player_slots = vec![PlayerSlot {
+            index: 0,
+            name: "JIM".to_string(),
+            active: true,
+        }];
+        app.areas = vec![
+            "DOWNTOWN".to_string(),
+            "PORTLAND".to_string(),
+            "FINALE".to_string(),
+        ];
+        let (_ctx, output) = render_frontend(&mut app, draw);
+        let bounds = painted_bounds(&output).expect("the screen painted something");
+        assert!(
+            bounds.min.x >= -0.5
+                && bounds.min.y >= -0.5
+                && bounds.max.x <= VIEWPORT.x + 0.5
+                && bounds.max.y <= VIEWPORT.y + 0.5,
+            "the {name} screen does not fit into {VIEWPORT:?}: {bounds:?}"
+        );
+    }
+}
+
+/// Write the screens of the front end as pictures, so they can be looked
+/// at.
+///
+/// The pictures are written into `target/frontend-preview`; the folder can
+/// be changed with the environment variable `GTA2_PREVIEW_DIR`.
+#[test]
+#[ignore]
+fn write_the_previews_of_the_front_end() {
+    let folder =
+        std::env::var("GTA2_PREVIEW_DIR").unwrap_or_else(|_| "target/frontend-preview".to_string());
+    let folder = PathBuf::from(folder);
+
+    let screens: Vec<(&str, Screen, fn(&mut GameApp, &mut egui::Ui))> = vec![
+        ("title", Screen::Title, |app, ui| app.show_title(ui)),
+        ("play_menu", Screen::PlayMenu, |app, ui| {
+            app.show_play_menu(ui)
+        }),
+        ("pause_menu", Screen::PauseMenu, |app, ui| {
+            app.show_pause_menu(ui)
+        }),
+        ("area_select", Screen::AreaSelect, |app, ui| {
+            app.show_area_select(ui)
+        }),
+        ("options", Screen::OptionsMenu, |app, ui| {
+            app.show_options_menu(ui)
+        }),
+        ("high_scores", Screen::ViewHighScores, |app, ui| {
+            app.show_high_scores(ui)
+        }),
+        ("credits", Screen::Credits, |app, ui| {
+            app.paint_credits(ui, 400.0);
+            app.paint_credits_mask(ui);
+        }),
+    ];
+
+    for (name, screen, draw) in screens {
+        let mut app = test_app();
+        app.screen = screen;
+        app.player_slots = vec![PlayerSlot {
+            index: 0,
+            name: "JIM".to_string(),
+            active: true,
+        }];
+        app.areas = vec![
+            "DOWNTOWN".to_string(),
+            "PORTLAND".to_string(),
+            "FINALE".to_string(),
+        ];
+        app.credits_lines = GameApp::credits_data();
+        let (ctx, output) = render_frontend(&mut app, draw);
+        let pixels = preview::render_frame(&ctx, &output, VIEWPORT.x as usize, VIEWPORT.y as usize);
+        let path = folder.join(format!("{name}.png"));
+        preview::write_png(&path, VIEWPORT.x as usize, VIEWPORT.y as usize, &pixels);
+        println!("wrote {}", path.display());
+    }
 }

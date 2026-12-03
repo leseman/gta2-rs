@@ -31,6 +31,8 @@ mod app;
 mod audio;
 mod cheats;
 mod fonts;
+mod frontend;
+mod frontend_tga;
 mod gameplay;
 mod icon;
 mod menu;
@@ -69,6 +71,10 @@ pub(in crate::game) use self::cheats::*;
 #[allow(unused_imports)]
 pub(in crate::game) use self::fonts::*;
 #[allow(unused_imports)]
+pub(in crate::game) use self::frontend::*;
+#[allow(unused_imports)]
+pub(in crate::game) use self::frontend_tga::*;
+#[allow(unused_imports)]
 pub(in crate::game) use self::gameplay::*;
 #[allow(unused_imports)]
 pub(in crate::game) use self::menu::*;
@@ -99,3 +105,6 @@ pub use self::icon::app_icon;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod preview;

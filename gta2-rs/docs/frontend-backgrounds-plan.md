@@ -3,10 +3,22 @@
 Research notes and an implementation plan for using the original
 `data/frontend/*.tga` images as the backgrounds of the rebuild's front end.
 
-This is a **plan document**. No implementation has started. It records how the
-original game composes the menu screens, the decisions taken for the rebuild,
-and a phased, individually shippable path to reproduce them. Font rendering is
-out of scope here and is tracked separately in `docs/fonts-plan.md`.
+This document records how the original game composes the menu screens, the
+decisions taken for the rebuild, and the path that was followed to reproduce
+them. Font rendering is out of scope here and is tracked separately in
+`docs/fonts-plan.md`.
+
+**Status:** the plan has been implemented. The decoder lives in
+`src/game/frontend_tga.rs`, the pictures, the design space and the screen
+mapping in `src/game/frontend.rs`. `src/game/preview.rs` writes the screens
+of the front end as PNG files, so they can be compared with the original
+without starting the game:
+
+```text
+cargo test --lib write_the_previews -- --ignored
+```
+
+The pictures are written into `target/frontend-preview`.
 
 ## Bottom line
 
@@ -211,7 +223,9 @@ Scaling modes to support (a setting, not per screen):
 ## Rebuild screen mapping
 
 The rebuild's `Screen` enum (`src/game/state.rs`) does not match the original's
-`MenuPages`. Suggested mapping:
+`MenuPages`. The rebuild has more screens than the original had, so the extra
+ones wear the picture of the screen they belong to. The table below is what
+the game does now (`src/game/frontend.rs`).
 
 | Rebuild screen | Original equivalent | Background |
 |---|---|---|
@@ -220,12 +234,37 @@ The rebuild's `Screen` enum (`src/game/state.rs`) does not match the original's
 | `AreaSelect` | play page (area arrows) | `2.tga` + `2_level1..3` by area |
 | `OptionsMenu` and its sub-pages | start-menu OPTIONS / manager | `1.tga` + `1_options` (static) |
 | `LoadGame` / `SaveGame` / `DeleteGame` | resume saved status / save list | `2.tga` + `2_restart` |
-| `ViewHighScores` | `HiScoresDisplay` | `3_tables.tga` full |
-| `Results` | dead / area complete / game complete | `playerdead` / `levelcomplete` / `gamecomplete` full, by outcome |
+| `ViewHighScores` | `HiScoresDisplay` | `3_tables.tga` full, the texts on the black right half |
 | `Credits` | `Credits_17` | `credits.tga` full + `mask3.tga` header |
-| `Pause`, `PauseMenu` | in-game overlay | keep the gameplay frame (no frontend TGA) |
-| `MainMenu`, `PausePlayMenu` | play page (pause variant; both reuse `show_play_menu`) | `2.tga` + left panel, same as `PlayMenu` |
-| confirm dialogs (`QuitConfirm`, `NewGameConfirm`, ...) | delete-player dialog | keep the current screen's background |
+| `Playing`, `Pause` | the game | keep the gameplay frame (no frontend TGA) |
+| `MainMenu`, `PausePlayMenu` | play page (pause variant) | `2.tga` + left panel, same as `PlayMenu` |
+| `PauseMenu`, `Briefs` | in-game overlay | `2.tga` + left panel (see below) |
+| `EditName` | player name entry | `2.tga` + `2_name` |
+| confirm dialogs (`QuitConfirm`, `NewGameConfirm`, ...) | delete-player dialog | keep the background of the screen they were opened from |
+
+### The screens the original did not have
+
+The rebuild has screens the original never had. They were dressed as
+follows, and the reasons are:
+
+- **`PlayMenu`** (start / load / delete / back) is a sub-menu of the play
+  page, so it gets `2.tga` and the panel of the row that is selected.
+  "Start new game" and "Delete game" work on the player and get `2_name`;
+  "Load game" and "Back" work on the saved games and get `2_restart`.
+- **`PausePlayMenu`** (save / start / load / delete / back) follows the same
+  rule: the rows about the player get `2_name`, the others `2_restart`.
+- **`PauseMenu` and `Briefs`** are opened while the game is running. The
+  original drew them over the frozen game frame; the rebuild replaces the
+  game screen while the menu is open, so they wear the play page instead:
+  `2.tga` with `2_restart` for "Resume game" and "Quit game", `2_name` for
+  "Play", `2_level1..3` for "Map", `2_league` for "Stats" and "Briefs", and
+  `1_options` for "Options".
+- **`EditName`** is the name entry of the original play page, so it gets
+  `2.tga` + `2_name`.
+- **The confirm dialogs** are drawn on the picture of the screen they were
+  opened from, the way the original drew its delete-player dialog on the
+  play page. The delete dialog remembers its screen (`delete_confirm_back`),
+  the others use the menu stack.
 
 Options are a rebuild-only expansion: the original leaves to the GTA2 Manager,
 so reusing `1.tga` + `1_options` for the internal options screens is a
@@ -250,10 +289,41 @@ reasonable, faithful-looking choice.
 6. **Do not depend on dead assets.** `3.tga`, `mask.tga`, `mask2.tga`,
    `demoinfo.tga`, `old 1.tga` are not part of the plan.
 
+### The format of the files, as it really is
+
+The decoder in `src/game/frontend_tga.rs` follows what the files hold, not
+what a Targa file is supposed to hold:
+
+- The header is **18 bytes without the image identification field**: bytes 0-1
+  are the colour map type, 2-3 the image type, 4-9 the colour map, 10-11 the
+  x origin, 12-13 the width, 14-15 the height, 16 the number of bits per
+  pixel and 17 the descriptor. A standard header would be one byte longer and
+  would put the colour map type and the image type one byte later.
+- Only image type 2 (uncompressed true colour) is used; there is no colour
+  map.
+- 16 bits per pixel are RGB555, little endian: `R=(v>>10)&31`,
+  `G=(v>>5)&31`, `B=v&31`, each widened to eight bits with
+  `(c<<3)|(c>>2)`. The pictures are opaque, so the alpha is 255 - even
+  though the descriptor of some of them claims an attribute bit and some
+  pixels have it set.
+- 24 bits per pixel are BGR. Only `old 1.tga` uses them, and that file is
+  never loaded; the path is there as a safety net.
+- The rows come bottom up unless the descriptor has bit `0x20` set. All the
+  shipped files are bottom up.
+- Exactly `width * height * bytes_per_pixel` bytes are read after the
+  header. What follows - the 26-byte Targa 2.0 footer and, for some files,
+  a few more bytes - is ignored.
+- The dimensions of the files can be checked against their size: the left
+  panels are 278×480 (266924 bytes), the right backgrounds 362×480
+  (347564), the full screens 640×480 (614444) and `mask3.tga` is 451×144.
+
 ## Phased plan
 
 Each phase is independently shippable and must not regress the current menus.
 Phases 1–2 are pure infrastructure and can land without any visible change.
+
+All the phases below have been carried out. The notes after each phase say
+what the game does today.
 
 ### Phase 0 — Documentation and decisions (this document)
 
@@ -293,6 +363,11 @@ Tasks:
 **Acceptance:** all 26 files decode; dimensions and a few known pixels match;
 malformed input returns `None`.
 
+**Done:** `src/game/frontend_tga.rs` holds `TgaImage` and `decode_tga`, with
+tests for the 16 and 24 bit pictures, the row order, the attribute bit, the
+trailing bytes and the broken files. A test decodes every file of
+`data/frontend` and checks the sizes of the ones that matter.
+
 ### Phase 2 — Texture cache and design-space layout
 
 **Goal:** reusable loading and coordinate helpers, still with no screen changes.
@@ -317,6 +392,13 @@ to `movie_display_size`), `src/game/app.rs` (cache field).
 
 **Acceptance:** helpers compile and are tested; nothing visible changes yet.
 
+**Done:** the cache and the helpers live in `src/game/frontend.rs`. The cache
+holds the textures of the pictures, remembers the ones it could not read and
+throws them away when the egui context is replaced. `frontend_rect()` fits
+the 640×480 design space into the window, `design_scale()`, `design_pos()`
+and `design_rect()` convert the coordinates, and `paint_picture()` and
+`paint_two()` draw the pictures.
+
 ### Phase 3 — Static two-piece backgrounds on the main screens
 
 **Goal:** first visible result, with a fixed left panel.
@@ -338,6 +420,11 @@ Tasks:
 **Acceptance:** title and play screens show the correct art; window resizing
 keeps 4:3 with bars; input and navigation are unchanged.
 
+**Done:** `paint_frontend_background()` is called once in the `CentralPanel`
+of `app.rs`, before the screen is drawn. The panel of the front end has no
+margin, so the whole window is the design space and the black bars around
+the picture show.
+
 ### Phase 4 — Selection-driven left panel
 
 **Goal:** reproduce the original "art changes as you move the cursor" behaviour.
@@ -356,6 +443,10 @@ Tasks:
 
 **Acceptance:** moving the highlight swaps the left artwork with no per-frame
 decode (cache hit); the seam at `x = 278` stays aligned.
+
+**Done:** the panel is picked in `frontend_background()` from the row that is
+selected. The bonus stages share three pictures, the way the original does:
+A to C get `2_bonus1`, D to F `2_bonus2` and G to I `2_bonus3`.
 
 ### Phase 5 — Full-screen screens
 
@@ -377,6 +468,12 @@ Tasks:
 
 **Acceptance:** each screen uses the right image; the credits header overlays
 the scroll; text remains readable.
+
+**Done:** `ViewHighScores` gets `3_tables.tga`, the credits get `credits.tga`
+with `mask3.tga` (451×144 at design `(85, 0)`) on top of the scrolling text.
+The results screen of the rebuild was removed with the score table, so
+`playerdead.tga`, `levelcomplete.tga` and `gamecomplete.tga` are not used; a
+screen that needs them can pick them up from the same place.
 
 ### Phase 6 — Align text and overlays to the 640×480 design space
 
@@ -403,6 +500,18 @@ Tasks:
 **Acceptance:** text and arrows land on the original positions at any window
 size; visual comparison against the original screens.
 
+**Done (partly):** the texts of the menus are no longer drawn over the whole
+window but over the black right half of the picture, below the logo of the
+game: `menu_area()` in `src/game/frontend.rs` returns the area from design
+`(300, 130)` to `(640, 480)`, and the screen is drawn inside it. The title
+screen does not write "GTA2" any more, because the logo is part of the
+picture. The high scores use the same area: `3_tables.tga` has the logo at
+the top and a portrait on the left, and its right half is black, so the
+texts of the screen belong there. The exact positions of the original
+(`x = 300`, the rows at `y = 250/270/290` and so on) are still open: the rows
+of the rebuild differ from the rows of the original, so they would have to be
+worked out screen by screen.
+
 ### Phase 7 — Robustness, fallbacks and polish
 
 **Goal:** make it safe on every install and tidy the edges.
@@ -420,6 +529,11 @@ Tasks:
 
 **Acceptance:** runs with and without frontend assets; no panics; no log spam.
 
+**Done:** a picture that is missing or broken is remembered, so it is not
+looked for again; the screen keeps its plain background and the menu stays
+usable. The pictures are read when they are first needed, so the start of
+the game is not held up by them.
+
 ### Phase 8 — Optional tooling and regression fixtures
 
 **Goal:** make future changes safe and comparable.
@@ -431,6 +545,22 @@ Tasks:
 - Optional: a manifest test that every file named in the mapping table exists.
 
 **Acceptance:** tooling is off by default and builds without extra crates.
+
+**Done:** `src/game/preview.rs` draws a frame of the game into a picture and
+writes it as a PNG file, without any crate: the picture is stored in blocks
+that are not compressed, which the readers of PNG understand as well as the
+compressed ones. The test `write_the_previews_of_the_front_end` writes the
+screens of the front end into `target/frontend-preview`; it is marked
+`#[ignore]`, so it only runs when it is asked for:
+
+```text
+cargo test --lib write_the_previews -- --ignored
+```
+
+The tests of the game check that every screen paints the picture it should,
+that moving the cursor swaps the panel, that a dialog keeps the picture of
+its screen, that the header of the credits is drawn on top of the roll and
+that every screen still fits into the window.
 
 ## Risks and mitigations
 
