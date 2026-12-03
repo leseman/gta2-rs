@@ -430,7 +430,11 @@ impl MapRenderer {
 
             // Walk inwards from this edge position, looking for a road column
             // that matches the driving direction and has a clear lane.
-            let (mut x, mut y) = (start_x, start_y);
+            let (x, y) = (start_x, start_y);
+            // The scan looks at the tile the edge position points to; it
+            // gives up as soon as the tile is not a road of the right
+            // direction, so the loop body always leaves it.
+            #[allow(clippy::never_loop)]
             for _ in 0..64 {
                 let xi = x.round() as i32;
                 let yi = y.round() as i32;

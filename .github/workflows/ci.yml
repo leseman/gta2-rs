@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check the formatting
+        run: cargo fmt --all -- --check
+
+      - name: Build the game
+        run: cargo build --release --bin gta2
+
+      - name: Lint
+        # The code is not free of warnings yet (the reverse engineering
+        # notes come first), so they are reported but do not fail the
+        # build.
+        run: cargo clippy --all-targets
+
+# The tests of the game read the data of the original game, which is
+# copyrighted and cannot be part of the repository, so they cannot run here.
+# They are run locally against an install of GTA2:
+#
+#     GTA2_GAME_ROOT=~/Documents/GTA2 cargo test

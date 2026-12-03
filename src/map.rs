@@ -2333,7 +2333,7 @@ mod tests {
         );
 
         // Column at (0,0) should have a stack of blocks
-        if let Some(ref col) = map.columns[0 * 256 + 0] {
+        if let Some(ref col) = map.columns[0] {
             assert!(col.height > 0);
             assert!(!col.block_ids.is_empty());
         }
