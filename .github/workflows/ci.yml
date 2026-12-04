@@ -35,6 +35,19 @@ jobs:
         # build.
         run: cargo clippy --all-targets
 
+  audit:
+    # The dependencies of the game are checked for known vulnerabilities.
+    # The advisories that are accepted are listed in `.cargo/audit.toml`,
+    # with the reason why they are accepted.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3d42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the dependencies for vulnerabilities
+        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
 # The tests of the game read the data of the original game, which is
 # copyrighted and cannot be part of the repository, so they cannot run here.
 # They are run locally against an install of GTA2:

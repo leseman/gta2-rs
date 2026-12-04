@@ -219,6 +219,15 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
   them, there are no known failures
 - Add tests for new modules when possible
 
+### Dependencies
+- The dependencies are checked for known vulnerabilities with `cargo audit`
+  (the advisories of [RustSec](https://rustsec.org/advisories)).  The check
+  runs in the CI as well.
+- An advisory that is accepted is listed in `.cargo/audit.toml`, with the
+  reason why it is accepted.
+- A crate that is yanked in the lock file is fixed with
+  `cargo update -p <crate>`.
+
 ## Notes for Future Work
 
 ### Planned Refactoring

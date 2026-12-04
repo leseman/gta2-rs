@@ -132,6 +132,18 @@ GTA2_GAME_ROOT=~/Games/GTA2 cargo test
 The tests of the parsers and of the renderer are skipped when the data is not
 there.
 
+### Dependencies
+
+The dependencies of the game are checked for known vulnerabilities with
+[cargo-audit](https://rustsec.github.io/cargo-audit/):
+
+```sh
+cargo audit
+```
+
+The advisories that are accepted are listed in `.cargo/audit.toml`, with the
+reason why they are accepted.  The check runs in the CI as well.
+
 ## Settings File (`gta2.toml`)
 
 The game uses `gta2.toml` for persistent settings - in the working

@@ -1,0 +1,24 @@
+# The configuration of `cargo audit`.
+#
+# `cargo audit` reads this file; see
+# https://rustsec.github.io/cargo-audit/ and the advisories of RustSec:
+# https://rustsec.org/advisories
+#
+# Every ignored advisory needs a reason, so it is clear why it is accepted
+# and when it has to be looked at again.
+
+[advisories]
+ignore = [
+    # The zbus crates are unmaintained (2026-10-16).  They come with
+    # `accesskit_atspi_common`, the AT-SPI bridge of the screen readers of
+    # Linux, which the `accesskit` feature of eframe pulls in.  They are only
+    # built on Linux, they have no known vulnerability and there is no fixed
+    # version to move to.
+    "RUSTSEC-2026-0370", # zvariant
+    "RUSTSEC-2026-0371", # zbus_names
+    "RUSTSEC-2026-0372", # zvariant_derive
+]
+# The crates that are not maintained any more are reported, but they do not
+# fail the audit: the game does not use them for anything but the screen
+# readers of Linux.
+informational_warnings = ["unmaintained"]
