@@ -1,6 +1,27 @@
 //! The heads-up display: health, armour, score and the weapon icons.
 
 use super::*;
+use crate::sty_font::TextStyle;
+
+/// The font of the HUD: **font 1** of the style file of the city.
+///
+/// The city styles (`wil`, `bil`, `ste`) hold seven fonts; font 1 is the
+/// small one (12x25 pixels) that has the lower case letters as well.  The
+/// original game draws the text of the city with the fonts of its style
+/// file, so the HUD uses them too (the notes §28.3).
+pub(super) const HUD_FONT: usize = 1;
+
+/// The height of a line of the HUD font, in the pixels of the unscaled font.
+///
+/// This is the fallback for when the style file has no such font; the real
+/// value is read from the style file (see [`crate::sty_font::StyFont::line_height`]).
+pub(super) const HUD_LINE_HEIGHT: f32 = 25.0;
+
+/// The width of a space of the HUD font, in the pixels of the unscaled font.
+///
+/// This is the fallback for when the style file has no such font; the real
+/// value is read from the style file (see [`crate::sty_font::StyFont::space_advance`]).
+pub(super) const HUD_SPACE_ADVANCE: f32 = 12.0;
 
 /// The sign the HUD shows under the icon of a weapon with infinite ammo.
 ///
@@ -24,12 +45,14 @@ pub(super) fn ammo_text(weapon: &crate::weapons::Weapon) -> String {
 
 /// The width of the column with the clock, the bars and the money.
 pub(super) const BAR_WIDTH: f32 = 120.0;
-/// The size of the clock of the day.
-pub(super) const CLOCK_SIZE: f32 = 28.0;
-/// The size of the ammo counter.
-pub(super) const AMMO_SIZE: f32 = 20.0;
-/// The size of the money.
-pub(super) const MONEY_SIZE: f32 = 21.0;
+/// The height of a line of the clock of the day, in screen pixels.
+pub(super) const CLOCK_HEIGHT: f32 = 33.0;
+/// The height of a line of the ammo counter, in screen pixels.
+pub(super) const AMMO_HEIGHT: f32 = 25.0;
+/// The height of a line of the money, in screen pixels.
+pub(super) const MONEY_HEIGHT: f32 = 25.0;
+/// The height of a line of the name of the radio station, in screen pixels.
+pub(super) const RADIO_NAME_HEIGHT: f32 = 30.0;
 
 /// The places of the parts of the HUD.
 ///
@@ -76,7 +99,7 @@ pub(super) fn hud_layout(screen: egui::Rect, icon_size: [usize; 2]) -> HudLayout
     let ammo_top = icon.bottom() + 2.0;
     // The column below the clock and the weapon starts under the taller of
     // the two, so that nothing overlaps.
-    let column_top = (top + CLOCK_SIZE + 8.0).max(ammo_top + AMMO_SIZE + 4.0);
+    let column_top = (top + CLOCK_HEIGHT + 8.0).max(ammo_top + AMMO_HEIGHT + 4.0);
     HudLayout {
         icon,
         ammo_top,
@@ -88,6 +111,27 @@ pub(super) fn hud_layout(screen: egui::Rect, icon_size: [usize; 2]) -> HudLayout
 }
 
 impl MapRenderer {
+    /// The style of a piece of HUD text.
+    ///
+    /// The HUD is drawn with font 1 of the style file of the city.  The text
+    /// is scaled so that a line of it is `height` pixels tall; the glyphs of
+    /// the font are smaller than their cell, so the line of text is a little
+    /// taller than the letters in it.
+    fn hud_style(&self, height: f32, color: egui::Color32) -> TextStyle {
+        // The real metrics of the font are read from the style file; the
+        // constants are the fallback for a style file without the font.
+        let line = self
+            .hud_font
+            .line_height(HUD_FONT)
+            .unwrap_or(HUD_LINE_HEIGHT)
+            .max(1.0);
+        let space = self
+            .hud_font
+            .space_advance(HUD_FONT)
+            .unwrap_or(HUD_SPACE_ADVANCE);
+        TextStyle::new(HUD_FONT, height / line, color, height).with_space_advance(space)
+    }
+
     /// Draw the heads-up display on the right side of the screen.
     ///
     /// The clock of the day, the armour and the health bars and the money -
@@ -106,12 +150,16 @@ impl MapRenderer {
         // not sit on top of the weapon in the top right corner.
         if let Some(ref name) = self.radio_station_name {
             if self.radio_station_timer > 0.0 {
-                painter.text(
+                let style = self.hud_style(
+                    RADIO_NAME_HEIGHT,
+                    egui::Color32::from_rgb(90, 150, 255), // Same color as armour bar
+                );
+                self.hud_font.draw_text(
+                    &painter,
                     egui::pos2(screen.left() + 18.0, screen.top() + 4.0),
                     egui::Align2::LEFT_TOP,
                     name,
-                    egui::FontId::proportional(26.0),
-                    egui::Color32::from_rgb(90, 150, 255), // Same color as armour bar
+                    &style,
                 );
             }
         }
@@ -137,12 +185,13 @@ impl MapRenderer {
         let right = layout.right;
         let top = layout.top;
 
-        painter.text(
+        let clock_style = self.hud_style(CLOCK_HEIGHT, egui::Color32::WHITE);
+        self.hud_font.draw_text(
+            &painter,
             egui::pos2(right, top),
             egui::Align2::RIGHT_TOP,
-            clock,
-            egui::FontId::proportional(CLOCK_SIZE),
-            egui::Color32::WHITE,
+            &clock,
+            &clock_style,
         );
 
         if let (Some((_, ammo)), Some(texture)) = (weapon, icon) {
@@ -153,12 +202,13 @@ impl MapRenderer {
                 egui::Color32::WHITE,
             );
             // The ammo underneath the icon.
-            painter.text(
+            let ammo_style = self.hud_style(AMMO_HEIGHT, egui::Color32::WHITE);
+            self.hud_font.draw_text(
+                &painter,
                 egui::pos2(layout.weapon_right, layout.ammo_top),
                 egui::Align2::RIGHT_TOP,
-                ammo,
-                egui::FontId::proportional(AMMO_SIZE),
-                egui::Color32::WHITE,
+                &ammo,
+                &ammo_style,
             );
         }
 
@@ -201,12 +251,13 @@ impl MapRenderer {
         y += BAR_HEIGHT + 12.0;
 
         // The money.
-        painter.text(
+        let money_style = self.hud_style(MONEY_HEIGHT, egui::Color32::from_rgb(120, 230, 120));
+        self.hud_font.draw_text(
+            &painter,
             egui::pos2(right, y),
             egui::Align2::RIGHT_TOP,
-            format!("${}", player.score()),
-            egui::FontId::proportional(MONEY_SIZE),
-            egui::Color32::from_rgb(120, 230, 120),
+            &format!("${}", player.score()),
+            &money_style,
         );
     }
 

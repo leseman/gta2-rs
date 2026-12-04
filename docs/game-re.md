@@ -1587,6 +1587,21 @@ This is a deliberate deviation from the original game, which shows the
 armour and the health as small icons at the top left and the score as a
 number in the top right.
 
+The text of the HUD is drawn with **font 1** of the style file of the
+city (`wil`, `bil`, `ste`): the small font (12x25 pixels) that has the
+lower case letters as well.  The other fonts of the city are the big
+in-game font (font 0), the font of the cars (font 2) and the font of the
+streets (font 5); the menu font of the front end is font 4 of
+`fstyle.sty` (§33.5).
+
+The style file of the city is shared with the fonts of the HUD, so the
+data of the file is not copied (`MapRenderer::sty_file` is an
+`Arc<StyFile>`).
+
+The characters the font does not have - the infinity sign of the infinite
+ammo, for example - are drawn with the fallback font of egui, so the text
+never disappears.
+
 ### 28.4 The death and the hospital
 
 The player dies when the health reaches zero.  The game then takes the

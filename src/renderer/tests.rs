@@ -25,6 +25,7 @@ use super::powerups::{PowerUp, POWERUP_DURATION};
 use super::traffic::{ParkedCarSprite, TrafficModels, BLOCK_ARROW_LEFT, CAR_MAX_HEALTH};
 use super::*;
 use crate::map::SlopeGradient;
+use crate::sty_font::TextStyle;
 
 fn point_in_triangle(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> bool {
     let d1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
@@ -417,12 +418,14 @@ fn tunnel_map() -> GmpMap {
 }
 
 fn test_renderer() -> MapRenderer {
+    let sty_file = Arc::new(StyFile {
+        version: 0,
+        sections: Vec::new(),
+        tile_groups: crate::sty::TileGroups::default(),
+    });
     MapRenderer {
-        sty_file: StyFile {
-            version: 0,
-            sections: Vec::new(),
-            tile_groups: crate::sty::TileGroups::default(),
-        },
+        sty_file: sty_file.clone(),
+        hud_font: StyFont::from_shared(sty_file),
         tiles: Vec::new(),
         texture_cache: TileTextureCache::new(),
         camera: MapCamera::new(),
@@ -471,8 +474,10 @@ fn test_renderer_with_sty() -> MapRenderer {
     let Ok(data) = std::fs::read(crate::test_data::data_file("wil.sty")) else {
         return renderer;
     };
-    renderer.sty_file = crate::sty::StyFile::parse(&data).unwrap();
+    renderer.sty_file = Arc::new(crate::sty::StyFile::parse(&data).unwrap());
     renderer.pal_data = renderer.sty_file.extract_palette_data();
+    // The fonts of the HUD come from the same style file.
+    renderer.hud_font = StyFont::from_shared(renderer.sty_file.clone());
     renderer
 }
 
@@ -2469,7 +2474,7 @@ fn the_hud_shows_the_infinity_sign_for_infinite_ammo() {
 /// the bars, so it cannot reach the weapon.
 #[test]
 fn the_parts_of_the_hud_do_not_overlap() {
-    use super::hud::{hud_layout, AMMO_SIZE, BAR_WIDTH, MONEY_SIZE};
+    use super::hud::{hud_layout, AMMO_HEIGHT, BAR_WIDTH, MONEY_HEIGHT};
 
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
 
@@ -2480,7 +2485,7 @@ fn the_parts_of_the_hud_do_not_overlap() {
         "the ammo is under the icon"
     );
     assert!(
-        layout.column_top >= layout.ammo_top + AMMO_SIZE,
+        layout.column_top >= layout.ammo_top + AMMO_HEIGHT,
         "the bars and the money are below the ammo"
     );
     assert!(
@@ -2491,29 +2496,78 @@ fn the_parts_of_the_hud_do_not_overlap() {
     // Without a weapon the column still starts under the clock.
     let layout = hud_layout(screen, [0, 0]);
     assert!(
-        layout.column_top >= screen.top() + 12.0 + super::hud::CLOCK_SIZE,
+        layout.column_top >= screen.top() + 12.0 + super::hud::CLOCK_HEIGHT,
         "the bars and the money are below the clock"
     );
 
     // The money is in the column of the bars, so it cannot reach the weapon.
-    // The default egui font is wider than the font of the game, so this is
-    // the worst case.
+    // The money is drawn with the font of the game, so the maximum score has
+    // to fit into the column.
+    let mut font = wil_fonts();
     let ctx = egui::Context::default();
     let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
     // The pictures of a frame are applied by the renderer; this frame is
     // only run to build the fonts, so its pictures are dropped with it.
     output.textures_delta.clear();
-    let galley = ctx.fonts_mut(|f| {
-        f.layout_no_wrap(
-            "$9,999,999".to_string(),
-            egui::FontId::proportional(MONEY_SIZE),
-            egui::Color32::WHITE,
-        )
-    });
+    let line = font
+        .line_height(super::hud::HUD_FONT)
+        .expect("the line height of the font");
+    let style = TextStyle::new(
+        super::hud::HUD_FONT,
+        MONEY_HEIGHT / line,
+        egui::Color32::WHITE,
+        MONEY_HEIGHT,
+    );
+    let size = font.measure_text(&ctx, "$9,999,999", &style);
     assert!(
-        galley.size().x <= BAR_WIDTH,
-        "the money fits in its column: {} pt",
-        galley.size().x
+        size.x <= BAR_WIDTH,
+        "the money fits in its column: {} px",
+        size.x
+    );
+}
+
+/// The fonts of the style file of the city, for the tests.
+fn wil_fonts() -> StyFont {
+    let data = std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty");
+    StyFont::from_data(&data).expect("the fonts of wil.sty")
+}
+
+/// The HUD is drawn with the font of the style file of the city.
+///
+/// The text of the HUD is drawn with **font 1** of the style file, so the
+/// glyphs of the game are uploaded when the HUD is drawn.
+#[test]
+fn the_hud_is_drawn_with_the_font_of_the_style_file() {
+    let data = std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty");
+    let sty = StyFile::parse(&data).expect("wil.sty parses");
+    let pal = sty.extract_palette_data();
+    let mut renderer = MapRenderer::new(sty, pal).expect("renderer");
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.clock = 12.0 * 60.0;
+    renderer.screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| renderer.draw_hud(ui));
+    });
+    let names: Vec<String> = {
+        let pictures = frame_pictures(&output);
+        let manager = ctx.tex_manager();
+        let manager = manager.read();
+        pictures
+            .keys()
+            .filter_map(|id| manager.meta(*id).map(|meta| meta.name.clone()))
+            .collect()
+    };
+    // The pictures of a frame are applied by the renderer; the tests only
+    // look at the names of the pictures, so they are dropped with the frame.
+    output.textures_delta.clear();
+
+    assert!(
+        names
+            .iter()
+            .any(|name| name.starts_with(&format!("sty_font_{}_", super::hud::HUD_FONT))),
+        "the glyphs of font 1 are uploaded: {names:?}"
     );
 }
 
@@ -3047,12 +3101,14 @@ fn walkable_flat_map() -> GmpMap {
 }
 
 fn bare_renderer() -> MapRenderer {
+    let sty_file = Arc::new(StyFile {
+        version: 0,
+        sections: Vec::new(),
+        tile_groups: crate::sty::TileGroups::default(),
+    });
     MapRenderer {
-        sty_file: StyFile {
-            version: 0,
-            sections: Vec::new(),
-            tile_groups: crate::sty::TileGroups::default(),
-        },
+        sty_file: sty_file.clone(),
+        hud_font: StyFont::from_shared(sty_file),
         tiles: Vec::new(),
         texture_cache: TileTextureCache::new(),
         camera: MapCamera::new(),

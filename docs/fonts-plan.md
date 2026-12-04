@@ -16,16 +16,17 @@ later phases are not.
 - The **credits roll is drawn with the fonts of the same file**: font 13
   (white) for the text, font 11 (blue) for the names of the team and font 12
   (red) for the headings of the sections.
-- The **HUD** uses **egui with the standard font** of egui.  The results
-  screen with its score table is obsolete - no menu item leads to it - and
-  was removed.
+- The **HUD** is drawn with **font 1 of the style file of the city**
+  (`wil`, `bil`, `ste`): the small font (12x25 pixels) that has the lower
+  case letters as well (`src/renderer/hud.rs`).  The results screen with its
+  score table is obsolete - no menu item leads to it - and was removed.
   - The TrueType font of the original game (`MicrogrammaD-Bold.ttf`) is not
     used any more: it is not ours to publish, and the bitmap font of the
     game is the one that counts.  The characters the bitmap font does not
     have are drawn with the standard font of egui.
-  - HUD `renderer/hud.rs`: `INFINITE_AMMO_TEXT = "∞"`, rendered via egui text
-    (the bitmap font of the game does not have the sign, so the standard
-    font draws it).
+  - HUD `renderer/hud.rs`: `INFINITE_AMMO_TEXT = "∞"`, rendered with the
+    fallback font of egui (the bitmap font of the game does not have the
+    sign, so the standard font draws it).
 - `sty.rs` parses the STY structure (sections, SPRB/SPRX/SPRG, FONB, palettes)
   and `sty_font.rs` decodes the glyphs of the fonts into egui textures.
 
@@ -216,6 +217,7 @@ So the advance of a space is a property of the style file, not a constant:
 | Font | Glyph 77 width = space advance | Glyph 32 height = line height |
 |---|---:|---:|
 | `fstyle` 4 / 5 (the menu fonts) | 13 px | 22 px |
+| `wil` / `ste` / `bil` 1 (the HUD font) | 12 px | 25 px |
 | `wil` / `ste` / `bil` 6 | 25 px | 42 px |
 
 `StyFont::space_advance(font)` and `StyFont::line_height(font)` implement this
@@ -306,9 +308,9 @@ and the rebuild now matches it.
 ## Current gaps in code
 
 - The menus of the front end use the bitmap font of the frontend style file
-  (Phase 3), and so does the credits roll.  The **HUD** still uses egui text.
-  The results screen with its score table is obsolete (no menu item leads to
-  it) and was removed.
+  (Phase 3), and so does the credits roll.  The **HUD** uses font 1 of the
+  style file of the city.  The results screen with its score table is
+  obsolete (no menu item leads to it) and was removed.
 - The space advance and the height of a line are read from the style file at
   run time (see "The space character / glyph 77").  Where no style file is
   available, the egui fallback font supplies both.
@@ -433,8 +435,8 @@ language setup, the save/load/delete lists and the confirm dialogs - their
 titles, the bespoke front end screens listed above and the credits roll.
 
 The TrueType font of the original game is not used: the HUD draws its text
-with egui, and the standard egui font is also the fallback for the
-characters the bitmap font does not have.
+with font 1 of the style file of the city, and the standard egui font is
+also the fallback for the characters the bitmap font does not have.
 
 **Tests**
 
@@ -457,7 +459,8 @@ the pen by the width of the glyph, like the community generator does).
 
 - Font 0: big centered messages (“WASTED”, etc.) rendered via bitmap font overlay.
 - Font 1: dialogue/subtitles/mission text — needs word wrap, line spacing, baseline,
-  and color rules.
+  and color rules.  The **HUD** already uses it (the clock, the ammo, the money and
+  the name of the radio station).
 - Font 2/5: catalog and confirm usage before adopting.
 - Font 3/4: treat as placeholders unless RE proves otherwise.
 - `∞` remains a special case: keep egui/TTF fallback or a dedicated icon; do not
@@ -526,7 +529,8 @@ the pen by the width of the glyph, like the community generator does).
 - `src/sty.rs` — STY parsing, SPRB/SPRX/SPRG, `parse_sprite`, palettes.
 - `src/sty_font.rs` — the bitmap font of the game and the egui fallback for
   the characters it does not have.
-- `src/game/menu.rs` — menu rendering (current egui text usage).
-- `src/renderer/hud.rs` — HUD text (clock, money, `∞` handling).
+- `src/game/menu.rs` — menu rendering (the bitmap font of `fstyle.sty`).
+- `src/renderer/hud.rs` — HUD text with font 1 of the city style (clock, ammo,
+  money, the name of the radio station, the `∞` handling).
 - `docs/game-re.md` — notes mentioning fonts/HUD.
 - `data/*.sty` — `wil/bil/ste/fstyle` font data.

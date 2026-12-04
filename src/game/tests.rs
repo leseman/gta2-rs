@@ -3508,6 +3508,76 @@ fn the_screens_fit_into_the_window_with_the_picture() {
     }
 }
 
+/// Write the HUD as a picture, so it can be looked at.
+///
+/// The picture is written into `target/hud-preview`; the folder can be
+/// changed with the environment variable `GTA2_PREVIEW_DIR`.
+#[test]
+#[ignore]
+fn write_the_preview_of_the_hud() {
+    let folder =
+        std::env::var("GTA2_PREVIEW_DIR").unwrap_or_else(|_| "target/hud-preview".to_string());
+    let folder = PathBuf::from(folder);
+
+    let root = game_root();
+    let sty_data = std::fs::read(root.join("data/wil.sty")).expect("wil.sty");
+    let gmp_data = std::fs::read(root.join("data/wil.gmp")).expect("wil.gmp");
+    let sty = StyFile::parse(&sty_data).expect("wil.sty parses");
+    let pal_data = sty.extract_palette_data();
+    let gmp = parse_gmp(&gmp_data).expect("wil.gmp parses");
+    let mut renderer = MapRenderer::new(sty, pal_data).expect("renderer");
+    renderer.brightness = 1.0; // Default brightness.
+    renderer.set_player(159.5, 139.5, 2.0, 0.0, PlayerSprites::default(), Some(&gmp));
+    // The clock of the day, the money, the armour and the weapon in the
+    // hands - everything the HUD shows.
+    renderer.clock = 12.0 * 60.0 + 34.0;
+    renderer.radio_station_name = Some("Rise FM".to_string());
+    renderer.radio_station_timer = 5.0;
+    {
+        let player = renderer.player_mut().expect("player");
+        player.add_armour(60);
+        player.set_score(9_999_999);
+        player
+            .weapons
+            .add_weapon_with_ammo(crate::weapons::WeaponType::Pistol, 99);
+    }
+
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(VIEWPORT.x, VIEWPORT.y),
+        )),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            renderer.render(ui, &gmp);
+            renderer.draw_hud(ui);
+        });
+    });
+    let frame = Frame::new(output);
+    let pixels = preview::render_frame(&ctx, &frame, VIEWPORT.x as usize, VIEWPORT.y as usize);
+    let path = folder.join("hud.png");
+    preview::write_png(&path, VIEWPORT.x as usize, VIEWPORT.y as usize, &pixels);
+    println!("wrote {}", path.display());
+
+    // The corner with the HUD, three times as big.
+    let (left, top, width, height) = (380usize, 0usize, 260usize, 160usize);
+    let scale = 3;
+    let mut zoom = vec![0u8; width * scale * height * scale * 4];
+    for y in 0..height * scale {
+        for x in 0..width * scale {
+            let source = ((top + y / scale) * VIEWPORT.x as usize + left + x / scale) * 4;
+            let target = (y * width * scale + x) * 4;
+            zoom[target..target + 4].copy_from_slice(&pixels[source..source + 4]);
+        }
+    }
+    let path = folder.join("hud_zoom.png");
+    preview::write_png(&path, width * scale, height * scale, &zoom);
+    println!("wrote {}", path.display());
+}
+
 /// Write the screens of the front end as pictures, so they can be looked
 /// at.
 ///

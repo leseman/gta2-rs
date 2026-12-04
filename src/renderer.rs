@@ -37,9 +37,11 @@ pub(in crate::renderer) use crate::map::{
     BlockInfo, BlockType, FaceSide, GmpMap, MapLight, SlopeDirection, ZoneInfo,
 };
 pub(in crate::renderer) use crate::sty::{StyFile, StySprite, StyTile};
+pub(in crate::renderer) use crate::sty_font::StyFont;
 pub(in crate::renderer) use crate::tile_anim::TileAnimations;
 pub(in crate::renderer) use eframe::egui;
 pub(in crate::renderer) use std::collections::HashMap;
+pub(in crate::renderer) use std::sync::Arc;
 
 mod combat;
 mod hud;
@@ -178,7 +180,11 @@ pub struct PlayerInput {
 
 /// Renderer for GTA2 maps with authentic semi-3D depth.
 pub struct MapRenderer {
-    pub sty_file: StyFile,
+    /// The style file of the city.
+    ///
+    /// The file is shared with the fonts of the HUD, so the data of the file
+    /// is not copied.
+    pub sty_file: Arc<StyFile>,
     pub tiles: Vec<StyTile>,
     pub(in crate::renderer) texture_cache: TileTextureCache,
     pub(in crate::renderer) camera: MapCamera,
@@ -221,6 +227,12 @@ pub struct MapRenderer {
     ///
     /// One real second is one in-game minute, like in GTA San Andreas.
     pub clock: f32,
+    /// The fonts of the style file: the HUD is drawn with font 1 of them.
+    ///
+    /// The original game draws the text of the city with the fonts of the
+    /// style file of the city (`wil`, `bil`, `ste`), not with a font of its
+    /// own (the notes §28.3).
+    pub(in crate::renderer) hud_font: StyFont,
     /// The palette data, needed to decode the map object sprites.
     pub(in crate::renderer) pal_data: Option<crate::sty::PaletteData>,
     /// Engine logic ticks accumulated since the last tick update.
@@ -277,9 +289,14 @@ impl MapRenderer {
     ) -> Result<Self, String> {
         let tiles = sty_file.parse_tiles(&pal_data)?;
         let traffic_models = TrafficModels::new(&sty_file);
+        // The fonts of the style file: the HUD is drawn with them, so the
+        // file is shared with them instead of being copied.
+        let sty_file = Arc::new(sty_file);
+        let hud_font = StyFont::from_shared(sty_file.clone());
         // Build traffic models before moving sty_file into the struct
         Ok(Self {
             sty_file,
+            hud_font,
             tiles,
             texture_cache: TileTextureCache::new(),
             camera: MapCamera::new(),

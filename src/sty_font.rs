@@ -159,7 +159,7 @@ const LINE_HEIGHT_GLYPH: usize = 32;
 
 /// The glyphs of one `.sty` style file, cached as textures.
 pub struct StyFont {
-    sty: StyFile,
+    sty: Arc<StyFile>,
     pal: Option<PaletteData>,
     /// `(font, glyph, colour)` -> the glyph, or `None` when the glyph is
     /// empty.
@@ -185,6 +185,14 @@ impl StyFont {
 
     /// Use the fonts of an already parsed style file.
     pub fn from_sty(sty: StyFile) -> Self {
+        Self::from_shared(Arc::new(sty))
+    }
+
+    /// Use the fonts of a style file that is shared with others.
+    ///
+    /// The renderer shares its style file with the fonts of the HUD, so the
+    /// data of the file is not copied.
+    pub fn from_shared(sty: Arc<StyFile>) -> Self {
         let pal = sty.extract_palette_data();
         Self {
             sty,
