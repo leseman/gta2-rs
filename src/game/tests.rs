@@ -2751,6 +2751,79 @@ fn the_cheat_codes_change_the_look_of_the_dummy_peds() {
     assert_eq!(cheats.dummy_look(), Some(DummyLook::Elvis));
 }
 
+/// `SCHURULZ` gives the double damage power-up that never wears off,
+/// `RSJABBER` the invulnerability and `HUNSRUS` the invisibility.
+#[test]
+fn the_powerup_cheats_give_the_powerups_forever() {
+    use crate::renderer::PowerUp;
+
+    let mut player = test_player();
+    let mut cheats = CheatState::default();
+
+    cheats.apply(Cheat::Schurulz, &mut player);
+    assert!(
+        player.powerups.is_infinite(PowerUp::DoubleDamage),
+        "the double damage never wears off"
+    );
+    assert!(player.powerups.is_active(PowerUp::DoubleDamage));
+
+    cheats.apply(Cheat::Rsjabber, &mut player);
+    assert!(
+        player.powerups.is_infinite(PowerUp::Invulnerability),
+        "the invulnerability never wears off"
+    );
+    assert!(player.is_invulnerable(), "the player cannot be hurt");
+
+    cheats.apply(Cheat::Hunsrus, &mut player);
+    assert!(
+        player.powerups.is_infinite(PowerUp::Invisibility),
+        "the invisibility never wears off"
+    );
+    assert!(player.is_invisible(), "the player is invisible");
+}
+
+/// The power-up cheats stay on when the player goes to another area.
+///
+/// The player entity is built again for the new area, so the power-ups of
+/// the cheat codes are given to the new player.
+#[test]
+fn the_powerup_cheats_stay_on_when_the_area_changes() {
+    use crate::renderer::PowerUp;
+
+    let mut player = test_player();
+    let mut cheats = CheatState::default();
+    cheats.apply(Cheat::Schurulz, &mut player);
+    cheats.apply(Cheat::Hunsrus, &mut player);
+
+    // The player of the next area.
+    let mut new_player = test_player();
+    cheats.apply_to_player(&mut new_player);
+
+    assert!(new_player.powerups.is_infinite(PowerUp::DoubleDamage));
+    assert!(new_player.powerups.is_infinite(PowerUp::Invisibility));
+    assert!(new_player.is_invisible());
+}
+
+/// `NOMORECHEATING` takes the power-ups of the cheat codes away.
+#[test]
+fn nomorecheating_takes_the_powerups_away() {
+    use crate::renderer::PowerUp;
+
+    let mut player = test_player();
+    let mut cheats = CheatState::default();
+    cheats.apply(Cheat::Schurulz, &mut player);
+    cheats.apply(Cheat::Rsjabber, &mut player);
+    cheats.apply(Cheat::Hunsrus, &mut player);
+
+    cheats.apply(Cheat::NoMoreCheating, &mut player);
+
+    assert!(!player.powerups.is_infinite(PowerUp::DoubleDamage));
+    assert!(!player.powerups.is_infinite(PowerUp::Invulnerability));
+    assert!(!player.powerups.is_infinite(PowerUp::Invisibility));
+    assert!(!player.is_invulnerable(), "the player can be hurt again");
+    assert!(!player.is_invisible(), "the player is visible again");
+}
+
 /// `NOMORECHEATING` undoes the codes that were entered before.
 #[test]
 fn nomorecheating_undoes_the_cheat_codes() {
@@ -2857,6 +2930,63 @@ fn a_cheat_code_typed_in_the_game_changes_the_peds() {
         renderer.dummy_look(),
         Some(DummyLook::Mugger),
         "the renderer gives the new look to the peds that come after"
+    );
+}
+
+/// A power-up cheat code typed in the game reaches the player.
+///
+/// The letters are typed as key events, the way a player types them.
+#[test]
+fn a_powerup_cheat_code_typed_in_the_game_reaches_the_player() {
+    use crate::renderer::PowerUp;
+
+    let mut app = test_app();
+    app.map_renderer = Some(renderer_in_car(3));
+    // The map is not loaded in the test, so the game does not try to load it.
+    app.map_load_attempted = true;
+
+    let ctx = egui::Context::default();
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(egui::Rect::from_min_max(
+        egui::Pos2::ZERO,
+        egui::pos2(VIEWPORT.x, VIEWPORT.y),
+    ));
+    for key in [
+        egui::Key::S,
+        egui::Key::C,
+        egui::Key::H,
+        egui::Key::U,
+        egui::Key::R,
+        egui::Key::U,
+        egui::Key::L,
+        egui::Key::Z,
+    ] {
+        raw.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+        raw.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+    }
+
+    let mut output = ctx.run_ui(raw, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| app.show_playing(ui));
+    });
+    output.textures_delta.clear();
+
+    let renderer = app.map_renderer.as_ref().expect("the renderer");
+    let player = renderer.player().expect("the player");
+    assert!(
+        player.powerups.is_infinite(PowerUp::DoubleDamage),
+        "the double damage never wears off"
     );
 }
 

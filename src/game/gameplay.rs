@@ -389,6 +389,11 @@ impl GameApp {
                         // The cheat codes stay on when the player goes to
                         // another area.
                         renderer.set_dummy_look(self.cheats.dummy_look());
+                        // The power-ups of the cheat codes stay on as well:
+                        // the player entity is built again for the new area.
+                        if let Some(player) = renderer.player_mut() {
+                            self.cheats.apply_to_player(player);
+                        }
                     }
                 }
                 Err(e) => eprintln!("{e}"),

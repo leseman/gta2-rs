@@ -109,11 +109,15 @@ pub const POWERUP_DURATION: f32 = 30.0;
 /// The power-ups the player has.
 ///
 /// Every power-up has a timer that counts down; the power-up is over when
-/// its timer is over.
+/// its timer is over.  A power-up can also be **infinite**: it never wears
+/// off - the cheat codes of the game give the player an infinite power-up
+/// (the notes §33.5).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PowerUps {
     /// The seconds the power-ups have left.
     timers: [f32; PowerUp::COUNT],
+    /// The power-ups that never wear off.
+    infinite: [bool; PowerUp::COUNT],
 }
 
 impl PowerUps {
@@ -128,13 +132,36 @@ impl PowerUps {
     }
 
     /// The seconds the power-up has left.
+    ///
+    /// An infinite power-up has no timer: it is always there.
     pub fn timer(&self, powerup: PowerUp) -> f32 {
         self.timers[powerup.index()]
     }
 
     /// Is the power-up active?
+    ///
+    /// A power-up is active while its timer runs and when it never wears
+    /// off.
     pub fn is_active(&self, powerup: PowerUp) -> bool {
-        self.timer(powerup) > 0.0
+        self.timer(powerup) > 0.0 || self.is_infinite(powerup)
+    }
+
+    /// The power-up never wears off.
+    ///
+    /// This is what the cheat codes do: the player keeps the power-up for
+    /// the rest of the game (the notes §33.5).
+    pub fn set_infinite(&mut self, powerup: PowerUp) {
+        self.infinite[powerup.index()] = true;
+    }
+
+    /// The power-up wears off again.
+    pub fn clear_infinite(&mut self, powerup: PowerUp) {
+        self.infinite[powerup.index()] = false;
+    }
+
+    /// Does the power-up never wear off?
+    pub fn is_infinite(&self, powerup: PowerUp) -> bool {
+        self.infinite[powerup.index()]
     }
 
     /// Count the timers down.
@@ -144,10 +171,12 @@ impl PowerUps {
         }
     }
 
-    /// Every power-up is gone.
+    /// Every timed power-up is gone.
     ///
     /// This is what the death does: the power-ups wear off and the player
-    /// comes back from the hospital without them.
+    /// comes back from the hospital without them.  The power-ups that never
+    /// wear off stay: they are not worn off, they are given by a cheat code
+    /// (the notes §33.5).
     pub fn clear(&mut self) {
         self.timers = [0.0; PowerUp::COUNT];
     }
@@ -211,5 +240,37 @@ mod tests {
         assert!(!powerups.is_active(PowerUp::DoubleDamage));
         assert!(!powerups.is_active(PowerUp::Invulnerability));
         assert!(!powerups.is_active(PowerUp::GetOuttaJail));
+    }
+
+    /// An infinite power-up never wears off.
+    #[test]
+    fn an_infinite_powerup_never_wears_off() {
+        let mut powerups = PowerUps::new();
+        powerups.set_infinite(PowerUp::DoubleDamage);
+        assert!(powerups.is_infinite(PowerUp::DoubleDamage));
+        assert!(powerups.is_active(PowerUp::DoubleDamage));
+        assert_eq!(powerups.timer(PowerUp::DoubleDamage), 0.0);
+
+        // The clock does not take it away.
+        powerups.tick(1000.0);
+        assert!(powerups.is_active(PowerUp::DoubleDamage));
+
+        // The death does not take it away either.
+        powerups.clear();
+        assert!(powerups.is_active(PowerUp::DoubleDamage));
+
+        // It can be taken away again.
+        powerups.clear_infinite(PowerUp::DoubleDamage);
+        assert!(!powerups.is_infinite(PowerUp::DoubleDamage));
+        assert!(!powerups.is_active(PowerUp::DoubleDamage));
+    }
+
+    /// An infinite power-up does not touch the other power-ups.
+    #[test]
+    fn an_infinite_powerup_leaves_the_others_alone() {
+        let mut powerups = PowerUps::new();
+        powerups.set_infinite(PowerUp::Invulnerability);
+        assert!(!powerups.is_active(PowerUp::DoubleDamage));
+        assert!(!powerups.is_infinite(PowerUp::DoubleDamage));
     }
 }

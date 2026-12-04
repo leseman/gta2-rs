@@ -62,8 +62,8 @@ use self::peds::{
 };
 use self::player::{fall_step, ENGINE_DEFAULT_ZOOM, ENGINE_STREET_CAM_Z, GAME_TICK};
 pub use self::player::{FallState, Player, PlayerSprites, MAX_SCORE};
-pub use self::powerups::PowerUps;
-use self::powerups::{PowerUp, POWERUP_DURATION};
+use self::powerups::POWERUP_DURATION;
+pub use self::powerups::{PowerUp, PowerUps};
 use self::traffic::{ParkedCarSprite, TrafficModels, CAR_MAX_HEALTH};
 
 /// The engine's angle convention (`Ang16`).

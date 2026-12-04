@@ -316,6 +316,12 @@ pub struct PlayerSprites {
 pub(super) struct PlayerFrame {
     pub(super) sprite: StySprite,
     pub(super) texture: Option<egui::TextureHandle>,
+    /// The grey texture of the invisible player.
+    ///
+    /// The invisible player is drawn grey (the notes §28.9), so the frame
+    /// needs a second texture: the one of the ordinary player and the grey
+    /// one of the invisible player.
+    pub(super) grey_texture: Option<egui::TextureHandle>,
 }
 
 impl PlayerFrame {
@@ -323,8 +329,26 @@ impl PlayerFrame {
         Self {
             sprite,
             texture: None,
+            grey_texture: None,
         }
     }
+}
+
+/// The grey pixels of a sprite: the invisible player is drawn grey.
+///
+/// The pixels keep their transparency and get the grey of their own
+/// brightness, so the player looks like a grey silhouette.  The alpha of
+/// the sprite is not touched: the shape of the player stays the same.
+pub(super) fn grey_pixels(sprite: &StySprite) -> Vec<u8> {
+    let mut pixels = sprite.pixels.clone();
+    for pixel in pixels.chunks_exact_mut(4) {
+        // The brightness of the pixel (the luma of the colour).
+        let grey = (pixel[0] as u32 * 299 + pixel[1] as u32 * 587 + pixel[2] as u32 * 114) / 1000;
+        pixel[0] = grey as u8;
+        pixel[1] = grey as u8;
+        pixel[2] = grey as u8;
+    }
+    pixels
 }
 
 /// The player's animation state (`Char::field_6C_animation_state`).
@@ -1103,6 +1127,16 @@ impl Player {
         self.respawn_invulnerability > 0.0 || self.powerups.is_active(PowerUp::Invulnerability)
     }
 
+    /// Is the player invisible?
+    ///
+    /// The invisibility power-up makes the player invisible: the peds of the
+    /// world do not notice them (the notes §28.9).  The rebuild has no
+    /// hostile peds yet, so only the look of the player changes: the sprite
+    /// is drawn grey.
+    pub fn is_invisible(&self) -> bool {
+        self.powerups.is_active(PowerUp::Invisibility)
+    }
+
     /// The seconds the grace period after the respawn has left.
     pub fn respawn_invulnerability(&self) -> f32 {
         self.respawn_invulnerability
@@ -1124,8 +1158,12 @@ impl Player {
     /// The damage of a fall.
     ///
     /// The armour does not help against a fall (the notes §28.5): the
-    /// damage goes to the health.
+    /// damage goes to the health.  The invulnerability power-up does help:
+    /// the health of the player does not change at all while it lasts.
     pub(super) fn take_fall_damage(&mut self, damage: u32) {
+        if self.powerups.is_active(PowerUp::Invulnerability) {
+            return;
+        }
         self.health = self.health.saturating_sub(damage);
     }
 
@@ -1148,8 +1186,13 @@ impl Player {
     ///
     /// The water is an instant death: the health goes to zero.  The sea is
     /// not an attack, so it kills even the player that the grace period
-    /// after the respawn protects (the notes §28.10).
+    /// after the respawn protects (the notes §28.10).  The invulnerability
+    /// power-up is stronger than the grace period: the health of the player
+    /// does not change at all while it lasts.
     pub(super) fn drown(&mut self) {
+        if self.powerups.is_active(PowerUp::Invulnerability) {
+            return;
+        }
         self.health = 0;
     }
 
@@ -1160,6 +1203,8 @@ impl Player {
     /// armour and the power-ups are gone as well - in the original the
     /// armour is a power-up with a timer, so the accident takes it away
     /// (the notes §28.9).  The money stays: the player did not spend it.
+    /// The power-ups that never wear off stay: they are given by a cheat
+    /// code (the notes §33.5).
     ///
     /// The hospital gives the player a short grace period: for five
     /// seconds the attacks of the world do nothing (the notes §28.10).
@@ -2026,6 +2071,8 @@ impl MapRenderer {
             }
 
             let (x, y, z, angle) = (player.x, player.y, player.z, player.angle);
+            // The invisible player is drawn grey (the notes §28.9).
+            let invisible = player.is_invisible();
             let Some((frame, anim_scale)) = player.current_frame() else {
                 return;
             };
@@ -2035,7 +2082,19 @@ impl MapRenderer {
                 return;
             }
 
-            if frame.texture.is_none() {
+            if invisible {
+                if frame.grey_texture.is_none() {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [width, height],
+                        &grey_pixels(&frame.sprite),
+                    );
+                    frame.grey_texture = Some(ui.ctx().load_texture(
+                        "player_sprite_grey",
+                        image,
+                        egui::TextureOptions::NEAREST,
+                    ));
+                }
+            } else if frame.texture.is_none() {
                 let image =
                     egui::ColorImage::from_rgba_unmultiplied([width, height], &frame.sprite.pixels);
                 frame.texture = Some(ui.ctx().load_texture(
@@ -2044,7 +2103,12 @@ impl MapRenderer {
                     egui::TextureOptions::NEAREST,
                 ));
             }
-            let Some(texture) = frame.texture.as_ref().map(|t| t.id()) else {
+            let texture = if invisible {
+                frame.grey_texture.as_ref().map(|t| t.id())
+            } else {
+                frame.texture.as_ref().map(|t| t.id())
+            };
+            let Some(texture) = texture else {
                 return;
             };
 

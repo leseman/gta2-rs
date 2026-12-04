@@ -163,8 +163,8 @@ Notes:
 ### Cheats (important)
 - `game/cheats.rs`: buffers typed alphabetic chars, matches codes
   (`GODOFGTA`, `DANISGOD`, `MUCHCASH`, `IAMDAVEJ`, `DAVEMOON`, `VOLTFEST`,
-  `FLAMEON`, `BUCKFAST`, `NEKKID`, `LASVEGAS`, `NOMORECHEATING`), applies
-  the effects via `CheatState::apply()`.
+  `FLAMEON`, `BUCKFAST`, `NEKKID`, `LASVEGAS`, `SCHURULZ`, `RSJABBER`,
+  `HUNSRUS`, `NOMORECHEATING`), applies the effects via `CheatState::apply()`.
 - `game/gameplay.rs`: during gameplay reads typed chars via
   `typed_chars_this_frame(ui)`, feeds `cheat_buffer.push(ch)`, on match
   applies to `renderer.player_mut()`. **No SFX is played here today.**

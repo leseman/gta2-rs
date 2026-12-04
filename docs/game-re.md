@@ -1799,7 +1799,7 @@ The rebuild does this in `Player::revive`:
 | the health | full again (the hospital heals the player) |
 | the armour | **gone** - it was a power-up |
 | the weapons | **gone** - the hospital takes them away |
-| the power-ups | **gone** - their timers are cleared |
+| the power-ups | **gone** - their timers are cleared (the ones that never wear off stay, §33.5) |
 | the money | **stays** - the player did not spend it |
 | the kill frenzies | stay - the rebuild does not have them yet |
 | the GTA2 tokens | stay - the rebuild does not track them yet |
@@ -1818,12 +1818,12 @@ collect types, and the model of a collectable is its type plus 200:
 | 231 | `COLLECT_31` - the armour | the armour pool of the player |
 | 232 | `COLLECT_32` - the get out of jail free card | frees the player from the jail (not in the rebuild yet) |
 | 233 | `COLLECT_33` - the police bribe | bribes the police (not in the rebuild yet) |
-| 234 | `COLLECT_34` - the invulnerability | the player cannot be hurt |
+| 234 | `COLLECT_34` - the invulnerability | the health of the player does not change |
 | 235 | `COLLECT_35` - the double damage | the bullets of the player do double damage |
 | 236 | `COLLECT_36` - the double fire rate | the weapons of the player reload twice as fast |
 | 237 | `COLLECT_37` - the electrify | not in the rebuild yet |
 | 238 | `COLLECT_38` - the respect | not in the rebuild yet |
-| 239 | `COLLECT_39` - the invisibility | not in the rebuild yet |
+| 239 | `COLLECT_39` - the invisibility | the player is invisible (drawn grey) |
 | 240 | `COLLECT_40` - the temporary gang powerup | the multiplayer only powerup |
 
 The picture of the pickups confirms the list: the model 228 is a gold
@@ -1833,16 +1833,21 @@ letters of the "collectable" letters.
 
 The rebuild keeps the **timed** power-ups in `Player::powerups`
 (`src/renderer/powerups.rs`): every one of them has a timer that counts
-down, and the power-up is over when the timer is over.  The three effects
-that the rebuild can show are the invulnerability (the damage does
-nothing), the double damage (the bullets of the player do twice the
-damage) and the double fire rate (the reload timer of the weapon is
-halved).
+down, and the power-up is over when the timer is over.  The four effects
+that the rebuild can show are the invulnerability (the health of the player
+does not change), the double damage (the bullets of the player do twice the
+damage), the double fire rate (the reload timer of the weapon is halved)
+and the invisibility (the sprite of the player is drawn grey).
 
 The **duration** is the rebuild's own: the engine keeps the durations in
 its table of the power-up indices and the parameter of the pickup is the
 index in that table.  The table is not in the notes yet, so every
 power-up lasts 30 seconds in the rebuild (`POWERUP_DURATION`).
+
+A power-up can also be **infinite**: it never wears off.  The cheat codes
+of the game give the player such a power-up (§33.5), so the `PowerUps` of
+the player has a flag for every power-up that is infinite
+(`PowerUps::set_infinite`).
 
 The power-ups are **not saved**: they wear off in half a minute, so a save
 slot does not keep them.
@@ -1893,8 +1898,13 @@ What the grace period does:
 | the falls | **still hurt** - the fall damage is the map, not an attack |
 
 The `Player::is_invulnerable` method is the one that answers the question
-for all the damage: it is true while the invulnerability power-up lasts
-and while the grace period has time left.
+for the attacks of the world: it is true while the invulnerability power-up
+lasts and while the grace period has time left.
+
+The **invulnerability power-up** is stronger than the grace period: the
+health of the player does not change at all while it lasts, so the sea and
+the falls cannot hurt the player either.  The cheat code `RSJABBER` gives
+the player such a power-up that never wears off (§33.5).
 
 ---
 
@@ -2337,6 +2347,9 @@ starts the code over.
 | `BUCKFAST` | the dummy peds are muggers (red shirt, white sleeves) |
 | `NEKKID` | the dummy peds are naked (light skin) |
 | `LASVEGAS` | the dummy peds are elvises (white suit) |
+| `SCHURULZ` | the double damage power-up forever (the bullets do double damage) |
+| `RSJABBER` | the invulnerability power-up forever (the health does not change) |
+| `HUNSRUS` | the invisibility power-up forever (the player is drawn grey) |
 | `NOMORECHEATING` | undo the cheat codes that were entered before |
 
 The maximum ammo is the capacity of the weapon (`max_ammo_capacity_5FF75C`):
@@ -2377,6 +2390,39 @@ The code `NOMORECHEATING` undoes the codes that were entered before: the
 dummy peds are ordinary again and the infinite ammo of `VOLTFEST` and
 `FLAMEON` is taken away (the weapon is full instead).  The money the player
 has earned stays - it may have been spent already.
+
+#### The codes that give a power-up
+
+Three of the codes give the player a power-up that never wears off.  They
+are the codes of the original game: the PC version of GTA2 expects them as
+the name of the player, so they are not in the executable either - the
+strings of the other codes (`GODOFGTA`, `IAMDAVEJ`, ...) are not in
+`gta2.exe` as well.  The rebuild takes them from the manual of the game.
+
+| code | power-up | effect |
+|---|---|---|
+| `SCHURULZ` | the double damage (`COLLECT_35`, the model 235) | the bullets of the player do double damage |
+| `RSJABBER` | the invulnerability (`COLLECT_34`, the model 234) | the health of the player does not change |
+| `HUNSRUS` | the invisibility (`COLLECT_39`, the model 239) | the player is invisible |
+
+A power-up of the game wears off after 30 seconds (`POWERUP_DURATION`,
+§28.9).  A power-up of a cheat code does not wear off at all: the
+`PowerUps` of the player has a flag for every power-up that is infinite
+(`PowerUps::set_infinite`), so the power-up is active even when its timer
+is over.
+
+The power-up of the cheat codes stays on when the player goes to another
+area (the player entity is built again for the new area) and when the
+player comes back from the hospital (the death takes the power-ups away,
+but not the ones that never wear off).  The code `NOMORECHEATING` takes the
+power-ups away again.
+
+The invulnerability does not only stop the bullets: the health of the
+player does not change at all, so the water and the falls cannot hurt the
+player either (§28.9).  The invisibility makes the player invisible: the
+peds of the world do not notice them.  The rebuild has no hostile peds yet,
+so only the look of the player changes - the sprite of the player is drawn
+in grey instead of its own colours (`renderer/player.rs`: `grey_pixels`).
 
 ### 33.6 The throwing: the distance, the fuse and the fire **[rebuild extension]**
 

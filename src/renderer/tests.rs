@@ -546,6 +546,31 @@ fn screen_rect() -> egui::Rect {
     egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0))
 }
 
+/// The pictures of a frame, by their id.
+///
+/// Only the pictures the frame uploaded itself are in here; a patch is only
+/// a part of a picture, so it is left out.
+fn frame_pictures(
+    output: &egui::FullOutput,
+) -> HashMap<egui::TextureId, std::sync::Arc<egui::ColorImage>> {
+    output
+        .textures_delta
+        .set
+        .iter()
+        .filter_map(|(id, deltas)| {
+            deltas
+                .iter()
+                .find_map(|delta| match &delta.image {
+                    egui::epaint::ImageData::Color(image) if delta.pos.is_none() => {
+                        Some(std::sync::Arc::clone(image))
+                    }
+                    _ => None,
+                })
+                .map(|image| (*id, image))
+        })
+        .collect()
+}
+
 /// A fence block has two opposite faces and one of them is `flat`.
 ///
 /// The engine (`RenderFlatBlock_4F66C0`) mirrors the non-flat face onto
@@ -5276,6 +5301,198 @@ fn a_powerup_wears_off() {
             .is_active(PowerUp::DoubleDamage),
         "the power-up is over"
     );
+}
+
+/// An infinite power-up never wears off.
+///
+/// This is what the cheat codes do: the player keeps the power-up for the
+/// rest of the game.
+#[test]
+fn an_infinite_powerup_never_wears_off() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .set_infinite(PowerUp::DoubleDamage);
+
+    // The clock of the game runs and the power-up is still there.
+    renderer.update_player(PlayerInput::default(), &map, 60.0);
+
+    assert!(
+        renderer
+            .player()
+            .expect("player")
+            .powerups
+            .is_active(PowerUp::DoubleDamage),
+        "the double damage never wears off"
+    );
+}
+
+/// The infinite invulnerability makes the player immune.
+#[test]
+fn the_infinite_invulnerability_makes_the_player_immune() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .set_infinite(PowerUp::Invulnerability);
+
+    // The bullet flies south over the player.
+    let mut bullet = test_ped_bullet(128.5, 128.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.2;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        100,
+        "the player cannot be hurt"
+    );
+    assert_eq!(renderer.bullet_count(), 0, "the bullet is gone");
+}
+
+/// The invulnerability keeps the player out of the water.
+///
+/// The health of the player does not change at all while the
+/// invulnerability lasts.
+#[test]
+fn the_invulnerability_keeps_the_player_out_of_the_water() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .set_infinite(PowerUp::Invulnerability);
+
+    renderer.player_mut().expect("player").drown();
+
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        100,
+        "the player does not drown"
+    );
+}
+
+/// The infinite double damage doubles the damage of the bullets of the
+/// player.
+#[test]
+fn the_infinite_double_damage_doubles_the_damage_of_the_bullets() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.0, 2.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .set_infinite(PowerUp::DoubleDamage);
+
+    // The bullet of the player flies south and crosses the pedestrian.
+    let mut bullet = test_ped_bullet(128.5, 127.7, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.8;
+    bullet.from_player = true;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(
+        renderer.peds[0].health, 50,
+        "the pedestrian took 50 damage instead of 25"
+    );
+}
+
+/// The invisible player is drawn grey.
+///
+/// The invisibility power-up makes the player invisible: the sprite of the
+/// player is drawn in grey instead of its own colours.
+#[test]
+fn the_invisible_player_is_drawn_grey() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    // A red player.
+    let mut sprites = jumping_player_sprites();
+    for frame in sprites.standing.iter_mut() {
+        for pixel in frame.pixels.chunks_exact_mut(4) {
+            pixel[0] = 255;
+            pixel[1] = 0;
+            pixel[2] = 0;
+            pixel[3] = 255;
+        }
+    }
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, sprites, None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .set_infinite(PowerUp::Invisibility);
+
+    let ctx = egui::Context::default();
+    // The tests do not need the fonts of the egui.
+    ctx.set_fonts(egui::FontDefinitions::empty());
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 600.0),
+        )),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            renderer.render(ui, &map);
+        });
+    });
+
+    // The texture of the standing frame of the player is the only picture
+    // of the frame that is 18x16 pixels big.
+    let texture = {
+        let pictures = frame_pictures(&output);
+        pictures
+            .values()
+            .find(|image| image.size == [18, 16])
+            .cloned()
+            .expect("the texture of the player")
+    };
+    // The pictures of a frame are applied by the renderer; the tests only
+    // look at the shapes, so the pictures are dropped with the frame.
+    let mut output = output;
+    output.textures_delta.clear();
+
+    for pixel in texture.pixels.iter() {
+        assert_eq!(pixel[0], pixel[1], "the pixel is grey: {pixel:?}");
+        assert_eq!(pixel[1], pixel[2], "the pixel is grey: {pixel:?}");
+    }
+}
+
+/// The grey pixels of a sprite keep the transparency of the sprite.
+#[test]
+fn the_grey_pixels_keep_the_transparency() {
+    let sprite = StySprite {
+        width: 2,
+        height: 1,
+        pixels: vec![
+            255, 0, 0, 255, // red
+            0, 0, 255, 0, // blue and transparent
+        ],
+    };
+
+    let grey = super::player::grey_pixels(&sprite);
+
+    assert_eq!(grey[0], grey[1], "the red pixel is grey");
+    assert_eq!(grey[1], grey[2], "the red pixel is grey");
+    assert_eq!(grey[3], 255, "the red pixel is still opaque");
+    assert_eq!(grey[4], grey[5], "the blue pixel is grey");
+    assert_eq!(grey[5], grey[6], "the blue pixel is grey");
+    assert_eq!(grey[7], 0, "the transparent pixel is still transparent");
 }
 
 /// A player that is killed by a bullet is taken to the hospital.

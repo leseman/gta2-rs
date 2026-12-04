@@ -10,11 +10,11 @@
 //! matched again from the start.
 //!
 //! Some of the codes change the game until they are undone: the dummy peds
-//! get another look, the weapons get infinite ammo.  The code
-//! `NOMORECHEATING` undoes them.
+//! get another look, the weapons get infinite ammo, the player gets a
+//! power-up that never wears off.  The code `NOMORECHEATING` undoes them.
 
 use super::*;
-use crate::renderer::DummyLook;
+use crate::renderer::{DummyLook, PowerUp};
 
 /// A cheat code the player can type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +40,12 @@ pub(super) enum Cheat {
     Nekkid,
     /// `LASVEGAS` - the dummy peds are elvises: white suit.
     LasVegas,
+    /// `SCHURULZ` - the double damage power-up forever.
+    Schurulz,
+    /// `RSJABBER` - the invulnerability power-up forever.
+    Rsjabber,
+    /// `HUNSRUS` - the invisibility power-up forever.
+    Hunsrus,
     /// `NOMORECHEATING` - the cheat codes that were entered before are
     /// undone.
     NoMoreCheating,
@@ -59,6 +65,9 @@ impl Cheat {
         ("buckfast", Cheat::BuckFast),
         ("nekkid", Cheat::Nekkid),
         ("lasvegas", Cheat::LasVegas),
+        ("schurulz", Cheat::Schurulz),
+        ("rsjabber", Cheat::Rsjabber),
+        ("hunsrus", Cheat::Hunsrus),
         ("nomorecheating", Cheat::NoMoreCheating),
     ];
 }
@@ -66,18 +75,47 @@ impl Cheat {
 /// The cheat codes that are on.
 ///
 /// Some of the codes change the game until they are undone: the dummy peds
-/// get another look, the weapons get infinite ammo.  The code
-/// `NOMORECHEATING` undoes them.
+/// get another look, the weapons get infinite ammo, the player gets a
+/// power-up that never wears off.  The code `NOMORECHEATING` undoes them.
 #[derive(Debug, Default, Clone)]
 pub(super) struct CheatState {
     /// How the dummy peds are drawn, while a cheat code says so.
     dummy_look: Option<DummyLook>,
+    /// The power-ups that never wear off.
+    ///
+    /// The player is a new one when they go to another area, so the codes
+    /// are remembered here and given to the new player again.
+    infinite_powerups: Vec<PowerUp>,
 }
 
 impl CheatState {
     /// How the dummy peds are drawn.
     pub(super) fn dummy_look(&self) -> Option<DummyLook> {
         self.dummy_look
+    }
+
+    /// The power-ups that never wear off.
+    pub(super) fn infinite_powerups(&self) -> &[PowerUp] {
+        &self.infinite_powerups
+    }
+
+    /// Give the player the power-ups that never wear off.
+    ///
+    /// The player entity is built again when the player goes to another
+    /// area, so the power-ups of the cheat codes have to be given to the
+    /// new player.
+    pub(super) fn apply_to_player(&self, player: &mut crate::renderer::Player) {
+        for powerup in self.infinite_powerups() {
+            player.powerups.set_infinite(*powerup);
+        }
+    }
+
+    /// A power-up never wears off.
+    fn set_infinite(&mut self, powerup: PowerUp, player: &mut crate::renderer::Player) {
+        if !self.infinite_powerups.contains(&powerup) {
+            self.infinite_powerups.push(powerup);
+        }
+        player.powerups.set_infinite(powerup);
     }
 
     /// Apply the effect of the cheat code.
@@ -136,12 +174,30 @@ impl CheatState {
             Cheat::LasVegas => {
                 self.dummy_look = Some(DummyLook::Elvis);
             }
+            Cheat::Schurulz => {
+                // The double damage power-up that never wears off.
+                self.set_infinite(PowerUp::DoubleDamage, player);
+            }
+            Cheat::Rsjabber => {
+                // The invulnerability power-up that never wears off: the
+                // health of the player does not change.
+                self.set_infinite(PowerUp::Invulnerability, player);
+            }
+            Cheat::Hunsrus => {
+                // The invisibility power-up that never wears off: the player
+                // is drawn grey and the peds do not notice them.
+                self.set_infinite(PowerUp::Invisibility, player);
+            }
             Cheat::NoMoreCheating => {
                 // The dummy peds are ordinary again and the weapons are full
                 // instead of infinite.  The money the player has already
                 // earned stays - it may have been spent already.
                 self.dummy_look = None;
                 player.weapons.clear_infinite_ammo();
+                // The power-ups wear off again.
+                for powerup in self.infinite_powerups.drain(..) {
+                    player.powerups.clear_infinite(powerup);
+                }
             }
         }
     }
