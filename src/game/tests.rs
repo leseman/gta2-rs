@@ -25,6 +25,14 @@ fn data_dir() -> PathBuf {
     game_root().join("data")
 }
 
+/// The intro movie of the install: the last of the movies that are played.
+fn intro_movie_of_the_install() -> PathBuf {
+    intro_movie_paths(&game_root())
+        .last()
+        .cloned()
+        .unwrap_or_default()
+}
+
 #[test]
 fn weapons_round_trip_through_save() {
     use crate::weapons::{PlayerWeapons, WeaponType};
@@ -162,11 +170,15 @@ fn test_app() -> GameApp {
             finished: false,
             frame: None,
             path: PathBuf::from("."),
+            paths: Vec::new(),
+            movie_index: 0,
             child: None,
             tex: None,
             width: 0,
             height: 0,
             fps: 0.0,
+            frame_index: 0,
+            started_at: Instant::now(),
             audio_child: None,
             audio_tmp: None,
         },
@@ -721,7 +733,7 @@ fn level_files_are_found_for_both_game_root_layouts() {
     let data = data_dir();
     let install_root = data.parent().expect("GTA2 root");
     for root in [install_root, data.as_path()] {
-        for name in ["ste.sty", "ste.gmp", "ste.scr", "e.gxt", "movie/intro.mp4"] {
+        for name in ["ste.sty", "ste.gmp", "ste.scr", "e.gxt", "movie/intro.bik"] {
             let path = data_file(root, name);
             assert!(
                 path.exists(),
@@ -1159,6 +1171,289 @@ fn the_intro_movie_fills_the_window_keeping_its_aspect_ratio() {
     // Shrinking the window shrinks the movie.
     let size = movie_display_size(movie, egui::vec2(320.0, 240.0));
     assert_eq!(size, egui::vec2(320.0, 240.0));
+}
+
+/// The original movie of the game is the Bink movie, not the converted copy.
+///
+/// The original game plays `data\movie\intro.bik` with the Bink decoder of
+/// Windows; ffmpeg decodes it as well, so the rebuild does not need the
+/// converted MP4 copy.
+#[test]
+fn the_intro_movie_of_the_install_is_the_bink_movie() {
+    let paths = intro_movie_paths(&game_root());
+    assert!(!paths.is_empty(), "the install has a movie in data/movie");
+    let path = &paths[paths.len() - 1];
+    assert!(
+        path.ends_with("movie/intro.bik"),
+        "the original movie is used: {}",
+        path.display()
+    );
+    assert!(path.exists(), "missing {}", path.display());
+}
+
+/// The movies of the original game are played in order.
+///
+/// The original game plays `preintro.bik` before the intro movie.  The
+/// converted copy of the intro is only used when the original is not there.
+#[test]
+fn the_intro_movies_are_played_in_order() {
+    let base = std::env::temp_dir().join(format!("gta2-movie-{}", std::process::id()));
+    let folder = base.join("data/movie");
+    std::fs::create_dir_all(&folder).expect("the movie folder");
+    let preintro = folder.join("preintro.bik");
+    let bik = folder.join("intro.bik");
+    let mp4 = folder.join("intro.mp4");
+
+    // Neither of them: there is no movie.
+    assert!(intro_movie_paths(&base).is_empty());
+
+    // Only the converted copy: it is used.
+    std::fs::write(&mp4, b"not a movie").expect("the mp4");
+    assert_eq!(intro_movie_paths(&base), vec![mp4.clone()]);
+
+    // The original: it wins over the converted copy.
+    std::fs::write(&bik, b"not a movie either").expect("the bik");
+    assert_eq!(intro_movie_paths(&base), vec![bik.clone()]);
+
+    // The pre-intro of the original game comes first.
+    std::fs::write(&preintro, b"not a movie either").expect("the preintro");
+    assert_eq!(
+        intro_movie_paths(&base),
+        vec![preintro.clone(), bik.clone()]
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The movies of the original game are played one after the other.
+///
+/// The original game plays `preintro.bik` before the intro movie.  The test
+/// makes two short movies and plays them.
+#[test]
+fn the_intro_movies_are_played_one_after_the_other() {
+    if Command::new(find_ffmpeg())
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        // No ffmpeg: the game skips the movie as well.
+        return;
+    }
+    let base = std::env::temp_dir().join(format!("gta2-movies-{}", std::process::id()));
+    let folder = base.join("data/movie");
+    std::fs::create_dir_all(&folder).expect("the movie folder");
+    // A short movie: a black picture of half a second.
+    let source = base.join("black.mp4");
+    let made = Command::new(find_ffmpeg())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:d=0.5",
+            "-r",
+            "15",
+            "-pix_fmt",
+            "yuv420p",
+            "-y",
+        ])
+        .arg(&source)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !made {
+        let _ = std::fs::remove_dir_all(&base);
+        return;
+    }
+    std::fs::copy(&source, folder.join("preintro.bik")).expect("the preintro");
+    std::fs::copy(&source, folder.join("intro.bik")).expect("the intro");
+
+    let mut app = test_app();
+    app.game_root = base.clone();
+    assert!(app.movie_start(), "the movie starts");
+    assert_eq!(app.movie.movie_index, 0, "the pre-intro is played first");
+    // Play the movies.
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    while !app.movie_update() && Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!app.movie.playing, "the movies are over");
+    assert_eq!(app.movie.movie_index, 2, "both movies were played");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The frames of the movie keep the frame rate of the movie.
+///
+/// The picture and the sound of the movie have to stay in step, so the
+/// frames are shown at the frame rate of the movie, measured from the
+/// moment it started.
+#[test]
+fn the_frames_of_the_movie_keep_its_frame_rate() {
+    let start = Instant::now();
+    // The movie of the original game has 15 frames per second.
+    let fps: f64 = 14.984;
+    let first = movie_frame_time(start, 0, fps as f32);
+    assert_eq!(first, start, "the first frame is shown at once");
+    let step = (movie_frame_time(start, 1, fps as f32) - first).as_secs_f64();
+    assert!(
+        (step - 1.0 / fps).abs() < 0.0001,
+        "the frames are 1/{fps} s apart: {step}"
+    );
+    // The tenth frame is ten steps after the first one.
+    let tenth = (movie_frame_time(start, 10, fps as f32) - first).as_secs_f64();
+    assert!(
+        (tenth - 10.0 * step).abs() < 0.001,
+        "the frames keep their distance: {tenth}"
+    );
+}
+
+/// The Bink movie of the original game is decoded by ffmpeg.
+///
+/// The movie is 640x480 with 15 frames per second, like the original.  The
+/// test needs ffmpeg and ffprobe; without them the game skips the movie, so
+/// the test is skipped as well.
+#[test]
+fn the_intro_movie_of_the_game_is_decoded_by_ffmpeg() {
+    if Command::new(find_ffprobe())
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        // No ffprobe: the game cannot find the size of the movie either.
+        return;
+    }
+    let path = intro_movie_of_the_install();
+    if !path.exists() {
+        return;
+    }
+    let (width, height) = probe_movie_size(&path);
+    assert_eq!((width, height), (640, 480), "the original movie is 640x480");
+    let fps = probe_movie_fps(&path);
+    assert!(
+        (fps - 14.984).abs() < 0.02,
+        "the movie has 15 frames per second: {fps}"
+    );
+
+    // Decode the first frames of the movie.
+    let mut child = match Command::new(find_ffmpeg())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &path.to_string_lossy(),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        // Without ffmpeg the game skips the movie, so there is nothing to
+        // test.
+        Err(_) => return,
+    };
+    let mut buf = vec![0u8; (width * height * 4) as usize];
+    let mut frames = 0;
+    let mut lit = false;
+    for _ in 0..20 {
+        if child
+            .stdout
+            .as_mut()
+            .expect("the pipe of ffmpeg")
+            .read_exact(&mut buf)
+            .is_err()
+        {
+            break;
+        }
+        frames += 1;
+        // The movie fades in from black, so one of the frames has a pixel
+        // that is not black.
+        if buf
+            .chunks(4)
+            .any(|px| px[0] > 32 || px[1] > 32 || px[2] > 32)
+        {
+            lit = true;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(frames, 20, "the frames are decoded");
+    assert!(lit, "the movie has a picture");
+}
+
+/// The frames of the movie can be read in real time.
+///
+/// The frames have to be read faster than they are shown, or the picture
+/// stutters.  The test reads the first second of the real movie the way the
+/// game does.
+#[test]
+fn the_frames_of_the_movie_are_read_in_real_time() {
+    if Command::new(find_ffprobe())
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let path = intro_movie_of_the_install();
+    if !path.exists() {
+        return;
+    }
+    let (width, height) = probe_movie_size(&path);
+    let fps = probe_movie_fps(&path);
+    let mut child = match Command::new(find_ffmpeg())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &path.to_string_lossy(),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return,
+    };
+    let mut buf = vec![0u8; (width * height * 4) as usize];
+    let started = Instant::now();
+    // The frames of the first second of the movie.
+    let count = fps.round() as u64;
+    for frame in 0..count {
+        // The game waits for the frame that is due.
+        let due = movie_frame_time(started, frame, fps);
+        while Instant::now() < due {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let read = child
+            .stdout
+            .as_mut()
+            .expect("the pipe of ffmpeg")
+            .read_exact(&mut buf);
+        assert!(read.is_ok(), "the frame {frame} is decoded");
+    }
+    let elapsed = started.elapsed().as_secs_f64();
+    let _ = child.kill();
+    let _ = child.wait();
+    // The last frame of the second is due at (count - 1) / fps.
+    let expected = (count - 1) as f64 / fps as f64;
+    assert!(
+        elapsed < expected + 0.2,
+        "the frames are read in time: {elapsed} s instead of {expected} s"
+    );
 }
 
 #[test]
@@ -1819,11 +2114,15 @@ text_speed = 3
             finished: false,
             frame: None,
             path: PathBuf::from("."),
+            paths: Vec::new(),
+            movie_index: 0,
             child: None,
             tex: None,
             width: 0,
             height: 0,
             fps: 0.0,
+            frame_index: 0,
+            started_at: Instant::now(),
             audio_child: None,
             audio_tmp: None,
         },

@@ -377,14 +377,24 @@ default `true` = registry `1`). Future plan: the rebuilt intro movie becomes
 **Rebuild implementation (2026-11-05, Rust manager/game rebuild)**: the rebuilt
 `gta2` (egui) now plays the intro movie itself via ffmpeg CLI decoding:
 
-* movie file: `<game_root>/data/movie/intro.mp4` (user-supplied MP4 copy of the
-  intro; original BIK via `binkw32.dll` remains unavailable for the native
-  rebuild — Bink! decoder is Windows-only/proprietary);
-* `movie_start` spawns `ffmpeg -hide_banner -loglevel error -i <mp4> -f rawvideo
-  -pix_fmt rgba pipe:1`, probes size via ffprobe, stores `Child` + width/height;
+* movie files: `<game_root>/data/movie/preintro.bik` and
+  `<game_root>/data/movie/intro.bik` — the **original** Bink movies of the
+  game (the intro is 640x480, 14.984 fps, Bink video + Bink audio (RDFT),
+  1:50).  They are played in the order of the original game.  ffmpeg decodes
+  Bink as well, so the Windows-only Bink decoder (`binkw32.dll`) is not
+  needed.  The converted copy `intro.mp4` is only used when the original is
+  not there (`intro_movie_paths()` in `game/audio.rs`);
+* `movie_start` spawns `ffmpeg -hide_banner -loglevel error -i <bik> -f rawvideo
+  -pix_fmt rgba pipe:1`, probes size and frame rate via ffprobe, stores
+  `Child` + width/height;
 * `movie_update` `read_exact` from child stdout into RGBA buffer, builds
   `egui::ColorImage::from_rgba_unmultiplied` → `Context::load_texture` →
-  `ui.image`;
+  `ui.image`; the frames are read at the frame rate of the movie, measured
+  from the moment it started (`movie_frame_time()`), so the picture and the
+  sound stay in step;
+* the sound of the movie is extracted to a temp WAV with ffmpeg and played with
+  `afplay` (`start_movie_audio()`), before the picture starts, so both start
+  at the same moment;
 * `movie_skip` (ESC/ENTER while playing) kills child, returns to title screen;
 * starts only when `screen == Title && !movie.started && settings.do_play_movie`.
 

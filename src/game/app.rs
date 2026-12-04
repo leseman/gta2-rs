@@ -377,12 +377,16 @@ impl GameApp {
                 playing: false,
                 finished: false,
                 frame: None,
-                path: data_file(game_root, "movie/intro.mp4"),
+                path: PathBuf::new(),
+                paths: Vec::new(),
+                movie_index: 0,
                 child: None,
                 tex: None,
                 width: 0,
                 height: 0,
                 fps: 0.0,
+                frame_index: 0,
+                started_at: Instant::now(),
                 audio_child: None,
                 audio_tmp: None,
             },
@@ -804,29 +808,20 @@ impl eframe::App for GameApp {
         // their own frame.
         let frame = self.panel_frame(&ctx);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            if self.movie.playing && self.movie.frame.is_some() {
-                let frame = self.movie.frame.clone().unwrap();
-                if self.movie.tex.is_none() {
-                    let tex = ui.ctx().load_texture(
-                        "gta2_intro_movie",
-                        frame.clone(),
-                        egui::TextureOptions::default(),
-                    );
-                    self.movie.tex = Some(tex);
+            // A new frame of the movie is uploaded to its texture.
+            self.upload_movie_frame(ui);
+            if self.movie.playing {
+                if let Some(tex) = self.movie.tex.as_ref() {
+                    // The movie fills the window, keeping its aspect ratio: a
+                    // resized (e.g. maximised) window makes it bigger.
+                    let available = ui.available_rect_before_wrap();
+                    let size = movie_display_size(tex.size_vec2(), available.size());
+                    let rect = egui::Rect::from_center_size(available.center(), size);
+                    // The bars around the movie are black.
+                    ui.painter_at(available)
+                        .rect_filled(available, 0.0, egui::Color32::BLACK);
+                    egui::Image::new((tex.id(), size)).paint_at(ui, rect);
                 }
-                if let Some(tex) = self.movie.tex.as_mut() {
-                    tex.set(frame, egui::TextureOptions::default());
-                }
-                let tex = self.movie.tex.as_ref().unwrap();
-                // The movie fills the window, keeping its aspect ratio: a
-                // resized (e.g. maximised) window makes it bigger.
-                let available = ui.available_rect_before_wrap();
-                let size = movie_display_size(tex.size_vec2(), available.size());
-                let rect = egui::Rect::from_center_size(available.center(), size);
-                // The bars around the movie are black.
-                ui.painter_at(available)
-                    .rect_filled(available, 0.0, egui::Color32::BLACK);
-                egui::Image::new((tex.id(), size)).paint_at(ui, rect);
             } else {
                 // The picture of the front end is drawn first, so the menus
                 // and the dialogs are on top of it.
@@ -863,14 +858,34 @@ impl GameApp {
     /// so the panel of the map inside it gets the same room as the window.
     /// The movie keeps the frame of egui.
     pub(super) fn panel_frame(&self, ctx: &egui::Context) -> egui::Frame {
-        let front_end =
-            self.screen != Screen::Playing && !(self.movie.playing && self.movie.frame.is_some());
+        let front_end = self.screen != Screen::Playing && !self.movie.playing;
         if front_end {
             egui::Frame::NONE.fill(egui::Color32::BLACK)
         } else if self.screen == Screen::Playing && !self.movie.playing {
             egui::Frame::NONE
         } else {
             egui::Frame::central_panel(&ctx.global_style())
+        }
+    }
+
+    /// Upload the new frame of the movie to its texture.
+    ///
+    /// The frame is taken away from the state, so the picture is only
+    /// uploaded when a new one has arrived - not in every frame of the game.
+    fn upload_movie_frame(&mut self, ui: &egui::Ui) {
+        let Some(frame) = self.movie.frame.take() else {
+            return;
+        };
+        if self.movie.tex.is_none() {
+            let tex = ui.ctx().load_texture(
+                "gta2_intro_movie",
+                frame.clone(),
+                egui::TextureOptions::default(),
+            );
+            self.movie.tex = Some(tex);
+        }
+        if let Some(tex) = self.movie.tex.as_mut() {
+            tex.set(frame, egui::TextureOptions::default());
         }
     }
 

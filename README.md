@@ -74,6 +74,15 @@ The settings of the game are written to `gta2.toml` in the working directory
 game_root = "/Users/you/Games/GTA2"
 ```
 
+### The intro movie
+
+The game plays the intro movie of the original game - the Bink movies in
+`data/movie/` (`preintro.bik` when the install has it, then `intro.bik`) - at
+the start.  They are decoded with `ffmpeg`, which knows the Bink video and
+the Bink audio, so no extra decoder is needed; when `ffmpeg` is not
+installed, the movie is skipped and the game starts at the title screen.
+ESC or ENTER skips the movie.
+
 ### When the game cannot find the data
 
 If none of the places above has the data of the original game - the game

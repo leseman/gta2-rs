@@ -348,22 +348,93 @@ pub(super) fn probe_movie_size(path: &Path) -> (u32, u32) {
     (320, 240)
 }
 
+/// The movies of the original game, in the order they are played.
+///
+/// The original game plays `data\movie\preintro.bik` before the intro movie
+/// `data\movie\intro.bik` with the Bink decoder of Windows (`binkw32.dll`).
+/// The rebuild decodes them with ffmpeg, which knows the Bink video and the
+/// Bink audio (RDFT) as well.
+///
+/// The converted copy of the intro (`intro.mp4`) is only used when the
+/// original is not there, so an install without the Bink movie still shows
+/// something.
+pub(super) fn intro_movie_paths(game_root: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for name in ["movie/preintro.bik", "movie/intro.bik"] {
+        let path = data_file(game_root, name);
+        if path.exists() {
+            paths.push(path);
+        }
+    }
+    if paths.is_empty() {
+        let converted = data_file(game_root, "movie/intro.mp4");
+        if converted.exists() {
+            paths.push(converted);
+        }
+    }
+    paths
+}
+
+/// The time the frame with the given number of the movie is due at.
+///
+/// The frames of the movie are shown at its own frame rate, measured from
+/// the moment the movie started.  The raw video of ffmpeg has no
+/// timestamps, so this is what keeps the picture and the sound of the movie
+/// in step.
+pub(super) fn movie_frame_time(started_at: Instant, frame: u64, fps: f32) -> Instant {
+    let interval = if fps > 0.0 {
+        1.0 / fps
+    } else {
+        0.0666 // ~15 fps fallback
+    };
+    started_at + std::time::Duration::from_secs_f64(frame as f64 * interval as f64)
+}
+
 impl GameApp {
-    /// Start the intro movie. Spawns ffmpeg to decode the intro movie (MP4)
-    /// into raw RGBA frames piped to stdout. Returns true if playback started.
+    /// Start the intro movie.
+    ///
+    /// The original game plays the movies of the `movie` folder in order:
+    /// `preintro.bik` (when the install has it) and then `intro.bik`.
+    /// Returns true if playback started.
     pub(super) fn movie_start(&mut self) -> bool {
         if self.movie.started {
             return false;
         }
-        let path = self.movie.path.clone();
-        if !path.exists() {
-            eprintln!("gta2: intro movie not found: {}", path.display());
+        self.movie.paths = intro_movie_paths(&self.game_root);
+        if self.movie.paths.is_empty() {
+            eprintln!("gta2: no intro movie found");
             self.movie.started = true;
             return false;
         }
+        self.movie.started = true;
+        self.movie.movie_index = 0;
+        self.movie_start_current()
+    }
+
+    /// Start the movie that is played now.
+    ///
+    /// Spawns ffmpeg to decode the movie (the Bink movie of the original
+    /// game) into raw RGBA frames piped to stdout.  Returns true if
+    /// playback started.
+    fn movie_start_current(&mut self) -> bool {
+        let path = self
+            .movie
+            .paths
+            .get(self.movie.movie_index)
+            .cloned()
+            .unwrap_or_default();
+        if !path.exists() {
+            eprintln!("gta2: intro movie not found: {}", path.display());
+            return false;
+        }
+        self.movie.path = path.clone();
         let (width, height) = probe_movie_size(&path);
         let fps = probe_movie_fps(&path);
         let ffmpeg = find_ffmpeg();
+        // The sound of the movie is extracted first, so the picture and the
+        // sound start at the same moment: the extraction takes a moment, and
+        // the sound would otherwise be ahead of the picture.
+        self.start_movie_audio();
         let child = match Command::new(ffmpeg)
             .args([
                 "-hide_banner",
@@ -386,20 +457,23 @@ impl GameApp {
                 // ffmpeg is optional: without it the intro movie is skipped
                 // and the game continues to the title screen.
                 eprintln!("gta2: skipping intro movie (cannot run {ffmpeg}: {e})");
-                self.movie.started = true;
+                Self::stop_movie_audio(self);
                 return false;
             }
         };
-        self.movie.started = true;
         self.movie.playing = true;
         self.movie.finished = false;
         self.movie.frame = None;
         self.movie.child = Some(child);
-        self.movie.tex = None;
+        // The picture of the last movie stays on the screen until the first
+        // frame of this one arrives.
         self.movie.width = width;
         self.movie.height = height;
         self.movie.fps = fps;
-        Self::start_movie_audio(self);
+        self.movie.frame_index = 0;
+        // The first frame is shown at this moment, so the frames keep the
+        // frame rate of the movie.
+        self.movie.started_at = Instant::now();
         true
     }
 
@@ -410,7 +484,13 @@ impl GameApp {
         if !path.exists() {
             return;
         }
-        let tmp = std::env::temp_dir().join(format!("gta2_intro_audio_{}.wav", std::process::id()));
+        // The name has the number of the movie in it, so the movies of a
+        // sequence do not use the same file.
+        let tmp = std::env::temp_dir().join(format!(
+            "gta2_intro_audio_{}_{}.wav",
+            std::process::id(),
+            self.movie.movie_index
+        ));
         let extract = Command::new(find_ffmpeg())
             .args([
                 "-hide_banner",
@@ -427,6 +507,9 @@ impl GameApp {
                 "2",
                 &tmp.to_string_lossy(),
             ])
+            // A movie without a sound is not an error: the picture is played
+            // anyway, so the messages of ffmpeg are not interesting.
+            .stderr(Stdio::null())
             .status();
         if extract.map(|s| s.success()).unwrap_or(false) {
             let gain = format!("{:.3}", manager_volume(self.settings.cd_vol));
@@ -441,7 +524,24 @@ impl GameApp {
 
     /// Pull the next frame from the ffmpeg child process. On success stores it
     /// in `movie.frame`. Returns true when the movie finished (EOF/error).
+    ///
+    /// The frames are read at the frame rate of the movie: the raw video of
+    /// ffmpeg has no timestamps, so the time of the frame is measured from
+    /// the moment the movie started.  A frame that is not due yet is not read
+    /// at all - the picture on the screen stays as it is until the next frame
+    /// is due.  That keeps the picture and the sound of the movie in step,
+    /// even when the game runs at a different frame rate.
     pub(super) fn movie_update(&mut self) -> bool {
+        // The time the next frame is due at.
+        let due = movie_frame_time(
+            self.movie.started_at,
+            self.movie.frame_index,
+            self.movie.fps,
+        );
+        if Instant::now() < due {
+            // The frame is not due yet: keep the picture on the screen.
+            return false;
+        }
         let child = match self.movie.child.as_mut() {
             Some(c) => c,
             None => {
@@ -457,33 +557,27 @@ impl GameApp {
             }
         };
         let mut buf = vec![0u8; (self.movie.width * self.movie.height * 4) as usize];
-        let frame_interval = if self.movie.fps > 0.0 {
-            1.0 / self.movie.fps
-        } else {
-            0.0666 // ~15 fps fallback
-        };
-        let start = Instant::now();
         let read_ok = stdout.read_exact(&mut buf).is_ok();
-        let elapsed = start.elapsed().as_secs_f32();
         if !read_ok {
-            // EOF or error — stop playback.
+            // EOF or error — the movie is over.
             let child = self.movie.child.take();
             if let Some(mut c) = child {
                 let _ = c.kill();
                 let _ = c.wait();
             }
             Self::stop_movie_audio(self);
-            self.movie.playing = false;
             self.movie.frame = None;
+            // The next movie follows, when there is one: the original game
+            // plays `preintro.bik` before the intro.
+            self.movie.movie_index += 1;
+            if self.movie.movie_index < self.movie.paths.len() && self.movie_start_current() {
+                return false;
+            }
+            self.movie.playing = false;
             self.movie.tex = None;
             return true;
         }
-        // Pace frames to real time so the movie plays at its intended speed
-        // (rawvideo output from ffmpeg has no timestamps, so it emits as fast
-        // as the decoder allows — throttle here).
-        if elapsed < frame_interval {
-            std::thread::sleep(std::time::Duration::from_secs_f32(frame_interval - elapsed));
-        }
+        self.movie.frame_index += 1;
         let image = egui::ColorImage::from_rgba_unmultiplied(
             [self.movie.width as usize, self.movie.height as usize],
             &buf,

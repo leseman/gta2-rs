@@ -144,8 +144,9 @@ Notes:
     `GTAudio/`.
   - Car radio uses `radio.rs::Radio` (transmitters, cuts via `ffmpeg`,
     plays via `afplay` segments).
-  - Intro movie audio handled separately (ffmpeg extraction to temp WAV,
-    then `afplay`).
+  - Intro movie audio handled separately (the Bink audio of `intro.bik` is
+    extracted with ffmpeg to a temp WAV, then `afplay`); the extraction happens
+    before the picture starts, so the sound and the picture are in step.
 
 ### Menu / UI SFX (current)
 - `game/audio.rs`:

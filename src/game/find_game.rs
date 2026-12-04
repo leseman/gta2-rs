@@ -290,7 +290,9 @@ impl GameApp {
         self.high_scores = load_high_scores(&self.game_root, self.selected_high_score_area);
         self.menu_font = None;
         self.frontend_textures = FrontendTextures::new();
-        self.movie.path = data_file(&self.game_root, "movie/intro.mp4");
+        self.movie.paths = intro_movie_paths(&self.game_root);
+        self.movie.path = self.movie.paths.first().cloned().unwrap_or_default();
+        self.movie.movie_index = 0;
 
         self.screen = Screen::Title;
         self.menu_selected = 0;

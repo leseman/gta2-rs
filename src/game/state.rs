@@ -280,18 +280,36 @@ pub(super) struct HighScore {
 }
 
 /// Intro movie playback state — frames are decoded from the intro movie
-/// (MP4 via ffmpeg -> rawvideo rgba) into egui `ColorImage`s.
+/// (the Bink movie of the original game, via ffmpeg -> rawvideo rgba) into
+/// egui `ColorImage`s.
 pub(super) struct Movie {
     pub(super) started: bool,
     pub(super) playing: bool,
     pub(super) finished: bool,
+    /// The frame that is decoded next.
+    ///
+    /// It is taken away when it is uploaded to the texture, so the picture
+    /// on the screen is not copied again in every frame of the game.
     pub(super) frame: Option<egui::ColorImage>,
     pub(super) path: PathBuf,
+    /// The movies that are played, in order.
+    ///
+    /// The original game plays `preintro.bik` before the intro movie.
+    pub(super) paths: Vec<PathBuf>,
+    /// The number of the movie that is played now.
+    pub(super) movie_index: usize,
     pub(super) child: Option<Child>,
     pub(super) tex: Option<egui::TextureHandle>,
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) fps: f32,
+    /// The number of the frame that is read next.
+    pub(super) frame_index: u64,
+    /// The time the movie started at.
+    ///
+    /// The frames are shown at the frame rate of the movie, measured from
+    /// this moment, so the picture and the sound stay in step.
+    pub(super) started_at: Instant,
     pub(super) audio_child: Option<Child>,
     pub(super) audio_tmp: Option<PathBuf>,
 }
