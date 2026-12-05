@@ -29,6 +29,7 @@
 mod app;
 mod audio;
 mod cheats;
+mod credits;
 mod find_game;
 mod frontend;
 mod frontend_tga;

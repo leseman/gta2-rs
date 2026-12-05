@@ -5,6 +5,7 @@
 //! music; the screens themselves live in the sibling modules.
 
 use super::*;
+use crate::game::credits::CreditsLine;
 
 pub struct GameApp {
     pub(super) gxt: Gxt,
@@ -83,7 +84,7 @@ pub struct GameApp {
     /// Scripted player spawn for the loaded level (`PLAYER_PED`), if any.
     pub(super) player_start: Option<PlayerStart>,
     /// Credits roll state.
-    pub(super) credits_lines: Vec<(u8, String)>, // (category, text)
+    pub(super) credits_lines: Vec<CreditsLine>,
     /// Distance the roll has scrolled upward, in points.
     pub(super) credits_scroll: f32,
     /// Wall-clock time of the previous frame.
@@ -274,17 +275,6 @@ pub(super) fn skip_pressed(input: &egui::InputState) -> bool {
 }
 
 impl GameApp {
-    /// Credits line categories (matching the original GTA2 engine):
-    /// 0 = normal (white), 2 = dev names (blue), 3 = department (green),
-    /// 4 = game name (yellow).
-    pub(super) const CREDIT_NORMAL: u8 = 0;
-
-    pub(super) const CREDIT_DEV: u8 = 2;
-
-    pub(super) const CREDIT_DEPT: u8 = 3;
-
-    pub(super) const CREDIT_GAME: u8 = 4;
-
     pub fn new(settings_path: &Path, game_root: &Path) -> Self {
         let settings = Settings::load(settings_path);
         let language = settings.language;

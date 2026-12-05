@@ -4,6 +4,7 @@
 //! Every screen is a method on `GameApp` that draws into an `egui::Ui`.
 
 use super::*;
+use crate::game::credits::{parse_credits, CreditsColor, CreditsLine};
 use crate::sty_font::{ColorMode, TextStyle};
 
 /// Bonus stage letters A..=I (shown underneath START PLAY IN AREA).
@@ -140,9 +141,18 @@ pub(super) fn credits_first_line_y(scroll: f32, screen_bottom: f32) -> f32 {
 }
 
 /// True once the whole roll has scrolled off the top of the viewport.
-pub(super) fn credits_finished(scroll: f32, line_count: usize, screen_height: f32) -> bool {
-    let roll_height = line_count as f32 * CREDITS_LINE_HEIGHT;
+pub(super) fn credits_finished(scroll: f32, roll_height: f32, screen_height: f32) -> bool {
     scroll > screen_height + CREDITS_LINE_HEIGHT + roll_height
+}
+
+/// The height of the whole credits roll, in points.
+///
+/// The empty lines of the roll take the space of a line of text each.
+pub(super) fn credits_roll_height(lines: &[CreditsLine]) -> f32 {
+    lines
+        .iter()
+        .map(|line| line.space_before + CREDITS_LINE_HEIGHT)
+        .sum()
 }
 
 /// The size to draw the intro movie at.
@@ -207,59 +217,71 @@ impl GameApp {
 
     /// Build the credits roll text lines.
     ///
-    /// The lines are written the way the original game wrote them: the
-    /// sentences that are too wide for the black column of `credits.tga` are
-    /// broken into several lines, so the roll never runs over the artwork
-    /// on the left and on the right of the picture.
-    pub(super) fn credits_data() -> Vec<(u8, String)> {
-        vec![
-            // One sentence on three lines: the whole text is 911 pixels
-            // wide in the red font of the style file, the black column of
-            // the picture is 400 pixels wide.
-            (Self::CREDIT_DEPT, "A ROCKSTAR".to_string()),
-            (Self::CREDIT_DEPT, "PRODUCTION OF A".to_string()),
-            (Self::CREDIT_DEPT, "DMA DESIGN GAME".to_string()),
-            (Self::CREDIT_NORMAL, "".to_string()),
-            (Self::CREDIT_GAME, "GTA2".to_string()),
-            (Self::CREDIT_NORMAL, "".to_string()),
-            (Self::CREDIT_NORMAL, "GRAND THEFT AUTO 2".to_string()),
-            (Self::CREDIT_NORMAL, "".to_string()),
-            (Self::CREDIT_DEPT, "PRODUCERS".to_string()),
-            (Self::CREDIT_DEV, "Phil Campbell".to_string()),
-            (Self::CREDIT_DEV, "Gary Penn".to_string()),
-            (Self::CREDIT_NORMAL, "".to_string()),
-            (Self::CREDIT_DEPT, "DIRECTORS".to_string()),
-            (Self::CREDIT_DEV, "DMA Design".to_string()),
-            (Self::CREDIT_NORMAL, "".to_string()),
-            (Self::CREDIT_DEPT, "PROGRAMMING".to_string()),
-            (Self::CREDIT_DEV, "Adam Ryland".to_string()),
-            (Self::CREDIT_DEV, "Mike Dailly".to_string()),
-            (Self::CREDIT_DEV, "Steve Hammond".to_string()),
-            (Self::CREDIT_DEV, "Gary Thornton".to_string()),
-            (Self::CREDIT_NORMAL, "".to_string()),
-            (Self::CREDIT_DEPT, "ART AND DESIGN".to_string()),
-            (Self::CREDIT_DEV, "Steve Jackson".to_string()),
-            (Self::CREDIT_DEV, "Jackie Malton".to_string()),
-            (Self::CREDIT_DEV, "Tim Walker".to_string()),
-            (Self::CREDIT_NORMAL, "".to_string()),
-            (Self::CREDIT_DEPT, "SOUND AND MUSIC".to_string()),
-            (Self::CREDIT_DEV, "Craig Conner".to_string()),
-            (Self::CREDIT_DEV, "Lee Fraser".to_string()),
-            (Self::CREDIT_NORMAL, "".to_string()),
-            (Self::CREDIT_DEPT, "SPECIAL THANKS".to_string()),
-            (Self::CREDIT_DEV, "Rockstar Games".to_string()),
-            // The name of the publisher is 419 pixels wide in the blue font
-            // of the style file, so it is written on two lines.
-            (Self::CREDIT_DEV, "Take-Two".to_string()),
-            (Self::CREDIT_DEV, "Interactive".to_string()),
-            (Self::CREDIT_NORMAL, "".to_string()),
-            (Self::CREDIT_GAME, "GTA2".to_string()),
-            (Self::CREDIT_NORMAL, "".to_string()),
-            // The copyright is 478 pixels wide as one line, so it is broken
-            // into two lines as well.
-            (Self::CREDIT_NORMAL, "(C) 1999".to_string()),
-            (Self::CREDIT_NORMAL, "ROCKSTAR GAMES".to_string()),
-        ]
+    /// The original game reads the roll from the GXT entry `credits` and
+    /// parses the colour codes of the text at run time; the entry holds the
+    /// whole roll of the original game.  When the entry is missing - the
+    /// game data is not there, for example - a short roll is used instead,
+    /// so the screen still shows something.
+    pub(super) fn credits_data(&self) -> Vec<CreditsLine> {
+        if let Some(text) = self.gxt.get("credits") {
+            let lines = parse_credits(text);
+            if !lines.is_empty() {
+                return lines;
+            }
+        }
+        Self::credits_fallback_data()
+    }
+
+    /// The short roll of the credits for a game without the GXT file.
+    fn credits_fallback_data() -> Vec<CreditsLine> {
+        const FALLBACK: &[(CreditsColor, &str)] = &[
+            (CreditsColor::White, "A ROCKSTAR"),
+            (CreditsColor::White, "PRODUCTION OF A"),
+            (CreditsColor::White, "DMA DESIGN GAME"),
+            (CreditsColor::White, ""),
+            (CreditsColor::Cyan, "GTA2"),
+            (CreditsColor::White, ""),
+            (CreditsColor::White, "GRAND THEFT AUTO 2"),
+            (CreditsColor::White, ""),
+            (CreditsColor::White, "PRODUCERS"),
+            (CreditsColor::Blue, "Phil Campbell"),
+            (CreditsColor::Blue, "Gary Penn"),
+            (CreditsColor::White, ""),
+            (CreditsColor::White, "DIRECTORS"),
+            (CreditsColor::Blue, "DMA Design"),
+            (CreditsColor::White, ""),
+            (CreditsColor::White, "PROGRAMMING"),
+            (CreditsColor::Blue, "Adam Ryland"),
+            (CreditsColor::Blue, "Mike Dailly"),
+            (CreditsColor::Blue, "Steve Hammond"),
+            (CreditsColor::Blue, "Gary Thornton"),
+            (CreditsColor::White, ""),
+            (CreditsColor::White, "ART AND DESIGN"),
+            (CreditsColor::Blue, "Steve Jackson"),
+            (CreditsColor::Blue, "Jackie Malton"),
+            (CreditsColor::Blue, "Tim Walker"),
+            (CreditsColor::White, ""),
+            (CreditsColor::White, "SOUND AND MUSIC"),
+            (CreditsColor::Blue, "Craig Conner"),
+            (CreditsColor::Blue, "Lee Fraser"),
+            (CreditsColor::White, ""),
+            (CreditsColor::White, "SPECIAL THANKS"),
+            (CreditsColor::Blue, "Rockstar Games"),
+            (CreditsColor::Blue, "Take-Two Interactive"),
+            (CreditsColor::White, ""),
+            (CreditsColor::Cyan, "GTA2"),
+            (CreditsColor::White, ""),
+            (CreditsColor::White, "(C) 1999"),
+            (CreditsColor::White, "ROCKSTAR GAMES"),
+        ];
+        FALLBACK
+            .iter()
+            .map(|(color, text)| CreditsLine {
+                color: *color,
+                text: (*text).to_string(),
+                space_before: 0.0,
+            })
+            .collect()
     }
 
     /// Start the credits roll.  Stops menu music, starts the credits music
@@ -267,7 +289,7 @@ impl GameApp {
     pub(super) fn start_credits(&mut self) {
         self.stop_menu_music();
         self.stop_ambient_music();
-        self.credits_lines = Self::credits_data();
+        self.credits_lines = self.credits_data();
         self.credits_scroll = 0.0;
         self.game_active = false;
         self.menu_stack.clear();
@@ -2400,7 +2422,7 @@ impl GameApp {
         // When the last line has scrolled completely off the top, exit.
         if credits_finished(
             self.credits_scroll,
-            self.credits_lines.len(),
+            credits_roll_height(&self.credits_lines),
             screen_rect.height(),
         ) {
             self.stop_menu_music();
@@ -2412,32 +2434,25 @@ impl GameApp {
         ctx.request_repaint();
     }
 
-    /// The font of a line of the credits roll.
-    ///
-    /// The original game draws the roll with three fonts of the front end
-    /// style file: the white one for the text, the blue one for the names of
-    /// the team and the red one for the headings of the sections.
-    fn credits_font(category: u8) -> usize {
-        match category {
-            Self::CREDIT_DEV => CREDITS_NAME_FONT,
-            Self::CREDIT_DEPT => CREDITS_HEADING_FONT,
-            _ => CREDITS_FONT,
-        }
-    }
-
     /// The style of a line of the credits roll.
+    ///
+    /// The roll is drawn with one font of the front end style file; the
+    /// colour of a line is the palette the font is drawn with, the way the
+    /// engine swaps the palette of the font for the colour of the line.
     ///
     /// The advance of a space and the height of a line are read from the
     /// style file, the way the engine reads them.
-    fn credits_style(&mut self, font_id: usize) -> TextStyle {
-        let mut style = TextStyle::new(font_id, 1.0, egui::Color32::WHITE, CREDITS_LINE_HEIGHT)
-            .with_uppercase(true)
-            .with_color_mode(ColorMode::Multiply);
+    fn credits_style(&mut self, color: CreditsColor) -> TextStyle {
+        let mut style =
+            TextStyle::new(CREDITS_FONT, 1.0, egui::Color32::WHITE, CREDITS_LINE_HEIGHT)
+                .with_uppercase(true)
+                .with_color_mode(ColorMode::Multiply)
+                .with_palette(credits_palette(color));
         if let Some(font) = self.menu_font() {
-            if let Some(advance) = font.space_advance(font_id) {
+            if let Some(advance) = font.space_advance(CREDITS_FONT) {
                 style.space_advance = Some(advance);
             }
-            if let Some(height) = font.line_height(font_id) {
+            if let Some(height) = font.line_height(CREDITS_FONT) {
                 style.fallback = egui::FontId::proportional(height);
             }
         }
@@ -2464,42 +2479,39 @@ impl GameApp {
         // The lines are copied out, so the font of the style file can be
         // borrowed while the roll is drawn.
         let lines = self.credits_lines.clone();
-        for (i, (category, text)) in lines.iter().enumerate() {
-            // Empty entries are spacers: they advance the roll but draw nothing.
-            if text.is_empty() {
-                continue;
-            }
-            let y = first_y + i as f32 * line_height;
-            if y < screen_rect.top() - line_height || y > screen_rect.bottom() + line_height {
-                continue;
-            }
-            let font_id = Self::credits_font(*category);
-            let style = self.credits_style(font_id);
-            let position = egui::pos2(screen_rect.center().x, y);
-            let Some(font) = self.menu_font() else {
-                // Without the style file the roll falls back to the egui font.
-                let color = match *category {
-                    Self::CREDIT_DEV => egui::Color32::from_rgb(120, 160, 255), // blue
-                    Self::CREDIT_DEPT => egui::Color32::from_rgb(120, 255, 120), // green
-                    Self::CREDIT_GAME => egui::Color32::YELLOW,
-                    _ => egui::Color32::WHITE,
+        let mut y = first_y;
+        for line in lines.iter() {
+            // The empty lines of the roll take the space of a line of text,
+            // but they draw nothing.
+            y += line.space_before;
+            let visible = !line.text.is_empty()
+                && y >= screen_rect.top() - line_height
+                && y <= screen_rect.bottom() + line_height;
+            if visible {
+                let style = self.credits_style(line.color);
+                let position = egui::pos2(screen_rect.center().x, y);
+                let Some(font) = self.menu_font() else {
+                    // Without the style file the roll falls back to the
+                    // egui font.
+                    painter.text(
+                        position,
+                        egui::Align2::CENTER_CENTER,
+                        &line.text,
+                        egui::FontId::proportional(16.0),
+                        credits_fallback_color(line.color),
+                    );
+                    y += line_height;
+                    continue;
                 };
-                painter.text(
+                font.draw_text(
+                    &painter,
                     position,
                     egui::Align2::CENTER_CENTER,
-                    text,
-                    egui::FontId::proportional(16.0),
-                    color,
+                    &line.text,
+                    &style,
                 );
-                continue;
-            };
-            font.draw_text(
-                &painter,
-                position,
-                egui::Align2::CENTER_CENTER,
-                text,
-                &style,
-            );
+            }
+            y += line_height;
         }
     }
 }

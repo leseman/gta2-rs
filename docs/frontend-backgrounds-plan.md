@@ -483,13 +483,14 @@ screen that needs them can pick them up from the same place.
 The roll of the credits is drawn in the black column of `credits.tga`: the
 artwork of the picture ends at `x = 120` on the left and starts at `x = 520`
 on the right, so the column is 400 pixels wide and the lines are centred in
-it. The sentences of the roll that are wider than that are broken into
-several lines, the way the original game wrote them: "A ROCKSTAR PRODUCTION OF
-A DMA DESIGN GAME" is 911 pixels wide in the red font of the style file and
-is written on three lines now, the copyright is written on two lines and the
-name of the publisher on two lines as well. The test
-`the_credits_lines_fit_between_the_artwork` measures every line with the
-fonts of the style file and keeps them inside the column.
+it. The text of the roll comes from the GXT entry `credits`, the way the
+original game reads it (`src/game/credits.rs`): the entry holds the whole
+roll, a `*` ends a line and a `#` followed by a letter is the colour of the
+line that follows it (`W` white, `C` cyan, `B` blue, `G` green). The lines
+of the entry are already narrow enough for the column - the longest one is
+28 characters, 315 pixels in the font of the roll - so they are not broken
+up. The test `the_credits_lines_fit_between_the_artwork` measures every line
+with the font of the style file and keeps them inside the column.
 
 ### Phase 6 — Align text and overlays to the 640×480 design space
 

@@ -19,6 +19,7 @@
 //! selected entry at `0x457d8f`.)
 
 use super::*;
+use crate::game::credits::CreditsColor;
 use crate::sty_font::{ColorMode, StyFont, TextStyle};
 
 /// The white font of the frontend style file the menus are drawn with.
@@ -37,18 +38,37 @@ pub(super) const MENU_SELECTED_FONT: usize = 5;
 /// fonts of the city itself, not the ones of the menus.
 pub(super) const MENU_STYLE_FILE: &str = "fstyle.sty";
 
-/// The white font of the credits roll.
+/// The font of the credits roll.
 ///
-/// The credits of the original game are drawn with three fonts of the front
-/// end style file: the white one for the text, the blue one for the names of
-/// the team and the red one for the headings of the sections.
-pub(super) const CREDITS_FONT: usize = 13;
+/// The roll of the original game is drawn with one font of the front end
+/// style file - font 9, the small one with the white letters and the red
+/// shadow.  The colour of a line is not a font of its own: the engine swaps
+/// the palette of the font for the colour of the line, and the style file
+/// holds a palette for every colour of the roll that no sprite of the file
+/// uses.
+///
+/// The red font of the style file (font 12) is **not** used for the roll:
+/// its letters have a blue shadow, and the red of the menus belongs to the
+/// selected entry of a menu (font 5).
+pub(super) const CREDITS_FONT: usize = 9;
 
-/// The blue font of the credits roll - the names of the team.
-pub(super) const CREDITS_NAME_FONT: usize = 11;
+/// The physical palette of the white lines of the credits roll.
+///
+/// The palette is white with the red shadow of the font; it is the palette
+/// of the roll of the original game.
+pub(super) const CREDITS_PALETTE_WHITE: u16 = 26;
 
-/// The red font of the credits roll - the headings of the sections.
-pub(super) const CREDITS_HEADING_FONT: usize = 12;
+/// The physical palette of the blue lines of the credits roll.
+pub(super) const CREDITS_PALETTE_BLUE: u16 = 24;
+
+/// The physical palette of the red lines of the credits roll.
+pub(super) const CREDITS_PALETTE_RED: u16 = 25;
+
+/// The physical palette of the cyan lines of the credits roll.
+pub(super) const CREDITS_PALETTE_CYAN: u16 = 27;
+
+/// The physical palette of the green lines of the credits roll.
+pub(super) const CREDITS_PALETTE_GREEN: u16 = 28;
 
 /// The height of a line of the menu font, in the pixels of the unscaled font.
 ///
@@ -132,5 +152,33 @@ pub(super) fn load_menu_font(game_root: &Path) -> Option<StyFont> {
             eprintln!("gta2: no menu font ({e}); the menus fall back to the egui font");
             None
         }
+    }
+}
+
+/// The physical palette a line of the credits roll is drawn with.
+///
+/// The engine swaps the palette of the font of the roll for the colour of
+/// the line; the style file holds the palettes of the roll.
+pub(super) fn credits_palette(color: CreditsColor) -> u16 {
+    match color {
+        CreditsColor::White => CREDITS_PALETTE_WHITE,
+        CreditsColor::Cyan => CREDITS_PALETTE_CYAN,
+        CreditsColor::Blue => CREDITS_PALETTE_BLUE,
+        CreditsColor::Green => CREDITS_PALETTE_GREEN,
+        CreditsColor::Red => CREDITS_PALETTE_RED,
+    }
+}
+
+/// The colour of a line of the credits roll for the egui fallback.
+///
+/// The style file is missing then, so the roll is drawn with the font of
+/// egui; the colours are the ones of the palettes of the style file.
+pub(super) fn credits_fallback_color(color: CreditsColor) -> egui::Color32 {
+    match color {
+        CreditsColor::White => egui::Color32::WHITE,
+        CreditsColor::Cyan => egui::Color32::from_rgb(0, 230, 218),
+        CreditsColor::Blue => egui::Color32::from_rgb(59, 167, 247),
+        CreditsColor::Green => egui::Color32::from_rgb(7, 230, 0),
+        CreditsColor::Red => egui::Color32::from_rgb(183, 35, 35),
     }
 }

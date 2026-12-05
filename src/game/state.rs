@@ -362,9 +362,10 @@ pub(super) fn load_high_scores(game_root: &Path, area: usize) -> Vec<HighScore> 
 
 /// Height of a single credits line, in points.
 ///
-/// The credits fonts of the front end style file are 29 pixels tall, so a
-/// line of the roll is a little taller than the glyphs.
-pub(super) const CREDITS_LINE_HEIGHT: f32 = 30.0;
+/// The font of the roll is 18 points high and the engine gives every empty
+/// line of the roll the space of 20 points, so there is a gap of two points
+/// between two lines of text.
+pub(super) const CREDITS_LINE_HEIGHT: f32 = 20.0;
 
 /// The width of the black column of `credits.tga`, in points.
 ///

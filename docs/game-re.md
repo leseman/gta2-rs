@@ -3214,3 +3214,63 @@ and the zones carry `car_density` and the model ratios.  The parked cars
 of the level script are already drawn and collide; the traffic adds a
 movement model on top of them.
 
+## 38. The credits roll **[implemented in gta2-rs]**
+
+The roll of the credits is not hard-coded in the original game: it is read
+from the GXT file and parsed at run time.
+
+### 38.1 The text of the roll
+
+The entry `credits` of the GXT file (the key is at `0x56EC94`) holds the whole
+roll of the original game as one string of 9774 characters.  The routine at
+`0x449D70` parses it:
+
+- `*` ends a line.  A `*` at the **start** of a line is an empty line: it
+  draws nothing but adds 20 points to the position of the roll
+  (`addl $0x14,%edi` at `0x449DC7`).
+- `#` followed by a letter is the colour of the line that follows it:
+  `W` is 0 (white), `C` is 1 (cyan), `B` is 2 (blue), `G` is 3 (green) and
+  every other letter is 4 (red).  The colour of `C` is computed with the
+  `subw $0x43` / `negw` trick at `0x449E06`.
+- A line without a colour code is white.
+- The white space **between** the lines is skipped, the white space inside of
+  a line is kept: the routine at `0x449D30` that reads the characters skips
+  the spaces only when it is asked to.
+- The roll holds at most 600 lines of 50 characters; the records are 108
+  bytes long and the array of them sits at the offset `0xEDFA` of the front
+  end object.
+
+The English entry of the original game has 508 lines of text and 273 empty
+lines; the longest line is 28 characters.
+
+### 38.2 The font and the palettes of the roll
+
+The roll is drawn with **font 9** of `data\fstyle.sty`: the small one, 16x18
+pixels, with white letters and a red shadow.  The colour of a line is not a
+font of its own - the engine swaps the **palette** of the font for the colour
+of the line.  The routine at `0x482410` turns the colour of the line into
+the number of the palette, and the front end style file holds a set of
+palettes for the roll that **no sprite of the file uses**:
+
+| Physical palette | Colour of the body of the letter |
+| ---------------- | ------------------------------- |
+| 24 | blue `[59,167,247]` |
+| 25 | red `[183,35,35]` |
+| 26 | white `[255,255,255]` with a red shadow |
+| 27 | cyan `[0,230,218]` |
+| 28 | green `[7,230,0]` |
+
+The red font 12 of the style file is **not** used for the roll: its letters
+have a blue shadow (the ramp of its palette starts with `[59,159,239]`), and
+the red of the menus belongs to the selected entry of a menu (font 5).
+
+### 38.3 What the rebuild implements
+
+`src/game/credits.rs` parses the entry of the GXT file with the semantics of
+the engine, `src/sty_font.rs` can draw a glyph with another physical palette
+(`TextStyle::with_palette`), and `src/game/menu.rs` draws the roll with the
+font 9 and the palette of the colour of every line.  The font of the roll is
+18 pixels high and the engine gives every empty line 20 points, so a line of
+the roll is 20 points high.
+
+

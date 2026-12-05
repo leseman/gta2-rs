@@ -4,6 +4,7 @@
 //! implementation; the behaviour under test is unchanged.
 
 use super::*;
+use crate::game::credits::CreditsColor;
 
 /// The directory with the game data.
 ///
@@ -213,6 +214,16 @@ fn test_app() -> GameApp {
         find_game_path: String::new(),
         find_game_status: String::new(),
     }
+}
+
+/// An app with the translation file of the game loaded.
+///
+/// The roll of the credits is read from the GXT file, so the tests of the
+/// roll need it.
+fn test_app_with_gxt() -> GameApp {
+    let mut app = test_app();
+    app.gxt = Gxt::load(data_dir().join("e.gxt").as_path()).expect("e.gxt loads");
+    app
 }
 
 /// The size of the window of the original game.
@@ -650,7 +661,7 @@ fn the_chosen_folder_is_remembered() {
 fn credits_roll_starts_below_screen_and_only_finishes_after_scrolling() {
     // The roll must not be considered finished on the first frame, or the
     // game would exit before a single line is ever drawn.
-    assert!(!credits_finished(0.0, 35, 480.0));
+    assert!(!credits_finished(0.0, 35.0 * CREDITS_LINE_HEIGHT, 480.0));
 
     // The first line starts just below the bottom edge of the viewport.
     assert_eq!(
@@ -665,8 +676,8 @@ fn credits_roll_starts_below_screen_and_only_finishes_after_scrolling() {
     // It finishes only once the whole roll has passed above the top.
     let roll_height = 35.0 * CREDITS_LINE_HEIGHT;
     let end = 480.0 + CREDITS_LINE_HEIGHT + roll_height;
-    assert!(!credits_finished(end - 1.0, 35, 480.0));
-    assert!(credits_finished(end + 1.0, 35, 480.0));
+    assert!(!credits_finished(end - 1.0, roll_height, 480.0));
+    assert!(credits_finished(end + 1.0, roll_height, 480.0));
 }
 
 #[test]
@@ -1494,39 +1505,47 @@ fn credits_roll_quits_on_any_fresh_input() {
     assert!(skip_pressed(&input));
 }
 
+/// The roll of the credits is read from the GXT file and has the colours
+/// the original game gives it.
 #[test]
-fn credits_data_has_colored_categories_and_text() {
-    let lines = GameApp::credits_data();
-    assert!(lines.len() > 20);
+fn credits_data_has_the_colors_and_the_text_of_the_original() {
+    let app = test_app_with_gxt();
+    let lines = app.credits_data();
+    assert!(lines.len() > 20, "the roll is too short: {}", lines.len());
+    // The name of the game is cyan in the original.
     assert!(lines
         .iter()
-        .any(|(c, t)| *c == GameApp::CREDIT_GAME && t == "GTA2"));
+        .any(|line| line.color == CreditsColor::Cyan && line.text == "GTA2"));
+    // The names of the team are blue.
     assert!(lines
         .iter()
-        .any(|(c, t)| *c == GameApp::CREDIT_DEV && t == "Mike Dailly"));
-    assert!(lines.iter().any(|(c, _)| *c == GameApp::CREDIT_DEPT));
-    assert!(lines.iter().any(|(_, t)| t.contains("1999")));
+        .any(|line| line.color == CreditsColor::Blue && line.text == "KEITH HAMILTON"));
+    // The headings of the sections are white.
+    assert!(lines
+        .iter()
+        .any(|line| line.color == CreditsColor::White && line.text == "LEAD PROGRAMMER"));
+    assert!(lines.iter().any(|line| line.text.contains("1999")));
 }
 
-/// The first sentence of the roll is written on three lines.
+/// The first sentence of the roll is written on several lines.
 ///
-/// The whole sentence is 911 pixels wide in the red font of the style file,
-/// while the black column of `credits.tga` is only 400 pixels wide, so the
-/// sentence has to be broken up.
+/// The whole sentence is too wide for the black column of `credits.tga`, so
+/// the GXT file breaks it up.
 #[test]
-fn the_first_sentence_of_the_credits_is_broken_into_three_lines() {
-    let lines = GameApp::credits_data();
+fn the_first_sentence_of_the_credits_is_broken_into_several_lines() {
+    let app = test_app_with_gxt();
+    let lines = app.credits_data();
     let start = lines
         .iter()
-        .position(|(_, text)| text == "A ROCKSTAR")
+        .position(|line| line.text == "A")
         .expect("the roll starts with the sentence of Rockstar");
     assert_eq!(
-        lines[start..start + 3]
+        lines[start..start + 6]
             .iter()
-            .map(|(_, text)| text.as_str())
+            .map(|line| line.text.as_str())
             .collect::<Vec<_>>(),
-        ["A ROCKSTAR", "PRODUCTION OF A", "DMA DESIGN GAME"],
-        "the sentence is not written on three lines"
+        ["A", "ROCKSTAR", "PRODUCTION", "OF A", "DMA DESIGN", "GAME"],
+        "the sentence is not written on several lines"
     );
 }
 
@@ -1546,53 +1565,84 @@ fn the_credits_lines_fit_between_the_artwork() {
     // the fonts of the style file do not have.
     run_a_frame(&ctx, egui::RawInput::default());
 
-    for (category, text) in GameApp::credits_data() {
-        if text.is_empty() {
+    let app = test_app_with_gxt();
+    for line in app.credits_data() {
+        if line.text.is_empty() {
             continue;
         }
-        // The roll has a font for every kind of line.
-        let font_id = match category {
-            GameApp::CREDIT_DEV => CREDITS_NAME_FONT,
-            GameApp::CREDIT_DEPT => CREDITS_HEADING_FONT,
-            _ => CREDITS_FONT,
-        };
-        let mut style = TextStyle::new(font_id, 1.0, egui::Color32::WHITE, CREDITS_LINE_HEIGHT)
-            .with_uppercase(true)
-            .with_color_mode(ColorMode::Multiply);
-        if let Some(advance) = font.space_advance(font_id) {
+        // The roll has one font; the colour of a line is the palette the
+        // font is drawn with.
+        let mut style =
+            TextStyle::new(CREDITS_FONT, 1.0, egui::Color32::WHITE, CREDITS_LINE_HEIGHT)
+                .with_uppercase(true)
+                .with_color_mode(ColorMode::Multiply)
+                .with_palette(credits_palette(line.color));
+        if let Some(advance) = font.space_advance(CREDITS_FONT) {
             style.space_advance = Some(advance);
         }
-        let width = font.measure_text(&ctx, &text, &style).x;
+        let width = font.measure_text(&ctx, &line.text, &style).x;
         assert!(
             width <= CREDITS_TEXT_WIDTH,
-            "the line {text:?} is {width} pixels wide, the black column is {CREDITS_TEXT_WIDTH}"
+            "the line {:?} is {width} pixels wide, the black column is {CREDITS_TEXT_WIDTH}",
+            line.text
         );
     }
 }
 
 #[test]
 fn credits_roll_paints_visible_text() {
-    let mut app = test_app();
-    app.credits_lines = GameApp::credits_data();
+    let mut app = test_app_with_gxt();
+    app.credits_lines = app.credits_data();
     // Scroll far enough that the heading and the first names are on screen.
-    let (ctx, output) = render_screen(&mut app, |app, ui| app.paint_credits(ui, 400.0));
+    let (ctx, output) = render_screen(&mut app, |app, ui| app.paint_credits(ui, 850.0));
 
     let names = texture_names(&ctx, &output);
     assert!(
         names.values().any(|name| name.starts_with("sty_font_")),
         "the credits roll is not drawn with the bitmap font"
     );
-    // The roll is drawn with three fonts of the style file: the white one
-    // for the text, the blue one for the names and the red one for the
-    // headings.
-    for font in [13, 12, 11] {
-        assert!(
-            names
-                .values()
-                .any(|name| name.starts_with(&format!("sty_font_{font}_"))),
-            "the credits roll does not use the font {font} of the style file"
-        );
-    }
+    // The roll is drawn with one font of the style file; the colour of a
+    // line is the palette the font is drawn with.
+    assert!(
+        names
+            .values()
+            .any(|name| name.starts_with(&format!("sty_font_{CREDITS_FONT}_"))),
+        "the credits roll does not use the font {CREDITS_FONT} of the style file"
+    );
+    // The white lines and the blue lines of the roll use two palettes.
+    let prefix = format!("sty_font_{CREDITS_FONT}_");
+    let palettes: Vec<&String> = names
+        .values()
+        .filter(|name| name.starts_with(&prefix))
+        .collect();
+    assert!(
+        palettes
+            .iter()
+            .any(|name| name.ends_with(&format!("pal{}", CREDITS_PALETTE_WHITE))),
+        "the white lines of the roll do not use their palette: {palettes:?}"
+    );
+    assert!(
+        palettes
+            .iter()
+            .any(|name| name.ends_with(&format!("pal{}", CREDITS_PALETTE_BLUE))),
+        "the blue lines of the roll do not use their palette: {palettes:?}"
+    );
+}
+
+/// The red font of the style file belongs to the selected entry of a menu.
+///
+/// The roll of the credits must not use it: its letters have a blue shadow.
+#[test]
+fn the_red_font_is_only_used_for_the_selected_menu_entry() {
+    let mut app = test_app_with_gxt();
+    app.credits_lines = app.credits_data();
+    let (ctx, output) = render_screen(&mut app, |app, ui| app.paint_credits(ui, 400.0));
+
+    let names = texture_names(&ctx, &output);
+    assert!(
+        !names.values().any(|name| name.starts_with("sty_font_12_")),
+        "the roll of the credits uses the red font of the style file"
+    );
 }
 
 #[test]
@@ -3629,7 +3679,7 @@ fn a_dialog_keeps_the_picture_of_its_screen() {
 fn the_header_of_the_credits_is_drawn_on_top_of_the_roll() {
     let mut app = test_app();
     app.screen = Screen::Credits;
-    app.credits_lines = GameApp::credits_data();
+    app.credits_lines = app.credits_data();
     let (ctx, output) = render_frontend(&mut app, |app, ui| {
         app.paint_credits(ui, 400.0);
         app.paint_credits_mask(ui);
@@ -3907,7 +3957,11 @@ fn write_the_previews_of_the_front_end() {
             app.show_high_scores(ui)
         }),
         ("credits", Screen::Credits, |app, ui| {
-            app.paint_credits(ui, 400.0);
+            app.paint_credits(ui, 850.0);
+            app.paint_credits_mask(ui);
+        }),
+        ("credits_green", Screen::Credits, |app, ui| {
+            app.paint_credits(ui, 1600.0);
             app.paint_credits_mask(ui);
         }),
         ("find_game", Screen::FindGame, |app, ui| {
@@ -3916,7 +3970,7 @@ fn write_the_previews_of_the_front_end() {
     ];
 
     for (name, screen, draw) in screens {
-        let mut app = test_app();
+        let mut app = test_app_with_gxt();
         app.screen = screen;
         app.find_game_path = "~/Documents/GTA2".to_string();
         app.player_slots = vec![PlayerSlot {
@@ -3929,7 +3983,7 @@ fn write_the_previews_of_the_front_end() {
             "PORTLAND".to_string(),
             "FINALE".to_string(),
         ];
-        app.credits_lines = GameApp::credits_data();
+        app.credits_lines = app.credits_data();
         let (ctx, output) = render_frontend(&mut app, draw);
         let pixels = preview::render_frame(&ctx, &output, VIEWPORT.x as usize, VIEWPORT.y as usize);
         let path = folder.join(format!("{name}.png"));

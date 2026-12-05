@@ -90,6 +90,13 @@ pub struct TextStyle {
     /// constant of the font.  `None` uses the advance of the egui fallback
     /// font instead.
     pub space_advance: Option<f32>,
+    /// The physical palette the glyphs are drawn with.
+    ///
+    /// `None` uses the palette of the font, the one the style file gives the
+    /// glyphs.  The engine swaps the palette of the font at run time to
+    /// colour the roll of the credits; the front end style file holds a set
+    /// of palettes for the credits font that no sprite of the file uses.
+    pub palette: Option<u16>,
 }
 
 impl TextStyle {
@@ -103,6 +110,7 @@ impl TextStyle {
             fallback: egui::FontId::proportional(fallback_size),
             uppercase: false,
             space_advance: None,
+            palette: None,
         }
     }
 
@@ -126,6 +134,16 @@ impl TextStyle {
         self.space_advance = Some(advance);
         self
     }
+
+    /// Draw the glyphs with another physical palette.
+    ///
+    /// The glyphs are the same; only the colours of the palette they are
+    /// drawn with are different.  This is how the engine colours the roll
+    /// of the credits: one font, one palette per colour.
+    pub fn with_palette(mut self, palette: u16) -> Self {
+        self.palette = Some(palette);
+        self
+    }
 }
 
 /// A piece of a laid out text line.
@@ -143,8 +161,10 @@ enum Piece {
 /// The key of a cached glyph.
 ///
 /// The colour is part of the key because a recoloured glyph is a different
-/// texture: the hue is baked into the pixels of the texture.
-type GlyphKey = (usize, usize, Option<[u8; 4]>);
+/// texture: the hue is baked into the pixels of the texture.  The palette is
+/// part of it too, because a glyph drawn with another palette is a different
+/// texture as well.
+type GlyphKey = (usize, usize, Option<[u8; 4]>, Option<u16>);
 
 /// The glyph the fonts keep blank for the space.
 ///
@@ -248,24 +268,31 @@ impl StyFont {
     /// height but no pixels - count as missing, so they fall back to egui
     /// like the characters outside the font.
     pub fn has_glyph(&mut self, ctx: &egui::Context, font: usize, ch: char) -> bool {
-        self.glyph(ctx, font, ch, None).is_some()
+        self.glyph(ctx, font, ch, None, None).is_some()
     }
 
     /// The glyph of a character, decoded and cached on first use.
     ///
     /// `recolor` is the colour the glyph is drawn in; `None` keeps the
-    /// colours of the original game.
+    /// colours of the original game.  `palette` is the physical palette the
+    /// glyph is decoded with; `None` uses the palette of the font.
     fn glyph(
         &mut self,
         ctx: &egui::Context,
         font: usize,
         ch: char,
         recolor: Option<egui::Color32>,
+        palette: Option<u16>,
     ) -> Option<&Glyph> {
         let glyph_index = self.sty.font_char_glyph(font, ch)?;
-        let key: GlyphKey = (font, glyph_index, recolor.map(|color| color.to_array()));
+        let key: GlyphKey = (
+            font,
+            glyph_index,
+            recolor.map(|color| color.to_array()),
+            palette,
+        );
         if !self.glyphs.contains_key(&key) {
-            let glyph = self.decode_glyph(ctx, font, glyph_index, recolor);
+            let glyph = self.decode_glyph(ctx, font, glyph_index, recolor, palette);
             self.glyphs.insert(key, glyph);
         }
         self.glyphs.get(&key).and_then(|glyph| glyph.as_ref())
@@ -292,8 +319,15 @@ impl StyFont {
         font: usize,
         glyph_index: usize,
         recolor: Option<egui::Color32>,
+        palette: Option<u16>,
     ) -> Option<Glyph> {
-        let sprite = self.sty.parse_font_glyph(&self.pal, font, glyph_index)?;
+        let sprite = match palette {
+            Some(palette) => {
+                self.sty
+                    .parse_font_glyph_with_palette(&self.pal, font, glyph_index, palette)?
+            }
+            None => self.sty.parse_font_glyph(&self.pal, font, glyph_index)?,
+        };
         if sprite.width == 0 || sprite.height == 0 {
             return None;
         }
@@ -315,15 +349,23 @@ impl StyFont {
             }
         }
         let image = egui::ColorImage::from_rgba_unmultiplied([width, height], &pixels);
-        let name = match recolor {
-            Some(color) => format!(
+        let name = match (recolor, palette) {
+            (Some(color), Some(palette)) => format!(
+                "sty_font_{font}_{glyph_index}_{}_{}_{}_{}_pal{palette}",
+                color.r(),
+                color.g(),
+                color.b(),
+                color.a()
+            ),
+            (Some(color), None) => format!(
                 "sty_font_{font}_{glyph_index}_{}_{}_{}_{}",
                 color.r(),
                 color.g(),
                 color.b(),
                 color.a()
             ),
-            None => format!("sty_font_{font}_{glyph_index}"),
+            (None, Some(palette)) => format!("sty_font_{font}_{glyph_index}_pal{palette}"),
+            (None, None) => format!("sty_font_{font}_{glyph_index}"),
         };
         let texture = ctx.load_texture(name, image, egui::TextureOptions::NEAREST);
         Some(Glyph {
@@ -361,7 +403,7 @@ impl StyFont {
                 }
             }
             let glyph = self
-                .glyph(ctx, style.font, ch, recolor)
+                .glyph(ctx, style.font, ch, recolor, style.palette)
                 .map(|glyph| (glyph.texture.clone(), glyph.size * style.scale));
             match glyph {
                 Some((texture, size)) => pieces.push(Piece::Glyph { texture, size }),
@@ -561,7 +603,7 @@ mod tests {
         let letters: f32 = ['P', 'L', 'A', 'Y']
             .into_iter()
             .map(|ch| {
-                font.glyph(&ctx, 6, ch, None)
+                font.glyph(&ctx, 6, ch, None, None)
                     .expect("the letter is in the font")
                     .size
                     .x
@@ -668,11 +710,11 @@ mod tests {
         assert_eq!(font.glyphs.len(), 1);
 
         let red = egui::Color32::from_rgb(189, 8, 24);
-        assert!(font.glyph(&ctx, 6, 'A', Some(red)).is_some());
+        assert!(font.glyph(&ctx, 6, 'A', Some(red), None).is_some());
         assert_eq!(font.glyphs.len(), 2);
 
         // The plain glyph is still cached and still the same one.
-        assert!(font.glyph(&ctx, 6, 'A', None).is_some());
+        assert!(font.glyph(&ctx, 6, 'A', None, None).is_some());
         assert_eq!(font.glyphs.len(), 2);
     }
 
@@ -820,13 +862,13 @@ mod tests {
         for ch in ['A', 'P', 'L', 'O', 'Y', '0', '!', '<', '>'] {
             let (white_size, white_index) = {
                 let glyph = font
-                    .glyph(&ctx, 4, ch, None)
+                    .glyph(&ctx, 4, ch, None, None)
                     .expect("the white font has the glyph");
                 (glyph.size, glyph.glyph_index())
             };
             let (red_size, red_index) = {
                 let glyph = font
-                    .glyph(&ctx, 5, ch, None)
+                    .glyph(&ctx, 5, ch, None, None)
                     .expect("the red font has the glyph");
                 (glyph.size, glyph.glyph_index())
             };
@@ -858,11 +900,23 @@ mod tests {
     /// The colour most of the pixels of a glyph have - the body of the
     /// letter, as opposed to its shadow.
     fn dominant_body(font: &StyFont, font_id: usize, glyph: usize) -> [u8; 3] {
-        let pixels = font
-            .sty
-            .parse_font_glyph(&font.pal, font_id, glyph)
-            .expect("the glyph decodes")
-            .pixels;
+        dominant_body_with_palette(font, font_id, glyph, None)
+    }
+
+    /// The same, but with another physical palette.
+    fn dominant_body_with_palette(
+        font: &StyFont,
+        font_id: usize,
+        glyph: usize,
+        palette: Option<u16>,
+    ) -> [u8; 3] {
+        let sprite = match palette {
+            Some(palette) => font
+                .sty
+                .parse_font_glyph_with_palette(&font.pal, font_id, glyph, palette),
+            None => font.sty.parse_font_glyph(&font.pal, font_id, glyph),
+        };
+        let pixels = sprite.expect("the glyph decodes").pixels;
         let mut counts: std::collections::HashMap<[u8; 3], usize> =
             std::collections::HashMap::new();
         for pixel in pixels.chunks_exact(4) {
@@ -877,32 +931,49 @@ mod tests {
             .expect("the glyph has pixels")
     }
 
-    /// The credits of the original game are drawn with three fonts of the
-    /// front end style file: the white one for the text, the blue one for
-    /// the names of the team and the red one for the headings.
+    /// The roll of the credits is drawn with one font of the front end style
+    /// file; the colour of a line is the palette the font is drawn with.
     ///
-    /// The blue and the red font are the same artwork with the colours of
-    /// the palette swapped: the body of one is the shadow of the other.
+    /// The style file holds a set of palettes for the roll that no sprite of
+    /// the file uses: one for every colour of the roll.
     #[test]
-    fn the_credits_fonts_have_their_colours() {
+    fn the_credits_font_has_a_palette_for_every_colour() {
         let font = fstyle_font();
-        // The body of the `A` of every credits font.
-        assert_eq!(dominant_body(&font, 13, 32), [255, 255, 255], "not white");
-        assert_eq!(dominant_body(&font, 11, 32), [59, 167, 247], "not blue");
-        assert_eq!(dominant_body(&font, 12, 32), [183, 35, 35], "not red");
+        // The body of the `A` of the font of the roll is white with a red
+        // shadow - the palette of the font itself.
+        assert_eq!(dominant_body(&font, 9, 32), [243, 243, 243], "not white");
 
-        // The yellow font of the original game is a different face without
-        // any digits, so it is not used for the credits.
-        assert_eq!(dominant_body(&font, 0, 32), [255, 247, 0], "not yellow");
+        // The palettes of the roll: the body of the letter takes the colour
+        // of the palette.
+        for (palette, colour) in [
+            (24u16, [59u8, 167, 247]),
+            (25, [183, 35, 35]),
+            (26, [255, 255, 255]),
+            (27, [0, 230, 218]),
+            (28, [7, 230, 0]),
+        ] {
+            let body = dominant_body_with_palette(&font, 9, 32, Some(palette));
+            assert_eq!(
+                body, colour,
+                "the palette {palette} is not the colour of the roll"
+            );
+        }
     }
 
-    /// The credits fonts are 29 pixels tall and advance a space by 17 pixels.
+    /// The font of the roll is 18 pixels tall and advances a space by 11
+    /// pixels.
     #[test]
-    fn the_credits_fonts_have_their_metrics() {
+    fn the_credits_font_has_its_metrics() {
         let font = fstyle_font();
-        for font_id in [11, 12, 13] {
-            assert_eq!(font.space_advance(font_id), Some(17.0));
-            assert_eq!(font.line_height(font_id), Some(29.0));
-        }
+        assert_eq!(font.space_advance(9), Some(11.0));
+        assert_eq!(font.line_height(9), Some(18.0));
+    }
+
+    /// The yellow font of the original game is a different face without any
+    /// digits, so it is not used for the credits.
+    #[test]
+    fn the_yellow_font_is_not_used_for_the_credits() {
+        let font = fstyle_font();
+        assert_eq!(dominant_body(&font, 0, 32), [255, 247, 0], "not yellow");
     }
 }

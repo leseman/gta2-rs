@@ -13,9 +13,13 @@ later phases are not.
   and the selected entry is drawn with the red font
   (`src/game/menu.rs`, `src/game/menu_font.rs`).
   The font is scaled down when a menu does not fit into the 640x480 window.
-- The **credits roll is drawn with the fonts of the same file**: font 13
-  (white) for the text, font 11 (blue) for the names of the team and font 12
-  (red) for the headings of the sections.
+- The **credits roll is drawn with one font of the same file**: font 9 (the
+  small one with the white letters and the red shadow).  The colour of a line
+  is not a font of its own: the engine swaps the palette of the font for the
+  colour of the line, and the style file holds a palette for every colour of
+  the roll that no sprite of the file uses - 24 (blue), 25 (red), 26 (white),
+  27 (cyan) and 28 (green).  The text of the roll comes from the GXT entry
+  `credits`, which carries the colour of every line (`src/game/credits.rs`).
 - The **HUD** is drawn with **font 1 of the style file of the city**
   (`wil`, `bil`, `ste`): the small font (12x25 pixels) that has the lower
   case letters as well (`src/renderer/hud.rs`).  The results screen with its
@@ -423,10 +427,16 @@ the same glyphs in red.  See "Which font is the menu font" above.
   the area select, the intro, the name entry, the high scores, the delete
   confirmation, the audio setup, the display setup, the control settings and
   the briefs.
-- The **credits roll** is drawn with the fonts 11 (blue), 12 (red) and 13
-  (white) of the same file: the names of the team are blue, the headings of
-  the sections are red, the rest is white.  The yellow font 0 of the file is
-  a different face without any digits, so it is not used.
+- The **credits roll** is drawn with the font 9 of the same file: the small
+  one with the white letters and the red shadow.  The colour of a line is
+  the palette the font is drawn with, the way the engine swaps the palette of
+  the font for the colour of the line; the style file holds the five
+  palettes of the roll (24 blue, 25 red, 26 white, 27 cyan, 28 green), none
+  of which is used by a sprite of the file.  The red font 12 of the file is
+  **not** used for the roll: its letters have a blue shadow, and the red of
+  the menus belongs to the selected entry of a menu (font 5).  The yellow
+  font 0 of the file is a different face without any digits, so it is not
+  used either.
 - The menu falls back to the egui font when the style file is missing, so the
   game still starts without the data files.
 
@@ -444,8 +454,10 @@ also the fallback for the characters the bitmap font does not have.
   menu fonts of `fstyle.sty`, 25 px for font 6 of the city styles), the height
   of a line is the height of the glyph of `A` (22 px / 42 px), the red font
   holds the same glyphs as the white one - white body `[255,255,255]`, red
-  body `[255,16,0]` - and the credits fonts have their colours (white
-  `[255,255,255]`, blue `[59,167,247]`, red `[183,35,35]`).
+  body `[255,16,0]` - and the font of the credits roll (font 9) has a
+  palette for every colour of the roll (blue `[59,167,247]`, red
+  `[183,35,35]`, white `[255,255,255]`, cyan `[0,230,218]`, green
+  `[7,230,0]`).
 - `game/tests.rs`: a headless 640x480 frame paints the menu with the bitmap
   font of the style file (the textures are named `sty_font_...`), the selected
   entry is drawn with the red font (`sty_font_5_...`), the menu of the save

@@ -604,6 +604,23 @@ impl StyFile {
         palette
     }
 
+    /// Build the 256-color RGB palette of a physical palette.
+    ///
+    /// The physical palettes are the ones the engine swaps at run time: a
+    /// sprite is drawn with another one when the roll of the credits is
+    /// coloured.  The front end style file holds a set of palettes for the
+    /// credits font that no sprite of the file uses.
+    fn palette_for_physical(pal_data: &Option<PaletteData>, phys: usize) -> [[u8; 3]; 256] {
+        let mut palette = [[0u8; 3]; 256];
+        let Some(pd) = pal_data else {
+            return palette;
+        };
+        for (i, entry) in palette.iter_mut().enumerate() {
+            *entry = Self::physical_color(&pd.ppal, phys, i);
+        }
+        palette
+    }
+
     /// Cumulative SPRX bases for the six sprite categories in `SPRB`:
     /// car, ped, code object, map object, user and font.
     ///
@@ -712,6 +729,29 @@ impl StyFile {
     ) -> Option<StySprite> {
         let sprite = self.font_glyph_sprite_index(font, glyph)?;
         self.parse_sprite(pal_data, sprite, SpritePalette::Own)
+    }
+
+    /// Decode one glyph of a font with another *physical* palette.
+    ///
+    /// The engine swaps the palette of the font at run time to colour the
+    /// lines of the credits roll: the front end style file holds a set of
+    /// palettes for the credits font - one for every colour of the roll -
+    /// and no sprite of the file uses them.  The glyphs are the same; only
+    /// the colours of the palette they are drawn with are different.
+    ///
+    /// (Reverse engineered from `gta2.exe`: the routine at `0x449d70` parses
+    /// the GXT entry `credits` and stores a colour index in every line of the
+    /// roll, and the text system turns that index into a palette with the
+    /// routine at `0x482410`.)
+    pub fn parse_font_glyph_with_palette(
+        &self,
+        pal_data: &Option<PaletteData>,
+        font: usize,
+        glyph: usize,
+        physical_palette: u16,
+    ) -> Option<StySprite> {
+        let sprite = self.font_glyph_sprite_index(font, glyph)?;
+        self.parse_sprite_with_physical_palette(pal_data, sprite, physical_palette)
     }
 
     /// The glyph of the character in a font.
@@ -898,6 +938,39 @@ impl StyFile {
         index: usize,
         palette: SpritePalette,
     ) -> Option<StySprite> {
+        let pd = pal_data.as_ref()?;
+        let virtual_palette = match palette {
+            SpritePalette::Own => pd.sprite_base.wrapping_add(index as u16),
+            SpritePalette::PedRemap(remap) => pd.ped_remap_base.wrapping_add(remap as u16),
+            SpritePalette::CodeObjRemap(remap) => pd.code_obj_remap_base.wrapping_add(remap as u16),
+            SpritePalette::CarRemap(remap) => pd.car_remap_base.wrapping_add(remap as u16),
+        };
+        let colors = Self::palette_for_virtual(pal_data, virtual_palette);
+        self.decode_sprite(pal_data, index, &colors)
+    }
+
+    /// Decode one global `SPRX` sprite entry with a physical palette.
+    ///
+    /// The palette of a sprite is the one the style file gives it, but the
+    /// engine swaps it at run time for the roll of the credits; see
+    /// [`StyFile::parse_font_glyph_with_palette`].
+    pub fn parse_sprite_with_physical_palette(
+        &self,
+        pal_data: &Option<PaletteData>,
+        index: usize,
+        physical_palette: u16,
+    ) -> Option<StySprite> {
+        let colors = Self::palette_for_physical(pal_data, physical_palette as usize);
+        self.decode_sprite(pal_data, index, &colors)
+    }
+
+    /// Decode the pixels of a sprite with the colours of a palette.
+    fn decode_sprite(
+        &self,
+        pal_data: &Option<PaletteData>,
+        index: usize,
+        colors: &[[u8; 3]; 256],
+    ) -> Option<StySprite> {
         let sprx = self.get_section(b"SPRX")?;
         let sprg = self.get_section(b"SPRG")?;
         let entry = index.checked_mul(8)?;
@@ -916,14 +989,7 @@ impl StyFile {
             return None;
         }
 
-        let pd = pal_data.as_ref()?;
-        let virtual_palette = match palette {
-            SpritePalette::Own => pd.sprite_base.wrapping_add(index as u16),
-            SpritePalette::PedRemap(remap) => pd.ped_remap_base.wrapping_add(remap as u16),
-            SpritePalette::CodeObjRemap(remap) => pd.code_obj_remap_base.wrapping_add(remap as u16),
-            SpritePalette::CarRemap(remap) => pd.car_remap_base.wrapping_add(remap as u16),
-        };
-        let colors = Self::palette_for_virtual(pal_data, virtual_palette);
+        pal_data.as_ref()?;
 
         let mut pixels = vec![0u8; width * height * 4];
         for y in 0..height {
