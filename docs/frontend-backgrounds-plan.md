@@ -492,6 +492,11 @@ of the entry are already narrow enough for the column - the longest one is
 up. The test `the_credits_lines_fit_between_the_artwork` measures every line
 with the font of the style file and keeps them inside the column.
 
+The entry begins with twenty empty lines, but the engine never uses the space
+that is stored above the first line of the roll, so the roll starts right
+away at the bottom of the screen and the rebuild does the same
+(`the_credits_roll_starts_without_a_leading_gap`).
+
 ### Phase 6 — Align text and overlays to the 640×480 design space
 
 **Goal:** put text exactly where the original does, and scale it with the art.

@@ -1527,6 +1527,31 @@ fn credits_data_has_the_colors_and_the_text_of_the_original() {
     assert!(lines.iter().any(|line| line.text.contains("1999")));
 }
 
+/// The roll of the credits starts right away.
+///
+/// The entry `credits` of the GXT file begins with twenty empty lines, but
+/// the engine never uses the space that is stored above the first line of the
+/// roll: the first line appears at the bottom of the screen at once.
+#[test]
+fn the_credits_roll_starts_without_a_leading_gap() {
+    let app = test_app_with_gxt();
+    let lines = app.credits_data();
+    let first = lines.first().expect("the roll has a first line");
+    assert_eq!(
+        first.space_before, 0.0,
+        "the roll waits for the empty lines at its start"
+    );
+    assert_eq!(
+        first.text, "A",
+        "the roll does not start with the first line"
+    );
+    // The empty lines inside of the roll still take their space.
+    assert!(
+        lines.iter().any(|line| line.space_before > 0.0),
+        "the empty lines of the roll do not take any space"
+    );
+}
+
 /// The first sentence of the roll is written on several lines.
 ///
 /// The whole sentence is too wide for the black column of `credits.tga`, so

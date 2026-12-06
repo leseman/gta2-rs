@@ -20,12 +20,20 @@
 //! A `*` at the start of a line is an empty line: it draws nothing but takes
 //! the space of a line of text, like in the original game.
 //!
+//! The empty lines at the **start** of the roll do not delay it: the engine
+//! draws the first line of the roll at the bottom of the screen and never
+//! uses the space that is stored above it.  The English entry of the original
+//! game begins with twenty empty lines, and the first line of the roll still
+//! appears right away.
+//!
 //! (Reverse engineered from `gta2.exe`: the routine at `0x449d70` parses the
 //! entry `credits` of the GXT file.  It reads the characters of a line with
 //! the routine at `0x449d30`, which skips the white space between the lines
 //! but keeps the spaces inside of them, and it stores the colour of the line
 //! as a small number: `W` is 0, `C` is 1, `B` is 2, `G` is 3 and every other
-//! letter is 4.)
+//! letter is 4.  The routine that draws the roll at `0x453590` and the one
+//! that scrolls it at `0x453480` both read the space of the line **after**
+//! the one they draw, so the space of the first line is never used.)
 
 /// The colour of a line of the credits roll.
 ///
@@ -50,7 +58,10 @@ pub(super) struct CreditsLine {
     /// The empty space above the line, in points.
     ///
     /// The engine gives every empty line of the roll the space of a line of
-    /// text; the space is the sum of the empty lines above the line.
+    /// text; the space is the sum of the empty lines above the line.  The
+    /// first line of the roll is the exception: the engine draws it at the
+    /// bottom of the screen and ignores the space above it, so the empty
+    /// lines at the start of the roll do not delay it.
     pub(super) space_before: f32,
 }
 
@@ -134,10 +145,14 @@ pub(super) fn parse_credits(text: &str) -> Vec<CreditsLine> {
         if lines.len() >= CREDITS_MAX_LINES {
             break;
         }
+        // The engine draws the first line of the roll at the bottom of the
+        // screen and never uses the space that is stored above it, so the
+        // empty lines at the start of the roll do not delay it.
+        let gap = if lines.is_empty() { 0.0 } else { space_before };
         lines.push(CreditsLine {
             color,
             text: line,
-            space_before,
+            space_before: gap,
         });
         space_before = 0.0;
     }
@@ -203,9 +218,31 @@ mod tests {
     /// Every empty line above a line adds to the space of that line.
     #[test]
     fn the_empty_lines_add_up() {
-        let lines = parse_credits("***#WB*");
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].space_before, 3.0 * CREDITS_EMPTY_LINE_SPACE);
+        let lines = parse_credits("#WA****#WB*");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1].space_before, 3.0 * CREDITS_EMPTY_LINE_SPACE);
+    }
+
+    /// The empty lines at the start of the roll do not delay it: the engine
+    /// draws the first line of the roll at the bottom of the screen and
+    /// ignores the space that is stored above it.
+    #[test]
+    fn the_empty_lines_at_the_start_of_the_roll_do_not_delay_it() {
+        let lines = parse_credits("**********#WA* #WB*");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "A");
+        assert_eq!(lines[0].space_before, 0.0);
+        // The empty lines between the lines of the roll still count.
+        assert_eq!(lines[1].space_before, 0.0);
+    }
+
+    /// The empty lines between the lines of the roll keep their space.
+    #[test]
+    fn the_empty_lines_between_the_lines_of_the_roll_count() {
+        let lines = parse_credits("#WA****#WB*");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].space_before, 0.0);
+        assert_eq!(lines[1].space_before, 3.0 * CREDITS_EMPTY_LINE_SPACE);
     }
 
     /// The engine does not know every letter and uses red for the ones it

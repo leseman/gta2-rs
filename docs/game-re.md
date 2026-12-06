@@ -3243,6 +3243,24 @@ roll of the original game as one string of 9774 characters.  The routine at
 The English entry of the original game has 508 lines of text and 273 empty
 lines; the longest line is 28 characters.
 
+#### The empty lines at the start of the roll
+
+The entry begins with **twenty empty lines**, but they do not delay the roll.
+The space of a line is stored in the record of the line that follows it
+(`movw %di,0x4(%esi)` at `0x449E28`, the field `+4` of the record), and both
+routines of the roll read the space of the line **after** the one they draw:
+
+- the routine that scrolls the roll (`0x453480`) raises the index of the
+  record first (`incw 0x1eb24(%esi)` at `0x453508`) and only then adds the
+  space of the new record (`movw 0xee00(%esi,%eax,4),%cx` at `0x453527`);
+- the routine that draws the roll (`0x453590`) draws the record at the
+  current position and adds the space of the **next** record before it draws
+  it (`movw 0xee00(%edx,%ecx,4),%ax` at `0x4537B6`).
+
+The space of the first record is therefore never used: the roll starts with
+the first line of text at the bottom of the screen and the empty lines at its
+start are ignored.
+
 ### 38.2 The font and the palettes of the roll
 
 The roll is drawn with **font 9** of `data\fstyle.sty`: the small one, 16x18
@@ -3271,6 +3289,8 @@ the engine, `src/sty_font.rs` can draw a glyph with another physical palette
 (`TextStyle::with_palette`), and `src/game/menu.rs` draws the roll with the
 font 9 and the palette of the colour of every line.  The font of the roll is
 18 pixels high and the engine gives every empty line 20 points, so a line of
-the roll is 20 points high.
+the roll is 20 points high.  Like the engine, the rebuild ignores the space
+that is stored above the first line of the roll, so the empty lines at the
+start of the entry do not delay the roll.
 
 
