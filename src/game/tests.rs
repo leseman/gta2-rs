@@ -3985,6 +3985,10 @@ fn write_the_previews_of_the_front_end() {
             app.paint_credits(ui, 850.0);
             app.paint_credits_mask(ui);
         }),
+        ("credits_start", Screen::Credits, |app, ui| {
+            app.paint_credits(ui, 100.0);
+            app.paint_credits_mask(ui);
+        }),
         ("credits_green", Screen::Credits, |app, ui| {
             app.paint_credits(ui, 1600.0);
             app.paint_credits_mask(ui);
