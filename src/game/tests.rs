@@ -14,7 +14,7 @@ use crate::game::credits::CreditsColor;
 /// does: the `GTA2_GAME_ROOT` environment variable, the `game_root` key of
 /// the settings file, the directory of the repository and the usual install
 /// directories.
-fn game_root() -> PathBuf {
+pub(super) fn game_root() -> PathBuf {
     resolve_game_root(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")),
         Path::new("gta2.toml"),
@@ -202,6 +202,8 @@ fn test_app() -> GameApp {
         car_radio_display_station: None,
         map_renderer: None,
         gmp_map: None,
+        area_map: None,
+        map_style: MapStyle::Surfaces,
         map_load_attempted: false,
         player_start: None,
         credits_lines: Vec::new(),
@@ -2220,6 +2222,8 @@ text_speed = 3
         car_radio_display_station: None,
         map_renderer: None,
         gmp_map: None,
+        area_map: None,
+        map_style: MapStyle::Surfaces,
         map_load_attempted: false,
         player_start: None,
         credits_lines: Vec::new(),
@@ -3506,6 +3510,19 @@ fn the_game_keeps_the_frame_of_the_game() {
     }
 }
 
+/// The map of the area is drawn on a black background.
+///
+/// The original game has no map screen, so there is no picture of the front
+/// end behind it.
+#[test]
+fn the_map_of_the_area_has_no_picture_of_the_front_end() {
+    let mut app = test_app();
+    app.screen = Screen::AreaMap;
+    let (ctx, output) = render_frontend(&mut app, |_app, _ui| {});
+    let pictures = frontend_pictures(&ctx, &output);
+    assert!(pictures.is_empty(), "the map screen paints {pictures:?}");
+}
+
 /// Moving the cursor swaps the picture of the left panel.
 #[test]
 fn moving_the_cursor_swaps_the_left_panel() {
@@ -4043,4 +4060,161 @@ fn write_the_previews_of_the_front_end() {
         preview::write_png(&path, VIEWPORT.x as usize, VIEWPORT.y as usize, &pixels);
         println!("wrote {}", path.display());
     }
+
+    // The screen of the map of the area, with the map of Downtown and the
+    // player in it.
+    for (style, name) in [
+        (MapStyle::Surfaces, "area_map"),
+        (MapStyle::Tiles, "area_map_tiles"),
+    ] {
+        let mut app = test_app_with_gxt();
+        app.screen = Screen::AreaMap;
+        app.current_map = MapSelection::area(0);
+        app.map_style = style;
+        let root = game_root();
+        let (renderer, gmp_map, _) =
+            load_map(&root, MapSelection::area(0), false).expect("the map of Downtown loads");
+        app.area_map = Some(AreaMap::build(
+            &gmp_map,
+            &renderer.tiles,
+            &renderer.sty_file.tile_groups,
+            style,
+        ));
+        app.map_renderer = Some(renderer);
+        app.gmp_map = Some(gmp_map);
+        let (ctx, output) = render_frontend(&mut app, |app, ui| app.show_area_map(ui));
+        let pixels = preview::render_frame(&ctx, &output, VIEWPORT.x as usize, VIEWPORT.y as usize);
+        let path = folder.join(format!("{name}.png"));
+        preview::write_png(&path, VIEWPORT.x as usize, VIEWPORT.y as usize, &pixels);
+        println!("wrote {}", path.display());
+    }
+
+    // The pause menu with the cursor on the map entry: the left panel shows
+    // the map of the area.
+    {
+        let mut app = test_app_with_gxt();
+        app.screen = Screen::PauseMenu;
+        app.menu_selected = PAUSE_MAP_ROW;
+        let root = game_root();
+        let (renderer, gmp_map, _) =
+            load_map(&root, MapSelection::area(0), false).expect("the map of Downtown loads");
+        app.area_map = Some(AreaMap::build(
+            &gmp_map,
+            &renderer.tiles,
+            &renderer.sty_file.tile_groups,
+            MapStyle::Surfaces,
+        ));
+        app.map_renderer = Some(renderer);
+        app.gmp_map = Some(gmp_map);
+        let (ctx, output) = render_frontend(&mut app, |app, ui| app.show_pause_menu(ui));
+        let pixels = preview::render_frame(&ctx, &output, VIEWPORT.x as usize, VIEWPORT.y as usize);
+        let path = folder.join("pause_menu_map.png");
+        preview::write_png(&path, VIEWPORT.x as usize, VIEWPORT.y as usize, &pixels);
+        println!("wrote {}", path.display());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The map of the area
+// ---------------------------------------------------------------------------
+
+/// Run a frame with a key pressed and return what the app did.
+fn run_with_key(app: &mut GameApp, key: egui::Key, draw: fn(&mut GameApp, &mut egui::Ui)) {
+    let ctx = egui::Context::default();
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(egui::Rect::from_min_max(
+        egui::Pos2::ZERO,
+        egui::pos2(VIEWPORT.x, VIEWPORT.y),
+    ));
+    raw.events.push(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    });
+    let mut output = ctx.run_ui(raw, |ui| draw(app, ui));
+    output.textures_delta.clear();
+}
+
+/// The pause menu offers the map of the area.
+///
+/// The original game greys the entry out; the rebuild shows the map.
+#[test]
+fn the_pause_menu_offers_the_map_of_the_area() {
+    let mut app = test_app();
+    app.screen = Screen::PauseMenu;
+    app.menu_selected = PAUSE_MAP_ROW;
+    run_with_key(&mut app, egui::Key::Enter, |app, ui| {
+        app.show_pause_menu(ui)
+    });
+    assert_eq!(
+        app.screen,
+        Screen::AreaMap,
+        "the map entry does not open the map"
+    );
+    assert_eq!(
+        app.menu_stack,
+        vec![Screen::PauseMenu],
+        "the map does not go back to the pause menu"
+    );
+}
+
+/// The map of the area goes back to the pause menu.
+#[test]
+fn the_map_of_the_area_goes_back_to_the_pause_menu() {
+    let mut app = test_app();
+    app.screen = Screen::AreaMap;
+    app.menu_stack = vec![Screen::PauseMenu];
+    run_with_key(&mut app, egui::Key::Escape, |app, ui| app.show_area_map(ui));
+    assert_eq!(
+        app.screen,
+        Screen::PauseMenu,
+        "the map does not go back to the pause menu"
+    );
+}
+
+/// The names of the areas are the names of the districts of the city.
+#[test]
+fn the_areas_have_the_names_of_the_districts() {
+    assert_eq!(MapSelection::area(0).area_name(), Some("Downtown"));
+    assert_eq!(MapSelection::area(1).area_name(), Some("Residential"));
+    assert_eq!(MapSelection::area(2).area_name(), Some("Industrial"));
+    // The bonus stages have no name of their own.
+    assert_eq!(MapSelection::bonus(0).area_name(), None);
+}
+
+/// The map of an area is built when the area is loaded.
+///
+/// The test needs the data of the original game, so it is ignored like the
+/// other tests that need it.
+#[test]
+#[ignore]
+fn loading_an_area_builds_its_map() {
+    let mut app = test_app();
+    app.current_map = MapSelection::area(0);
+    app.map_load_attempted = false;
+    let root = game_root();
+    app.game_root = root.clone();
+
+    let ctx = egui::Context::default();
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(egui::Rect::from_min_max(
+        egui::Pos2::ZERO,
+        egui::pos2(VIEWPORT.x, VIEWPORT.y),
+    ));
+    let mut output = ctx.run_ui(raw, |ui| app.show_playing(ui));
+    output.textures_delta.clear();
+
+    let area_map = app.area_map.as_ref().expect("the area has a map");
+    assert_eq!(area_map.image().width(), 256);
+    assert_eq!(area_map.image().height(), 256);
+    // The map of Downtown has water in it.
+    let water = area_map
+        .image()
+        .pixels
+        .iter()
+        .filter(|pixel| **pixel == egui::Color32::from_rgb(24, 52, 120))
+        .count();
+    assert!(water > 0, "the map of Downtown has no water in it");
 }

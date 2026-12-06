@@ -260,6 +260,8 @@ impl GameApp {
     pub(super) fn begin_run(&mut self) {
         self.map_renderer = None;
         self.gmp_map = None;
+        // The map of the area belongs to the area that is left.
+        self.area_map = None;
         self.map_load_attempted = false;
         self.player_start = None;
         // The car indices are per level, so the stations belong to the level
@@ -380,6 +382,15 @@ impl GameApp {
                 self.settings.lighting_mode.dusk_at(0.0),
             ) {
                 Ok((renderer, gmp_map, player_start)) => {
+                    // The map of the area, drawn in the pause menu.  It is
+                    // built from the ground of the map file and the tile
+                    // graphics of the style file of the city.
+                    self.area_map = Some(AreaMap::build(
+                        &gmp_map,
+                        &renderer.tiles,
+                        &renderer.sty_file.tile_groups,
+                        self.map_style,
+                    ));
                     self.map_renderer = Some(renderer);
                     self.gmp_map = Some(gmp_map);
                     self.player_start = player_start;

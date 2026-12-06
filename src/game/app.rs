@@ -78,6 +78,13 @@ pub struct GameApp {
     pub(super) car_radio_display_station: Option<u32>,
     pub(super) map_renderer: Option<MapRenderer>,
     pub(super) gmp_map: Option<GmpMap>,
+    /// The map of the area that is played, drawn in the pause menu.
+    ///
+    /// It is built when the area is loaded and is thrown away when the run
+    /// ends.
+    pub(super) area_map: Option<AreaMap>,
+    /// The way the map of the area is drawn.
+    pub(super) map_style: MapStyle,
     /// Whether the current area's map has already been loaded (or a load was
     /// attempted), so a missing/broken map does not get re-read every frame.
     pub(super) map_load_attempted: bool,
@@ -399,6 +406,8 @@ impl GameApp {
             car_radio_display_station: None,
             map_renderer: None,
             gmp_map: None,
+            area_map: None,
+            map_style: MapStyle::Surfaces,
             map_load_attempted: false,
             player_start: None,
             credits_lines: Vec::new(),
@@ -920,6 +929,7 @@ impl GameApp {
             Screen::OverwriteConfirm => self.show_overwrite_confirm(ui),
             Screen::SaveDeleteConfirm => self.show_save_delete_confirm(ui),
             Screen::Briefs => self.show_briefs(ui),
+            Screen::AreaMap => self.show_area_map(ui),
             Screen::DeleteConfirm => self.show_delete_confirm(ui),
             Screen::Credits => self.show_credits(ui, ctx),
             Screen::FindGame => self.show_find_game(ui),

@@ -184,6 +184,7 @@ pub(super) fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
         | Screen::OverwriteConfirm
         | Screen::SaveDeleteConfirm
         | Screen::Briefs
+        | Screen::AreaMap
         | Screen::AudioSetup
         | Screen::LanguageSetup
         | Screen::DisplaySetup => MusicTrack::Menu,

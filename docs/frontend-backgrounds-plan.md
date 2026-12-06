@@ -259,6 +259,9 @@ follows, and the reasons are:
   `2.tga` with `2_restart` for "Resume game" and "Quit game", `2_name` for
   "Play", `2_level1..3` for "Map", `2_league` for "Stats" and "Briefs", and
   `1_options` for "Options".
+  The rebuild shows the map of the area in the left panel while the cursor
+  is on "Map" (see `docs/area-map-plan.md`), so the picture of the area is
+  only used when the map of the area is not there.
 - **`EditName`** is the name entry of the original play page, so it gets
   `2.tga` + `2_name`.
 - **The confirm dialogs** are drawn on the picture of the screen they were

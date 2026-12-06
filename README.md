@@ -234,9 +234,10 @@ The codes are the rebuild's own - the original game has none (see
   `GameApp` state, its construction and the `eframe::App` implementation),
   `state` (settings, player slots, high scores and the other plain types),
   `menu` (the front end: title, player, options, credits, results), `gameplay`
-  (starting an area and drawing the running game), `cheats` (the typed cheat
-  codes), `audio` (music, radio and the intro movie), `paths` (finding the
-  game data) and `fonts` (the font of the game).  The parent module holds
+  (starting an area and drawing the running game), `area_map` (the flat map
+  of the area in the pause menu), `cheats` (the typed cheat codes), `audio`
+  (music, radio and the intro movie), `paths` (finding the game data) and
+  `fonts` (the font of the game).  The parent module holds
   the shared imports and re-exports.
 - **`src/radio.rs`** — Radio stations as continuous broadcasts (transmitters)
 - **`src/renderer.rs` + `src/renderer/`** — The map renderer, split by
@@ -302,6 +303,11 @@ See [`docs/game-re.md`](docs/game-re.md) for detailed reverse-engineering notes 
 - Radio stations as continuous broadcasts: every station is a transmitter
   that starts in the middle of a track, keeps its position in real time
   (also while the player is out of the car) and loops when the track ends
+- The map of the area: the pause menu shows a flat, top down picture of the
+  area, built from the ground of the map file, with the player marked and
+  the name of the neighbourhood the player is in.  It is an addition of the
+  rebuild - the original game leaves the `Map` entry greyed out
+  (`docs/area-map-plan.md`)
 
 ## Legacy Manager (Removed)
 

@@ -21,6 +21,7 @@ src/
 │   ├── state.rs         # Settings, player slots, high scores and the plain types
 │   ├── menu.rs          # The front end: title, player, options, credits, results
 │   ├── gameplay.rs      # Starting an area and drawing the running game
+│   ├── area_map.rs      # The flat map of the area in the pause menu
 │   ├── cheats.rs        # The typed cheat codes
 │   ├── audio.rs         # Music, the radio and the intro movie
 │   ├── paths.rs         # Finding the game data (the game-root probe)

@@ -27,6 +27,7 @@
 //! codes ([`cheats`]), the music, the radio and the movie ([`audio`]).
 
 mod app;
+mod area_map;
 mod audio;
 mod cheats;
 mod credits;
@@ -64,6 +65,8 @@ pub(in crate::game) use std::time::Instant;
 // re-exported publicly below and shadows the copy in the glob.
 #[allow(unused_imports)]
 pub(in crate::game) use self::app::*;
+#[allow(unused_imports)]
+pub(in crate::game) use self::area_map::*;
 #[allow(unused_imports)]
 pub(in crate::game) use self::audio::*;
 #[allow(unused_imports)]

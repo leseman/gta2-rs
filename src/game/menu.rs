@@ -10,6 +10,12 @@ use crate::sty_font::{ColorMode, TextStyle};
 /// Bonus stage letters A..=I (shown underneath START PLAY IN AREA).
 pub(super) const BONUS_LETTERS: &[char] = &['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
 
+/// The row of the map entry in the pause menu.
+///
+/// The left panel of the pause menu shows the map of the area while the
+/// cursor is on this entry.
+pub(super) const PAUSE_MAP_ROW: usize = 2;
+
 /// One line in a frontend menu.
 pub(super) struct MenuEntry {
     pub(super) label: String,
@@ -342,7 +348,7 @@ impl GameApp {
     /// `labels` are all the texts of the screen - they have to fit into the
     /// width of the window - and `lines` is the number of lines of text, so
     /// the height of the screen is known.
-    fn menu_font_scale(
+    pub(super) fn menu_font_scale(
         &mut self,
         ui: &egui::Ui,
         labels: &[String],
@@ -421,7 +427,7 @@ impl GameApp {
     /// The label is drawn with the white font of the front end style file,
     /// and the selected entry with its red one.  The response of the invisible
     /// widget behind the text is returned, so the mouse still works.
-    fn draw_menu_label(
+    pub(super) fn draw_menu_label(
         &mut self,
         ui: &mut egui::Ui,
         text: &str,
@@ -730,7 +736,7 @@ impl GameApp {
         let entries = [
             MenuEntry::new("Resume game"),
             MenuEntry::new("Play"),
-            MenuEntry::disabled("Map"),
+            MenuEntry::new("Map"),
             MenuEntry::disabled("Stats"),
             MenuEntry::new("Briefs"),
             MenuEntry::new("Options"),
@@ -739,6 +745,9 @@ impl GameApp {
         match self.draw_menu(ui, Some("PAUSED"), &entries) {
             MenuNav::Select(0) => self.resume_game(),
             MenuNav::Select(1) => self.menu_open(Screen::PausePlayMenu),
+            // The map of the area is an addition of the rebuild: the
+            // original game leaves the entry greyed out.
+            MenuNav::Select(2) => self.menu_open(Screen::AreaMap),
             MenuNav::Select(4) => self.menu_open(Screen::Briefs),
             MenuNav::Select(5) => self.menu_open(Screen::OptionsMenu),
             MenuNav::Select(6) => self.menu_open(Screen::QuitConfirm),

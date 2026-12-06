@@ -207,6 +207,11 @@ pub(super) enum Screen {
     OverwriteConfirm,
     SaveDeleteConfirm,
     Briefs,
+    /// The map of the area, opened from the pause menu.
+    ///
+    /// The original game has no map screen; this is an addition of the
+    /// rebuild.
+    AreaMap,
     Credits,
     /// The screen that asks for the install of the original game.
     ///
@@ -714,6 +719,19 @@ impl Settings {
 }
 
 impl MapSelection {
+    /// The name of the area.
+    ///
+    /// The three areas of the original game are `Downtown`, `Residential`
+    /// and `Industrial`; the bonus stages have no name of their own.
+    pub(super) fn area_name(&self) -> Option<&'static str> {
+        match self.map {
+            "wil" => Some("Downtown"),
+            "ste" => Some("Residential"),
+            "bil" => Some("Industrial"),
+            _ => None,
+        }
+    }
+
     /// A normal playable area: 0 = area 1 (wil), 1 = area 2 (ste), 2 = area 3 (bil).
     pub(super) const fn area(area: usize) -> Self {
         match area {
