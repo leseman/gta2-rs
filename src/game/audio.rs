@@ -140,6 +140,24 @@ pub(super) fn sfx_dir(game_root: &Path) -> PathBuf {
         .unwrap_or_else(|| candidates[0].clone())
 }
 
+/// The directory holding the voice snippets of the game (`audio/Vocals`).
+///
+/// The snippets are the words the peds of the city say - "freeze", "help",
+/// the names of the pickups.  Like [`sfx_dir`], both the
+/// `<game_root>/data/audio/Vocals` and the `<game_root>/audio/Vocals`
+/// layouts are accepted.
+pub(super) fn vocals_dir(game_root: &Path) -> PathBuf {
+    let candidates = [
+        game_root.join("data").join("audio").join("Vocals"),
+        game_root.join("audio").join("Vocals"),
+    ];
+    candidates
+        .iter()
+        .find(|path| path.is_dir())
+        .cloned()
+        .unwrap_or_else(|| candidates[0].clone())
+}
+
 /// Convert a manager volume (0..=127, 127 = full) to an afplay gain
 /// (0.0..=1.0).  Values above 127 are clamped, matching the manager's
 /// slider range.
@@ -152,7 +170,12 @@ pub(super) const DEFAULT_VOLUME: u32 = 0x7f;
 
 /// Which music track the frontend should loop on a given screen.  The intro
 /// movie has its own audio, so no frontend music plays while it runs.
-pub(super) fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
+///
+/// The menus of a running game keep the music of the game: the city
+/// ambience (or the radio of the car) plays while the player is in the pause
+/// menu, not the music of the front end.  `game_active` tells whether a game
+/// is running behind the menu.
+pub(super) fn music_track(screen: Screen, movie_playing: bool, game_active: bool) -> MusicTrack {
     if movie_playing {
         return MusicTrack::None;
     }
@@ -160,14 +183,17 @@ pub(super) fn music_track(screen: Screen, movie_playing: bool) -> MusicTrack {
         Screen::Credits => MusicTrack::Credits,
         // Without the data of the game there is no music to play.
         Screen::FindGame => MusicTrack::None,
+        // The city ambience plays during gameplay and the pause menu until
+        // the player actually leaves the level.
+        Screen::Playing | Screen::Pause => MusicTrack::Ambient,
+        // The menus of a running game (the pause menu, the map of the area,
+        // the options) keep the music of the game.
+        _ if game_active => MusicTrack::Ambient,
         Screen::Title
         | Screen::Intro
         | Screen::EditName
         | Screen::ViewHighScores
         | Screen::DeleteConfirm => MusicTrack::Menu,
-        // The city ambience plays during gameplay and the pause menu until
-        // the player actually leaves the level.
-        Screen::Playing | Screen::Pause => MusicTrack::Ambient,
         Screen::PauseMenu
         | Screen::MainMenu
         | Screen::OptionsMenu
@@ -256,13 +282,20 @@ pub(super) fn bring_to_front(pid: u32) {
 /// or the file is missing.
 pub(super) fn play_sfx_volume(game_root: &Path, name: &str, volume: u32) {
     let path = sfx_dir(game_root).join(name);
+    play_wav(&path, volume);
+}
+
+/// Play a sound file (WAV) via afplay at the given manager volume
+/// (0..=127), fire-and-forget (non-blocking).  Degrades silently if afplay
+/// or the file is missing.
+pub(super) fn play_wav(path: &Path, volume: u32) {
     if !path.exists() {
         return;
     }
     let gain = format!("{:.3}", manager_volume(volume));
     if let Err(e) = std::process::Command::new("afplay")
         .args(["-v", &gain])
-        .arg(&path)
+        .arg(path)
         .spawn()
     {
         eprintln!("gta2: could not play {}: {e}", path.display());
@@ -837,5 +870,15 @@ impl GameApp {
     /// Play a menu sound effect at the configured SFX volume.
     pub(super) fn play_sfx(&self, name: &str) {
         play_sfx_volume(&self.game_root, name, self.settings.sfx_vol);
+    }
+
+    /// Play a voice snippet of the game (`audio/Vocals`) at the configured
+    /// SFX volume.
+    ///
+    /// The snippets are the words the peds of the city say; the pause menu
+    /// says "freeze" when it opens.
+    pub(super) fn play_vocal(&self, name: &str) {
+        let path = vocals_dir(&self.game_root).join(name);
+        play_wav(&path, self.settings.sfx_vol);
     }
 }

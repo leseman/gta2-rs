@@ -685,20 +685,70 @@ fn credits_roll_starts_below_screen_and_only_finishes_after_scrolling() {
 #[test]
 fn music_track_switches_between_menu_credits_and_ambient() {
     // The credits roll must use A.wav, never the menu track (D.wav).
-    assert_eq!(music_track(Screen::Credits, false), MusicTrack::Credits);
-    assert_eq!(music_track(Screen::Title, false), MusicTrack::Menu);
-    assert_eq!(music_track(Screen::AudioSetup, false), MusicTrack::Menu);
-    assert_eq!(music_track(Screen::LanguageSetup, false), MusicTrack::Menu);
-    assert_eq!(music_track(Screen::DisplaySetup, false), MusicTrack::Menu);
+    assert_eq!(
+        music_track(Screen::Credits, false, false),
+        MusicTrack::Credits
+    );
+    assert_eq!(music_track(Screen::Title, false, false), MusicTrack::Menu);
+    assert_eq!(
+        music_track(Screen::AudioSetup, false, false),
+        MusicTrack::Menu
+    );
+    assert_eq!(
+        music_track(Screen::LanguageSetup, false, false),
+        MusicTrack::Menu
+    );
+    assert_eq!(
+        music_track(Screen::DisplaySetup, false, false),
+        MusicTrack::Menu
+    );
 
     // Areas and bonus stages run the city ambience, including behind the
     // quit-confirmation overlay; the menus switch back to D.wav.
-    assert_eq!(music_track(Screen::Playing, false), MusicTrack::Ambient);
-    assert_eq!(music_track(Screen::Pause, false), MusicTrack::Ambient);
+    assert_eq!(
+        music_track(Screen::Playing, false, true),
+        MusicTrack::Ambient
+    );
+    assert_eq!(music_track(Screen::Pause, false, true), MusicTrack::Ambient);
 
     // The intro movie carries its own audio, even over a menu screen.
-    assert_eq!(music_track(Screen::Title, true), MusicTrack::None);
-    assert_eq!(music_track(Screen::Credits, true), MusicTrack::None);
+    assert_eq!(music_track(Screen::Title, true, false), MusicTrack::None);
+    assert_eq!(music_track(Screen::Credits, true, false), MusicTrack::None);
+}
+
+/// The menus of a running game keep the music of the game.
+///
+/// The menu music of the front end would break the mood of a game that is
+/// only paused, so the city ambience (or the radio of the car) keeps
+/// playing while the pause menu is open.
+#[test]
+fn the_menus_of_a_running_game_keep_the_music_of_the_game() {
+    for screen in [
+        Screen::PauseMenu,
+        Screen::PausePlayMenu,
+        Screen::AreaMap,
+        Screen::Briefs,
+        Screen::OptionsMenu,
+        Screen::ControlSettings,
+        Screen::AudioSetup,
+        Screen::LanguageSetup,
+        Screen::DisplaySetup,
+        Screen::SaveGame,
+        Screen::LoadGame,
+        Screen::DeleteGame,
+        Screen::QuitConfirm,
+    ] {
+        assert_eq!(
+            music_track(screen, false, true),
+            MusicTrack::Ambient,
+            "the {screen:?} screen plays the menu music while a game is running"
+        );
+        assert_eq!(
+            music_track(screen, false, false),
+            MusicTrack::Menu,
+            "the {screen:?} screen does not play the menu music in the front end"
+        );
+    }
 }
 
 #[test]

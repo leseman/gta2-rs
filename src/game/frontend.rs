@@ -448,21 +448,10 @@ impl super::app::GameApp {
                 ui.painter_at(available)
                     .rect_filled(available, 0.0, egui::Color32::BLACK);
                 let (left_rect, right_rect) = two_rects(rect);
-                // While the cursor is on the map entry of the pause menu,
-                // the left panel shows the map of the area.
-                let map_texture =
-                    if self.screen == Screen::PauseMenu && self.menu_selected == PAUSE_MAP_ROW {
-                        self.area_map
-                            .as_mut()
-                            .map(|area_map| area_map.texture(ui.ctx()))
-                    } else {
-                        None
-                    };
                 // A picture that is missing leaves a plain black panel.
-                match (map_texture, left_texture) {
-                    (Some(texture), _) => paint_area_map(ui, &texture, left_rect),
-                    (None, Some(texture)) => paint_picture(ui, texture, left_rect),
-                    (None, None) => {
+                match left_texture {
+                    Some(texture) => paint_picture(ui, texture, left_rect),
+                    None => {
                         ui.painter_at(left_rect)
                             .rect_filled(left_rect, 0.0, egui::Color32::BLACK);
                     }

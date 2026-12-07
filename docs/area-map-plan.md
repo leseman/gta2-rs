@@ -81,9 +81,9 @@ cargo test --lib write_the_maps_of_the_areas -- --ignored
 
 - The `Map` entry of the pause menu is enabled and opens the screen of the
   map.
-- The left panel of the pause menu shows the map of the area while the
-  cursor is on the `Map` entry, the way the original game swaps the picture
-  of the panel while the cursor moves.
+- The left panel of the pause menu keeps the picture of the area it had
+  before (`2_level*.tga`), like every other row of the menu: the map is
+  only shown on the screen of the map.
 
 ## Tests
 

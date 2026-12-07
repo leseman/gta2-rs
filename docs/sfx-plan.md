@@ -116,10 +116,11 @@ Notes:
   Replacing with `fstyle` playback will require choosing which channel to
   use (commonly pick one channel, or mix down) unless a stereo output path
   is added.
-- `sfx_menu_pause.wav` is played in `gameplay.rs` when opening the pause
-  menu (`play_sfx("sfx_menu_pause.wav")`). This file exists in `sfx/` but is
-  **not** listed above as part of the 18 `fstyle` records in the same way as
-  the others; confirm whether it is from `fstyle` or an extra asset.
+- `sfx_menu_pause.wav` was played in `gameplay.rs` when opening the pause
+  menu (`play_sfx("sfx_menu_pause.wav")`), but **the file does not exist** in
+  `sfx/` - the install has only the eight menu sounds of the table above.
+  The pause menu was therefore silent; it now plays the voice snippet
+  `freeze.wav` of `data/audio/Vocals` instead.
 
 ## District banks (`wil` / `bil` / `ste`)
 
@@ -151,14 +152,25 @@ Notes:
 ### Menu / UI SFX (current)
 - `game/audio.rs`:
   - `sfx_dir()` resolves `data/audio/sfx` or `audio/sfx`.
+  - `vocals_dir()` resolves `data/audio/Vocals` or `audio/Vocals` - the
+    voice snippets of the peds of the city.
   - `play_sfx_volume(game_root, name, volume)` runs `afplay -v <gain> <path>`
-    if the file exists (fire-and-forget).
-  - `GameApp::play_sfx(&self, name)` calls it with `settings.sfx_vol`.
+    if the file exists (fire-and-forget); `play_wav(path, volume)` is the
+    same for a file with a known path.
+  - `GameApp::play_sfx(&self, name)` calls it with `settings.sfx_vol`;
+    `GameApp::play_vocal(&self, name)` plays a snippet of `audio/Vocals`.
 - `game/menu.rs`: many calls like `play_sfx("sfx_menu_up.wav")`,
   `play_sfx("sfx_menu_down.wav")`, `play_sfx("sfx_menu_select.wav")`,
   `play_sfx("sfx_menu_back.wav")`, `play_sfx("sfx_menu_backspace.wav")`.
-- `game/gameplay.rs`: plays `sfx_menu_pause.wav` when opening pause menu
-  (Escape in gameplay).
+- `game/gameplay.rs`: plays the voice snippet `freeze.wav` of
+  `data/audio/Vocals` when opening the pause menu (Escape in gameplay).
+  The original game has no sound file for it - `sfx_menu_pause.wav` does
+  not exist in the data - so the pause menu was silent until now.
+- The menus of a running game (the pause menu, the map of the area, the
+  options) keep the music of the game: `music_track(screen, movie_playing,
+  game_active)` returns `MusicTrack::Ambient` for them while a game is
+  running, so the city ambience (or the radio of the car) keeps playing
+  instead of the menu track of the front end.
 - Settings: SFX volume is `settings.sfx_vol` (manager scale 0..127).
 
 ### Cheats (important)

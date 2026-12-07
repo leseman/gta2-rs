@@ -225,16 +225,6 @@ const TEXT_SCREEN_HEIGHT: f32 = 448.0;
 /// The colour of the marker of the player.
 const COLOUR_PLAYER: egui::Color32 = egui::Color32::from_rgb(255, 32, 32);
 
-/// Draw the map of the area into a rectangle.
-///
-/// The map is a square, so it is fitted into the rectangle without changing
-/// its shape and centred in it.
-pub(super) fn paint_area_map(ui: &egui::Ui, texture: &egui::TextureHandle, rect: egui::Rect) {
-    let side = rect.width().min(rect.height());
-    let map_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(side, side));
-    egui::Image::new((texture.id(), map_rect.size())).paint_at(ui, map_rect);
-}
-
 impl GameApp {
     /// The screen of the map of the area.
     ///

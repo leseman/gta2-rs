@@ -753,7 +753,8 @@ impl eframe::App for GameApp {
         // Music: loop D.wav on menu screens and A.wav while the credits roll.
         // Both stop when the game starts or while a movie plays.  QuitConfirm
         // is a game overlay, not a menu screen, so the menu music stops.
-        match music_track(self.screen, self.movie.playing) {
+        // The menus of a running game keep the music of the game.
+        match music_track(self.screen, self.movie.playing, self.game_active) {
             MusicTrack::Menu => {
                 self.stop_credits_music();
                 self.stop_ambient_music();
@@ -781,15 +782,22 @@ impl eframe::App for GameApp {
                 // the player is driving the car radio takes over.
                 self.stop_menu_music();
                 self.stop_credits_music();
-                self.stop_radio_preview();
-                if self.current_car_index().is_some() {
-                    self.stop_ambient_music();
-                    // Restarts afplay if it has exited (looping).
-                    self.start_car_radio();
-                } else {
-                    // On foot: no radio, just the city ambience.
+                if self.screen == Screen::AudioSetup {
+                    // The audio screen previews the selected radio station,
+                    // also while a game is running behind it.
                     self.stop_car_radio();
-                    self.start_ambient_music();
+                    self.start_radio_preview();
+                } else {
+                    self.stop_radio_preview();
+                    if self.current_car_index().is_some() {
+                        self.stop_ambient_music();
+                        // Restarts afplay if it has exited (looping).
+                        self.start_car_radio();
+                    } else {
+                        // On foot: no radio, just the city ambience.
+                        self.stop_car_radio();
+                        self.start_ambient_music();
+                    }
                 }
             }
             MusicTrack::None => {

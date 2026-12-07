@@ -747,7 +747,7 @@ impl GameApp {
             MenuNav::Select(1) => self.menu_open(Screen::PausePlayMenu),
             // The map of the area is an addition of the rebuild: the
             // original game leaves the entry greyed out.
-            MenuNav::Select(2) => self.menu_open(Screen::AreaMap),
+            MenuNav::Select(PAUSE_MAP_ROW) => self.menu_open(Screen::AreaMap),
             MenuNav::Select(4) => self.menu_open(Screen::Briefs),
             MenuNav::Select(5) => self.menu_open(Screen::OptionsMenu),
             MenuNav::Select(6) => self.menu_open(Screen::QuitConfirm),

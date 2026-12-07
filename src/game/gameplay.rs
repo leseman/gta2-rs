@@ -538,7 +538,10 @@ impl GameApp {
 
         // Handle Escape to open the in-game pause menu.
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.play_sfx("sfx_menu_pause.wav");
+            // The pause menu says "freeze" when it opens.  The sound file of
+            // the original game for it does not exist, so the voice snippet
+            // of the peds is used.
+            self.play_vocal("freeze.wav");
             self.menu_stack.clear();
             self.menu_stack.push(Screen::Playing);
             self.screen = Screen::PauseMenu;

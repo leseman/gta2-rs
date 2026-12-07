@@ -303,11 +303,14 @@ See [`docs/game-re.md`](docs/game-re.md) for detailed reverse-engineering notes 
 - Radio stations as continuous broadcasts: every station is a transmitter
   that starts in the middle of a track, keeps its position in real time
   (also while the player is out of the car) and loops when the track ends
-- The map of the area: the pause menu shows a flat, top down picture of the
-  area, built from the ground of the map file, with the player marked and
-  the name of the neighbourhood the player is in.  It is an addition of the
-  rebuild - the original game leaves the `Map` entry greyed out
-  (`docs/area-map-plan.md`)
+- The map of the area: the `Map` entry of the pause menu opens a flat, top
+  down picture of the area, built from the ground of the map file, with the
+  player marked and the name of the neighbourhood the player is in.  It is
+  an addition of the rebuild - the original game leaves the `Map` entry
+  greyed out (`docs/area-map-plan.md`)
+- The pause menu keeps the music of the game: the city ambience (or the
+  radio of the car) plays while the menu is open, not the music of the front
+  end, and the menu says "freeze" when it opens
 
 ## Legacy Manager (Removed)
 
