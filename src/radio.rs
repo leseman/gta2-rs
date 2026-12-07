@@ -185,6 +185,14 @@ impl Emitter {
         }
         self.position
     }
+
+    /// Stop the clock of the transmitter without moving the position.
+    ///
+    /// The station keeps the position it had, so tuning in again picks the
+    /// track up where it had got to.
+    fn pause(&mut self, now: Instant) {
+        self.last_update = now;
+    }
 }
 
 /// The `afplay` process of a segment.
@@ -350,6 +358,18 @@ impl RadioPlayer {
         self.stop_current();
         // Any segment that is still being cut is no longer wanted.
         self.epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Pause the transmitters of the stations.
+    ///
+    /// The stations keep the position they had, so tuning in again picks the
+    /// track up where it had got to - the radio is paused with the game
+    /// instead of jumping ahead while the game is paused.
+    pub fn pause(&mut self) {
+        let now = Instant::now();
+        for emitter in self.emitters.values_mut() {
+            emitter.pause(now);
+        }
     }
 
     /// The station the radio is tuned to.
@@ -755,6 +775,36 @@ mod tests {
         assert_eq!(radio.tuned(), Some(0));
         radio.stop();
         assert_eq!(radio.tuned(), None);
+    }
+
+    /// A paused station keeps its position: the radio is paused with the
+    /// game instead of jumping ahead while the game is paused.
+    #[test]
+    fn a_paused_station_keeps_its_position() {
+        let (_dir, path) = test_wav(60.0);
+        let mut radio = RadioPlayer::new(4243);
+
+        radio.tune(3, &path, 1.0);
+        let first = radio.position(3, &path);
+
+        // The game is paused: the station does not move on.
+        std::thread::sleep(Duration::from_millis(50));
+        radio.pause();
+        radio.update();
+        let paused = radio.position(3, &path);
+        assert!(
+            (paused - first).abs() < 0.5,
+            "the station must not move on while the game is paused, got {paused} after {first}"
+        );
+
+        // Tuning in again continues where the station had got to.
+        radio.stop();
+        radio.tune(3, &path, 1.0);
+        let resumed = radio.position(3, &path);
+        assert!(
+            (resumed - paused).abs() < 0.5,
+            "the station must pick up where it had got to, got {resumed} after {paused}"
+        );
     }
 
     /// The segment that is played starts where the transmitter is: the rest

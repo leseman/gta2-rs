@@ -198,10 +198,12 @@ Notes:
   The original game has no sound file for it - `sfx_menu_pause.wav` does
   not exist in the data - so the pause menu was silent until now.
 - The menus of a running game (the pause menu, the map of the area, the
-  options) keep the music of the game: `music_track(screen, movie_playing,
-  game_active)` returns `MusicTrack::Ambient` for them while a game is
-  running, so the city ambience (or the radio of the car) keeps playing
-  instead of the menu track of the front end.
+  options) pause the world: `music_track(screen, movie_playing,
+  game_active)` returns `MusicTrack::Paused` for them while a game is
+  running, so the city ambience (or the radio of the car) stops while a
+  menu is open.  The sounds come back when the player resumes the game;
+  the transmitter of the radio station is paused as well, so the radio
+  picks the track up where it had got to instead of jumping ahead.
 - Settings: SFX volume is `settings.sfx_vol` (manager scale 0..127).
 
 ### Cheats (important)

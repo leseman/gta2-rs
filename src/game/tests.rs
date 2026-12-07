@@ -710,20 +710,21 @@ fn music_track_switches_between_menu_credits_and_ambient() {
         music_track(Screen::Playing, false, true),
         MusicTrack::Ambient
     );
-    assert_eq!(music_track(Screen::Pause, false, true), MusicTrack::Ambient);
+    // The game is paused behind the pause menu: the world is silent.
+    assert_eq!(music_track(Screen::Pause, false, true), MusicTrack::Paused);
 
     // The intro movie carries its own audio, even over a menu screen.
     assert_eq!(music_track(Screen::Title, true, false), MusicTrack::None);
     assert_eq!(music_track(Screen::Credits, true, false), MusicTrack::None);
 }
 
-/// The menus of a running game keep the music of the game.
+/// The menus of a running game pause the world.
 ///
-/// The menu music of the front end would break the mood of a game that is
-/// only paused, so the city ambience (or the radio of the car) keeps
-/// playing while the pause menu is open.
+/// The game is only paused while a menu is open, so the city ambience and
+/// the radio of the car are silent there; they come back when the player
+/// resumes the game.
 #[test]
-fn the_menus_of_a_running_game_keep_the_music_of_the_game() {
+fn the_menus_of_a_running_game_pause_the_world() {
     for screen in [
         Screen::PauseMenu,
         Screen::PausePlayMenu,
@@ -741,8 +742,8 @@ fn the_menus_of_a_running_game_keep_the_music_of_the_game() {
     ] {
         assert_eq!(
             music_track(screen, false, true),
-            MusicTrack::Ambient,
-            "the {screen:?} screen plays the menu music while a game is running"
+            MusicTrack::Paused,
+            "the {screen:?} screen does not pause the world while a game is running"
         );
         assert_eq!(
             music_track(screen, false, false),
@@ -779,18 +780,9 @@ fn audio_is_found_for_both_game_root_layouts() {
     assert!(via_data.exists(), "missing {}", via_data.display());
     assert_eq!(via_install, via_data);
 
-    // The same goes for the sound effects.
-    let sfx_via_install = sfx_dir(install_root).join("sfx_menu_back.wav");
-    let sfx_via_data = sfx_dir(&data).join("sfx_menu_back.wav");
-    assert!(
-        sfx_via_install.exists(),
-        "missing {}",
-        sfx_via_install.display()
-    );
-    assert!(sfx_via_data.exists(), "missing {}", sfx_via_data.display());
-
-    // And for the sound bank of the original game, which holds the sounds
-    // the game plays now.
+    // The same goes for the sound bank of the original game, which holds the
+    // sounds of the front end.  The WAV files that were extracted from it
+    // are not part of the original game and are not needed any more.
     let bank_via_install = sound_bank_dir(install_root).join("fstyle.sdt");
     let bank_via_data = sound_bank_dir(&data).join("fstyle.sdt");
     assert!(

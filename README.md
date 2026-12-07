@@ -322,9 +322,10 @@ See [`docs/game-re.md`](docs/game-re.md) for detailed reverse-engineering notes 
   player marked and the name of the neighbourhood the player is in.  It is
   an addition of the rebuild - the original game leaves the `Map` entry
   greyed out (`docs/area-map-plan.md`)
-- The pause menu keeps the music of the game: the city ambience (or the
-  radio of the car) plays while the menu is open, not the music of the front
-  end, and the menu says "freeze" when it opens
+- The pause menu pauses the world: the city ambience (or the radio of the
+  car) stops while a menu is open and comes back when the player resumes the
+  game - the radio picks the track up where it had got to.  The menu says
+  "freeze" when it opens
 
 ## Legacy Manager (Removed)
 

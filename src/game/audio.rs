@@ -9,10 +9,17 @@ use super::*;
 /// Which looping music track the frontend should play, if any.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum MusicTrack {
+    /// No music at all.
     None,
+    /// The music of the front end (`D.wav`).
     Menu,
+    /// The music of the credits (`A.wav`).
     Credits,
+    /// The sounds of the running game: the city ambience (`12.wav`) or the
+    /// radio of the car.
     Ambient,
+    /// The game is paused behind a menu: the world is silent.
+    Paused,
 }
 
 /// In-game radio stations (GTAudio 1.wav–11.wav). Switchable with [ and ].
@@ -189,10 +196,13 @@ pub(super) const DEFAULT_VOLUME: u32 = 0x7f;
 /// Which music track the frontend should loop on a given screen.  The intro
 /// movie has its own audio, so no frontend music plays while it runs.
 ///
-/// The menus of a running game keep the music of the game: the city
-/// ambience (or the radio of the car) plays while the player is in the pause
-/// menu, not the music of the front end.  `game_active` tells whether a game
-/// is running behind the menu.
+/// The sounds of the running game - the city ambience and the radio of the
+/// car - play while the game is running.  A menu over the running game
+/// pauses the game, so the world is silent there; the sounds come back when
+/// the player resumes the game.
+///
+/// The menus of the front end play the music of the front end.  `game_active`
+/// tells whether a game is running behind the menu.
 pub(super) fn music_track(screen: Screen, movie_playing: bool, game_active: bool) -> MusicTrack {
     if movie_playing {
         return MusicTrack::None;
@@ -201,21 +211,25 @@ pub(super) fn music_track(screen: Screen, movie_playing: bool, game_active: bool
         Screen::Credits => MusicTrack::Credits,
         // Without the data of the game there is no music to play.
         Screen::FindGame => MusicTrack::None,
-        // The city ambience plays during gameplay and the pause menu until
-        // the player actually leaves the level.
-        Screen::Playing | Screen::Pause => MusicTrack::Ambient,
-        // The menus of a running game (the pause menu, the map of the area,
-        // the options) keep the music of the game.
-        _ if game_active => MusicTrack::Ambient,
+        // The sounds of the world, while the game is running.
+        Screen::Playing => MusicTrack::Ambient,
+        // A menu over the running game pauses the game: the city is silent
+        // until the player resumes it.
+        _ if game_active => MusicTrack::Paused,
+        // The front end plays its own music.
         Screen::Title
         | Screen::Intro
         | Screen::EditName
         | Screen::ViewHighScores
-        | Screen::DeleteConfirm => MusicTrack::Menu,
-        Screen::PauseMenu
+        | Screen::DeleteConfirm
+        | Screen::Pause
+        | Screen::PauseMenu
         | Screen::MainMenu
         | Screen::OptionsMenu
         | Screen::ControlSettings
+        | Screen::AudioSetup
+        | Screen::LanguageSetup
+        | Screen::DisplaySetup
         | Screen::LoadGame
         | Screen::SaveGame
         | Screen::DeleteGame
@@ -228,10 +242,7 @@ pub(super) fn music_track(screen: Screen, movie_playing: bool, game_active: bool
         | Screen::OverwriteConfirm
         | Screen::SaveDeleteConfirm
         | Screen::Briefs
-        | Screen::AreaMap
-        | Screen::AudioSetup
-        | Screen::LanguageSetup
-        | Screen::DisplaySetup => MusicTrack::Menu,
+        | Screen::AreaMap => MusicTrack::Menu,
     }
 }
 

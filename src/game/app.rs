@@ -785,26 +785,38 @@ impl eframe::App for GameApp {
                 self.start_credits_music();
             }
             MusicTrack::Ambient => {
-                // The city ambience replaces all frontend music, but while
-                // the player is driving the car radio takes over.
+                // The game is running: the city ambience replaces all
+                // frontend music, but while the player is driving the car
+                // radio takes over.
                 self.stop_menu_music();
                 self.stop_credits_music();
-                if self.screen == Screen::AudioSetup {
-                    // The audio screen previews the selected radio station,
-                    // also while a game is running behind it.
+                self.stop_radio_preview();
+                if self.current_car_index().is_some() {
+                    self.stop_ambient_music();
+                    // Restarts afplay if it has exited (looping).
+                    self.start_car_radio();
+                } else {
+                    // On foot: no radio, just the city ambience.
                     self.stop_car_radio();
+                    self.start_ambient_music();
+                }
+            }
+            MusicTrack::Paused => {
+                // The game is paused behind the menu: the world is silent.
+                // The city ambience and the radio of the car come back when
+                // the player resumes the game.
+                self.stop_menu_music();
+                self.stop_credits_music();
+                self.stop_ambient_music();
+                // The transmitter of the station stops as well, so the radio
+                // does not jump ahead while the game is paused.
+                self.car_radio.pause();
+                self.stop_car_radio();
+                if self.screen == Screen::AudioSetup {
+                    // The audio screen still previews the radio station.
                     self.start_radio_preview();
                 } else {
                     self.stop_radio_preview();
-                    if self.current_car_index().is_some() {
-                        self.stop_ambient_music();
-                        // Restarts afplay if it has exited (looping).
-                        self.start_car_radio();
-                    } else {
-                        // On foot: no radio, just the city ambience.
-                        self.stop_car_radio();
-                        self.start_ambient_music();
-                    }
                 }
             }
             MusicTrack::None => {
