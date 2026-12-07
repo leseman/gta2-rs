@@ -333,7 +333,7 @@ impl GameApp {
         });
         if back || ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter))
         {
-            self.play_sfx("sfx_menu_back.wav");
+            self.play_sfx_id(SfxId::MenuBack);
             self.menu_back();
         }
     }

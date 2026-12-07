@@ -24,6 +24,7 @@ src/
 │   ├── area_map.rs      # The flat map of the area in the pause menu
 │   ├── cheats.rs        # The typed cheat codes
 │   ├── audio.rs         # Music, the radio and the intro movie
+│   ├── sfx.rs           # The sound bank of the original game (SDT/RAW)
 │   ├── paths.rs         # Finding the game data (the game-root probe)
 │   ├── fonts.rs         # The font of the game and the fallback fonts
 │   └── tests.rs         # Game unit tests (107)

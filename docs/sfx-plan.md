@@ -13,27 +13,32 @@ small local scripts. The game binary was not launched for this research.
 - The game **has no in-game/world SFX playback pipeline** beyond what exists
   for music/radio/intro audio. There is no code that decodes or plays
   effects for weapons, cars, peds, impacts, pickups, etc.
-- **Menu UI SFX are implemented** by playing short WAV files with `afplay`
-  (fire-and-forget), at the configured SFX volume:
-  - Lookup: `game/audio.rs::sfx_dir()` tries `data/audio/sfx` (preferred) or
-    `audio/sfx` under the game root.
-  - Play helper: `game/audio.rs::play_sfx_volume()` runs
-    `afplay -v <gain> <path>`.
-  - Call sites: `game/menu.rs` and a few places in `game/gameplay.rs` (e.g.
-    pause menu open uses `sfx_menu_pause.wav`).
-- The repo currently ships **extracted WAVs** under `data/audio/sfx/`
-  (copied/derived from `fstyle`). These are the files the game uses today.
+- **Menu UI SFX are played from the sound bank of the original game**
+  (`data/audio/fstyle.sdt` + `data/audio/fstyle.raw`):
+  - The parser is in `game/sfx.rs`: it reads the 24-byte records of the
+    index file, takes the samples of a sound out of the data file and
+    decodes them (16-bit signed PCM, or 8-bit unsigned for the cop radio).
+  - The sounds of the bank are written to WAV files in the temporary folder
+    of the system, one file per sound, and are played with `afplay`
+    (fire-and-forget) at the configured SFX volume.
+  - The call sites name their sounds (`play_sfx_id(SfxId::MenuUp)`); the
+    old file names still work through a compatibility shim.
+  - When the bank is not there (an install without the sound banks), the
+    extracted WAV files of `data/audio/sfx` are used instead.
+- The folder `data/audio/sfx` holds **extracted WAV files that are not part
+  of the original game** - they were extracted from the `fstyle` bank by
+  hand.  They are byte-identical to the `R` member of each pair of the
+  bank (verified by the test `the_sound_of_the_bank_is_the_extracted_sound`),
+  so the menus sound the same either way.
 - **Cheat codes** are entered **during gameplay** (see `game/cheats.rs` and
-  `game/gameplay.rs`: typed letters while playing apply cheats). There is
-  **no SFX played** for cheat input/success today. The `fstyle` bank
-  contains a **cheat** pair (`SFX_FE_CHEAT_L/R`) that should be played in
-  the **gameplay/in-game** context when cheats are used (not as a “menu
-  only” sound).
+  `game/gameplay.rs`: typed letters while playing apply cheats).  The sound
+  of the front end (`SFX_FE_CHEAT_R`) is played when a code is recognised,
+  in the game and not in a menu.
 - Music/radio use `afplay` loops and `radio.rs` streams/segments WAV radio
   tracks (with `ffmpeg`/`ffprobe` helpers in `audio.rs`/`radio.rs`).
 - **Original SFX archives exist** in `data/audio/`: `bil.*`, `wil.*`,
-  `ste.*`, `fstyle.*` (SDT + RAW). They are **not** parsed/played by the
-  Rust codebase yet.
+  `ste.*`, `fstyle.*` (SDT + RAW).  Only `fstyle` is played; the banks of
+  the city are **not** parsed/played by the Rust codebase yet.
 
 ## File layout observed
 
@@ -50,12 +55,14 @@ Under `data/audio/`:
 | `ste.sdt` | 7,680 bytes | 320 records |
 | `ste.raw` | ~6.00 MB | district bank |
 
-Under `data/audio/sfx/` (current menu SFX used by the game):
+Under `data/audio/sfx/` (the extracted menu SFX; a fallback only - these
+files are not part of the original game):
 
 - `sfx_menu_up.wav`, `sfx_menu_down.wav`, `sfx_menu_left.wav`,
   `sfx_menu_right.wav`, `sfx_menu_select.wav`, `sfx_menu_back.wav`,
   `sfx_menu_backspace.wav`
-- `SFX_FE_CHEAT_R.wav` (present in repo; **not currently played** by code)
+- `SFX_FE_CHEAT_R.wav` (the sound of the cheat; the bank of the original
+  game holds it as record 17)
 - Also many `Vocals/*.wav` files exist (announcements/voiced lines) — out of
   scope for this SFX plan unless explicitly linked later.
 
@@ -68,15 +75,17 @@ From community docs and local verification (see also notes below):
   1. Offset into RAW (bytes)
   2. Length in bytes (audio data length)
   3. Sample rate (Hz)
-  4. Unknown
-  5. Loop start
-  6. Loop end
+  4. Loop start (bytes from the beginning of the sound, 0 = none)
+  5. Loop end (bytes, 0 = the end of the sound)
+  6. `0xFFFFFFFF` (a sentinel; it is there in every record of every bank of
+     the original game)
 - **RAW**: concatenated **16-bit signed little-endian mono PCM** (no
   per-sound WAV headers). To extract a single sound to WAV, prepend a WAV
   header using sample rate and data length.
-- Loop fields: if set/used, they indicate loop points (interpretation may
-  need verification against engine behaviour; many entries use `0` /
-  `0xFFFFFFFF` style sentinels in practice).
+- The samples of the **cop radio** are **8-bit unsigned** PCM (silence at
+  128).  They are the samples at 5500 Hz - there are 68 of them in every
+  district bank and their length in bytes is odd, which shows that they are
+  one byte per sample.  Everything else is 16-bit.
 
 Verification (local): parsing `fstyle.sdt` gives 18 entries with sample
 rate 22050 Hz and sizes/durations consistent with the extracted
@@ -111,11 +120,13 @@ Parsed from `data/audio/fstyle.sdt` (all 22050 Hz, 16-bit mono PCM length
 
 Notes:
 - The pair naming (`_L/_R`) matches the earlier analysis: separate mono
-  samples for left/right channels, not a stereo interleaved file.
-- Current code plays **mono WAV files** from `data/audio/sfx/` via `afplay`.
-  Replacing with `fstyle` playback will require choosing which channel to
-  use (commonly pick one channel, or mix down) unless a stereo output path
-  is added.
+  samples for left/right channels, not a stereo interleaved file.  The
+  original game plays both of them at the same time, through the left and
+  the right speaker.
+- The rebuild plays the **R** member of each pair.  The pairs are not
+  byte-identical (the best match of the two waveforms is 9 to 104 samples
+  apart), but the R member is the sound that was extracted to the WAV files
+  of the front end, so the menus sound as they did before.
 - `sfx_menu_pause.wav` was played in `gameplay.rs` when opening the pause
   menu (`play_sfx("sfx_menu_pause.wav")`), but **the file does not exist** in
   `sfx/` - the install has only the eight menu sounds of the table above.
@@ -150,18 +161,38 @@ Notes:
     before the picture starts, so the sound and the picture are in step.
 
 ### Menu / UI SFX (current)
+- `game/sfx.rs`: the sound bank of the original game.
+  - `parse_sdt()` reads the records of an index file (24 bytes each: offset,
+    length, sample rate, loop start, loop end, `0xffffffff`).
+  - `SoundBank::load()` reads the index file and the data file next to it
+    (`fstyle.sdt` + `fstyle.raw`).
+  - `SoundBank::sample()` takes the samples of a sound out of the data file
+    and decodes them: 16-bit signed little endian PCM, or 8-bit unsigned
+    (silence at 128) for the cop radio samples at 5500 Hz.
+  - `SfxId` names the sounds of the game and says which record of the bank
+    each of them is (the `R` member of the pair, see below).
+  - `SfxPlayer` reads the bank when the first sound is played and writes the
+    sounds to WAV files in the temporary folder of the system; the files are
+    written once and are removed when the game ends.
 - `game/audio.rs`:
-  - `sfx_dir()` resolves `data/audio/sfx` or `audio/sfx`.
+  - `sound_bank_dir()` resolves `data/audio` or `audio` - the folder with
+    the banks of the original game.
+  - `sfx_dir()` resolves `data/audio/sfx` or `audio/sfx` - the extracted WAV
+    files, which are only a fallback.
   - `vocals_dir()` resolves `data/audio/Vocals` or `audio/Vocals` - the
     voice snippets of the peds of the city.
   - `play_sfx_volume(game_root, name, volume)` runs `afplay -v <gain> <path>`
     if the file exists (fire-and-forget); `play_wav(path, volume)` is the
     same for a file with a known path.
-  - `GameApp::play_sfx(&self, name)` calls it with `settings.sfx_vol`;
-    `GameApp::play_vocal(&self, name)` plays a snippet of `audio/Vocals`.
-- `game/menu.rs`: many calls like `play_sfx("sfx_menu_up.wav")`,
-  `play_sfx("sfx_menu_down.wav")`, `play_sfx("sfx_menu_select.wav")`,
-  `play_sfx("sfx_menu_back.wav")`, `play_sfx("sfx_menu_backspace.wav")`.
+  - `GameApp::play_sfx_id(&self, id)` plays a sound of the front end from
+    the bank (or from the extracted WAV file when the bank is not there);
+    `GameApp::play_sfx(&self, name)` is the compatibility shim for the old
+    file names; `GameApp::play_vocal(&self, name)` plays a snippet of
+    `audio/Vocals`.
+- `game/menu.rs`, `game/area_map.rs`, `game/gameplay.rs`: calls like
+  `play_sfx_id(SfxId::MenuUp)`, `play_sfx_id(SfxId::MenuDown)`,
+  `play_sfx_id(SfxId::MenuSelect)`, `play_sfx_id(SfxId::MenuBack)`,
+  `play_sfx_id(SfxId::MenuBackspace)`.
 - `game/gameplay.rs`: plays the voice snippet `freeze.wav` of
   `data/audio/Vocals` when opening the pause menu (Escape in gameplay).
   The original game has no sound file for it - `sfx_menu_pause.wav` does
@@ -179,39 +210,45 @@ Notes:
   `FLAMEON`, `BUCKFAST`, `NEKKID`, `LASVEGAS`, `SCHURULZ`, `RSJABBER`,
   `HUNSRUS`, `NOMORECHEATING`), applies the effects via `CheatState::apply()`.
 - `game/gameplay.rs`: during gameplay reads typed chars via
-  `typed_chars_this_frame(ui)`, feeds `cheat_buffer.push(ch)`, on match
-  applies to `renderer.player_mut()`. **No SFX is played here today.**
-- `fstyle` contains a cheat sound pair (records 16–17). The extracted
-  `SFX_FE_CHEAT_R.wav` exists in `data/audio/sfx/` but is unused.
-- **Requirement:** if/when cheat SFX is added, it must play in the
-  **gameplay/in-game** context (where cheats are entered), not in menu code
-  paths. Also consider whether to play on each valid keypress in the cheat
-  buffer (“typing” feedback) vs only on a successful cheat — this needs a
-  product/behaviour decision, but the sound asset(s) in `fstyle` suggest
-  `SFX_FE_CHEAT_L/R` as the cheat feedback sound.
+  `typed_chars_this_frame(ui)` and hands them to
+  `GameApp::apply_typed_cheats(&chars)`.  That method feeds the letters to
+  `cheat_buffer.push(ch)`, plays `SfxId::Cheat` when a code completes and
+  applies the code to `renderer.player_mut()`.
+- `fstyle` holds the cheat sound in records 16 (`SFX_FE_CHEAT_L`) and 17
+  (`SFX_FE_CHEAT_R`); the rebuild plays record 17.
+- The sound is played in the **gameplay/in-game** context (where the
+  cheats are entered), not in the menus.  It is played when a code is
+  recognised, not on every letter of the code.
 
 ## Gaps and risks
 
-1. **No `fstyle`/SDT decoder in Rust.** All menu SFX currently depend on
-   pre-extracted WAV files. To “use the original files”, we need a small
-   parser + PCM-to-audio playback path (or an `ffmpeg`-based conversion
-   step like radio cutting, but simpler for fixed offsets).
-2. **Stereo/dual-mono handling.** `fstyle` provides L/R pairs as separate
-   mono samples. Current playback is single `afplay` of a mono WAV. We need
-   a defined behaviour (e.g. play left channel only, or downmix, or play
-   both? probably play one channel consistent with menu “effect”).
-3. **`sfx_menu_pause.wav` provenance.** Not obviously one of the 18 `fstyle`
-   pairs above by size/duration mapping; needs verification (could be from
-   district banks or another source).
-4. **No SFX mixing/priority system.** `afplay` spawns are fire-and-forget;
+1. **Stereo/dual-mono handling.** `fstyle` provides L/R pairs as separate
+   mono samples; the original game plays both of them at the same time,
+   through the left and the right speaker.  The rebuild plays the `R` member
+   of each pair, which is the sound that was extracted to the WAV files of
+   the front end, so the menus sound as they did before.  Writing a stereo
+   WAV (the `L` sample in the left channel, the `R` sample in the right
+   channel) would be the faithful thing to do and is a small change; it is
+   not done yet.
+2. **`sfx_menu_pause.wav` provenance.** The original game has no sound for
+   the pause menu; the rebuild plays the voice snippet `freeze.wav` of
+   `data/audio/Vocals` instead.  Nothing to map in the banks.
+3. **No SFX mixing/priority system.** `afplay` spawns are fire-and-forget;
    overlapping sounds are allowed but uncontrolled (no volume ducking,
-   limits, or 3D/pan except not applicable to UI). Acceptable for menu SFX,
-   but world SFX will need better design.
-5. **Cheat SFX not implemented.** Need to decide trigger point(s) and audio
-   asset choice.
-6. **District SFX not catalogued/played.** Large task: map 320×3 records to
+   limits, or 3D/pan except not applicable to UI).  Acceptable for menu
+   SFX, but world SFX will need better design: the city has many sounds at
+   the same time (footsteps, gunshots, the voices of the peds), and one
+   `afplay` process per sound does not scale.  Phase 4 needs a real audio
+   backend with a mixer.
+4. **District SFX not catalogued/played.** Large task: map 320×3 records to
    game events (requires reverse engineering or extensive listening +
-   cross-referencing). Out of scope for the first phase below but planned.
+   cross-referencing).  Out of scope for the first phase below but planned.
+
+Solved since this document was written:
+
+- The `fstyle`/SDT decoder is in Rust now (`game/sfx.rs`) and the menu SFX
+  are played from the bank of the original game.
+- The cheat SFX is played when a cheat code is recognised during gameplay.
 
 ## Process: make SFX part of every new feature
 
@@ -301,80 +338,60 @@ loop, pan/distance), and which bank (`bil/wil/ste`/`fstyle`/shared) is used.
 - Update `docs/development-practices.md` / `README.md` notes later if desired
   (optional).
 
-### Phase 1 — `fstyle` reader + play from original bank (menu SFX)
+### Phase 1 — `fstyle` reader + play from original bank (menu SFX) — **done**
 Goal: replace extracted `data/audio/sfx/sfx_menu_*.wav` usage with playback
 from `data/audio/fstyle.sdt` + `data/audio/fstyle.raw` (or a cached decode),
 while keeping behaviour the same.
 
-Tasks:
-1. **Add a small SFX archive parser** (new module, e.g. `game/sfx_bank.rs`
-   or `radio`-adjacent, but keep game code under `game/`):
-   - Parse SDT (24-byte LE records: offset, size, sample_rate, unk,
-     loop_start, loop_end).
-   - Read PCM chunk from RAW at offset/size.
-   - Validate bounds.
-2. **Define the menu sound mapping** (constants):
-   - Up: fstyle records 0/1 → use one channel (e.g. record 1 to match
-     current `sfx_menu_up.wav` which matches record 1 duration/size).
-   - Down 2/3 → record 3 (`sfx_menu_down.wav`).
-   - Left 4/5 → record 5.
-   - Right 6/7 → record 7.
-   - Select 8/9 → record 9 (`sfx_menu_select.wav`).
-   - Back/Escape 10/11 → record 11 (`sfx_menu_back.wav`).
-   - Type 12/13 → pick record 13 (add `sfx_menu_type.wav` equivalent if
-     ever used) or document choice.
-   - Backspace 14/15 → record 15 (`sfx_menu_backspace.wav`).
-   - Cheat 16/17 → record 17 (`SFX_FE_CHEAT_R.wav`-equivalent) for now.
-3. **Playback strategy** (pick one, implement):
-   - **Option A (simple, like intro audio):** on play, write a temp WAV
-     (RIFF + fmt + data) for the chosen PCM chunk to
-     `PREFER /private/var/folders/.../opencode` temp dir (per env note) or
-     `std::env::temp_dir()`, then `afplay -v <gain> <temp>.wav`. Clean up
-     best-effort (delete after spawn is fine on macOS once afplay opened it;
-     or delete shortly after). This avoids committing WAVs and uses original
-     files.
-   - **Option B:** decode once per sound into memory/cache and write temp
-     files on demand (still temp). Optionally cache `Vec<u8>` WAV blobs in
-     memory if cheap.
-   - **Option C:** extend a future audio backend (rodio/cpal). Probably
-     overkill now; `afplay` is fine on macOS as today.
-   Recommend **Option A** first (minimal deps, matches existing style).
-4. **Integrate into `GameApp::play_sfx`**:
-   - Add a path like `play_sfx_from_fstyle(index_or_id, volume)`.
-   - Keep a compatibility shim: if a caller passes a legacy name, map it to
-     the fstyle entry; eventually migrate call sites to semantic names
-     (e.g. `SfxId::MenuUp`).
-5. **Verify**: play through menus, compare to current WAV playback (volume,
-   timing). Remove or stop relying on `data/audio/sfx/sfx_menu_*.wav` once
-   verified (keep files temporarily or delete in a follow-up commit).
-6. **Handle `sfx_menu_pause.wav`**: determine origin (fstyle? another bank?).
-   If it comes from `fstyle`, add mapping; if it is a custom/extracted asset
-   not in SDT, document and keep as a separate file for now.
+What was done:
+1. **The SFX archive parser** is `game/sfx.rs`:
+   - `parse_sdt()` reads the records of the index file (24 bytes each:
+     offset, length, sample rate, loop start, loop end, `0xffffffff`).
+   - `SoundBank::load()` reads the index file and the data file next to it
+     and refuses a file that is not a bank of the original game.
+   - `SoundBank::sample()` reads the PCM chunk out of the data file and
+     validates the bounds; the 8-bit unsigned samples of the cop radio are
+     widened to 16 bit.
+2. **The menu sound mapping** is `SfxId::fstyle_entry()`; the `R` member of
+   each pair is played (the one that was extracted to the WAV files of the
+   front end):
+   - Up 0/1 → record 1, Down 2/3 → 3, Left 4/5 → 5, Right 6/7 → 7,
+     Select 8/9 → 9, Back/Escape 10/11 → 11, Type 12/13 → 13,
+     Backspace 14/15 → 15, Cheat 16/17 → 17.
+3. **Playback strategy**: Option A/B — the sounds are decoded from the bank,
+   written to WAV files in the temporary folder of the system (one file per
+   sound, written once) and played with `afplay -v <gain> <file>`.  The files
+   are removed when the game ends.
+4. **Integration**: `GameApp::play_sfx_id(SfxId::..)` plays a sound of the
+   bank; `GameApp::play_sfx(name)` is the compatibility shim for the old
+   file names; the call sites of the menus name their sounds now.
+5. **Verification**: the test `the_sound_of_the_bank_is_the_extracted_sound`
+   reads the bank of the install and compares every sound with the WAV file
+   it was extracted to - they are byte-identical, so the menus sound exactly
+   as they did before.  The extracted WAV files stay as a fallback for an
+   install without the sound banks.
+6. **`sfx_menu_pause.wav`**: the original game has no sound for the pause
+   menu; the rebuild plays the voice snippet `freeze.wav` instead.  Nothing
+   to map in the banks.
 
-### Phase 2 — Cheat SFX in gameplay
+Still open: playing the `L` and the `R` member of a pair at the same time
+(stereo), see the gaps above.
+
+### Phase 2 — Cheat SFX in gameplay — **done**
 Goal: play the cheat feedback sound when cheats are used, **in gameplay
 context** (not menu).
 
-Tasks:
-1. Choose trigger:
-   - **Recommended:** play the cheat SFX when a full cheat code is
-     recognised and applied (`CheatBuffer::push` returns `Some(_)`) in
-     `game/gameplay.rs`, right after `cheats.apply(cheat, player)`. This is the
-     clearest “cheat activated” feedback and matches user expectation
-     (“sound effect for the cheats works differently in our game…” so play
-     it during gameplay).
-   - Optionally also play a short “type” sound from `fstyle` type/backspace
-     pairs while typing cheats — only if desired; requires care not to spam
-     and to respect SFX volume. The user said “sound effect for the cheats”
-     (singular) in the message; clarify if they mean the `CHEAT` sound
-     (records 16–17) specifically. The note says “this sound effect should
-     be played in the game, not in the menu.” — that points to the cheat
-     feedback sound.
-2. Use the fstyle cheat entry (records 16–17), play via the same SFX
-   playback path as Phase 1.
-3. Volume: use `settings.sfx_vol` (same as other SFX).
-4. No playback when paused in a way that suppresses game audio? Probably
-   play it (or at least attempt); decide based on desired feel.
+What was done:
+1. **The trigger**: `GameApp::apply_typed_cheats(&chars)` in
+   `game/gameplay.rs` feeds the typed letters to the cheat buffer; when a
+   code completes it plays `SfxId::Cheat` and applies the code to the
+   player and to the world.  The sound is played in the game, where the
+   cheats are entered, and not in the menus.
+2. **The sound** is record 17 of the `fstyle` bank (`SFX_FE_CHEAT_R`), played
+   through the same path as the sounds of the menus.
+3. **The volume** is `settings.sfx_vol`, the same as the other sounds.
+4. The sound is played when a code is recognised, not on every letter of
+   the code, so typing a code does not spam the sound.
 
 ### Phase 3 — District SFX catalogue (research)
 Goal: understand `wil`/`bil`/`ste` contents and map to game events.
@@ -407,27 +424,30 @@ Tasks:
    (e.g. some screens paused?).
 
 ### Phase 5 — Polish and cleanup
-- Remove obsolete extracted WAVs from `data/audio/sfx/` if fully replaced
-  by `fstyle` decoding (or keep as fallback).
-- Add tests where feasible (parsing SDT bounds, mapping correctness).
-- Update `README.md` / `development-practices.md` with the new SFX flow.
+- The extracted WAVs of `data/audio/sfx/` stay as a fallback for an install
+  without the sound banks; they are not part of the original game anyway.
+- Tests are in place: the reading of the records of an index file, the
+  bounds of the data file, the decoding of the 8-bit samples, the mapping of
+  the sounds to the records of the bank, the WAV header, the sound of the
+  cheat and the names of the old WAV files.
+- `README.md` / `development-practices.md` mention the new SFX flow.
 
 ## Open questions
 
 - Exact mapping of the remaining `fstyle` pairs to in-game menu actions
-  beyond the current extracted set (type sound usage? any others).
-- Source of `sfx_menu_pause.wav` (fstyle vs other). Verify by extracting
-  all `fstyle` entries and comparing.
-- Desired behaviour for cheat SFX: play only on successful cheat completion
-  (recommended) vs on every cheat-buffered keypress vs a different sound.
-- Whether to support L/R stereo playback for UI sounds or always pick one
-  channel.
+  beyond the current extracted set (the type sound is not used yet; the
+  original game plays it when a letter is typed).
+- Whether to support L/R stereo playback for the sounds of the front end
+  (the original game plays both members of a pair at the same time).
 - Long-term audio backend for many simultaneous world SFX (afplay will not
   scale well).
 
 ## References (in repo)
 
-- `src/game/audio.rs` — music, radio, `play_sfx_volume`, `sfx_dir`
+- `src/game/sfx.rs` — the sound bank of the original game (SDT/RAW parser,
+  the sounds of the front end, the WAV writer)
+- `src/game/audio.rs` — music, radio, `play_sfx_id`, `play_sfx_volume`,
+  `sfx_dir`, `sound_bank_dir`
 - `src/game/menu.rs` — menu SFX call sites
 - `src/game/gameplay.rs` — pause SFX, cheat typing/apply flow
 - `src/game/cheats.rs` — cheat codes and buffer

@@ -233,6 +233,34 @@ pub(super) fn load_map(
 }
 
 impl GameApp {
+    /// The cheat codes that the letters the player typed completed.
+    ///
+    /// The letters are matched against the codes in order; a code that
+    /// completes gives its effect to the player and to the world and is
+    /// played the sound of the front end, the way the original game does.
+    /// The cheats are entered while the game is running, so the sound is
+    /// played here and not in the menus.
+    pub(super) fn apply_typed_cheats(&mut self, chars: &[char]) -> Vec<Cheat> {
+        let mut fired = Vec::new();
+        for ch in chars {
+            let Some(cheat) = self.cheat_buffer.push(*ch) else {
+                continue;
+            };
+            fired.push(cheat);
+            // The original game says that a cheat code was recognised.
+            self.play_sfx_id(SfxId::Cheat);
+            if let Some(renderer) = self.map_renderer.as_mut() {
+                if let Some(player) = renderer.player_mut() {
+                    self.cheats.apply(cheat, player);
+                }
+                // The dummy peds that come after get the look of the cheat
+                // code; the ones that are already on the screen keep theirs.
+                renderer.set_dummy_look(self.cheats.dummy_look());
+            }
+        }
+        fired
+    }
+
     /// Start a normal area (0..=2).  Resets the run stats, drops any map that
     /// was loaded before, and lets show_playing load the selected map.
     pub(super) fn start_area(&mut self, area: usize) {
@@ -280,7 +308,7 @@ impl GameApp {
 
     /// Return to the PLAY / OPTIONS / QUIT screen.
     pub(super) fn back_to_main_menu(&mut self) {
-        self.play_sfx("sfx_menu_back.wav");
+        self.play_sfx_id(SfxId::MenuBack);
         self.stop_ambient_music();
         self.stop_car_radio();
         self.radio_station_display_timer = 0.0;
@@ -522,19 +550,7 @@ impl GameApp {
         // order; a code that completes gives its effect to the player and to
         // the world.
         let typed_chars = typed_chars_this_frame(ui);
-        for ch in typed_chars {
-            let Some(cheat) = self.cheat_buffer.push(ch) else {
-                continue;
-            };
-            if let Some(renderer) = self.map_renderer.as_mut() {
-                if let Some(player) = renderer.player_mut() {
-                    self.cheats.apply(cheat, player);
-                }
-                // The dummy peds that come after get the look of the cheat
-                // code; the ones that are already on the screen keep theirs.
-                renderer.set_dummy_look(self.cheats.dummy_look());
-            }
-        }
+        self.apply_typed_cheats(&typed_chars);
 
         // Handle Escape to open the in-game pause menu.
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {

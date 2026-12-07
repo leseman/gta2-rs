@@ -157,6 +157,7 @@ fn test_app() -> GameApp {
         pending_load: None,
         briefs: Vec::new(),
         menu_font: None,
+        sfx: SfxPlayer::new(),
         player_slots: vec![],
         selected_slot: 0,
         areas: vec![],
@@ -787,6 +788,22 @@ fn audio_is_found_for_both_game_root_layouts() {
         sfx_via_install.display()
     );
     assert!(sfx_via_data.exists(), "missing {}", sfx_via_data.display());
+
+    // And for the sound bank of the original game, which holds the sounds
+    // the game plays now.
+    let bank_via_install = sound_bank_dir(install_root).join("fstyle.sdt");
+    let bank_via_data = sound_bank_dir(&data).join("fstyle.sdt");
+    assert!(
+        bank_via_install.exists(),
+        "missing {}",
+        bank_via_install.display()
+    );
+    assert!(
+        bank_via_data.exists(),
+        "missing {}",
+        bank_via_data.display()
+    );
+    assert_eq!(bank_via_install, bank_via_data);
 }
 
 #[test]
@@ -2227,6 +2244,7 @@ text_speed = 3
         pending_load: None,
         briefs: Vec::new(),
         menu_font: None,
+        sfx: SfxPlayer::new(),
         player_slots: vec![],
         selected_slot: 0,
         areas: vec![],
@@ -3031,6 +3049,50 @@ fn a_cheat_code_typed_in_the_game_fires() {
     });
     output.textures_delta.clear();
     assert_eq!(fired, Some(Cheat::GodOfGta));
+}
+
+/// A cheat code that is recognised plays the sound of the front end.
+///
+/// The cheats of the rebuild are entered while the game is running, so the
+/// sound is played there and not in the menus.
+#[test]
+fn a_cheat_code_that_is_recognised_plays_the_cheat_sound() {
+    let mut app = test_app();
+    let chars: Vec<char> = "godofgta".chars().collect();
+    let fired = app.apply_typed_cheats(&chars);
+    assert_eq!(fired, vec![Cheat::GodOfGta]);
+    assert!(
+        app.sfx.played().contains(&SfxId::Cheat),
+        "the sound of the cheat is played"
+    );
+}
+
+/// Letters that do not complete a cheat code do not play a sound.
+#[test]
+fn letters_that_do_not_complete_a_cheat_code_play_no_sound() {
+    let mut app = test_app();
+    let chars: Vec<char> = "godxofgta".chars().collect();
+    let fired = app.apply_typed_cheats(&chars);
+    assert!(fired.is_empty(), "the code does not fire");
+    assert!(
+        app.sfx.played().is_empty(),
+        "no sound is played for a code that does not fire"
+    );
+}
+
+/// The old names of the sounds lead to the sounds of the bank.
+#[test]
+fn the_old_names_of_the_sounds_lead_to_the_sounds() {
+    for sound in SfxId::ALL {
+        let app = test_app();
+        app.play_sfx(sound.legacy_name());
+        assert_eq!(
+            app.sfx.played(),
+            vec![*sound],
+            "{} does not lead to its sound",
+            sound.legacy_name()
+        );
+    }
 }
 
 /// `GODOFGTA` gives every weapon the maximum amount of ammo.

@@ -39,6 +39,7 @@ mod icon;
 mod menu;
 mod menu_font;
 mod paths;
+mod sfx;
 mod state;
 
 // The imports the submodules share.  They are re-exported so that a
@@ -85,6 +86,8 @@ pub(in crate::game) use self::menu::*;
 pub(in crate::game) use self::menu_font::*;
 #[allow(unused_imports)]
 pub(in crate::game) use self::paths::*;
+#[allow(unused_imports)]
+pub(in crate::game) use self::sfx::*;
 #[allow(unused_imports)]
 pub(in crate::game) use self::state::*;
 

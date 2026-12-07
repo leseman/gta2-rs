@@ -83,6 +83,19 @@ the Bink audio, so no extra decoder is needed; when `ffmpeg` is not
 installed, the movie is skipped and the game starts at the title screen.
 ESC or ENTER skips the movie.
 
+### The sounds of the front end
+
+The sounds of the menus come from the sound bank of the original game -
+`data/audio/fstyle.sdt` (the index of the sounds) and `data/audio/fstyle.raw`
+(the samples themselves).  The rebuild reads the bank, writes the sounds it
+needs to WAV files in the temporary folder of the system and plays them with
+`afplay` at the volume of the audio settings.  The sound of a cheat code is
+played when the code is recognised while the game is running.
+
+The folder `data/audio/sfx` holds WAV files that were extracted from the
+bank by hand; they are **not** part of the original game.  The game only
+uses them when the bank is not there.
+
 ### When the game cannot find the data
 
 If none of the places above has the data of the original game - the game
@@ -236,7 +249,8 @@ The codes are the rebuild's own - the original game has none (see
   `menu` (the front end: title, player, options, credits, results), `gameplay`
   (starting an area and drawing the running game), `area_map` (the flat map
   of the area in the pause menu), `cheats` (the typed cheat codes), `audio`
-  (music, radio and the intro movie), `paths` (finding the game data) and
+  (music, radio and the intro movie), `sfx` (the sound bank of the original
+  game: `fstyle.sdt` + `fstyle.raw`), `paths` (finding the game data) and
   `fonts` (the font of the game).  The parent module holds
   the shared imports and re-exports.
 - **`src/radio.rs`** — Radio stations as continuous broadcasts (transmitters)

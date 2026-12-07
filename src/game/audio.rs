@@ -158,6 +158,24 @@ pub(super) fn vocals_dir(game_root: &Path) -> PathBuf {
         .unwrap_or_else(|| candidates[0].clone())
 }
 
+/// The directory holding the sound banks of the original game (`audio`).
+///
+/// The banks of the sounds - `fstyle.sdt`/`fstyle.raw` of the front end and
+/// `bil`, `wil` and `ste` of the city - are in this folder.  Like
+/// [`sfx_dir`], both the `<game_root>/data/audio` and the
+/// `<game_root>/audio` layouts are accepted.
+pub(super) fn sound_bank_dir(game_root: &Path) -> PathBuf {
+    let candidates = [
+        game_root.join("data").join("audio"),
+        game_root.join("audio"),
+    ];
+    candidates
+        .iter()
+        .find(|path| path.is_dir())
+        .cloned()
+        .unwrap_or_else(|| candidates[0].clone())
+}
+
 /// Convert a manager volume (0..=127, 127 = full) to an afplay gain
 /// (0.0..=1.0).  Values above 127 are clamped, matching the manager's
 /// slider range.
@@ -860,15 +878,46 @@ impl GameApp {
         // Set timer to display the new station name for 3 seconds.
         self.radio_station_display_timer = 3.0;
         self.save_settings();
-        self.play_sfx(if delta < 0 {
-            "sfx_menu_up.wav"
+        self.play_sfx_id(if delta < 0 {
+            SfxId::MenuUp
         } else {
-            "sfx_menu_down.wav"
+            SfxId::MenuDown
         });
     }
 
-    /// Play a menu sound effect at the configured SFX volume.
+    /// Play a sound of the front end at the configured SFX volume.
+    ///
+    /// The sound comes from the bank of the original game (`fstyle`); when
+    /// the bank is not there - an install without the sound banks - the WAV
+    /// file the sound was extracted to is played instead.
+    pub(super) fn play_sfx_id(&self, id: SfxId) {
+        if let Some(path) = self.sfx.wav_file(&self.game_root, id) {
+            play_wav(&path, self.settings.sfx_vol);
+            return;
+        }
+        // The bank of the original game is not there: the sound that was
+        // extracted to a WAV file is the next best thing.
+        play_sfx_volume(&self.game_root, id.legacy_name(), self.settings.sfx_vol);
+    }
+
+    /// Play a sound effect by the name of its WAV file.
+    ///
+    /// The names of the front end lead to the sounds of the bank of the
+    /// original game, so the sounds come from there; a name that is not one
+    /// of them is played from the file it names.
+    ///
+    /// The call sites of the game name their sounds already; this is kept
+    /// for the call sites that still use the old file names.
+    #[allow(dead_code)]
     pub(super) fn play_sfx(&self, name: &str) {
+        if let Some(id) = SfxId::ALL
+            .iter()
+            .copied()
+            .find(|sound| sound.legacy_name() == name)
+        {
+            self.play_sfx_id(id);
+            return;
+        }
         play_sfx_volume(&self.game_root, name, self.settings.sfx_vol);
     }
 
