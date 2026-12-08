@@ -126,10 +126,18 @@ pub struct GameApp {
     pub(super) menu_font: Option<StyFont>,
     /// The sounds of the game, played from the bank of the original game.
     ///
-    /// The bank is read when the first sound is played; the sounds are
-    /// written to WAV files in the temporary folder of the system, which are
-    /// removed when the game ends.
+    /// The bank is read when the first sound is played; the samples are
+    /// handed to [`SoundMixer`]; WAV files in the temporary folder of
+    /// the system are only a fallback when there is no audio device, and
+    /// are removed when the game ends.
     pub(super) sfx: SfxPlayer,
+    /// The mixer of the sound effects: many sounds at the same time.
+    ///
+    /// The sounds of the front end and of the world are played through
+    /// it at `settings.sfx_vol`.  Music and radio are not; they have
+    /// `settings.cd_vol`.  Without an audio device sounds are played
+    /// another way or not at all.
+    pub(super) mixer: SoundMixer,
     /// The pictures of the front end, read once and then kept.
     pub(super) frontend_textures: FrontendTextures,
     /// The path that was typed on the "find the game" screen.
@@ -368,6 +376,7 @@ impl GameApp {
             briefs: Vec::new(),
             menu_font: None,
             sfx: SfxPlayer::new(),
+            mixer: SoundMixer::new(),
             player_slots,
             selected_slot: 0,
             areas,

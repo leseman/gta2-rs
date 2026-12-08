@@ -10,21 +10,27 @@ small local scripts. The game binary was not launched for this research.
 
 ## Bottom line (current status)
 
-- The game **has no in-game/world SFX playback pipeline** beyond what exists
-  for music/radio/intro audio. There is no code that decodes or plays
-  effects for weapons, cars, peds, impacts, pickups, etc.
+- The game has **a sound effects pipeline**: a real **mixer** plays any
+  number of short sounds at the same time (`game/mixer.rs`, `rodio` on
+  `cpal`).  **Sound effects only** - **music and radio are separate**:
+  they keep their own volume (`cd_vol`, not `sfx_vol`) and are played
+  apart, as they are.  Sound effects are at `sfx_vol`.  When no audio
+  device can be opened, sounds fall back to WAV + `afplay`, or stay
+  silent.  A `SoundEvent`-style catalogue exists (`WorldSfx`); the
+  first world sound played is **the steps of the feet**.
 - **Menu UI SFX are played from the sound bank of the original game**
   (`data/audio/fstyle.sdt` + `data/audio/fstyle.raw`):
   - The parser is in `game/sfx.rs`: it reads the 24-byte records of the
     index file, takes the samples of a sound out of the data file and
     decodes them (16-bit signed PCM, or 8-bit unsigned for the cop radio).
-  - The sounds of the bank are written to WAV files in the temporary folder
-    of the system, one file per sound, and are played with `afplay`
-    (fire-and-forget) at the configured SFX volume.
+  - The sounds are handed to the mixer at the configured SFX volume.
+    When there is no audio device, they are written to WAV files in the
+    temporary folder of the system, one file per sound, and are played
+    with `afplay` (fire-and-forget); when the bank is not there (an
+    install without the sound banks), the extracted WAV files of
+    `data/audio/sfx` are used instead.
   - The call sites name their sounds (`play_sfx_id(SfxId::MenuUp)`); the
     old file names still work through a compatibility shim.
-  - When the bank is not there (an install without the sound banks), the
-    extracted WAV files of `data/audio/sfx` are used instead.
 - The folder `data/audio/sfx` holds **extracted WAV files that are not part
   of the original game** - they were extracted from the `fstyle` bank by
   hand.  They are byte-identical to the `R` member of each pair of the
@@ -35,12 +41,47 @@ small local scripts. The game binary was not launched for this research.
   of the front end (`SFX_FE_CHEAT_R`) is played when a code is recognised,
   in the game and not in a menu.
 - Music/radio use `afplay` loops and `radio.rs` streams/segments WAV radio
-  tracks (with `ffmpeg`/`ffprobe` helpers in `audio.rs`/`radio.rs`).
+  tracks (with `ffmpeg`/`ffprobe` helpers in `audio.rs`/`radio.rs`).  They
+  are not in the sound effects mixer.
 - **Original SFX archives exist** in `data/audio/`: `bil.*`, `wil.*`,
   `ste.*`, `fstyle.*` (SDT + RAW).  The bank of the front end is played; the
   banks of the cities are **read** (they are loaded when a sound of a city
-  is asked for) and their sounds are **named**, but they are **not played
-  yet** - the gameplay code does not ask for them.
+  is asked for) and their sounds are **named**; the sounds played from
+  them so far are the steps of the feet.  Which event of the game plays
+  which sound is still being mapped.
+
+## The steps of the feet (footsteps) — first world sound
+
+- **Trigger**: the player's walking and running animation take a step on
+  frames 0 and 3 of the six frame cycle while the ped moves
+  (`renderer/player.rs`; `Player::steps_taken`; `FrameAnim::tick`;
+  `FOOTSTEP_EVERY_FRAMES` = 3).  Two steps per cycle.  A ped in a car
+  takes none.  `MapRenderer` reports `Footstep` events (`take_footsteps`):
+  `surface`, the **surface group** of the lid tile of the block under
+  the ped (`SPEC`, 1..=10; 0 = the tile is in no group; group 4 = water;
+  `FUN_00465650` + `FUN_00462fd0`); `variant`, 1..=4, cycling; which
+  sound a step makes follows `FUN_0041b0d0`.
+- **Mapping** `footstep_sound(group, variant)` (`game/sfx.rs`); the
+  community material names of the groups (`SPEC_MATERIALS`, style
+  viewers); `variant` picks one of the four sounds of a step, 1..=4:
+
+  | groups | material | sound |
+  |---|---|---|
+  | 1 (a tile in no list; concrete roads/pavements), 3 (ROAD_SPECIAL) | concrete | `SFX_FOOTSTEP_CONCRETE_1..4` |
+  | 2 (GRASS_DIRT), 10 (GRASS_DIRT_WALL) | grass, dirt, gravel | `SFX_FOOTSTEP_GRAVEL_GRASS_1..4` |
+  | 5 (ELECTRIFIED), 6 (ELECTRIFIED_PLATFORM), 8 (METAL), 9 (METAL_WALL) | metal | `SFX_FOOTSTEP_METAL_SOLID_1..4` |
+  | 7 (WOOD) | wood | `SFX_FOOTSTEP_WOOD_1..4` |
+  | 4 (WATER) | water | no sound of the steps |
+
+  Whether every group really sounds like its material **still has to be
+  checked in the real game**; some materials may not occur in every
+  area; tiles the player cannot walk on are irrelevant.
+- **Sound**: `WorldSfx::FootstepConcrete`, `FootstepGravelGrass`,
+  `FootstepMetalSolid`, `FootstepWood`, variant 1..=4; records 194..=209
+  (metal 194..=197, concrete 198..=201, grass/gravel 202..=205, wood
+  206..=209); bank of the city (`MapSelection::sound_bank()`); volume
+  `settings.sfx_vol`.  `GameApp::play_world_sfx`; called from
+  `game/gameplay.rs`.
 
 ## File layout observed
 
@@ -194,9 +235,11 @@ The catalogue of the sounds the gameplay code may use is `WorldSfx`
 says that every sound of the catalogue has the name of the original game, so
 the numbers in the catalogue are the right ones.
 
-**What is still missing:** the *when*.  The names say what a sound is, not
-which event of the game plays it - that is the part that needs the original
-game (or the engine) as evidence.
+**What is still missing:** mostly the *when*.  The names say what a sound
+is, not which event of the game plays it - that is the part that needs the
+original game (or the engine) as evidence.  The first *when* is known:
+the steps of the feet (`FUN_0041b0d0`, `FUN_00465650`, `FUN_00462fd0`;
+see *The steps of the feet* above).
 
 ## How sound is played today (code map)
 
@@ -234,9 +277,11 @@ game (or the engine) as evidence.
     sound is its place in the bank; the three banks of the cities use the
     same numbers.
   - `SfxPlayer` reads a bank when the first sound of it is played (the banks
-    of the cities are read only when they are needed) and writes the sounds
-    to WAV files in the temporary folder of the system; the files are
-    written once and are removed when the game ends.
+    of the cities are read only when they are needed); the samples of a
+    sound are read into the memory once and handed to the mixer.  When
+    there is no audio device, a sound is written to a WAV file in the
+    temporary folder of the system once and played another way; the files
+    are removed when the game ends.
   - `PlayedSound` says which sound was played (the bank and the number), so
     the tests can see what the game asked for.
 - `game/sfx_names.rs`: the names of the sounds of the banks - the 320 names
@@ -250,16 +295,18 @@ game (or the engine) as evidence.
     voice snippets of the peds of the city.
   - `play_sfx_volume(game_root, name, volume)` runs `afplay -v <gain> <path>`
     if the file exists (fire-and-forget); `play_wav(path, volume)` is the
-    same for a file with a known path.
+    same for a file with a known path.  They are the fallback for sounds
+    that are not in the mixer, and for playing vocals; music/radio use
+    them too, on purpose.
   - `GameApp::play_sfx_id(&self, id)` plays a sound of the front end from
     the bank (or from the extracted WAV file when the bank is not there);
     `GameApp::play_sfx(&self, name)` is the compatibility shim for the old
     file names; `GameApp::play_vocal(&self, name)` plays a snippet of
     `audio/Vocals`.
   - `GameApp::play_world_sfx(&self, sound)` plays a sound of the city the
-    player is in (the bank comes from `MapSelection::sound_bank()`).  It is
-    the way the gameplay code will play the sounds of the world; it is not
-    called yet.
+    player is in (the bank comes from `MapSelection::sound_bank()`).  It
+    is the way the gameplay code plays the sounds of the world; the steps
+    of the feet are the first sound played through it.
 - `game/menu.rs`, `game/area_map.rs`, `game/gameplay.rs`: calls like
   `play_sfx_id(SfxId::MenuUp)`, `play_sfx_id(SfxId::MenuDown)`,
   `play_sfx_id(SfxId::MenuSelect)`, `play_sfx_id(SfxId::MenuBack)`,
@@ -276,6 +323,19 @@ game (or the engine) as evidence.
   the transmitter of the radio station is paused as well, so the radio
   picks the track up where it had got to instead of jumping ahead.
 - Settings: SFX volume is `settings.sfx_vol` (manager scale 0..127).
+
+### The mixer (sound effects)
+
+- `game/mixer.rs`: `SoundMixer`, one audio device
+  (`rodio::MixerDeviceSink`); `Mixer::add(source)` plays sources at the
+  same time; a sound is a mono 16 bit sample, converted to stereo, with
+  gain; `pan` (-1 left, 1 right) exists but is 0 for now.  `gain` comes
+  from `sfx_volume(settings)` = `settings.sfx_vol / 127`.  The device is
+  opened when the first sound is played; when it cannot be opened the
+  mixer reports it and the caller falls back; nothing panics when there
+  is no sound.  **Music/radio are not in this mixer**; `cd_vol` is not
+  applied to sound effects.  `restart_music_at_new_volume` restarts
+  music; sound effects read the volume when they are played.
 
 ### Cheats (important)
 - `game/cheats.rs`: buffers typed alphabetic chars, matches codes
@@ -306,20 +366,22 @@ game (or the engine) as evidence.
 2. **`sfx_menu_pause.wav` provenance.** The original game has no sound for
    the pause menu; the rebuild plays the voice snippet `freeze.wav` of
    `data/audio/Vocals` instead.  Nothing to map in the banks.
-3. **No SFX mixing/priority system.** `afplay` spawns are fire-and-forget;
-   overlapping sounds are allowed but uncontrolled (no volume ducking,
-   limits, or 3D/pan except not applicable to UI).  Acceptable for menu
-   SFX, but world SFX will need better design: the city has many sounds at
-   the same time (footsteps, gunshots, the voices of the peds), and one
-   `afplay` process per sound does not scale.  Phase 4 needs a real audio
-   backend with a mixer.
-4. **District SFX not played yet.** The banks of the cities are read and
-   their sounds are named (`game/sfx_names.rs`), and the catalogue of the
-   sounds the gameplay code may use is `WorldSfx` (`game/sfx.rs`), but the
-   gameplay code does not ask for a sound yet.  What is missing is the *when*:
-   which event of the game plays which sound (that needs the original game
-   or the engine as evidence), and the playback of many sounds at the same
-   time (see the gap above).
+3. **No SFX priority system.** The mixer plays any number of sounds at
+   the same time, but nothing controls volume ducking, limits or
+   priority; a loud city can clip.  Per-sound gain exists
+   (`SoundMixer::play_mono`); per-sound **pan** exists in the mixer API
+   but nothing uses it; no 3D position or distance attenuation; no
+   looped sounds (yet); no voice limits.  The `afplay` fallback, when
+   used, is still fire-and-forget.  Music/radio are separate and are
+   not affected.
+4. **District SFX not all played yet.** The banks of the cities are read
+   and their sounds are named (`game/sfx_names.rs`), and the catalogue
+   of the sounds the gameplay code may use is `WorldSfx` (`game/sfx.rs`).
+   The first sound played is the steps of the feet (`footstep_sound`
+   maps surface groups; `FUN_0041b0d0`).  What is missing for the rest
+   is the *when*: which event of the game plays which sound (that needs
+   the original game or the engine as evidence); which group sounds
+   like which material **still has to be checked in the real game**.
 5. **The banks of the cities are big.** Each of them is ~6 MB of samples;
    the player keeps the banks it has read in the memory (up to ~18 MB for the
    three cities plus the front end).  The sounds of the cities are read when
@@ -335,6 +397,11 @@ Solved since this document was written:
   belongs to which area.
 - The sounds of the banks have their names (`game/sfx_names.rs`), so the
   sound of a record can be named in the log and in the file name.
+- A real **mixer** plays sound effects (`game/mixer.rs`, rodio); music
+  and radio are separate.  SFX no longer need one `afplay` per sound;
+  WAV + `afplay` remains only as a fallback when no audio device opens,
+  and the legacy extracted WAVs remain as a fallback when the bank is
+  not there.
 
 ## Process: make SFX part of every new feature
 
@@ -444,10 +511,15 @@ What was done:
    - Up 0/1 → record 1, Down 2/3 → 3, Left 4/5 → 5, Right 6/7 → 7,
      Select 8/9 → 9, Back/Escape 10/11 → 11, Type 12/13 → 13,
      Backspace 14/15 → 15, Cheat 16/17 → 17.
-3. **Playback strategy**: Option A/B — the sounds are decoded from the bank,
-   written to WAV files in the temporary folder of the system (one file per
-   sound, written once) and played with `afplay -v <gain> <file>`.  The files
-   are removed when the game ends.
+3. **Playback strategy** (originally Option A/B): the sounds were decoded
+   from the bank, written to WAV files in the temporary folder of the
+   system (one file per sound, written once) and played with
+   `afplay -v <gain> <file>`.  The files are removed when the game ends.
+   **Update (2026-12-08):** playback has moved to a real mixer
+   (`game/mixer.rs`, rodio); sounds are handed over as samples.  WAV +
+   `afplay` remains as a fallback when no audio device opens; WAV files
+   are still written for that; nothing else about the bank reading
+   changed.  Music/radio were *not* moved.
 4. **Integration**: `GameApp::play_sfx_id(SfxId::..)` plays a sound of the
    bank; `GameApp::play_sfx(name)` is the compatibility shim for the old
    file names; the call sites of the menus name their sounds now.
@@ -506,21 +578,39 @@ What is still open:
    what a sound is, not which event plays it.
 4. Document results in `docs/game-re.md` or a new `docs/sfx-re.md`.
 
-### Phase 4 — In-game/world SFX playback (implementation)
+### Phase 4 — In-game/world SFX playback (implementation) — **partly done**
 Goal: play world SFX during gameplay.
 
-Tasks:
-1. Choose an audio backend strategy:
-   - Short SFX: `afplay` per sound is brittle for many/overlapping sounds;
-     consider `rodio` (Rust) for mixing, or a small native approach. This
-     is a larger design change.
-   - Looped/environmental sounds: different model (start/stop handles).
-2. Define a `SoundEvent`/request API in the renderer/game loop (e.g. emit
-   events from `combat.rs`, `traffic.rs`, `player.rs`, pickups).
-3. Implement playback for high-value events first (gunshots, explosions,
-   car crash/horn, damage, pickups) using mapped `bil`/`wil`/`ste` entries.
-4. Respect SFX volume and mute rules; ensure no playback when appropriate
-   (e.g. some screens paused?).
+Done:
+1. **An audio backend with a mixer.** Short SFX: `afplay` per sound did
+   not scale; a real mixer is in place (`game/mixer.rs`, `rodio` on
+   `cpal`); any number of sounds play at the same time; per-sound gain;
+   per-sound pan exists in the API (unused); no loops yet.  The WAV +
+   `afplay` path is only a fallback when no audio device can be opened.
+   Music and radio stay separate with `cd_vol`.
+2. **A `SoundEvent`/request API.** The renderer emits semantic events;
+   `WorldSfx` names the sounds; `GameApp::play_world_sfx` resolves a
+   sound to a bank entry and plays it.  First renderer event:
+   `Footstep` (`surface`, `variant`).  Sound event: the steps of the
+   feet.  Cheat sounds, menu sounds go through `play_sfx_id`.  (More
+   events: `SoundEvent` can grow in `gameplay`/`renderer`.)
+3. **The first world sound: footsteps.** See *The steps of the feet*
+   above.  `GameApp::play_world_sfx` called from `game/gameplay.rs`.
+4. **Volume**: SFX volume `settings.sfx_vol`; sounds read it when they
+   are played; SFX volume changes preview a sound; music volume
+   `cd_vol` restarts music.  No separate mute rule.  Menus over a
+   running game pause the world; whether sounds are played when a menu
+   is open depends on whether the gameplay frame runs; no sound of the
+   world is triggered when nothing happens.
+
+Still open (for later sounds):
+1. **Looped/environmental sounds**: a different model (start/stop
+   handles); the loop points read from the banks are not used.
+2. **More high-value events**: gunshots, explosions, car crash/horn,
+   damage, pickups, engines, sirens, ... using mapped `bil`/`wil`/`ste`
+   entries, once the *when* is known from the original.
+3. **3D sound**: panning, distance, priority, ducking, voice limits.
+4. **Spatial audio**: not in scope for this step.
 
 ### Phase 5 — Polish and cleanup
 - The extracted WAVs of `data/audio/sfx/` stay as a fallback for an install
@@ -540,8 +630,9 @@ Tasks:
   original game plays it when a letter is typed).
 - Whether to support L/R stereo playback for the sounds of the front end
   (the original game plays both members of a pair at the same time).
-- Long-term audio backend for many simultaneous world SFX (afplay will not
-  scale well).
+- Long-term audio backend for many simultaneous world SFX: a rodio
+  mixer is in place; what is still open is per-sound panning/distance,
+  priority, limits, looped sounds, and moving anything else onto it.
 - Which event of the game plays which sound of the cities (the names are
   known, the triggers are not).
 - The loop points of the banks: 184 of the 320 sounds of a city have them

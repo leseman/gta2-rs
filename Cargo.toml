@@ -41,6 +41,7 @@ toml = "1.2"
 # the infinity sign of the infinite ammo and the emoji icons.  The game
 # uses the egui of eframe itself, so this is the same crate.
 egui = { version = "0.37", features = ["default_fonts", "monochrome_emoji_fonts"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 
 # The dialog of the system to pick the folder of the game.  On Linux the
 # portal of the desktop is used, so no GTK libraries are needed to build it.

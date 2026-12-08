@@ -34,10 +34,11 @@
 //! different in each of them.  The names of the sounds are in
 //! [`super::sfx_names`].
 //!
-//! A bank is read into the memory when the first sound of it is played and
-//! the sounds are written to WAV files in the temporary folder of the system,
-//! one file per sound; the files are written once and then played again and
-//! again.  The playback itself is in [`crate::game::audio`].
+//! A bank is read into the memory when the first sound of it is played;
+//! the samples of a sound are read into the memory once.  The sound
+//! itself is handed to the mixer ([`super::mixer`]); when there is no
+//! audio device, it is written to a WAV file in the temporary folder of
+//! the system instead.  The playback itself is in [`crate::game::audio`].
 
 use super::sfx_names::sound_name;
 use super::*;
@@ -645,6 +646,37 @@ impl WorldSfx {
     }
 }
 
+/// The sound of the steps of a foot on a tile of a surface group.
+///
+/// The `SPEC` section of a style file gives every tile a *surface
+/// group* (1 to 10; 0 = the tile is in no group; the group 4 is the
+/// water).  The ped plays a sound when a step is taken
+/// (`FUN_0041b0d0`); `variant` picks one of the four sounds of a step,
+/// 1..=4.
+///
+/// The groups (community names in the style viewers): the groups 1 and
+/// 3 are concrete (a tile in no list counts as 1; group 3 is the
+/// special roads); the groups 2 and 10 are grass and dirt and gravel;
+/// the groups 5, 6, 8 and 9 are metal (electrified, metal walls); the
+/// group 7 is wood.  The water (group 4) has no sound of the steps; no
+/// other groups exist.
+pub(super) fn footstep_sound(group: u8, variant: u8) -> Option<WorldSfx> {
+    let variant = variant.clamp(1, 4);
+    match group {
+        // A tile in no list counts as group 1.  Group 3 is the special
+        // roads.
+        0 | 1 | 3 => Some(WorldSfx::FootstepConcrete(variant)),
+        // Grass, dirt, gravel; the walls of grass and dirt.
+        2 | 10 => Some(WorldSfx::FootstepGravelGrass(variant)),
+        // Metal; electrified; electrified platforms; metal walls.
+        5 | 6 | 8 | 9 => Some(WorldSfx::FootstepMetalSolid(variant)),
+        // Wood.
+        7 => Some(WorldSfx::FootstepWood(variant)),
+        // The water; no other groups.
+        _ => None,
+    }
+}
+
 /// A sound that was played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlayedSound {
@@ -698,6 +730,8 @@ struct SfxState {
     ///
     /// A bank that is not there is not looked for again and again.
     tried: HashSet<Bank>,
+    /// The samples of the sounds that were read, by bank and number.
+    samples: HashMap<(Bank, usize), Sample>,
     /// The WAV files of the sounds that were played already.
     files: HashMap<(Bank, usize), PathBuf>,
     /// The sounds that were played, in order.
@@ -711,9 +745,11 @@ struct SfxState {
 
 /// The sounds of the game, played from the banks of the original game.
 ///
-/// The banks are read when the first sound of a bank is played and the
-/// sounds are written to WAV files in the temporary folder of the system; the
-/// files are written once and then played again and again.
+/// The banks are read when the first sound of a bank is played.  The
+/// sounds are handed to the mixer; when there is no audio device, they
+/// are written to WAV files in the temporary folder of the system and
+/// played another way.  The files are written once and are removed when
+/// the game ends.
 pub(super) struct SfxPlayer {
     state: Mutex<SfxState>,
     folder: PathBuf,
@@ -729,6 +765,14 @@ impl SfxPlayer {
         }
     }
 
+    /// The samples of a sound, ready to play; `None` when the bank of
+    /// the original game or the sound is not there.
+    pub(super) fn sample_of(&self, game_root: &Path, sound: PlayedSound) -> Option<Sample> {
+        let mut state = self.state.lock().ok()?;
+        state.play(sound);
+        sample(&mut state, game_root, sound)
+    }
+
     /// The WAV file of a sound of the front end; it is written when it is
     /// not there yet.
     ///
@@ -737,11 +781,20 @@ impl SfxPlayer {
     ///
     /// Returns `None` when the bank of the original game is not there, so
     /// that the caller can fall back to the extracted WAV files.
+    #[allow(dead_code)]
     pub(super) fn wav_file(&self, game_root: &Path, id: SfxId) -> Option<PathBuf> {
         let mut state = self.state.lock().ok()?;
         let sound = PlayedSound::FrontEnd(id);
         state.play(sound);
-        self.resolve(&mut state, game_root, sound)
+        self.wav_path_in(&mut state, game_root, sound)
+    }
+
+    /// The WAV file of a sound; it is written when it is not there yet.
+    ///
+    /// Returns `None` when the bank of the original game is not there.
+    pub(super) fn wav_path(&self, game_root: &Path, sound: PlayedSound) -> Option<PathBuf> {
+        let mut state = self.state.lock().ok()?;
+        self.wav_path_in(&mut state, game_root, sound)
     }
 
     /// The WAV file of a sound of a city.
@@ -760,7 +813,7 @@ impl SfxPlayer {
         let mut state = self.state.lock().ok()?;
         let sound = PlayedSound::City { bank, entry };
         state.play(sound);
-        self.resolve(&mut state, game_root, sound)
+        self.wav_path_in(&mut state, game_root, sound)
     }
 
     /// The WAV file of a sound of the world.
@@ -778,58 +831,24 @@ impl SfxPlayer {
 
     /// The WAV file of a sound of a bank; it is written when it is not there
     /// yet.
-    fn resolve(
+    fn wav_path_in(
         &self,
         state: &mut SfxState,
         game_root: &Path,
         sound: PlayedSound,
     ) -> Option<PathBuf> {
-        let bank = sound.bank();
-        let entry = sound.entry();
-        if state.root.as_deref() != Some(game_root) {
-            // The game points at another install now; the banks and the WAV
-            // files of the old one are of no use any more.
-            state.root = Some(game_root.to_path_buf());
-            state.banks.clear();
-            state.tried.clear();
-            state.files.clear();
-        }
-        if !state.tried.contains(&bank) {
-            state.tried.insert(bank);
-            let index = sound_bank_dir(game_root).join(format!("{}.sdt", bank.name()));
-            match SoundBank::load(&index) {
-                Ok(loaded) => {
-                    state.banks.insert(bank, loaded);
-                }
-                Err(e) => eprintln!(
-                    "gta2: no sounds of the original game ({}): {e}",
-                    bank.name()
-                ),
-            }
-        }
-        let data = state.banks.get(&bank)?;
-        if entry >= data.len() {
-            eprintln!(
-                "gta2: the bank {} has {} sounds, but the sound {} is needed",
-                bank.name(),
-                data.len(),
-                sound.name()
-            );
-            return None;
-        }
-        let name = sound.name();
-        let path = self
-            .folder
-            .join(format!("{}_{}_{}.wav", bank.name(), entry, name));
-        if let Some(cached) = state.files.get(&(bank, entry)) {
+        let key = (sound.bank(), sound.entry());
+        check_root(state, game_root);
+        if let Some(cached) = state.files.get(&key) {
             if cached.exists() {
                 return Some(cached.clone());
             }
         }
-        let sample = data
-            .sample(entry)
-            .map_err(|e| eprintln!("gta2: the sound {} is broken: {e}", name))
-            .ok()?;
+        let sample = sample(state, game_root, sound)?;
+        let name = sound.name();
+        let path = self
+            .folder
+            .join(format!("{}_{}_{}.wav", key.0.name(), key.1, name));
         if std::fs::create_dir_all(&self.folder).is_err() {
             return None;
         }
@@ -839,7 +858,7 @@ impl SfxPlayer {
         if std::fs::write(&path, wav_bytes(&sample)).is_err() {
             return None;
         }
-        state.files.insert((bank, entry), path.clone());
+        state.files.insert(key, path.clone());
         Some(path)
     }
 
@@ -854,6 +873,65 @@ impl SfxPlayer {
             .map(|state| state.played.clone())
             .unwrap_or_default()
     }
+}
+
+/// Point the player at `game_root`, throwing away what was read from
+/// another install.
+fn check_root(state: &mut SfxState, game_root: &Path) {
+    if state.root.as_deref() != Some(game_root) {
+        // The game points at another install now; the banks and the WAV
+        // files of the old one are of no use any more.
+        state.root = Some(game_root.to_path_buf());
+        state.banks.clear();
+        state.tried.clear();
+        state.samples.clear();
+        state.files.clear();
+    }
+}
+
+/// The samples of a sound, read from its bank; `None` when the bank or
+/// the sound is not there.
+fn sample(state: &mut SfxState, game_root: &Path, sound: PlayedSound) -> Option<Sample> {
+    let bank = sound.bank();
+    let entry = sound.entry();
+    let key = (bank, entry);
+    check_root(state, game_root);
+    if let Some(sample) = state.samples.get(&key) {
+        return Some(sample.clone());
+    }
+    if !state.tried.contains(&bank) {
+        state.tried.insert(bank);
+        let index = sound_bank_dir(game_root).join(format!("{}.sdt", bank.name()));
+        match SoundBank::load(&index) {
+            Ok(loaded) => {
+                state.banks.insert(bank, loaded);
+            }
+            Err(e) => eprintln!(
+                "gta2: no sounds of the original game ({}): {e}",
+                bank.name()
+            ),
+        }
+    }
+    let data = state.banks.get(&bank)?;
+    if entry >= data.len() {
+        eprintln!(
+            "gta2: the bank {} has {} sounds, but the sound {} is needed",
+            bank.name(),
+            data.len(),
+            sound.name()
+        );
+        return None;
+    }
+    let name = sound.name();
+    let sample = match data.sample(entry) {
+        Ok(sample) => sample,
+        Err(e) => {
+            eprintln!("gta2: the sound {name} is broken: {e}");
+            return None;
+        }
+    };
+    state.samples.insert(key, sample.clone());
+    Some(sample)
 }
 
 impl SfxState {
@@ -1332,5 +1410,45 @@ mod tests {
                 entry: WorldSfx::PistolShot.entry(),
             }]
         );
+    }
+
+    /// The sound of the steps follows the surface group.
+    #[test]
+    fn the_sound_of_the_steps_follows_the_surface() {
+        // A tile in no list counts as group 1; concrete on 1 and 3.
+        assert_eq!(
+            footstep_sound(0, 1),
+            Some(WorldSfx::FootstepConcrete(1)),
+            "a tile in no group"
+        );
+        assert_eq!(footstep_sound(1, 4), Some(WorldSfx::FootstepConcrete(4)));
+        assert_eq!(footstep_sound(3, 2), Some(WorldSfx::FootstepConcrete(2)));
+        // Grass, dirt, gravel on 2 and 10.
+        assert_eq!(footstep_sound(2, 1), Some(WorldSfx::FootstepGravelGrass(1)));
+        assert_eq!(
+            footstep_sound(10, 3),
+            Some(WorldSfx::FootstepGravelGrass(3))
+        );
+        // Metal on 5, 6, 8, 9.
+        assert_eq!(footstep_sound(5, 1), Some(WorldSfx::FootstepMetalSolid(1)));
+        assert_eq!(footstep_sound(6, 1), Some(WorldSfx::FootstepMetalSolid(1)));
+        assert_eq!(
+            footstep_sound(8, 1),
+            Some(WorldSfx::FootstepMetalSolid(1)),
+            "metal"
+        );
+        assert_eq!(
+            footstep_sound(9, 1),
+            Some(WorldSfx::FootstepMetalSolid(1)),
+            "metal walls"
+        );
+        // Wood on 7.
+        assert_eq!(footstep_sound(7, 4), Some(WorldSfx::FootstepWood(4)));
+        // The water has no sound of the steps; no other groups.
+        assert_eq!(footstep_sound(4, 1), None, "water");
+        assert_eq!(footstep_sound(11, 1), None);
+        // The variant picks one of the four sounds of a step.
+        assert_eq!(footstep_sound(1, 0), Some(WorldSfx::FootstepConcrete(1)));
+        assert_eq!(footstep_sound(1, 5), Some(WorldSfx::FootstepConcrete(4)));
     }
 }

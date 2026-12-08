@@ -23,6 +23,11 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Install the ALSA development library
+        # The sound effects are played through `cpal`/`rodio`, which needs
+        # the ALSA headers on Linux.
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
       - name: Check the formatting
         run: cargo fmt --all -- --check
 

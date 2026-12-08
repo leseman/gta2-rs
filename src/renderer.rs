@@ -178,6 +178,18 @@ pub struct PlayerInput {
     pub prev_weapon: bool,
 }
 
+/// A step taken by the player on the floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Footstep {
+    /// The surface group of the tile under the ped (`SPEC`, 1..=10; 0 =
+    /// the tile is in no group; the group 4 is the water).  Which sound
+    /// the steps make follows the group.
+    pub surface: u8,
+    /// The variant of the sound of the steps, 1..=4; the ped cycles
+    /// through them.
+    pub variant: u8,
+}
+
 /// Renderer for GTA2 maps with authentic semi-3D depth.
 pub struct MapRenderer {
     /// The style file of the city.
@@ -278,6 +290,8 @@ pub struct MapRenderer {
     pub radio_station_timer: f32,
     /// The current radio station name to display (None when no car radio or timer expired).
     pub radio_station_name: Option<String>,
+    /// The steps of the player taken since `take_footsteps` was called.
+    pub(in crate::renderer) footsteps: Vec<Footstep>,
     /// Duration of a frame in seconds (used for timer countdown).
     pub frame_dt: f32,
 }
@@ -332,6 +346,7 @@ impl MapRenderer {
             brightness: 1.0,
             radio_station_timer: 0.0,
             radio_station_name: None,
+            footsteps: Vec::new(),
             frame_dt: 1.0 / 60.0,
         })
     }
@@ -792,6 +807,25 @@ impl MapRenderer {
         self.sty_file.tile_groups.is_water(face_tile(block.lid))
     }
 
+    /// The surface group of the floor under a point.
+    ///
+    /// The `SPEC` section of the style file gives every tile a *surface
+    /// group*; the ped asks for the group of the **lid tile** of the
+    /// block it stands on (`FUN_00465650`).  The return value is the
+    /// group, 1..=10; 0 = the tile is in no group; the group 4 is the
+    /// water.  A point over no block counts as no group.
+    pub(in crate::renderer) fn surface_group(&self, map: &GmpMap, x: f32, y: f32, z: f32) -> u8 {
+        let Some(block) = map.block_under(x, y, z) else {
+            return 0;
+        };
+        self.sty_file.tile_groups.group(face_tile(block.lid))
+    }
+
+    /// The steps of the player taken since this was called.
+    pub fn take_footsteps(&mut self) -> Vec<Footstep> {
+        std::mem::take(&mut self.footsteps)
+    }
+
     /// The world's 30 Hz logic tick.
     ///
     /// The engine updates the whole world on its logic tick, no matter what
@@ -826,8 +860,16 @@ impl MapRenderer {
                     Some(player) => !self.player_inside_car(player),
                     None => true,
                 };
+                // A footstep: which sound it makes depends on the floor
+                // under the ped; which variant it has on which step it is.
+                let mut step_event = None;
                 if let Some(player) = self.player.as_mut() {
+                    let steps_before = player.steps_taken;
                     player.tick_anim(can_land);
+                    if player.steps_taken > steps_before {
+                        let variant = ((player.steps_taken - 1) % 4 + 1) as u8;
+                        step_event = Some(((player.x, player.y, player.z), variant));
+                    }
                     // The fall runs on the logic tick, like the engine's falling
                     // state (`Char::state_8_5520A0`).
                     if player.is_falling() {
@@ -885,6 +927,11 @@ impl MapRenderer {
                             throw = player.release_throw();
                         }
                     }
+                }
+                // A footstep was taken: which sound it makes, on what.
+                if let Some(((x, y, z), variant)) = step_event {
+                    let surface = self.surface_group(gmp_map, x, y, z);
+                    self.footsteps.push(Footstep { surface, variant });
                 }
             }
             // The shots leave the ped at its muzzle (`Weapon::pistol_5DD860`).

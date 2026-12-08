@@ -38,6 +38,7 @@ mod gameplay;
 mod icon;
 mod menu;
 mod menu_font;
+mod mixer;
 mod paths;
 mod sfx;
 mod sfx_names;
@@ -85,6 +86,9 @@ pub(in crate::game) use self::gameplay::*;
 pub(in crate::game) use self::menu::*;
 #[allow(unused_imports)]
 pub(in crate::game) use self::menu_font::*;
+#[allow(unused_imports)]
+pub(in crate::game) use self::mixer::*;
+
 #[allow(unused_imports)]
 pub(in crate::game) use self::paths::*;
 #[allow(unused_imports)]

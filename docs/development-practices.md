@@ -26,6 +26,7 @@ src/
 │   ├── audio.rs         # Music, the radio and the intro movie
 │   ├── sfx.rs           # The sound banks of the original game (SDT/RAW)
 │   ├── sfx_names.rs     # The names of the sounds of the banks
+│   ├── mixer.rs         # The mixer of the sound effects (rodio; SFX only, music/radio separate)
 │   ├── paths.rs         # Finding the game data (the game-root probe)
 │   ├── fonts.rs         # The font of the game and the fallback fonts
 │   └── tests.rs         # Game unit tests (107)
@@ -231,6 +232,24 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 - A crate that is yanked in the lock file is fixed with
   `cargo update -p <crate>`.
 
+## Notes for AI assistants
+
+### The Minimax M3.1 Flash model has an image limit
+
+The assistant model **Minimax M3.1 Flash** accepts at most **8 images
+per prompt** ("Error: At most 8 image(s) may be provided in one
+prompt").  Refrain from producing or reading many images at once:
+- read at most a few pictures (well under 8) per request;
+- prefer checking data files or printed output over rendering many
+  pictures;
+- when pictures must be made, convert them and read them in small
+  batches (a fresh prompt per batch);
+- ask before a screen-shotting or image-generation detour.
+(Image input may not be supported at all in some runs; then check the
+data itself.)
+
+---
+
 ## Notes for Future Work
 
 ### Planned Refactoring
@@ -278,5 +297,5 @@ keep `cargo test` at 268 passing.
 
 ---
 
-*Last updated: 2026-11-28*
+*Last updated: 2026-12-08*
 *Related: Radio station display bug fix, game module extraction (Phase C)*

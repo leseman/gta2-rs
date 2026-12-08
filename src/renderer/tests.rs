@@ -461,6 +461,7 @@ fn test_renderer() -> MapRenderer {
         brightness: 1.0,
         radio_station_timer: 0.0,
         radio_station_name: None,
+        footsteps: Vec::new(),
         frame_dt: 1.0 / 60.0,
     }
 }
@@ -3144,6 +3145,7 @@ fn bare_renderer() -> MapRenderer {
         brightness: 1.0,
         radio_station_timer: 0.0,
         radio_station_name: None,
+        footsteps: Vec::new(),
         frame_dt: 1.0 / 60.0,
     }
 }
@@ -6292,4 +6294,109 @@ fn the_traffic_car_stands_on_the_road() {
         ped_blocks_move_index(&positions, None, car.x, car.y, 2.0).is_some(),
         "the car blocks the player"
     );
+}
+
+/// The surface group of the floor under a point comes from the lid tile
+/// of the block.
+#[test]
+fn the_surface_group_of_the_floor() {
+    let block = BlockInfo {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+        lid: 5, // tile 5, no flags
+        arrows: 0,
+        slope_type: 0,
+    };
+    let map = one_block_map(block);
+
+    // The `SPEC` section: the first list is group 2, ..., the sixth list
+    // is group 7.  The lists before it are empty.  Tile 5 is in group 7.
+    let mut spec = Vec::new();
+    for _ in 0..5 {
+        spec.extend_from_slice(&0u16.to_le_bytes()); // an empty list
+    }
+    spec.extend_from_slice(&5u16.to_le_bytes()); // the tile 5
+    spec.extend_from_slice(&0u16.to_le_bytes()); // the end of the list
+    let sty_file = StyFile {
+        version: 0,
+        sections: Vec::new(),
+        tile_groups: crate::sty::TileGroups::from_spec(&spec),
+    };
+    let mut renderer = test_renderer();
+    renderer.sty_file = Arc::new(sty_file);
+
+    // The block at level 0, its top at height 1; the ped stands on it.
+    assert_eq!(renderer.surface_group(&map, 128.5, 128.5, 1.0), 7);
+    // Over no block the group is none.
+    assert_eq!(renderer.surface_group(&map, 64.5, 64.5, 1.0), 0);
+}
+
+/// A walking ped takes a step on frames 0 and 3 of its animation,
+/// counting up the sounds of a step; a standing ped takes none.
+#[test]
+fn a_walking_ped_takes_steps() {
+    let mut ped = Player::new(0.0, 0.0, 1.0, 0.0, PlayerSprites::default());
+    assert_eq!(ped.steps_taken, 0);
+
+    // Standing: no steps.
+    for _ in 0..60 {
+        ped.tick_anim(true);
+    }
+    assert_eq!(ped.steps_taken, 0);
+
+    // Walking (not running: below `PLAYER_RUN_SPEED`).
+    ped.anim = PlayerAnim::Walking(FrameAnim::new());
+    ped.speed = super::player::PLAYER_RUN_SPEED / 2.0;
+    let mut steps_at = Vec::new();
+    let mut before = ped.steps_taken;
+    for _ in 0..54 {
+        // Three ticks show one frame; six frames make a cycle.
+        ped.tick_anim(true);
+        if ped.steps_taken > before {
+            steps_at.push(ped.steps_taken);
+            before = ped.steps_taken;
+        }
+    }
+    // Two steps per cycle of six frames; in three cycles, six steps.
+    assert_eq!(steps_at, vec![1, 2, 3, 4, 5, 6]);
+
+    // A ped that is blocked still animates but speed is checked; a ped
+    // that stops takes no more steps.
+    ped.speed = 0.0;
+    ped.anim = PlayerAnim::Walking(FrameAnim::new());
+    let count = ped.steps_taken;
+    for _ in 0..60 {
+        ped.tick_anim(true);
+    }
+    assert_eq!(ped.steps_taken, count);
+}
+
+/// Steps of a walking ped are reported with the floor they are taken on.
+#[test]
+fn the_steps_of_the_player_are_reported() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(10.5, 10.5, 2.0, 0.0, PlayerSprites::default(), None);
+
+    let mut steps = Vec::new();
+    for _ in 0..60 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..PlayerInput::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        steps.extend(renderer.take_footsteps());
+    }
+    assert!(!steps.is_empty(), "a walking ped takes steps");
+    for step in &steps {
+        assert!((1..=4).contains(&step.variant), "variant {step:?}");
+    }
+    // The variants cycle through the four sounds of a step.
+    let variants: Vec<u8> = steps.iter().map(|step| step.variant).take(4).collect();
+    assert_eq!(variants, vec![1, 2, 3, 4]);
 }

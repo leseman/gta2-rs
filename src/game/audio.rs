@@ -190,6 +190,13 @@ pub(super) fn manager_volume(volume: u32) -> f32 {
     volume.min(127) as f32 / 127.0
 }
 
+/// The volume of the sound effects, 0..=1, from `settings.sfx_vol`
+/// (0..=127).  This is *not* `cd_vol`: music and radio have a volume of
+/// their own.
+pub(super) fn sfx_volume(settings: &Settings) -> f32 {
+    manager_volume(settings.sfx_vol)
+}
+
 /// Installer default for both volume sliders (`0x7f` = full volume).
 pub(super) const DEFAULT_VOLUME: u32 = 0x7f;
 
@@ -901,10 +908,27 @@ impl GameApp {
     /// The sound comes from the bank of the original game (`fstyle`); when
     /// the bank is not there - an install without the sound banks - the WAV
     /// file the sound was extracted to is played instead.
+    ///
+    /// The sound is handed to the mixer, so it plays at the same time as
+    /// any other; when there is no audio device it is played another
+    /// way.  The volume is `settings.sfx_vol`; music and radio have
+    /// `settings.cd_vol`.
     pub(super) fn play_sfx_id(&self, id: SfxId) {
-        if let Some(path) = self.sfx.wav_file(&self.game_root, id) {
-            play_wav(&path, self.settings.sfx_vol);
-            return;
+        let sound = PlayedSound::FrontEnd(id);
+        if let Some(sample) = self.sfx.sample_of(&self.game_root, sound) {
+            let gain = sfx_volume(&self.settings);
+            if self
+                .mixer
+                .play_mono(&sample.pcm, sample.sample_rate, gain, 0.0)
+            {
+                return;
+            }
+            // No mixer: the sound that was written to a WAV file is the
+            // next best thing.
+            if let Some(path) = self.sfx.wav_path(&self.game_root, sound) {
+                play_wav(&path, self.settings.sfx_vol);
+                return;
+            }
         }
         // The bank of the original game is not there: the sound that was
         // extracted to a WAV file is the next best thing.
@@ -918,15 +942,27 @@ impl GameApp {
     /// same sound is the same sound in every city - only the samples of the
     /// sounds that belong to a city are different in each of them.
     ///
-    /// The sounds of the world are not played yet; this is the way the
-    /// gameplay code will play them.
-    #[allow(dead_code)]
+    /// The volume is `settings.sfx_vol`.
     pub(super) fn play_world_sfx(&self, sound: WorldSfx) {
         let Some(bank) = self.current_map.sound_bank() else {
             return;
         };
-        if let Some(path) = self.sfx.world_wav_file(&self.game_root, bank, sound) {
-            play_wav(&path, self.settings.sfx_vol);
+        let played = PlayedSound::City {
+            bank,
+            entry: sound.entry(),
+        };
+        if let Some(sample) = self.sfx.sample_of(&self.game_root, played) {
+            let gain = sfx_volume(&self.settings);
+            if self
+                .mixer
+                .play_mono(&sample.pcm, sample.sample_rate, gain, 0.0)
+            {
+                return;
+            }
+            // No mixer: a WAV file is played another way.
+            if let Some(path) = self.sfx.wav_path(&self.game_root, played) {
+                play_wav(&path, self.settings.sfx_vol);
+            }
         }
     }
 

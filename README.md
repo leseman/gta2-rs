@@ -87,14 +87,20 @@ ESC or ENTER skips the movie.
 
 The sounds of the menus come from the sound bank of the original game -
 `data/audio/fstyle.sdt` (the index of the sounds) and `data/audio/fstyle.raw`
-(the samples themselves).  The rebuild reads the bank, writes the sounds it
-needs to WAV files in the temporary folder of the system and plays them with
-`afplay` at the volume of the audio settings.  The sound of a cheat code is
-played when the code is recognised while the game is running.
+(the samples themselves).  The rebuild reads the bank and plays the sounds at
+the volume of the audio settings through its own **mixer**: any number of
+sounds can play at the same time.  The mixer plays sound effects only;
+music and radio are separate and have a volume of their own.  The sound of
+a cheat code is played when the code is recognised while the game is
+running.
 
-The folder `data/audio/sfx` holds WAV files that were extracted from the
-bank by hand; they are **not** part of the original game.  The game only
-uses them when the bank is not there.
+When no audio device can be opened - or the bank is not there - the sound
+that was extracted to a WAV file in the temporary folder of the system (or,
+as a last resort, in `data/audio/sfx`, which is **not** part of the
+original game) is played another way, if that works.
+
+The sound effects and the music can have different volumes
+(`sfx_vol` / `cd_vol` in `gta2.toml`, both 0..=127).
 
 ### The sounds of the cities
 
@@ -104,7 +110,17 @@ of the peds - are in the three banks of the cities: `data/audio/wil.sdt` and
 The three banks share their numbers, so the same number is the same sound in
 every city; only the samples of the sounds that belong to a city are
 different in each of them.  The rebuild reads the banks of the cities and
-knows the name of every sound, but it does not play them yet.
+knows the name of every sound.
+
+The first sound of the world played is the **steps of the feet**: which
+sound a step makes depends on the *surface group* of the tile under the
+ped (`SPEC` in the style file of the city), which names the material.
+Concrete floors play concrete steps; grass, dirt and gravel play
+grass/gravel steps; metal, electrified and metal walls play metal
+steps; wood plays wooden steps; a tile in no group counts as concrete;
+one of four variants of a step is picked per step.  A ped that stands
+on water - which in this rebuild kills - takes no step; a ped in a car
+takes no steps.  The other sounds of the world are not played yet.
 
 ### When the game cannot find the data
 
@@ -262,8 +278,9 @@ The codes are the rebuild's own - the original game has none (see
   (music, radio and the intro movie), `sfx` (the sound banks of the original
   game: `fstyle.sdt` + `fstyle.raw` of the front end and `wil`, `ste` and
   `bil` of the cities) with `sfx_names` (the names of the sounds),
-  `paths` (finding the game data) and
-  `fonts` (the font of the game).  The parent module holds
+  `mixer` (playing many sound effects at the same time; music and radio
+  are separate; `sfx_vol`, not `cd_vol`), `paths` (finding the game
+  data) and `fonts` (the font of the game).  The parent module holds
   the shared imports and re-exports.
 - **`src/radio.rs`** — Radio stations as continuous broadcasts (transmitters)
 - **`src/renderer.rs` + `src/renderer/`** — The map renderer, split by

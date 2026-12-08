@@ -484,6 +484,10 @@ impl GameApp {
             prev_weapon: dik_pressed(ui, self.settings.prev_weapon_dik),
             aim,
         };
+        // Footsteps: the player's steps make a sound on the floor they are
+        // on.  The sound comes from the bank of the city, the variant is
+        // one of the four sounds of a step.
+        let mut footsteps = Vec::new();
         let dt = self.frame_dt;
         // Set when the player enters or leaves a car this frame.  The radio
         // is started or stopped below, once the renderer borrow is released.
@@ -526,12 +530,19 @@ impl GameApp {
                 } else {
                     renderer.update_player(player_input, gmp_map, dt);
                 }
+                footsteps = renderer.take_footsteps();
             }
         }
 
         // The car radio takes over from the city ambience while the player
         // is driving, and the ambience comes back when they get out.
         self.on_car_state_change(entered_car, left_car);
+
+        for step in footsteps {
+            if let Some(sound) = footstep_sound(step.surface, step.variant) {
+                self.play_world_sfx(sound);
+            }
+        }
 
         // Radio station switching.
         // Radio stations only work when inside a car.

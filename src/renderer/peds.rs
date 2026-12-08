@@ -691,7 +691,7 @@ impl MapRenderer {
                 4 => ped.anim.tick(RUN_FRAME_DELAY, RUN_FRAMES),
                 7 => ped.anim.tick(STANDING_FRAME_DELAY, STANDING_FRAMES),
                 _ => ped.anim.tick(WALK_FRAME_DELAY, WALK_FRAMES),
-            }
+            };
             // `Char::field_6A_repulsion_timer`: a ped that was bumped into
             // is pushed away for a few ticks.  The engine turns it to the
             // repulsion direction, walks it at the repulsion speed and does

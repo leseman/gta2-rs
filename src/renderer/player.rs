@@ -151,6 +151,10 @@ pub(super) const STANDING_FRAMES: u8 = 4;
 /// The number of frames in the walking animation.
 pub(super) const WALK_FRAMES: u8 = 6;
 
+/// Every which frame a footstep is taken (two steps per cycle: on the
+/// frames 0 and 3 of a six frame walk or run).
+pub(super) const FOOTSTEP_EVERY_FRAMES: u8 = 3;
+
 /// The number of frames in the running animation.
 pub(super) const RUN_FRAMES: u8 = 6;
 
@@ -382,17 +386,20 @@ impl FrameAnim {
         Self { frame: 0, timer: 0 }
     }
 
-    /// Advance the frame counter by one logic tick.
+    /// Advance the frame counter by one logic tick; returns `true` when
+    /// the frame changed.
     ///
     /// The engine's animation cases advance the frame when the frame timer
     /// is past the state's delay, and wrap the frame at the state's frame
     /// count.
-    pub(super) fn tick(&mut self, delay: u32, frames: u8) {
+    pub(super) fn tick(&mut self, delay: u32, frames: u8) -> bool {
         self.timer += 1;
         if self.timer > delay {
             self.timer = 0;
             self.frame = (self.frame + 1) % frames;
+            return true;
         }
+        false
     }
 }
 
@@ -541,6 +548,13 @@ pub struct Player {
     pub(super) attacking: bool,
     /// The ped's health (0..=100, `Ped::field_216_health`).
     pub health: u32,
+    /// The number of steps the ped has taken.
+    ///
+    /// A step is taken on frames 0 and 3 of the walking and running
+    /// animations while the ped moves.  Cycles through 1..=4 in the
+    /// renderer's event; which sound a step makes depends on the floor
+    /// under the ped.
+    pub(super) steps_taken: u32,
     /// The ped's armour (0..=100).
     ///
     /// In the original the armour is a power-up with a timer
@@ -689,6 +703,7 @@ impl Player {
             attacking: false,
             health: MAX_HEALTH,
             armour: 0,
+            steps_taken: 0,
             score: 0,
             powerups: PowerUps::new(),
             respawn_invulnerability: 0.0,
@@ -843,7 +858,14 @@ impl Player {
                 };
             }
             PlayerAnim::Walking(mut anim) => {
-                anim.tick(WALK_FRAME_DELAY, WALK_FRAMES);
+                let frame_advanced = anim.tick(WALK_FRAME_DELAY, WALK_FRAMES);
+                if frame_advanced
+                    && anim.frame.is_multiple_of(FOOTSTEP_EVERY_FRAMES)
+                    && self.speed > 0.0
+                {
+                    // A foot is on the ground.
+                    self.steps_taken = self.steps_taken.wrapping_add(1);
+                }
                 self.anim = PlayerAnim::Walking(anim);
                 let frame = anim.frame as usize;
                 // `Char::UpdateAnimState_546360`: a ped that holds a weapon
@@ -861,7 +883,14 @@ impl Player {
                 };
             }
             PlayerAnim::Running(mut anim) => {
-                anim.tick(RUN_FRAME_DELAY, RUN_FRAMES);
+                let frame_advanced = anim.tick(RUN_FRAME_DELAY, RUN_FRAMES);
+                if frame_advanced
+                    && anim.frame.is_multiple_of(FOOTSTEP_EVERY_FRAMES)
+                    && self.speed > 0.0
+                {
+                    // A foot is on the ground.
+                    self.steps_taken = self.steps_taken.wrapping_add(1);
+                }
                 self.anim = PlayerAnim::Running(anim);
                 let frame = anim.frame as usize;
                 // The running frames with a weapon are eight higher.
