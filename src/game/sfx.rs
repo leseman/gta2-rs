@@ -1,4 +1,4 @@
-//! The sound bank of the original game.
+//! The sound banks of the original game.
 //!
 //! The sounds of GTA2 are not loose WAV files: they live in banks of two
 //! files - an index file (`fstyle.sdt`, `bil.sdt`, ...) and a data file
@@ -28,12 +28,20 @@
 //! pair, which is the sound that was extracted to the WAV files of the front
 //! end, so the menus sound as they did before.
 //!
-//! The bank is read into the memory and the sounds are written to WAV files
-//! in the temporary folder of the system, one file per sound; the files are
-//! written once and then played again and again.  The playback itself is in
-//! [`crate::game::audio`].
+//! The banks of the cities share their numbers: the number of a sound is its
+//! place in the bank, and the same number is the same sound in `wil`, `ste`
+//! and `bil` - only the samples of the sounds that belong to a city are
+//! different in each of them.  The names of the sounds are in
+//! [`super::sfx_names`].
+//!
+//! A bank is read into the memory when the first sound of it is played and
+//! the sounds are written to WAV files in the temporary folder of the system,
+//! one file per sound; the files are written once and then played again and
+//! again.  The playback itself is in [`crate::game::audio`].
 
+use super::sfx_names::sound_name;
 use super::*;
+use std::collections::HashSet;
 use std::sync::Mutex;
 
 /// The size of one record of the index file.
@@ -45,8 +53,55 @@ const TRAILING_SENTINEL: u32 = 0xFFFF_FFFF;
 /// The sample rate of the 8 bit unsigned samples of GTA2 (the cop radio).
 const U8_SAMPLE_RATE: u32 = 5500;
 
-/// The name of the bank with the sounds of the front end.
-pub(super) const FSTYLE_BANK: &str = "fstyle";
+/// A bank of the sounds of the original game.
+///
+/// A bank is the pair of files `<name>.sdt` and `<name>.raw` in the folder
+/// `audio` of the install: `fstyle` holds the sounds of the front end, the
+/// three others the sounds of the cities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Bank {
+    /// The sounds of the front end (`fstyle`).
+    FrontEnd,
+    /// The sounds of the city of Downtown (`wil`).
+    Downtown,
+    /// The sounds of the city of Residential (`ste`).
+    Residential,
+    /// The sounds of the city of Industrial (`bil`).
+    Industrial,
+}
+
+impl Bank {
+    /// The name of the bank; it is the name of its files without the
+    /// extension.
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Bank::FrontEnd => "fstyle",
+            Bank::Downtown => "wil",
+            Bank::Residential => "ste",
+            Bank::Industrial => "bil",
+        }
+    }
+
+    /// The bank with the given name.
+    ///
+    /// The names of the banks of the original game are also the names of the
+    /// styles of the areas (`wil.sty`, `ste.sty` and `bil.sty`), so the
+    /// style of an area says which bank of sounds belongs to it.
+    pub(super) fn from_name(name: &str) -> Option<Bank> {
+        match name {
+            "fstyle" => Some(Bank::FrontEnd),
+            "wil" => Some(Bank::Downtown),
+            "ste" => Some(Bank::Residential),
+            "bil" => Some(Bank::Industrial),
+            _ => None,
+        }
+    }
+
+    /// The banks of the cities.
+    #[allow(dead_code)]
+    pub(super) const CITIES: &'static [Bank] =
+        &[Bank::Downtown, Bank::Residential, Bank::Industrial];
+}
 
 /// One record of the index file of a bank.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,38 +338,389 @@ impl SfxId {
     }
 }
 
+/// A sound of the world: of the city, of the cars and of the peds.
+///
+/// The three banks of the cities share their numbers: the number of a sound
+/// is its place in the bank, and the same number is the same sound in `wil`,
+/// `ste` and `bil` - only the samples of the sounds that belong to a city
+/// are different in each of them.
+///
+/// Which of the sounds the game plays, and when, is the business of the
+/// gameplay code; this enum is the catalogue of the sounds that are known.
+/// The names of the sounds are in [`super::sfx_names`].
+///
+/// The sounds are not played yet; the gameplay code of the world sounds will
+/// use them.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum WorldSfx {
+    /// The shot of a pistol.
+    PistolShot,
+    /// The shot of a machine gun.
+    MachineGun,
+    /// The shot of a machine gun that is silenced.
+    SilencedMachineGun,
+    /// The shot of a shotgun.
+    Shotgun,
+    /// The shot of a rocket launcher.
+    RocketLauncher,
+    /// The shot of a flame thrower.
+    FlameThrower,
+    /// The shot of a water cannon.
+    WaterCannon,
+    /// The shot of a tazer.
+    Tazer,
+    /// The sound of an arm bomb.
+    ArmBomb,
+    /// A rocket launcher that does not fire.
+    RocketLaunchFail,
+    /// A small explosion.
+    SmallExplosion,
+    /// A medium explosion.
+    MediumExplosion,
+    /// A large explosion.
+    LargeExplosion,
+    /// A step of a foot on metal; the four sounds are the same step.
+    FootstepMetalSolid(u8),
+    /// A step of a foot on concrete; the four sounds are the same step.
+    FootstepConcrete(u8),
+    /// A step of a foot on gravel or grass; the four sounds are the same
+    /// step.
+    FootstepGravelGrass(u8),
+    /// A step of a foot on wood; the four sounds are the same step.
+    FootstepWood(u8),
+    /// The fall of a person that dies.
+    FallingDeath,
+    /// The scream of a person that dies.
+    DeathScream,
+    /// A person that burns.
+    PedBurning,
+    /// A car that burns.
+    CarBurning,
+    /// A bullet that hits a person.
+    BulletPed,
+    /// A bullet that hits a car.
+    BulletCar(u8),
+    /// A bullet that hits the wall.
+    BulletWall(u8),
+    /// A punch that hits.
+    PunchHit,
+    /// The engine of a saloon.
+    EngineSaloon,
+    /// The engine of a compact car.
+    EngineCompact,
+    /// The engine of a sports saloon.
+    EngineSportsSaloon,
+    /// The engine of a supercar.
+    EngineSupercar,
+    /// The engine of a van.
+    EngineVan,
+    /// The engine of a truck.
+    EngineTruck,
+    /// The engine of a model car.
+    EngineModelCar,
+    /// The alarm of a car.
+    CarAlarm(u8),
+    /// The siren of the police.
+    PoliceSirenNormal,
+    /// The siren of the police that hurries.
+    PoliceSirenFast,
+    /// The horn of a car.
+    StandardHorn,
+    /// The horn of a small car.
+    WeedyHorn,
+    /// The horn of a big car.
+    MeatyHorn,
+    /// The horn of a truck.
+    TruckHorn,
+    /// The horn of a train.
+    TrainHorn,
+    /// The damage of a car.
+    CarDamage,
+    /// A car that skids.
+    SkiddingRoad,
+    /// The beep of a car that reverses.
+    ReverseBeep,
+    /// The door of a car that opens.
+    CarDoorOpen,
+    /// The door of a car that closes.
+    CarDoorClose,
+    /// The door of a truck that opens.
+    TruckDoorOpen,
+    /// The door of a truck that closes.
+    TruckDoorClose,
+    /// The brakes of a car that squeal.
+    AirBrakes,
+    /// A car that is crushed.
+    CarCrush,
+    /// A soft collision of two cars.
+    CollisionCarCarSoft,
+    /// A medium collision of two cars.
+    CollisionCarCarMedium,
+    /// A hard collision of two cars.
+    CollisionCarCarHard,
+    /// A car that bounces over a person.
+    CollisionCarPedBounce,
+    /// A car that runs over a person.
+    CollisionCarPedSquash,
+    /// The telephone of the city that rings.
+    PhoneRing,
+    /// A sliding door that opens or closes.
+    SlidingDoor,
+    /// Something that falls into the water.
+    Splash,
+    /// A machine of the industrial area.
+    IndustrialMachine,
+    /// The belt of a conveyor.
+    ConveyorBelt,
+    /// The fan of the industrial area.
+    Fan,
+    /// The hum of the electricity.
+    ElectricHum,
+    /// The water that runs.
+    WaterStream,
+}
+
+impl WorldSfx {
+    /// Every sound of the catalogue.
+    #[allow(dead_code)]
+    pub(super) const ALL: &'static [WorldSfx] = &[
+        WorldSfx::PistolShot,
+        WorldSfx::MachineGun,
+        WorldSfx::SilencedMachineGun,
+        WorldSfx::Shotgun,
+        WorldSfx::RocketLauncher,
+        WorldSfx::FlameThrower,
+        WorldSfx::WaterCannon,
+        WorldSfx::Tazer,
+        WorldSfx::ArmBomb,
+        WorldSfx::RocketLaunchFail,
+        WorldSfx::SmallExplosion,
+        WorldSfx::MediumExplosion,
+        WorldSfx::LargeExplosion,
+        WorldSfx::FootstepMetalSolid(1),
+        WorldSfx::FootstepMetalSolid(2),
+        WorldSfx::FootstepMetalSolid(3),
+        WorldSfx::FootstepMetalSolid(4),
+        WorldSfx::FootstepConcrete(1),
+        WorldSfx::FootstepConcrete(2),
+        WorldSfx::FootstepConcrete(3),
+        WorldSfx::FootstepConcrete(4),
+        WorldSfx::FootstepGravelGrass(1),
+        WorldSfx::FootstepGravelGrass(2),
+        WorldSfx::FootstepGravelGrass(3),
+        WorldSfx::FootstepGravelGrass(4),
+        WorldSfx::FootstepWood(1),
+        WorldSfx::FootstepWood(2),
+        WorldSfx::FootstepWood(3),
+        WorldSfx::FootstepWood(4),
+        WorldSfx::FallingDeath,
+        WorldSfx::DeathScream,
+        WorldSfx::PedBurning,
+        WorldSfx::CarBurning,
+        WorldSfx::BulletPed,
+        WorldSfx::BulletCar(1),
+        WorldSfx::BulletCar(2),
+        WorldSfx::BulletCar(3),
+        WorldSfx::BulletWall(1),
+        WorldSfx::BulletWall(2),
+        WorldSfx::BulletWall(3),
+        WorldSfx::PunchHit,
+        WorldSfx::EngineSaloon,
+        WorldSfx::EngineCompact,
+        WorldSfx::EngineSportsSaloon,
+        WorldSfx::EngineSupercar,
+        WorldSfx::EngineVan,
+        WorldSfx::EngineTruck,
+        WorldSfx::EngineModelCar,
+        WorldSfx::CarAlarm(1),
+        WorldSfx::CarAlarm(2),
+        WorldSfx::PoliceSirenNormal,
+        WorldSfx::PoliceSirenFast,
+        WorldSfx::StandardHorn,
+        WorldSfx::WeedyHorn,
+        WorldSfx::MeatyHorn,
+        WorldSfx::TruckHorn,
+        WorldSfx::TrainHorn,
+        WorldSfx::CarDamage,
+        WorldSfx::SkiddingRoad,
+        WorldSfx::ReverseBeep,
+        WorldSfx::CarDoorOpen,
+        WorldSfx::CarDoorClose,
+        WorldSfx::TruckDoorOpen,
+        WorldSfx::TruckDoorClose,
+        WorldSfx::AirBrakes,
+        WorldSfx::CarCrush,
+        WorldSfx::CollisionCarCarSoft,
+        WorldSfx::CollisionCarCarMedium,
+        WorldSfx::CollisionCarCarHard,
+        WorldSfx::CollisionCarPedBounce,
+        WorldSfx::CollisionCarPedSquash,
+        WorldSfx::PhoneRing,
+        WorldSfx::SlidingDoor,
+        WorldSfx::Splash,
+        WorldSfx::IndustrialMachine,
+        WorldSfx::ConveyorBelt,
+        WorldSfx::Fan,
+        WorldSfx::ElectricHum,
+        WorldSfx::WaterStream,
+    ];
+
+    /// The number of the sound in the bank of the city.
+    ///
+    /// The number is the place of the sound in the bank; the three banks of
+    /// the cities use the same numbers.
+    pub(super) fn entry(self) -> usize {
+        match self {
+            WorldSfx::PistolShot => 311,
+            WorldSfx::MachineGun => 312,
+            WorldSfx::SilencedMachineGun => 313,
+            WorldSfx::Shotgun => 314,
+            WorldSfx::RocketLauncher => 315,
+            WorldSfx::FlameThrower => 316,
+            WorldSfx::WaterCannon => 317,
+            WorldSfx::Tazer => 318,
+            WorldSfx::ArmBomb => 319,
+            WorldSfx::RocketLaunchFail => 171,
+            WorldSfx::SmallExplosion => 186,
+            WorldSfx::MediumExplosion => 187,
+            WorldSfx::LargeExplosion => 188,
+            // The four steps of a surface follow each other in the bank.
+            WorldSfx::FootstepMetalSolid(step) => 193 + step.clamp(1, 4) as usize,
+            WorldSfx::FootstepConcrete(step) => 197 + step.clamp(1, 4) as usize,
+            WorldSfx::FootstepGravelGrass(step) => 201 + step.clamp(1, 4) as usize,
+            WorldSfx::FootstepWood(step) => 205 + step.clamp(1, 4) as usize,
+            WorldSfx::FallingDeath => 193,
+            WorldSfx::DeathScream => 232,
+            WorldSfx::PedBurning => 189,
+            WorldSfx::CarBurning => 190,
+            WorldSfx::BulletPed => 42,
+            WorldSfx::BulletCar(step) => 42 + step.clamp(1, 3) as usize,
+            WorldSfx::BulletWall(step) => 48 + step.clamp(1, 3) as usize,
+            WorldSfx::PunchHit => 59,
+            WorldSfx::EngineSaloon => 3,
+            WorldSfx::EngineCompact => 4,
+            WorldSfx::EngineSportsSaloon => 5,
+            WorldSfx::EngineSupercar => 6,
+            WorldSfx::EngineVan => 7,
+            WorldSfx::EngineTruck => 8,
+            WorldSfx::EngineModelCar => 9,
+            WorldSfx::CarAlarm(step) => 11 + step.clamp(1, 2) as usize,
+            WorldSfx::PoliceSirenNormal => 14,
+            WorldSfx::PoliceSirenFast => 15,
+            WorldSfx::StandardHorn => 16,
+            WorldSfx::WeedyHorn => 17,
+            WorldSfx::MeatyHorn => 18,
+            WorldSfx::TruckHorn => 19,
+            WorldSfx::TrainHorn => 20,
+            WorldSfx::CarDamage => 21,
+            WorldSfx::SkiddingRoad => 22,
+            WorldSfx::ReverseBeep => 24,
+            WorldSfx::CarDoorOpen => 25,
+            WorldSfx::CarDoorClose => 26,
+            WorldSfx::TruckDoorOpen => 27,
+            WorldSfx::TruckDoorClose => 28,
+            WorldSfx::AirBrakes => 29,
+            WorldSfx::CarCrush => 36,
+            WorldSfx::CollisionCarCarSoft => 37,
+            WorldSfx::CollisionCarCarMedium => 38,
+            WorldSfx::CollisionCarCarHard => 39,
+            WorldSfx::CollisionCarPedBounce => 40,
+            WorldSfx::CollisionCarPedSquash => 41,
+            WorldSfx::PhoneRing => 30,
+            WorldSfx::SlidingDoor => 31,
+            WorldSfx::Splash => 68,
+            WorldSfx::IndustrialMachine => 149,
+            WorldSfx::ConveyorBelt => 150,
+            WorldSfx::Fan => 166,
+            WorldSfx::ElectricHum => 192,
+            WorldSfx::WaterStream => 185,
+        }
+    }
+
+    /// The name of the sound in the original game.
+    #[allow(dead_code)]
+    pub(super) fn name(self) -> &'static str {
+        sound_name(Bank::Downtown.name(), self.entry()).unwrap_or("SFX_UNKNOWN")
+    }
+}
+
+/// A sound that was played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PlayedSound {
+    /// A sound of the front end (`fstyle`).
+    FrontEnd(SfxId),
+    /// A sound of a city.
+    City {
+        /// The bank the sound came from.
+        bank: Bank,
+        /// The number of the sound in the bank.
+        entry: usize,
+    },
+}
+
+impl PlayedSound {
+    /// The name of the sound in the original game.
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            PlayedSound::FrontEnd(id) => id.original_name(),
+            PlayedSound::City { bank, entry } => {
+                sound_name(bank.name(), *entry).unwrap_or("SFX_UNKNOWN")
+            }
+        }
+    }
+
+    /// The bank the sound comes from.
+    fn bank(&self) -> Bank {
+        match self {
+            PlayedSound::FrontEnd(_) => Bank::FrontEnd,
+            PlayedSound::City { bank, .. } => *bank,
+        }
+    }
+
+    /// The number of the sound in its bank.
+    fn entry(&self) -> usize {
+        match self {
+            PlayedSound::FrontEnd(id) => id.fstyle_entry(),
+            PlayedSound::City { entry, .. } => *entry,
+        }
+    }
+}
+
 /// The state of the sound player.
 #[derive(Default)]
 struct SfxState {
-    /// The install the bank was read from.
+    /// The install the banks were read from.
     root: Option<PathBuf>,
-    /// The bank of the front end.
-    bank: Option<SoundBank>,
-    /// Whether the bank was already looked for.
-    tried: bool,
+    /// The banks that were read, by their name.
+    banks: HashMap<Bank, SoundBank>,
+    /// The banks that were already looked for.
+    ///
+    /// A bank that is not there is not looked for again and again.
+    tried: HashSet<Bank>,
     /// The WAV files of the sounds that were played already.
-    files: HashMap<SfxId, PathBuf>,
+    files: HashMap<(Bank, usize), PathBuf>,
     /// The sounds that were played, in order.
     ///
     /// The list is short - the sounds of the front end are not played that
     /// often - and it says which sound was played when one of them does not
     /// come out.
     #[allow(dead_code)]
-    played: Vec<SfxId>,
+    played: Vec<PlayedSound>,
 }
 
-/// The sounds of the game, played from the bank of the original game.
+/// The sounds of the game, played from the banks of the original game.
 ///
-/// The bank is read when the first sound is played and the sounds are
-/// written to WAV files in the temporary folder of the system; the files are
-/// written once and then played again and again.
+/// The banks are read when the first sound of a bank is played and the
+/// sounds are written to WAV files in the temporary folder of the system; the
+/// files are written once and then played again and again.
 pub(super) struct SfxPlayer {
     state: Mutex<SfxState>,
     folder: PathBuf,
 }
 
 impl SfxPlayer {
-    /// A player without a bank; the bank is read when it is needed.
+    /// A player without a bank; the banks are read when they are needed.
     pub(super) fn new() -> SfxPlayer {
         let folder = std::env::temp_dir().join(format!("gta2-sfx-{}", std::process::id()));
         SfxPlayer {
@@ -323,7 +729,8 @@ impl SfxPlayer {
         }
     }
 
-    /// The WAV file of a sound; it is written when it is not there yet.
+    /// The WAV file of a sound of the front end; it is written when it is
+    /// not there yet.
     ///
     /// The file of a sound is written once and is then played again and
     /// again.
@@ -332,48 +739,96 @@ impl SfxPlayer {
     /// that the caller can fall back to the extracted WAV files.
     pub(super) fn wav_file(&self, game_root: &Path, id: SfxId) -> Option<PathBuf> {
         let mut state = self.state.lock().ok()?;
-        state.played.push(id);
-        // Only the last sounds are kept; the list is a help when a sound
-        // does not come out.
-        if state.played.len() > 32 {
-            state.played.remove(0);
-        }
+        let sound = PlayedSound::FrontEnd(id);
+        state.play(sound);
+        self.resolve(&mut state, game_root, sound)
+    }
+
+    /// The WAV file of a sound of a city.
+    ///
+    /// The number of the sound is its place in the bank of the city; the
+    /// name of the sound is looked up in the table of the names.
+    ///
+    /// Returns `None` when the bank of the city is not there.
+    #[allow(dead_code)]
+    pub(super) fn city_wav_file(
+        &self,
+        game_root: &Path,
+        bank: Bank,
+        entry: usize,
+    ) -> Option<PathBuf> {
+        let mut state = self.state.lock().ok()?;
+        let sound = PlayedSound::City { bank, entry };
+        state.play(sound);
+        self.resolve(&mut state, game_root, sound)
+    }
+
+    /// The WAV file of a sound of the world.
+    ///
+    /// The sound comes from the bank of the city it is asked for.
+    #[allow(dead_code)]
+    pub(super) fn world_wav_file(
+        &self,
+        game_root: &Path,
+        bank: Bank,
+        sound: WorldSfx,
+    ) -> Option<PathBuf> {
+        self.city_wav_file(game_root, bank, sound.entry())
+    }
+
+    /// The WAV file of a sound of a bank; it is written when it is not there
+    /// yet.
+    fn resolve(
+        &self,
+        state: &mut SfxState,
+        game_root: &Path,
+        sound: PlayedSound,
+    ) -> Option<PathBuf> {
+        let bank = sound.bank();
+        let entry = sound.entry();
         if state.root.as_deref() != Some(game_root) {
-            // The game points at another install now; the bank and the WAV
+            // The game points at another install now; the banks and the WAV
             // files of the old one are of no use any more.
             state.root = Some(game_root.to_path_buf());
-            state.bank = None;
-            state.tried = false;
+            state.banks.clear();
+            state.tried.clear();
             state.files.clear();
         }
-        if !state.tried {
-            state.tried = true;
-            let index = sound_bank_dir(game_root).join(format!("{FSTYLE_BANK}.sdt"));
+        if !state.tried.contains(&bank) {
+            state.tried.insert(bank);
+            let index = sound_bank_dir(game_root).join(format!("{}.sdt", bank.name()));
             match SoundBank::load(&index) {
-                Ok(bank) => state.bank = Some(bank),
-                Err(e) => eprintln!("gta2: no sounds of the original game: {e}"),
+                Ok(loaded) => {
+                    state.banks.insert(bank, loaded);
+                }
+                Err(e) => eprintln!(
+                    "gta2: no sounds of the original game ({}): {e}",
+                    bank.name()
+                ),
             }
         }
-        let bank = state.bank.as_ref()?;
-        let entry = id.fstyle_entry();
-        if entry >= bank.len() {
+        let data = state.banks.get(&bank)?;
+        if entry >= data.len() {
             eprintln!(
-                "gta2: the bank of the front end has {} sounds, but {} needs the sound {}",
-                bank.len(),
-                id.original_name(),
-                entry
+                "gta2: the bank {} has {} sounds, but the sound {} is needed",
+                bank.name(),
+                data.len(),
+                sound.name()
             );
             return None;
         }
-        let path = self.folder.join(format!("{}.wav", id.original_name()));
-        if let Some(cached) = state.files.get(&id) {
+        let name = sound.name();
+        let path = self
+            .folder
+            .join(format!("{}_{}_{}.wav", bank.name(), entry, name));
+        if let Some(cached) = state.files.get(&(bank, entry)) {
             if cached.exists() {
                 return Some(cached.clone());
             }
         }
-        let sample = bank
+        let sample = data
             .sample(entry)
-            .map_err(|e| eprintln!("gta2: the sound {} is broken: {e}", id.original_name()))
+            .map_err(|e| eprintln!("gta2: the sound {} is broken: {e}", name))
             .ok()?;
         if std::fs::create_dir_all(&self.folder).is_err() {
             return None;
@@ -384,7 +839,7 @@ impl SfxPlayer {
         if std::fs::write(&path, wav_bytes(&sample)).is_err() {
             return None;
         }
-        state.files.insert(id, path.clone());
+        state.files.insert((bank, entry), path.clone());
         Some(path)
     }
 
@@ -393,11 +848,23 @@ impl SfxPlayer {
     /// The list helps when a sound does not come out; it is also what the
     /// tests look at.
     #[allow(dead_code)]
-    pub(super) fn played(&self) -> Vec<SfxId> {
+    pub(super) fn played(&self) -> Vec<PlayedSound> {
         self.state
             .lock()
             .map(|state| state.played.clone())
             .unwrap_or_default()
+    }
+}
+
+impl SfxState {
+    /// Remember that a sound was played.
+    fn play(&mut self, sound: PlayedSound) {
+        self.played.push(sound);
+        // Only the last sounds are kept; the list is a help when a sound
+        // does not come out.
+        if self.played.len() > 32 {
+            self.played.remove(0);
+        }
     }
 }
 
@@ -569,6 +1036,167 @@ mod tests {
         }
     }
 
+    /// The banks of the cities are found by their names.
+    #[test]
+    fn the_banks_of_the_cities_are_found_by_their_names() {
+        assert_eq!(Bank::from_name("fstyle"), Some(Bank::FrontEnd));
+        assert_eq!(Bank::from_name("wil"), Some(Bank::Downtown));
+        assert_eq!(Bank::from_name("ste"), Some(Bank::Residential));
+        assert_eq!(Bank::from_name("bil"), Some(Bank::Industrial));
+        assert_eq!(Bank::from_name("mystery"), None);
+        for bank in [
+            Bank::FrontEnd,
+            Bank::Downtown,
+            Bank::Residential,
+            Bank::Industrial,
+        ] {
+            assert_eq!(Bank::from_name(bank.name()), Some(bank));
+        }
+        // The three cities have a bank of their own.
+        assert_eq!(Bank::CITIES.len(), 3);
+        assert!(!Bank::CITIES.contains(&Bank::FrontEnd));
+    }
+
+    /// The sounds of the front end have the names of the original game in
+    /// the table of the names.
+    #[test]
+    fn the_sounds_of_the_front_end_are_in_the_table_of_the_names() {
+        for sound in SfxId::ALL {
+            assert_eq!(
+                sound_name(Bank::FrontEnd.name(), sound.fstyle_entry()),
+                Some(sound.original_name()),
+                "{} does not have the name of the original game",
+                sound.original_name()
+            );
+        }
+    }
+
+    /// Every sound of the world has its own record in the bank.
+    #[test]
+    fn every_sound_of_the_world_has_a_record_of_its_own() {
+        let mut entries = Vec::new();
+        for sound in WorldSfx::ALL {
+            assert!(
+                !entries.contains(&sound.entry()),
+                "{sound:?} uses the record of another sound"
+            );
+            entries.push(sound.entry());
+        }
+    }
+
+    /// The sounds of the world have the names of the original game.
+    ///
+    /// The names are the ones of the table of the names of the developer, so
+    /// this says that the records of the catalogue are the right ones.
+    #[test]
+    fn the_sounds_of_the_world_have_the_names_of_the_original_game() {
+        let expected: &[(WorldSfx, &str)] = &[
+            (WorldSfx::PistolShot, "SFX_PISTOL_SHOT"),
+            (WorldSfx::MachineGun, "SFX_MACHINE_GUN"),
+            (WorldSfx::SilencedMachineGun, "SFX_SILENCED_MGUN"),
+            (WorldSfx::Shotgun, "SFX_SHOTGUN"),
+            (WorldSfx::RocketLauncher, "SFX_ROCKET_LAUNCHER"),
+            (WorldSfx::FlameThrower, "SFX_FLAME_THROWER"),
+            (WorldSfx::WaterCannon, "SFX_WATER_CANNON"),
+            (WorldSfx::Tazer, "SFX_TAZER"),
+            (WorldSfx::ArmBomb, "SFX_ARM_BOMB"),
+            (WorldSfx::RocketLaunchFail, "SFX_ROCKET_LAUNCH_FAIL"),
+            (WorldSfx::SmallExplosion, "SFX_SML_EXPLOSION"),
+            (WorldSfx::MediumExplosion, "SFX_MED_EXPLOSION"),
+            (WorldSfx::LargeExplosion, "SFX_LRG_EXPLOSION"),
+            (
+                WorldSfx::FootstepMetalSolid(1),
+                "SFX_FOOTSTEP_METAL_SOLID_1",
+            ),
+            (
+                WorldSfx::FootstepMetalSolid(4),
+                "SFX_FOOTSTEP_METAL_SOLID_4",
+            ),
+            (WorldSfx::FootstepConcrete(1), "SFX_FOOTSTEP_CONCRETE_1"),
+            (WorldSfx::FootstepConcrete(4), "SFX_FOOTSTEP_CONCRETE_4"),
+            (
+                WorldSfx::FootstepGravelGrass(1),
+                "SFX_FOOTSTEP_GRAVEL_GRASS_1",
+            ),
+            (
+                WorldSfx::FootstepGravelGrass(4),
+                "SFX_FOOTSTEP_GRAVEL_GRASS_4",
+            ),
+            (WorldSfx::FootstepWood(1), "SFX_FOOTSTEP_WOOD_1"),
+            (WorldSfx::FootstepWood(4), "SFX_FOOTSTEP_WOOD_4"),
+            (WorldSfx::FallingDeath, "SFX_FALLING_DEATH"),
+            (WorldSfx::DeathScream, "SFX_SPEECH_DEATH_SCREAM"),
+            (WorldSfx::PedBurning, "SFX_PED_BURNING"),
+            (WorldSfx::CarBurning, "SFX_CAR_BURNING"),
+            (WorldSfx::BulletPed, "SFX_BULLET_PED"),
+            (WorldSfx::BulletCar(1), "SFX_BULLET_CAR_1"),
+            (WorldSfx::BulletCar(3), "SFX_BULLET_CAR_3"),
+            (WorldSfx::BulletWall(1), "SFX_BULLET_WALL_1"),
+            (WorldSfx::BulletWall(3), "SFX_BULLET_WALL_3"),
+            (WorldSfx::PunchHit, "SFX_PUNCH_HIT"),
+            (WorldSfx::EngineSaloon, "SFX_STANDARD_SALOON_ENGINE"),
+            (WorldSfx::EngineCompact, "SFX_COMPACT_ENGINE"),
+            (WorldSfx::EngineSportsSaloon, "SFX_SPORTS_SALOON_ENGINE"),
+            (WorldSfx::EngineSupercar, "SFX_SUPERCAR_ENGINE"),
+            (WorldSfx::EngineVan, "SFX_VAN_ENGINE"),
+            (WorldSfx::EngineTruck, "SFX_TRUCK_ENGINE"),
+            (WorldSfx::EngineModelCar, "SFX_MODEL_CAR_ENGINE"),
+            (WorldSfx::CarAlarm(1), "SFX_CAR_ALARM_1"),
+            (WorldSfx::CarAlarm(2), "SFX_CAR_ALARM_2"),
+            (WorldSfx::PoliceSirenNormal, "SFX_POLICE_SIREN_NORMAL"),
+            (WorldSfx::PoliceSirenFast, "SFX_POLICE_SIREN_FAST"),
+            (WorldSfx::StandardHorn, "SFX_STANDARD_HORN"),
+            (WorldSfx::WeedyHorn, "SFX_WEEDY_HORN"),
+            (WorldSfx::MeatyHorn, "SFX_MEATY_HORN"),
+            (WorldSfx::TruckHorn, "SFX_TRUCK_HORN"),
+            (WorldSfx::TrainHorn, "SFX_TRAIN_HORN"),
+            (WorldSfx::CarDamage, "SFX_CAR_DAMAGE_1"),
+            (WorldSfx::SkiddingRoad, "SFX_SKIDDING_ROAD_1"),
+            (WorldSfx::ReverseBeep, "SFX_REVERSE_BEEP_1"),
+            (WorldSfx::CarDoorOpen, "SFX_CAR_DOOR_OPEN_1"),
+            (WorldSfx::CarDoorClose, "SFX_CAR_DOOR_CLOSE_1"),
+            (WorldSfx::TruckDoorOpen, "SFX_TRUCK_DOOR_OPEN_1"),
+            (WorldSfx::TruckDoorClose, "SFX_TRUCK_DOOR_CLOSE_1"),
+            (WorldSfx::AirBrakes, "SFX_AIR_BRAKES"),
+            (WorldSfx::CarCrush, "SFX_CAR_CRUSH"),
+            (WorldSfx::CollisionCarCarSoft, "SFX_COLLISION_CAR_CAR_SOFT"),
+            (WorldSfx::CollisionCarCarMedium, "SFX_COLLISION_CAR_CAR_MED"),
+            (WorldSfx::CollisionCarCarHard, "SFX_COLLISION_CAR_CAR_HARD"),
+            (
+                WorldSfx::CollisionCarPedBounce,
+                "SFX_COLLISION_CAR_PED_BOUNCE",
+            ),
+            (
+                WorldSfx::CollisionCarPedSquash,
+                "SFX_COLLISION_CAR_PED_SQUASH",
+            ),
+            (WorldSfx::PhoneRing, "SFX_PHONE_RING"),
+            (WorldSfx::SlidingDoor, "SFX_SLIDING_DOOR_OPEN_CLOSE_1"),
+            (WorldSfx::Splash, "SFX_SPLASH"),
+            (WorldSfx::IndustrialMachine, "SFX_INDUSTRIAL_MACH"),
+            (WorldSfx::ConveyorBelt, "SFX_CONVEYOR_BELT"),
+            (WorldSfx::Fan, "SFX_FAN"),
+            (WorldSfx::ElectricHum, "SFX_ELECTRIC_HUM"),
+            (WorldSfx::WaterStream, "SFX_WATER_STREAM"),
+        ];
+        for (sound, name) in expected {
+            assert_eq!(
+                sound.name(),
+                *name,
+                "{sound:?} does not have the name of the original game"
+            );
+            assert_eq!(
+                sound_name(Bank::Downtown.name(), sound.entry()),
+                Some(*name),
+                "{sound:?} is not the record of {name}"
+            );
+        }
+        // Every sound of the catalogue has a name in the table of the names.
+        for sound in WorldSfx::ALL {
+            assert_ne!(sound.name(), "SFX_UNKNOWN", "{sound:?} has no name");
+        }
+    }
+
     /// The WAV file of a sound has the header the original game expects.
     #[test]
     fn the_wav_file_of_a_sound_has_a_header() {
@@ -601,7 +1229,7 @@ mod tests {
     #[ignore = "needs the install of the original game"]
     fn the_bank_of_the_original_game_is_read() {
         let root = crate::game::tests::game_root();
-        let index = sound_bank_dir(&root).join(format!("{FSTYLE_BANK}.sdt"));
+        let index = sound_bank_dir(&root).join(format!("{}.sdt", Bank::FrontEnd.name()));
         let bank = SoundBank::load(&index).expect("the bank of the front end is read");
         assert_eq!(bank.len(), 18, "the bank holds nine sounds in pairs");
         for sound in SfxId::ALL {
@@ -645,5 +1273,64 @@ mod tests {
                 sound.original_name()
             );
         }
+    }
+
+    /// The banks of the cities are read from the install.
+    ///
+    /// The test needs the data of the game, so it is ignored by default.
+    #[test]
+    #[ignore = "needs the install of the original game"]
+    fn the_banks_of_the_cities_are_read() {
+        let root = crate::game::tests::game_root();
+        for bank in Bank::CITIES {
+            let index = sound_bank_dir(&root).join(format!("{}.sdt", bank.name()));
+            let data = SoundBank::load(&index)
+                .unwrap_or_else(|e| panic!("the bank {} is read: {e}", bank.name()));
+            assert_eq!(data.len(), 320, "the bank {} holds 320 sounds", bank.name());
+            // Every sound of the catalogue is in the bank and has samples.
+            for sound in WorldSfx::ALL {
+                let sample = data
+                    .sample(sound.entry())
+                    .unwrap_or_else(|e| panic!("the sound {} is broken: {e}", sound.name()));
+                assert!(!sample.pcm.is_empty(), "{} has no samples", sound.name());
+                assert!(
+                    sample.sample_rate > 0,
+                    "{} has no sample rate",
+                    sound.name()
+                );
+            }
+        }
+    }
+
+    /// A sound of a city is written to a WAV file of its own.
+    ///
+    /// The test needs the data of the game, so it is ignored by default.
+    #[test]
+    #[ignore = "needs the install of the original game"]
+    fn a_sound_of_a_city_is_written_to_a_wav_file() {
+        let root = crate::game::tests::game_root();
+        let player = SfxPlayer::new();
+        let path = player
+            .world_wav_file(&root, Bank::Downtown, WorldSfx::PistolShot)
+            .expect("the sound of the pistol is read from the bank");
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("wil_311_SFX_PISTOL_SHOT"),
+            "the file of the sound is named after it: {}",
+            path.display()
+        );
+        let wav = std::fs::read(&path).expect("the sound is read");
+        assert_eq!(&wav[0..4], b"RIFF", "the file is a WAV file");
+        assert!(wav.len() > 44, "the file has samples");
+        // The sound is remembered, so the tests can see what was played.
+        assert_eq!(
+            player.played(),
+            vec![PlayedSound::City {
+                bank: Bank::Downtown,
+                entry: WorldSfx::PistolShot.entry(),
+            }]
+        );
     }
 }

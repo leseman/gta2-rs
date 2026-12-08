@@ -911,6 +911,25 @@ impl GameApp {
         play_sfx_volume(&self.game_root, id.legacy_name(), self.settings.sfx_vol);
     }
 
+    /// Play a sound of the world: of the city, of the cars or of the peds.
+    ///
+    /// The sound comes from the bank of the city the player is in (`wil`,
+    /// `ste` or `bil`); the banks of the cities share their numbers, so the
+    /// same sound is the same sound in every city - only the samples of the
+    /// sounds that belong to a city are different in each of them.
+    ///
+    /// The sounds of the world are not played yet; this is the way the
+    /// gameplay code will play them.
+    #[allow(dead_code)]
+    pub(super) fn play_world_sfx(&self, sound: WorldSfx) {
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        if let Some(path) = self.sfx.world_wav_file(&self.game_root, bank, sound) {
+            play_wav(&path, self.settings.sfx_vol);
+        }
+    }
+
     /// Play a sound effect by the name of its WAV file.
     ///
     /// The names of the front end lead to the sounds of the bank of the

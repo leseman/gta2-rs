@@ -96,6 +96,16 @@ The folder `data/audio/sfx` holds WAV files that were extracted from the
 bank by hand; they are **not** part of the original game.  The game only
 uses them when the bank is not there.
 
+### The sounds of the cities
+
+The sounds of the world - the shots, the explosions, the steps, the voices
+of the peds - are in the three banks of the cities: `data/audio/wil.sdt` and
+`data/audio/wil.raw` (Downtown), `ste` (Residential) and `bil` (Industrial).
+The three banks share their numbers, so the same number is the same sound in
+every city; only the samples of the sounds that belong to a city are
+different in each of them.  The rebuild reads the banks of the cities and
+knows the name of every sound, but it does not play them yet.
+
 ### When the game cannot find the data
 
 If none of the places above has the data of the original game - the game
@@ -249,8 +259,10 @@ The codes are the rebuild's own - the original game has none (see
   `menu` (the front end: title, player, options, credits, results), `gameplay`
   (starting an area and drawing the running game), `area_map` (the flat map
   of the area in the pause menu), `cheats` (the typed cheat codes), `audio`
-  (music, radio and the intro movie), `sfx` (the sound bank of the original
-  game: `fstyle.sdt` + `fstyle.raw`), `paths` (finding the game data) and
+  (music, radio and the intro movie), `sfx` (the sound banks of the original
+  game: `fstyle.sdt` + `fstyle.raw` of the front end and `wil`, `ste` and
+  `bil` of the cities) with `sfx_names` (the names of the sounds),
+  `paths` (finding the game data) and
   `fonts` (the font of the game).  The parent module holds
   the shared imports and re-exports.
 - **`src/radio.rs`** — Radio stations as continuous broadcasts (transmitters)

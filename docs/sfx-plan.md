@@ -37,8 +37,10 @@ small local scripts. The game binary was not launched for this research.
 - Music/radio use `afplay` loops and `radio.rs` streams/segments WAV radio
   tracks (with `ffmpeg`/`ffprobe` helpers in `audio.rs`/`radio.rs`).
 - **Original SFX archives exist** in `data/audio/`: `bil.*`, `wil.*`,
-  `ste.*`, `fstyle.*` (SDT + RAW).  Only `fstyle` is played; the banks of
-  the city are **not** parsed/played by the Rust codebase yet.
+  `ste.*`, `fstyle.*` (SDT + RAW).  The bank of the front end is played; the
+  banks of the cities are **read** (they are loaded when a sound of a city
+  is asked for) and their sounds are **named**, but they are **not played
+  yet** - the gameplay code does not ask for them.
 
 ## File layout observed
 
@@ -140,8 +142,61 @@ Notes:
   three banks; the first difference is at record **122** (sizes/offsets
   differ per bank in that example). A full catalogue is still needed.
 - These banks are the likely source of **in-game/world SFX** (weapons, cars,
-  impacts, ambience triggers, etc.), not the menu front-end. They are not
+  impacts, ambience triggers, etc.), not the menu front-end.  They are not
   used by current code.
+
+### Which bank belongs to which area
+
+The list of the areas is `data/test1.seq` of the original game; it names the
+style of every area and every bonus stage:
+
+| Area | Style / bank | Description of `test1.seq` |
+|------|---------------|------------------------------|
+| 1 | `wil` | City 1 Map (Downtown) |
+| 2 | `ste` | City 2 Map (Residential) |
+| 3 | `bil` | City 3 Map (Industrial) |
+| Bonus A..C | `wil` | City 1 Bonus 1..3 |
+| Bonus D..F | `ste` | City 2 Bonus 1..3 |
+| Bonus G..I | `bil` | City 3 Bonus 1..3 |
+
+The style of an area has the same name as the bank of the sounds of its
+city (`wil.sty` and `wil.sdt`), so the style says which bank belongs to the
+area.  The rebuild already knows this: `MapSelection::sound_bank()`
+(`game/state.rs`) turns the style of the area into the bank of its sounds,
+and the test `every_area_has_a_bank_of_sounds` (`game/tests.rs`) says it for
+all three areas and all nine bonus stages.
+
+### The names of the sounds
+
+The banks hold no names - the names live in the tables of the engine.  The
+table of the names of the developer (`names/samples.txt` of the SDT player)
+is used: the first 320 names are the sounds of the cities (the same list for
+`wil`, `ste` and `bil`), the last 18 are the sounds of the front end.  The
+table is in the repo now (`game/sfx_names.rs`), so the rebuild can name
+every sound of a bank.
+
+The first names of the list:
+
+| # | Name | # | Name |
+|---|------|---|------|
+| 0 | `SFX_NEAR_CAR_NOISE_1` | 17 | `SFX_WEEDY_HORN` |
+| 3 | `SFX_STANDARD_SALOON_ENGINE` | 21 | `SFX_CAR_DAMAGE_1` |
+| 9 | `SFX_MODEL_CAR_ENGINE` | 29 | `SFX_AIR_BRAKES` |
+| 14 | `SFX_POLICE_SIREN_NORMAL` | 37 | `SFX_COLLISION_CAR_CAR_SOFT` |
+| 16 | `SFX_STANDARD_HORN` | 42 | `SFX_BULLET_PED` |
+
+... and the sounds that are used the most: the steps of the feet (194..209,
+four for every surface), the explosions (186..188), the weapons (311..319),
+the cop radio (69..136, the 8 bit samples).
+
+The catalogue of the sounds the gameplay code may use is `WorldSfx`
+(`game/sfx.rs`); the test `the_sounds_of_the_world_have_the_names_of_the_original_game`
+says that every sound of the catalogue has the name of the original game, so
+the numbers in the catalogue are the right ones.
+
+**What is still missing:** the *when*.  The names say what a sound is, not
+which event of the game plays it - that is the part that needs the original
+game (or the engine) as evidence.
 
 ## How sound is played today (code map)
 
@@ -161,19 +216,31 @@ Notes:
     before the picture starts, so the sound and the picture are in step.
 
 ### Menu / UI SFX (current)
-- `game/sfx.rs`: the sound bank of the original game.
+- `game/sfx.rs`: the sound banks of the original game.
   - `parse_sdt()` reads the records of an index file (24 bytes each: offset,
     length, sample rate, loop start, loop end, `0xffffffff`).
   - `SoundBank::load()` reads the index file and the data file next to it
-    (`fstyle.sdt` + `fstyle.raw`).
+    (`fstyle.sdt` + `fstyle.raw`, `wil.sdt` + `wil.raw`, ...).
   - `SoundBank::sample()` takes the samples of a sound out of the data file
     and decodes them: 16-bit signed little endian PCM, or 8-bit unsigned
     (silence at 128) for the cop radio samples at 5500 Hz.
-  - `SfxId` names the sounds of the game and says which record of the bank
-    each of them is (the `R` member of the pair, see below).
-  - `SfxPlayer` reads the bank when the first sound is played and writes the
-    sounds to WAV files in the temporary folder of the system; the files are
+  - `Bank` names the banks of the original game: the front end (`fstyle`) and
+    the three cities (`wil`, `ste`, `bil`); `Bank::from_name()` finds the
+    bank of a style of an area.
+  - `SfxId` names the sounds of the front end and says which record of the
+    bank each of them is (the `R` member of the pair, see below).
+  - `WorldSfx` is the catalogue of the sounds of the cities: the weapons,
+    the explosions, the steps, the engines, the horns, ...  The number of a
+    sound is its place in the bank; the three banks of the cities use the
+    same numbers.
+  - `SfxPlayer` reads a bank when the first sound of it is played (the banks
+    of the cities are read only when they are needed) and writes the sounds
+    to WAV files in the temporary folder of the system; the files are
     written once and are removed when the game ends.
+  - `PlayedSound` says which sound was played (the bank and the number), so
+    the tests can see what the game asked for.
+- `game/sfx_names.rs`: the names of the sounds of the banks - the 320 names
+  of the cities and the 18 names of the front end.
 - `game/audio.rs`:
   - `sound_bank_dir()` resolves `data/audio` or `audio` - the folder with
     the banks of the original game.
@@ -189,6 +256,10 @@ Notes:
     `GameApp::play_sfx(&self, name)` is the compatibility shim for the old
     file names; `GameApp::play_vocal(&self, name)` plays a snippet of
     `audio/Vocals`.
+  - `GameApp::play_world_sfx(&self, sound)` plays a sound of the city the
+    player is in (the bank comes from `MapSelection::sound_bank()`).  It is
+    the way the gameplay code will play the sounds of the world; it is not
+    called yet.
 - `game/menu.rs`, `game/area_map.rs`, `game/gameplay.rs`: calls like
   `play_sfx_id(SfxId::MenuUp)`, `play_sfx_id(SfxId::MenuDown)`,
   `play_sfx_id(SfxId::MenuSelect)`, `play_sfx_id(SfxId::MenuBack)`,
@@ -242,15 +313,28 @@ Notes:
    the same time (footsteps, gunshots, the voices of the peds), and one
    `afplay` process per sound does not scale.  Phase 4 needs a real audio
    backend with a mixer.
-4. **District SFX not catalogued/played.** Large task: map 320×3 records to
-   game events (requires reverse engineering or extensive listening +
-   cross-referencing).  Out of scope for the first phase below but planned.
+4. **District SFX not played yet.** The banks of the cities are read and
+   their sounds are named (`game/sfx_names.rs`), and the catalogue of the
+   sounds the gameplay code may use is `WorldSfx` (`game/sfx.rs`), but the
+   gameplay code does not ask for a sound yet.  What is missing is the *when*:
+   which event of the game plays which sound (that needs the original game
+   or the engine as evidence), and the playback of many sounds at the same
+   time (see the gap above).
+5. **The banks of the cities are big.** Each of them is ~6 MB of samples;
+   the player keeps the banks it has read in the memory (up to ~18 MB for the
+   three cities plus the front end).  The sounds of the cities are read when
+   they are needed, so a game that stays in one city reads one of them.
 
 Solved since this document was written:
 
 - The `fstyle`/SDT decoder is in Rust now (`game/sfx.rs`) and the menu SFX
   are played from the bank of the original game.
 - The cheat SFX is played when a cheat code is recognised during gameplay.
+- The banks of the cities are read as well: the player loads a bank when a
+  sound of it is asked for, and `MapSelection::sound_bank()` says which bank
+  belongs to which area.
+- The sounds of the banks have their names (`game/sfx_names.rs`), so the
+  sound of a record can be named in the log and in the file name.
 
 ## Process: make SFX part of every new feature
 
@@ -395,10 +479,22 @@ What was done:
 4. The sound is played when a code is recognised, not on every letter of
    the code, so typing a code does not spam the sound.
 
-### Phase 3 — District SFX catalogue (research)
+### Phase 3 — District SFX catalogue (research) — **partly done**
 Goal: understand `wil`/`bil`/`ste` contents and map to game events.
 
-Tasks:
+What was done:
+1. **The names of the sounds** are in the repo (`game/sfx_names.rs`): the 320
+   names of the cities (the same list for the three banks) and the 18 names
+   of the front end.  Every sound of a bank can be named.
+2. **The banks are read**: `SfxPlayer` loads a bank when a sound of it is
+   asked for, and `MapSelection::sound_bank()` says which bank belongs to
+   which area (and to which bonus stage).
+3. **The catalogue of the sounds** the gameplay code may use is `WorldSfx`
+   (`game/sfx.rs`) - the weapons, the explosions, the steps of the feet, the
+   engines, the horns, the sirens, the collisions, ...  A test says that
+   every sound of the catalogue has the name of the original game.
+
+What is still open:
 1. Build a tooling script (e.g. under `tools/` or a one-off Python script
    kept locally) to dump all 320 records per bank to WAV files in a temp
    folder for listening.
@@ -406,7 +502,8 @@ Tasks:
    set and label by sound type.
 3. Cross-reference with original engine behaviour (Ghidra/REA notes) to map
    sound IDs to events (weapon fire, reload, car engine, horn, explosion,
-   ped reactions, pickups, etc.).
+   ped reactions, pickups, etc.).  **This is the open part:** the names say
+   what a sound is, not which event plays it.
 4. Document results in `docs/game-re.md` or a new `docs/sfx-re.md`.
 
 ### Phase 4 — In-game/world SFX playback (implementation)
@@ -443,11 +540,19 @@ Tasks:
   (the original game plays both members of a pair at the same time).
 - Long-term audio backend for many simultaneous world SFX (afplay will not
   scale well).
+- Which event of the game plays which sound of the cities (the names are
+  known, the triggers are not).
+- The loop points of the banks: 184 of the 320 sounds of a city have them
+  (the engines, the sirens, the machines of the industrial area).  The
+  rebuild reads them but does not use them yet - a loop needs a playback
+  that can stop again.
 
 ## References (in repo)
 
-- `src/game/sfx.rs` — the sound bank of the original game (SDT/RAW parser,
-  the sounds of the front end, the WAV writer)
+- `src/game/sfx.rs` — the sound banks of the original game (SDT/RAW parser,
+  the sounds of the front end, the catalogue of the sounds of the cities,
+  the WAV writer)
+- `src/game/sfx_names.rs` — the names of the sounds of the banks
 - `src/game/audio.rs` — music, radio, `play_sfx_id`, `play_sfx_volume`,
   `sfx_dir`, `sound_bank_dir`
 - `src/game/menu.rs` — menu SFX call sites

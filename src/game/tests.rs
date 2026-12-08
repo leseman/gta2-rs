@@ -1756,6 +1756,44 @@ fn area_selection_maps_to_expected_map_assets() {
     );
 }
 
+/// Every area has a bank of sounds, and the bank is the one of its city.
+///
+/// The style of an area has the same name as the bank of the sounds of its
+/// city (`wil`, `ste` and `bil`), so the style says which bank belongs to
+/// the area.  The bonus stages use the bank of the city they belong to.
+#[test]
+fn every_area_has_a_bank_of_sounds() {
+    for (area, bank) in [
+        (0usize, Bank::Downtown),
+        (1, Bank::Residential),
+        (2, Bank::Industrial),
+    ] {
+        assert_eq!(
+            MapSelection::area(area).sound_bank(),
+            Some(bank),
+            "area {area}"
+        );
+    }
+    // The bonus stages A..=I belong to the three cities in turn.
+    for (stage, bank) in (0..9).zip([
+        Bank::Downtown,
+        Bank::Downtown,
+        Bank::Downtown,
+        Bank::Residential,
+        Bank::Residential,
+        Bank::Residential,
+        Bank::Industrial,
+        Bank::Industrial,
+        Bank::Industrial,
+    ]) {
+        assert_eq!(
+            MapSelection::bonus(stage).sound_bank(),
+            Some(bank),
+            "bonus stage {stage}"
+        );
+    }
+}
+
 /// The game fills the window, like the original game.
 ///
 /// The panel of the game screen has no margin, so the panel of the map
@@ -3054,7 +3092,9 @@ fn a_cheat_code_that_is_recognised_plays_the_cheat_sound() {
     let fired = app.apply_typed_cheats(&chars);
     assert_eq!(fired, vec![Cheat::GodOfGta]);
     assert!(
-        app.sfx.played().contains(&SfxId::Cheat),
+        app.sfx
+            .played()
+            .contains(&PlayedSound::FrontEnd(SfxId::Cheat)),
         "the sound of the cheat is played"
     );
 }
@@ -3080,7 +3120,7 @@ fn the_old_names_of_the_sounds_lead_to_the_sounds() {
         app.play_sfx(sound.legacy_name());
         assert_eq!(
             app.sfx.played(),
-            vec![*sound],
+            vec![PlayedSound::FrontEnd(*sound)],
             "{} does not lead to its sound",
             sound.legacy_name()
         );

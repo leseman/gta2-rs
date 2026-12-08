@@ -732,6 +732,16 @@ impl MapSelection {
         }
     }
 
+    /// The bank of the sounds of the city the area belongs to.
+    ///
+    /// The style of an area has the same name as the bank of the sounds of
+    /// its city (`wil`, `ste` and `bil`), so the style says which bank
+    /// belongs to it.  The bonus stages use the bank of the city they
+    /// belong to.
+    pub(super) fn sound_bank(&self) -> Option<Bank> {
+        Bank::from_name(self.style)
+    }
+
     /// A normal playable area: 0 = area 1 (wil), 1 = area 2 (ste), 2 = area 3 (bil).
     pub(super) const fn area(area: usize) -> Self {
         match area {
