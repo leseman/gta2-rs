@@ -833,9 +833,9 @@ impl SfxPlayer {
         if std::fs::create_dir_all(&self.folder).is_err() {
             return None;
         }
-        // The file is written every time the sound is resolved, so a file
-        // of an earlier run of the game (the folder has the number of the
-        // process in its name) cannot be used by mistake.
+        // The file is written when the sound is resolved for the first time.
+        // The folder has the number of the process in its name, so a file of
+        // an earlier run of the game cannot be used by mistake.
         if std::fs::write(&path, wav_bytes(&sample)).is_err() {
             return None;
         }

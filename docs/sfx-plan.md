@@ -528,7 +528,9 @@ Tasks:
 - Tests are in place: the reading of the records of an index file, the
   bounds of the data file, the decoding of the 8-bit samples, the mapping of
   the sounds to the records of the bank, the WAV header, the sound of the
-  cheat and the names of the old WAV files.
+  cheat and the names of the old WAV files, the names of the sounds of the
+  banks, the catalogue of the sounds of the cities and the bank of every
+  area.
 - `README.md` / `development-practices.md` mention the new SFX flow.
 
 ## Open questions
