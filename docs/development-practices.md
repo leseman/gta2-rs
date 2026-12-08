@@ -24,7 +24,8 @@ src/
 │   ├── area_map.rs      # The flat map of the area in the pause menu
 │   ├── cheats.rs        # The typed cheat codes
 │   ├── audio.rs         # Music, the radio and the intro movie
-│   ├── sfx.rs           # The sound banks of the original game (SDT/RAW)
+│   ├── sfx.rs           # The sound banks of the original game (SDT/RAW); plays, caches
+│   ├── sfx/             # `bank` (SoundBank, parse_sdt, WAV) + `world` (WorldSfx, footstep_sound)
 │   ├── sfx_names.rs     # The names of the sounds of the banks
 │   ├── mixer.rs         # The mixer of the sound effects (rodio; SFX only, music/radio separate)
 │   ├── paths.rs         # Finding the game data (the game-root probe)
