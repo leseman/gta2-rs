@@ -126,12 +126,15 @@ The sounds played are:
   gun, the silenced machine gun, the shotgun, the rocket launcher, the
   flame thrower and the electro gun each make their own sound when
   fired; one sound per pull, however many pellets or shots.  The
-  molotov, the grenade and the rest are silent for now.
+  molotov and the grenade make no sound when they are thrown; the
+  rest are silent for now.
+- **Explosions**: an explosion (rocket, grenade, car, ...); a thrown
+  molotov landing; plays `SFX_SML_EXPLOSION`.
 - **A punch that hits** a ped.
 
-The other sounds of the world (explosions, hits, impacts, peds,
-engines, sirens, pickups, ...) are in the banks and are named
-(`sfx_names`), but not played yet.
+The other sounds of the world (hits, impacts, peds, engines, sirens,
+pickups, ...) are in the banks and are named (`sfx_names`), but not
+played yet.
 
 ### When the game cannot find the data
 
