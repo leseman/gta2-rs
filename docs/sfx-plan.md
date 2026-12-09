@@ -107,24 +107,22 @@ small local scripts. The game binary was not launched for this research.
   | `Flamethrower` | `SFX_FLAME_THROWER` (`FlameThrower`, 316) |
   | `ElectroGun` | `SFX_TAZER` (`Tazer`, 318) |
   | punch hit | `SFX_PUNCH_HIT` (`PunchHit`, 59) |
-  | `Molotov`, `Grenade`, `CarBomb`, `OilStain`, `CarMines`, `CarSmg`, `TankMainGun`, `FireTruckGun`, `FireTruckFlamethrower`, `ArmyGunJeep`, `Weapon11..14`, `Weapon23`, ... | no sound mapped yet |
+  | `Molotov`, `Grenade`, `CarBomb`, `OilStain`, `CarMines`, `CarSmg`, `TankMainGun`, `FireTruckGun`, `FireTruckFlamethrower`, `ArmyGunJeep`, `Weapon11..14`, `Weapon23`, ... | no sound mapped for *firing*; a grenade's explosion and a molotov landing play `Explosion` |
+  | explosion (rocket, grenade, car, ...); a thrown molotov landing | `WeaponSound::Explosion` → `SmallExplosion` (`SFX_SML_EXPLOSION`, 186); which explosion type the original plays which of `Small`/`Medium`/`Large` (186..188) or another sound has to be checked |
 
   **Known in the bank, event not mapped:** `WaterCannon` (317),
   `ArmBomb` (319), `RocketLaunchFail` (171; a rocket launcher that
   cannot fire - which event triggers it in the original has to be
-  checked); explosions (`SmallExplosion`, `MediumExplosion`,
-  `LargeExplosion`; which explosion type plays which in the original
-  has to be checked); bullets hitting peds/cars/walls (`BulletPed`,
-  `BulletCar`, `BulletWall`); `BulletPed` (`SFX_BULLET_PED`
-  42), `BulletCar`, `BulletWall`; thrown
-  grenade/molotov sounds: no record of theirs in the name table of the
-  original found; nothing invented.  Whether `ElectroGun` sound plays
-  per press or per shock, whether a punch sound plays per hit or per
-  punch, per-shot sounds vs. loops for automatics and flame, and the
-  exact trigger conditions **still have to be checked in the real
-  game**; which explosion type a rocket/molotov/grenade uses is known
-  in the original (`explosion_type::small_18`, molotov flame...) but
-  the sound event mapping is not verified.
+  checked); `MediumExplosion`, `LargeExplosion` (187, 188; which
+  explosion type - `small_18`, molotov `molotov_fire_5`, car, ... -
+  plays which); bullets hitting peds/cars/walls (`BulletPed`
+  (`SFX_BULLET_PED` 42), `BulletCar`, `BulletWall`); a thrown
+  weapon's *throw* sound; `SFX_SPLASH`... nothing invented.  Which
+  sound the original plays for a molotov landing, which for a grenade
+  vs rocket vs car explosion; whether `ElectroGun` sound plays per
+  press or per shock; whether a punch sound plays per hit or per
+  punch; per-shot vs. loops for automatics and flame; the exact
+  trigger conditions **still have to be checked in the real game**.
 
 ## File layout observed
 

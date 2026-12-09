@@ -170,6 +170,14 @@ pub(super) const PUNCH_FRAMES: u8 = 8;
 /// `Char_Anim_state::Punching_4` when `field_68_animation_frame` is 6.
 pub(super) const PUNCH_END_FRAME: u8 = 6;
 
+/// The frame a punch lands on.
+///
+/// A punch checks who is hit on the rising edge of the attack button;
+/// while the button is held, every punch of a repeated punching
+/// animation checks again.  Which frame the original contacts on has
+/// to be checked; the rebuild picks the middle of the animation.
+pub(super) const PUNCH_CONTACT_FRAME: u8 = 3;
+
 /// The frame the jump animation ends on (`field_68_animation_frame` = 8).
 ///
 /// The engine's `case 8` of the `Jumping_5` switch is the landing: it puts
@@ -1765,8 +1773,20 @@ impl MapRenderer {
 
         // `Char::Attack_54DD70`: when unarmed, the attack is a punch.
         // The punch hits on the rising edge of the attack button and
-        // damages peds within one tile in front of the player.
-        if player.attack_edge && player.weapons.current().is_none() {
+        // damages peds within one tile in front of the player.  While
+        // the button is held, every punch of the repeated punching
+        // animation checks again (`PUNCH_CONTACT_FRAME`).
+        let punch_trigger = if player.weapons.current().is_some() {
+            false
+        } else if player.attack_edge {
+            true
+        } else {
+            match player.anim {
+                PlayerAnim::Punching(anim) => player.attacking && anim.frame == PUNCH_CONTACT_FRAME,
+                _ => false,
+            }
+        };
+        if punch_trigger {
             // The punch reaches about one tile in front of the player.
             let (px, py) = (player.x, player.y);
             let mut hit_any = false;

@@ -185,6 +185,9 @@ pub enum WeaponSound {
     Fire(crate::weapons::WeaponType),
     /// A punch hit a ped.
     PunchHit,
+    /// An explosion (rocket, grenade, car, ...); a thrown molotov
+    /// burning where it lands.
+    Explosion,
 }
 
 /// A step taken by the player on the floor.

@@ -6485,3 +6485,87 @@ fn a_punch_that_hits_is_reported() {
         "a punch that hits a ped makes a sound"
     );
 }
+
+/// Explosions - rocket, grenade, car - and a thrown molotov landing
+/// report a sound.
+#[test]
+fn an_explosion_is_reported() {
+    let mut renderer = test_renderer();
+    renderer.spawn_explosion(1.0, 1.0, 1.0);
+    assert!(renderer
+        .take_weapon_sounds()
+        .contains(&WeaponSound::Explosion));
+
+    let mut renderer = test_renderer();
+    renderer.spawn_fire(1.0, 1.0, 1.0);
+    assert!(
+        renderer
+            .take_weapon_sounds()
+            .contains(&WeaponSound::Explosion),
+        "a thrown molotov landing"
+    );
+}
+
+/// Holding punch and walking through peds punches again per punch,
+/// not only on the rising edge of the button.
+#[test]
+fn holding_punch_punches_again() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(10.5, 10.5, 2.0, 0.0, PlayerSprites::default(), None);
+    renderer.spawn_pedestrian(&map, 10.55, 10.5, 2.0, 0.0);
+
+    let mut hits = 0;
+    for _ in 0..24 {
+        // The ped stays in range: put it back when it was pushed out.
+        if let Some(ped) = renderer.peds.iter_mut().next() {
+            ped.x = 10.55;
+            ped.y = 10.5;
+            ped.dead_timer = 0;
+        }
+        renderer.update_player(
+            PlayerInput {
+                attack: true,
+                ..PlayerInput::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        hits += renderer
+            .take_weapon_sounds()
+            .iter()
+            .filter(|sound| **sound == WeaponSound::PunchHit)
+            .count();
+    }
+    assert!(hits >= 2, "more than the first punch: {hits}");
+}
+
+/// The electro gun makes a sound when it is pulled, although it
+/// shocks no shots.
+#[test]
+fn the_electro_gun_makes_a_sound() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(10.5, 10.5, 2.0, 0.0, PlayerSprites::default(), None);
+    if let Some(player) = renderer.player.as_mut() {
+        player
+            .weapons
+            .set_ammo_rounds(crate::weapons::WeaponType::ElectroGun, 30);
+        player
+            .weapons
+            .set_current_index(crate::weapons::WeaponType::ElectroGun.index() as i16);
+    }
+    renderer.update_player(
+        PlayerInput {
+            attack: true,
+            ..PlayerInput::default()
+        },
+        &map,
+        GAME_TICK,
+    );
+    let sounds = renderer.take_weapon_sounds();
+    assert!(
+        sounds.contains(&WeaponSound::Fire(crate::weapons::WeaponType::ElectroGun)),
+        "the electro gun was pulled: {sounds:?}"
+    );
+}

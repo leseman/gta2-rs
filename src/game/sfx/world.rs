@@ -324,9 +324,10 @@ impl WorldSfx {
 /// `Weapon::flamethrower_5DD0F0`, `Weapon::silence_smg`,
 /// `Weapon::shocker_5E06B0`...).  Weapons that are not guns or whose
 /// sound is not in the bank (`Molotov`, `Grenade`, the vehicle weapons)
-/// have no sound; `RocketLaunchFail`, `WaterCannon`, `ArmBomb` and the
-/// explosions are known sounds in the bank but their event is not
-/// mapped here.
+/// have no sound; `RocketLaunchFail`, `WaterCannon`, `ArmBomb` are
+/// known sounds in the bank but their event is not mapped here.  What
+/// happens when a grenade explodes or a molotov burns is not a
+/// `weapon_sound`, it is `WeaponSound::Explosion`.
 pub(in crate::game) fn weapon_sound(kind: crate::weapons::WeaponType) -> Option<WorldSfx> {
     use crate::weapons::WeaponType as Weapon;
     Some(match kind {
@@ -344,9 +345,11 @@ pub(in crate::game) fn weapon_sound(kind: crate::weapons::WeaponType) -> Option<
         Weapon::Flamethrower => WorldSfx::FlameThrower,
         // The electro gun (shocker): `SFX_TAZER`.
         Weapon::ElectroGun => WorldSfx::Tazer,
-        // The thrown weapons (molotov, grenade) and everything else:
-        // no sound mapped.  `ArmBomb`, `RocketLaunchFail`, `WaterCannon`
-        // exist in the bank but no event plays them.
+        // The thrown weapons make no sound when they are thrown; a
+        // thrown grenade's explosion and a thrown molotov landing are
+        // `WeaponSound::Explosion`, not `weapon_sound`.  `ArmBomb`,
+        // `RocketLaunchFail`, `WaterCannon` exist in the bank but no
+        // event plays them.
         _ => return None,
     })
 }

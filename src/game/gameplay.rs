@@ -559,6 +559,9 @@ impl GameApp {
                 WeaponSound::PunchHit => {
                     self.play_world_sfx(WorldSfx::PunchHit);
                 }
+                WeaponSound::Explosion => {
+                    self.play_world_sfx(WorldSfx::SmallExplosion);
+                }
             }
         }
 

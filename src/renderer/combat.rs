@@ -427,6 +427,10 @@ impl MapRenderer {
     /// is the sprite 20 of the object 112 plus its frame, and it grows from
     /// a single pixel to the big fireball (`Particle_4C::PoolUpdate`).
     pub(super) fn spawn_explosion(&mut self, x: f32, y: f32, z: f32) {
+        // The sound of an explosion; which explosion type the original
+        // plays which sound for still has to be checked.  The picture
+        // here is `small_18`; the rebuild plays `SFX_SML_EXPLOSION`.
+        self.weapon_sounds.push(WeaponSound::Explosion);
         let sprites: Vec<StySprite> = (0..16)
             .filter_map(|frame| self.explosion_sprite(20 + frame))
             .collect();
@@ -451,6 +455,10 @@ impl MapRenderer {
     /// The molotov burns where it lands: the engine emits the small flame
     /// sprites 96 to 99 of the object 112 over and over again.
     pub(super) fn spawn_fire(&mut self, x: f32, y: f32, z: f32) {
+        // The sound of a thrown molotov landing; which sound the
+        // original plays on impact has to be checked.  The rebuild
+        // plays `SFX_SML_EXPLOSION`.
+        self.weapon_sounds.push(WeaponSound::Explosion);
         let sprites: Vec<StySprite> = (0..4)
             .filter_map(|frame| self.explosion_sprite(96 + frame))
             .collect();
