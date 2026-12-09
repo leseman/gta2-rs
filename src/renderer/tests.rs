@@ -6569,3 +6569,37 @@ fn the_electro_gun_makes_a_sound() {
         "the electro gun was pulled: {sounds:?}"
     );
 }
+
+/// A flame thrower shot shows a flame; the `flamethrower_bullet_195`
+/// object has no sprite of its own, the flames are the flame sprites of
+/// the explosions.  The flame shot stays in the air long enough to be
+/// seen.
+#[test]
+fn a_flamethrower_shot_shows_a_flame() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.spawn_bullet(
+        &crate::weapons::Shot {
+            model: crate::weapons::bullet::FLAMETHROWER,
+            angle: 0.0,
+            muzzle: 0.0,
+        },
+        10.0,
+        10.0,
+        2.0,
+    );
+    let flame = renderer.explosion_sprite(96).expect("a flame sprite");
+    let Some(bullet) = renderer.bullets.first() else {
+        panic!("the flame shot was not spawned");
+    };
+    assert!(bullet.sprite.width > 0 && bullet.sprite.height > 0);
+    assert!(
+        bullet.sprite.pixels.chunks(4).any(|pixel| pixel[3] > 0),
+        "the flame has pixels"
+    );
+    assert!(bullet.lifetime > 1, "it stays in the air");
+    assert!(bullet.speed > 0.0);
+    // The flame sprite is the one of the flames, not the sprite of
+    // another object.
+    assert_eq!(bullet.sprite.width, flame.width);
+    assert_eq!(bullet.sprite.height, flame.height);
+}

@@ -352,20 +352,39 @@ impl MapRenderer {
             return;
         };
         let index = bases[2] as usize + definition.base_sprite as usize;
-        let Some(sprite) =
+        let Some(mut sprite) =
             self.sty_file
                 .parse_sprite(&self.pal_data, index, crate::sty::SpritePalette::Own)
         else {
             return;
+        };
+        // The flame thrower: `flamethrower_bullet_195` has no sprites of
+        // its own in the style file; the flames are the flame sprites of
+        // the explosions (`Explosion::EmitFireTrail_5`, sprites 96..99
+        // of object 112).  The flame shots fly a little slower but stay
+        // in the air long enough to be seen and to hit.
+        let is_flame = shot.model == crate::weapons::bullet::FLAMETHROWER;
+        if is_flame {
+            if let Some(flame) = self.explosion_sprite(96) {
+                sprite = flame;
+            }
+        }
+        let (speed, lifetime) = if is_flame {
+            (0.5, 12)
+        } else {
+            (
+                definition.template.speed,
+                definition.template.lifetime as i32,
+            )
         };
         self.bullets.push(Bullet {
             x,
             y,
             z,
             angle: shot.angle,
-            speed: definition.template.speed,
+            speed,
             level: crate::map::collision_level(z),
-            lifetime: definition.template.lifetime as i32,
+            lifetime,
             model: shot.model,
             origin_x: x,
             origin_y: y,

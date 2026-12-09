@@ -125,7 +125,8 @@ The sounds played are:
 - **Weapons** (all guns): the pistol and the dual pistol, the machine
   gun, the silenced machine gun, the shotgun, the rocket launcher, the
   flame thrower and the electro gun each make their own sound when
-  fired; one sound per pull, however many pellets or shots.  The
+  fired; one sound per pull, however many pellets or shots.  Flame
+  thrower shots show flames (the flame sprites of the explosions); the
   molotov and the grenade make no sound when they are thrown; the
   rest are silent for now.
 - **Explosions**: an explosion (rocket, grenade, car, ...); a thrown
