@@ -4,7 +4,9 @@
 //! projectile and explosion records; this module owns their update and
 //! render steps.
 
-use super::mesh::{draw_beam, draw_flat_sprite, segment_hit_sprite, sprite_layer};
+use super::mesh::{
+    draw_beam, draw_flat_sprite, draw_flat_sprite_beam, segment_hit_sprite, sprite_layer,
+};
 use super::peds::Ped;
 use super::*;
 
@@ -988,18 +990,9 @@ impl MapRenderer {
                 );
             }
             // The flame thrower draws a flame beam; the flame shots are
-            // pieces of it, not single flames flying like bullets.
+            // pieces of it, not single flames flying like bullets.  The
+            // flame sprite is extended to represent the beam.
             if bullet.model == crate::weapons::bullet::FLAMETHROWER {
-                draw_beam(
-                    ui,
-                    screen,
-                    &camera,
-                    screen_scale,
-                    (bullet.origin_x, bullet.origin_y, bullet.z),
-                    (bullet.x, bullet.y, bullet.z),
-                    egui::Color32::from_rgb(255, 120, 30),
-                );
-                // The flames at the front of the beam...
                 let width = bullet.sprite.width as usize;
                 let height = bullet.sprite.height as usize;
                 if width == 0 || height == 0 {
@@ -1020,18 +1013,16 @@ impl MapRenderer {
                     continue;
                 };
                 let z = (bullet.z * 64.0).round() / 64.0;
-                draw_flat_sprite(
+                draw_flat_sprite_beam(
                     ui,
                     screen,
                     &camera,
                     screen_scale,
                     texture,
                     &bullet.sprite,
-                    bullet.x,
-                    bullet.y,
+                    (bullet.origin_x, bullet.origin_y),
+                    (bullet.x, bullet.y),
                     z,
-                    bullet.angle,
-                    1.0,
                 );
                 continue;
             }

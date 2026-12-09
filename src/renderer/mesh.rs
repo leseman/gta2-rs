@@ -1514,3 +1514,79 @@ impl MapRenderer {
         mesh
     }
 }
+
+/// Render a flat sprite stretched from `from` to `to`, keeping the
+/// sprite's width: the flame thrower draws its flame beam as one sprite
+/// extended along the beam rather than single flames.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_flat_sprite_beam(
+    ui: &mut egui::Ui,
+    screen: egui::Rect,
+    camera: &MapCamera,
+    screen_scale: f32,
+    texture: egui::TextureId,
+    sprite: &StySprite,
+    from: (f32, f32),
+    to: (f32, f32),
+    z: f32,
+) {
+    let width = sprite.width as usize;
+    let height = sprite.height as usize;
+    if width == 0 || height == 0 {
+        return;
+    }
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let length = (dx * dx + dy * dy).sqrt();
+    if length < 1e-3 {
+        draw_flat_sprite(
+            ui,
+            screen,
+            camera,
+            screen_scale,
+            texture,
+            sprite,
+            from.0,
+            from.1,
+            z,
+            0.0,
+            1.0,
+        );
+        return;
+    }
+    let dir_x = dx / length;
+    let dir_y = dy / length;
+    let perp = (-dir_y, dir_x);
+    let half_width = sprite.height as f32 / 64.0 / 2.0;
+    let perp_p = (perp.0 * half_width, perp.1 * half_width);
+    let world_corners = [
+        (from.0 - perp_p.0, from.1 - perp_p.1),
+        (to.0 - perp_p.0, to.1 - perp_p.1),
+        (to.0 + perp_p.0, to.1 + perp_p.1),
+        (from.0 + perp_p.0, from.1 + perp_p.1),
+    ];
+    let cam_height = camera.depth + 8.0;
+    let center = screen.center();
+    let depth = (cam_height - z).max(0.001);
+    let scale = screen_scale * depth.recip();
+    let mut positions = [egui::Pos2::ZERO; 4];
+    for (i, (wx, wy)) in world_corners.iter().enumerate() {
+        positions[i] = egui::pos2(
+            (wx - camera.center_x) * scale + center.x,
+            (wy - camera.center_y) * scale + center.y,
+        );
+    }
+    let uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    let mut mesh = egui::Mesh::with_texture(texture);
+    for i in 0..4 {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: positions[i],
+            uv: egui::pos2(uvs[i].0, uvs[i].1),
+            color: egui::Color32::WHITE,
+        });
+    }
+    let tri = quad_triangle_indices(0);
+    mesh.add_triangle(tri[0], tri[1], tri[2]);
+    mesh.add_triangle(tri[3], tri[4], tri[5]);
+    ui.painter_at(screen).add(mesh);
+}
