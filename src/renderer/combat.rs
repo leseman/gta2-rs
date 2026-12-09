@@ -987,6 +987,54 @@ impl MapRenderer {
                     egui::Color32::from_rgb(255, 190, 60),
                 );
             }
+            // The flame thrower draws a flame beam; the flame shots are
+            // pieces of it, not single flames flying like bullets.
+            if bullet.model == crate::weapons::bullet::FLAMETHROWER {
+                draw_beam(
+                    ui,
+                    screen,
+                    &camera,
+                    screen_scale,
+                    (bullet.origin_x, bullet.origin_y, bullet.z),
+                    (bullet.x, bullet.y, bullet.z),
+                    egui::Color32::from_rgb(255, 120, 30),
+                );
+                // The flames at the front of the beam...
+                let width = bullet.sprite.width as usize;
+                let height = bullet.sprite.height as usize;
+                if width == 0 || height == 0 {
+                    continue;
+                }
+                if bullet.texture.is_none() {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [width, height],
+                        &bullet.sprite.pixels,
+                    );
+                    bullet.texture = Some(ui.ctx().load_texture(
+                        "bullet",
+                        image,
+                        egui::TextureOptions::NEAREST,
+                    ));
+                }
+                let Some(texture) = bullet.texture.as_ref().map(|t| t.id()) else {
+                    continue;
+                };
+                let z = (bullet.z * 64.0).round() / 64.0;
+                draw_flat_sprite(
+                    ui,
+                    screen,
+                    &camera,
+                    screen_scale,
+                    texture,
+                    &bullet.sprite,
+                    bullet.x,
+                    bullet.y,
+                    z,
+                    bullet.angle,
+                    1.0,
+                );
+                continue;
+            }
             let width = bullet.sprite.width as usize;
             let height = bullet.sprite.height as usize;
             if width == 0 || height == 0 {
