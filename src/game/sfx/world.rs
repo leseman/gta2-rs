@@ -18,8 +18,10 @@ use super::*;
 /// gameplay code; this enum is the catalogue of the sounds that are known.
 /// The names of the sounds are in [`super::sfx_names`].
 ///
-/// The sounds are not played yet; the gameplay code of the world sounds will
-/// use them.
+/// The sounds played so far: the steps of the feet (`footstep_sound`),
+/// the sounds of the weapons (`weapon_sound`) and the sound of a punch
+/// that hits.  What else the original game plays still has to be
+/// mapped.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::game) enum WorldSfx {
@@ -312,6 +314,41 @@ impl WorldSfx {
     pub(in crate::game) fn name(self) -> &'static str {
         sound_name(Bank::Downtown.name(), self.entry()).unwrap_or("SFX_UNKNOWN")
     }
+}
+
+/// The sound a weapon makes when it is fired.
+///
+/// The original names are `SFX_`...; which weapon makes which sound
+/// (`Weapon::pistol_5DD860`, `Weapon::smg_5DDD20`, `Weapon::shotgun_5DD290`,
+/// `Weapon::dual_pistol_5DDA70`, `Weapon::rocket_5E3850`,
+/// `Weapon::flamethrower_5DD0F0`, `Weapon::silence_smg`,
+/// `Weapon::shocker_5E06B0`...).  Weapons that are not guns or whose
+/// sound is not in the bank (`Molotov`, `Grenade`, the vehicle weapons)
+/// have no sound; `RocketLaunchFail`, `WaterCannon`, `ArmBomb` and the
+/// explosions are known sounds in the bank but their event is not
+/// mapped here.
+pub(in crate::game) fn weapon_sound(kind: crate::weapons::WeaponType) -> Option<WorldSfx> {
+    use crate::weapons::WeaponType as Weapon;
+    Some(match kind {
+        // The pistol; the dual pistol has two pistols.
+        Weapon::Pistol | Weapon::DualPistol => WorldSfx::PistolShot,
+        // The machine gun.
+        Weapon::Smg => WorldSfx::MachineGun,
+        // The silenced machine gun.
+        Weapon::SilencedSmg => WorldSfx::SilencedMachineGun,
+        // The shotgun.
+        Weapon::Shotgun => WorldSfx::Shotgun,
+        // The rocket launcher.
+        Weapon::Rocket => WorldSfx::RocketLauncher,
+        // The flame thrower.
+        Weapon::Flamethrower => WorldSfx::FlameThrower,
+        // The electro gun (shocker): `SFX_TAZER`.
+        Weapon::ElectroGun => WorldSfx::Tazer,
+        // The thrown weapons (molotov, grenade) and everything else:
+        // no sound mapped.  `ArmBomb`, `RocketLaunchFail`, `WaterCannon`
+        // exist in the bank but no event plays them.
+        _ => return None,
+    })
 }
 
 /// The sound of the steps of a foot on a tile of a surface group.

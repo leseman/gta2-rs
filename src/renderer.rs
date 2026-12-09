@@ -178,6 +178,15 @@ pub struct PlayerInput {
     pub prev_weapon: bool,
 }
 
+/// A sound-making event of a weapon or an attack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeaponSound {
+    /// A weapon was fired; which sound depends on which weapon.
+    Fire(crate::weapons::WeaponType),
+    /// A punch hit a ped.
+    PunchHit,
+}
+
 /// A step taken by the player on the floor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Footstep {
@@ -292,6 +301,8 @@ pub struct MapRenderer {
     pub radio_station_name: Option<String>,
     /// The steps of the player taken since `take_footsteps` was called.
     pub(in crate::renderer) footsteps: Vec<Footstep>,
+    /// The sounds of weapons and attacks since `take_weapon_sounds`.
+    pub(in crate::renderer) weapon_sounds: Vec<WeaponSound>,
     /// Duration of a frame in seconds (used for timer countdown).
     pub frame_dt: f32,
 }
@@ -347,6 +358,7 @@ impl MapRenderer {
             radio_station_timer: 0.0,
             radio_station_name: None,
             footsteps: Vec::new(),
+            weapon_sounds: Vec::new(),
             frame_dt: 1.0 / 60.0,
         })
     }
@@ -826,6 +838,11 @@ impl MapRenderer {
         std::mem::take(&mut self.footsteps)
     }
 
+    /// The sounds of weapons and attacks since this was called.
+    pub fn take_weapon_sounds(&mut self) -> Vec<WeaponSound> {
+        std::mem::take(&mut self.weapon_sounds)
+    }
+
     /// The world's 30 Hz logic tick.
     ///
     /// The engine updates the whole world on its logic tick, no matter what
@@ -879,6 +896,15 @@ impl MapRenderer {
                     // weapon pulls the trigger every tick - the weapon's reload
                     // timer decides how often that really is a shot.
                     if player.attacking && player.has_weapon() {
+                        if player.weapons.current_kind()
+                            == Some(crate::weapons::WeaponType::ElectroGun)
+                            && player.attack_edge
+                        {
+                            // The electro gun shocks without shots; its
+                            // sound plays when it is pulled.
+                            self.weapon_sounds
+                                .push(WeaponSound::Fire(crate::weapons::WeaponType::ElectroGun));
+                        }
                         if player.has_throwable() {
                             // The throwable weapons are charged while the button
                             // is held (`Weapon::pull_trigger_5E3670`).
@@ -903,6 +929,13 @@ impl MapRenderer {
                             }
                         } else {
                             shots = player.weapons.fire(player.angle);
+                            if !shots.is_empty() {
+                                // A weapon shot: which sound it makes
+                                // depends on which weapon was fired.
+                                if let Some(kind) = player.weapons.current_kind() {
+                                    self.weapon_sounds.push(WeaponSound::Fire(kind));
+                                }
+                            }
                             // The double fire rate power-up halves the time
                             // the weapon needs before it fires again.
                             if !shots.is_empty()

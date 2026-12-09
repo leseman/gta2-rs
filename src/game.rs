@@ -48,7 +48,7 @@ mod state;
 // submodule's `use super::*;` picks them up.
 pub(in crate::game) use crate::map::*;
 pub(in crate::game) use crate::radio::RadioPlayer;
-pub(in crate::game) use crate::renderer::{MapRenderer, PlayerInput, PlayerSprites};
+pub(in crate::game) use crate::renderer::{MapRenderer, PlayerInput, PlayerSprites, WeaponSound};
 pub(in crate::game) use crate::save;
 pub(in crate::game) use crate::scr::{ScrCar, ScrFile, ScrObject};
 pub(in crate::game) use crate::sty::{SpritePalette, StyFile};

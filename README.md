@@ -112,15 +112,26 @@ every city; only the samples of the sounds that belong to a city are
 different in each of them.  The rebuild reads the banks of the cities and
 knows the name of every sound.
 
-The first sound of the world played is the **steps of the feet**: which
-sound a step makes depends on the *surface group* of the tile under the
-ped (`SPEC` in the style file of the city), which names the material.
-Concrete floors play concrete steps; grass, dirt and gravel play
-grass/gravel steps; metal, electrified and metal walls play metal
-steps; wood plays wooden steps; a tile in no group counts as concrete;
-one of four variants of a step is picked per step.  A ped that stands
-on water - which in this rebuild kills - takes no step; a ped in a car
-takes no steps.  The other sounds of the world are not played yet.
+The sounds played are:
+
+- **Steps of the feet**: which sound a step makes depends on the
+  *surface group* of the tile under the ped (`SPEC` in the style file
+  of the city), which names the material.  Concrete floors play concrete
+  steps; grass, dirt and gravel play grass/gravel steps; metal,
+  electrified and metal walls play metal steps; wood plays wooden
+  steps; a tile in no group counts as concrete; one of four variants
+  of a step is picked per step.  A ped that stands on water - which in
+  this rebuild kills - takes no step; a ped in a car takes no steps.
+- **Weapons** (all guns): the pistol and the dual pistol, the machine
+  gun, the silenced machine gun, the shotgun, the rocket launcher, the
+  flame thrower and the electro gun each make their own sound when
+  fired; one sound per pull, however many pellets or shots.  The
+  molotov, the grenade and the rest are silent for now.
+- **A punch that hits** a ped.
+
+The other sounds of the world (explosions, hits, impacts, peds,
+engines, sirens, pickups, ...) are in the banks and are named
+(`sfx_names`), but not played yet.
 
 ### When the game cannot find the data
 

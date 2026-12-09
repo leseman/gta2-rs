@@ -462,6 +462,7 @@ fn test_renderer() -> MapRenderer {
         radio_station_timer: 0.0,
         radio_station_name: None,
         footsteps: Vec::new(),
+        weapon_sounds: Vec::new(),
         frame_dt: 1.0 / 60.0,
     }
 }
@@ -3146,6 +3147,7 @@ fn bare_renderer() -> MapRenderer {
         radio_station_timer: 0.0,
         radio_station_name: None,
         footsteps: Vec::new(),
+        weapon_sounds: Vec::new(),
         frame_dt: 1.0 / 60.0,
     }
 }
@@ -6399,4 +6401,87 @@ fn the_steps_of_the_player_are_reported() {
     // The variants cycle through the four sounds of a step.
     let variants: Vec<u8> = steps.iter().map(|step| step.variant).take(4).collect();
     assert_eq!(variants, vec![1, 2, 3, 4]);
+}
+
+/// A fired weapon reports which weapon fired; it is one sound per
+/// pull, not per pellet.
+#[test]
+fn a_weapon_shot_is_reported() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(10.5, 10.5, 2.0, 0.0, PlayerSprites::default(), None);
+    if let Some(player) = renderer.player.as_mut() {
+        player
+            .weapons
+            .set_ammo_rounds(crate::weapons::WeaponType::Shotgun, 30);
+        player
+            .weapons
+            .set_current_index(crate::weapons::WeaponType::Shotgun.index() as i16);
+    }
+    renderer.update_player(
+        PlayerInput {
+            attack: true,
+            ..PlayerInput::default()
+        },
+        &map,
+        GAME_TICK,
+    );
+    let sounds = renderer.take_weapon_sounds();
+    assert!(
+        sounds.contains(&WeaponSound::Fire(crate::weapons::WeaponType::Shotgun)),
+        "a shotgun shot was reported: {sounds:?}"
+    );
+    // A shotgun fires five pellets but makes one sound.
+    assert_eq!(
+        sounds
+            .iter()
+            .filter(|sound| matches!(sound, WeaponSound::Fire(_)))
+            .count(),
+        1,
+        "{sounds:?}"
+    );
+}
+
+/// A punch that hits a ped reports it; a punch that hits nothing does
+/// not.
+#[test]
+fn a_punch_that_hits_is_reported() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(10.5, 10.5, 2.0, 0.0, PlayerSprites::default(), None);
+
+    // A punch that hits nothing.
+    renderer.update_player(
+        PlayerInput {
+            attack: true,
+            ..PlayerInput::default()
+        },
+        &map,
+        GAME_TICK,
+    );
+    assert!(
+        !renderer
+            .take_weapon_sounds()
+            .contains(&WeaponSound::PunchHit),
+        "a punch that hits nothing makes no sound"
+    );
+
+    // A punch that hits a ped.
+    renderer.spawn_pedestrian(&map, 10.55, 10.5, 2.0, 0.0);
+    // Let the rising edge reset.
+    renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+    renderer.update_player(
+        PlayerInput {
+            attack: true,
+            ..PlayerInput::default()
+        },
+        &map,
+        GAME_TICK,
+    );
+    assert!(
+        renderer
+            .take_weapon_sounds()
+            .contains(&WeaponSound::PunchHit),
+        "a punch that hits a ped makes a sound"
+    );
 }

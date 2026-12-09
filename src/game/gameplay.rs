@@ -488,6 +488,9 @@ impl GameApp {
         // on.  The sound comes from the bank of the city, the variant is
         // one of the four sounds of a step.
         let mut footsteps = Vec::new();
+        // The sounds of weapons and attacks: which weapon was fired, a
+        // punch that hit.
+        let mut weapon_sounds = Vec::new();
         let dt = self.frame_dt;
         // Set when the player enters or leaves a car this frame.  The radio
         // is started or stopped below, once the renderer borrow is released.
@@ -531,6 +534,7 @@ impl GameApp {
                     renderer.update_player(player_input, gmp_map, dt);
                 }
                 footsteps = renderer.take_footsteps();
+                weapon_sounds = renderer.take_weapon_sounds();
             }
         }
 
@@ -541,6 +545,20 @@ impl GameApp {
         for step in footsteps {
             if let Some(sound) = footstep_sound(step.surface, step.variant) {
                 self.play_world_sfx(sound);
+            }
+        }
+
+        // The weapons and attacks of the player make their sounds.
+        for event in weapon_sounds {
+            match event {
+                WeaponSound::Fire(kind) => {
+                    if let Some(sound) = weapon_sound(kind) {
+                        self.play_world_sfx(sound);
+                    }
+                }
+                WeaponSound::PunchHit => {
+                    self.play_world_sfx(WorldSfx::PunchHit);
+                }
             }
         }
 

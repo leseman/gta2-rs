@@ -16,8 +16,9 @@ small local scripts. The game binary was not launched for this research.
   they keep their own volume (`cd_vol`, not `sfx_vol`) and are played
   apart, as they are.  Sound effects are at `sfx_vol`.  When no audio
   device can be opened, sounds fall back to WAV + `afplay`, or stay
-  silent.  A `SoundEvent`-style catalogue exists (`WorldSfx`); the
-  first world sound played is **the steps of the feet**.
+  silent.  A `SoundEvent`-style catalogue exists (`WorldSfx`); world
+  sounds played so far are **the steps of the feet**, **the sounds of
+  the weapons** (all guns) and **a punch that hits**.
 - **Menu UI SFX are played from the sound bank of the original game**
   (`data/audio/fstyle.sdt` + `data/audio/fstyle.raw`):
   - The parser is in `game/sfx.rs`: it reads the 24-byte records of the
@@ -82,6 +83,48 @@ small local scripts. The game binary was not launched for this research.
   206..=209); bank of the city (`MapSelection::sound_bank()`); volume
   `settings.sfx_vol`.  `GameApp::play_world_sfx`; called from
   `game/gameplay.rs`.
+
+## The weapons (guns) and the punch — weapon sounds
+
+- **Trigger**: `renderer::tick_world` reports `WeaponSound::Fire(kind)`
+  when a weapon produces shots; one sound per pull, not per pellet (a
+  shotgun's five pellets are one sound; the dual pistol's two are one;
+  auto-fire plays per shot produced).  `kind` is `WeaponType`.  The
+  electro gun (shocker) shocks without shots; `WeaponSound::Fire(ElectroGun)`
+  is emitted when it is pulled.  A punch (`Char_Anim_state::Punching`;
+  unarmed attack) reports `WeaponSound::PunchHit` when at least one
+  living ped in range was hit (`PED_HALF_SIZE`; `Char::Attack_54DD70`
+  per the comment); `hit_any`.  `MapRenderer::take_weapon_sounds`.
+- **Mapping** `weapon_sound(kind)` (`game/sfx/world.rs`):
+
+  | weapon | sound |
+  |---|---|
+  | `Pistol`, `DualPistol` | `SFX_PISTOL_SHOT` (`PistolShot`, 311) |
+  | `Smg` | `SFX_MACHINE_GUN` (`MachineGun`, 312) |
+  | `SilencedSmg` | `SFX_SILENCED_MGUN` (`SilencedMachineGun`, 313) |
+  | `Shotgun` | `SFX_SHOTGUN` (`Shotgun`, 314) |
+  | `Rocket` | `SFX_ROCKET_LAUNCHER` (`RocketLauncher`, 315) |
+  | `Flamethrower` | `SFX_FLAME_THROWER` (`FlameThrower`, 316) |
+  | `ElectroGun` | `SFX_TAZER` (`Tazer`, 318) |
+  | punch hit | `SFX_PUNCH_HIT` (`PunchHit`, 59) |
+  | `Molotov`, `Grenade`, `CarBomb`, `OilStain`, `CarMines`, `CarSmg`, `TankMainGun`, `FireTruckGun`, `FireTruckFlamethrower`, `ArmyGunJeep`, `Weapon11..14`, `Weapon23`, ... | no sound mapped yet |
+
+  **Known in the bank, event not mapped:** `WaterCannon` (317),
+  `ArmBomb` (319), `RocketLaunchFail` (171; a rocket launcher that
+  cannot fire - which event triggers it in the original has to be
+  checked); explosions (`SmallExplosion`, `MediumExplosion`,
+  `LargeExplosion`; which explosion type plays which in the original
+  has to be checked); bullets hitting peds/cars/walls (`BulletPed`,
+  `BulletCar`, `BulletWall`); `BulletPed` (`SFX_BULLET_PED`
+  42), `BulletCar`, `BulletWall`; thrown
+  grenade/molotov sounds: no record of theirs in the name table of the
+  original found; nothing invented.  Whether `ElectroGun` sound plays
+  per press or per shock, whether a punch sound plays per hit or per
+  punch, per-shot sounds vs. loops for automatics and flame, and the
+  exact trigger conditions **still have to be checked in the real
+  game**; which explosion type a rocket/molotov/grenade uses is known
+  in the original (`explosion_type::small_18`, molotov flame...) but
+  the sound event mapping is not verified.
 
 ## File layout observed
 
@@ -376,12 +419,16 @@ see *The steps of the feet* above).
    not affected.
 4. **District SFX not all played yet.** The banks of the cities are read
    and their sounds are named (`game/sfx_names.rs`), and the catalogue
-   of the sounds the gameplay code may use is `WorldSfx` (`game/sfx.rs`).
-   The first sound played is the steps of the feet (`footstep_sound`
-   maps surface groups; `FUN_0041b0d0`).  What is missing for the rest
-   is the *when*: which event of the game plays which sound (that needs
-   the original game or the engine as evidence); which group sounds
-   like which material **still has to be checked in the real game**.
+   of the sounds the gameplay code may use is `WorldSfx` (`game/sfx.rs`,
+   `sfx/world.rs`).  The sounds played are the steps of the feet
+   (`footstep_sound` maps surface groups; `FUN_0041b0d0`), the sounds
+   of the weapons (`weapon_sound`; `Char::Attack_54DD70`,
+   `Weapon::pistol_5DD860`, `Weapon::smg_5DDD20`, ...) and a punch
+   that hits.  What is missing for the rest is the *when*: which event
+   of the game plays which sound (that needs the original game or the
+   engine as evidence); which group sounds like which material;
+   several trigger details **still have to be checked in the real
+   game**.
 5. **The banks of the cities are big.** Each of them is ~6 MB of samples;
    the player keeps the banks it has read in the memory (up to ~18 MB for the
    three cities plus the front end).  The sounds of the cities are read when
@@ -590,12 +637,15 @@ Done:
    Music and radio stay separate with `cd_vol`.
 2. **A `SoundEvent`/request API.** The renderer emits semantic events;
    `WorldSfx` names the sounds; `GameApp::play_world_sfx` resolves a
-   sound to a bank entry and plays it.  First renderer event:
-   `Footstep` (`surface`, `variant`).  Sound event: the steps of the
-   feet.  Cheat sounds, menu sounds go through `play_sfx_id`.  (More
-   events: `SoundEvent` can grow in `gameplay`/`renderer`.)
-3. **The first world sound: footsteps.** See *The steps of the feet*
-   above.  `GameApp::play_world_sfx` called from `game/gameplay.rs`.
+   sound to a bank entry and plays it.  Renderer events: `Footstep`
+   (`surface`, `variant`); `WeaponSound::Fire(WeaponType)`,
+   `WeaponSound::PunchHit`.  Sounds: the steps of the feet; the sounds
+   of the weapons; a punch that hits.  Cheat sounds, menu sounds go
+   through `play_sfx_id`.  (More events: `SoundEvent` can grow in
+   `gameplay`/`renderer`.)
+3. **The world sounds played.** Footsteps - see *The steps of the
+   feet* above; weapons - see *The weapons (guns) and the punch*;
+   `GameApp::play_world_sfx` called from `game/gameplay.rs`.
 4. **Volume**: SFX volume `settings.sfx_vol`; sounds read it when they
    are played; SFX volume changes preview a sound; music volume
    `cd_vol` restarts music.  No separate mute rule.  Menus over a
@@ -606,9 +656,10 @@ Done:
 Still open (for later sounds):
 1. **Looped/environmental sounds**: a different model (start/stop
    handles); the loop points read from the banks are not used.
-2. **More high-value events**: gunshots, explosions, car crash/horn,
-   damage, pickups, engines, sirens, ... using mapped `bil`/`wil`/`ste`
-   entries, once the *when* is known from the original.
+2. **More high-value events**: explosions, car crash/horn, damage,
+   pickups, engines, sirens, thrown weapons, bullets hitting, peds,
+   ... using mapped `bil`/`wil`/`ste` entries, once the *when* is
+   known from the original.
 3. **3D sound**: panning, distance, priority, ducking, voice limits.
 4. **Spatial audio**: not in scope for this step.
 

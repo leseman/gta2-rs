@@ -1767,7 +1767,6 @@ impl MapRenderer {
         // The punch hits on the rising edge of the attack button and
         // damages peds within one tile in front of the player.
         if player.attack_edge && player.weapons.current().is_none() {
-            let (sin, cos) = player.angle.to_radians().sin_cos();
             // The punch reaches about one tile in front of the player.
             let (px, py) = (player.x, player.y);
             let mut hit_any = false;
@@ -1786,6 +1785,10 @@ impl MapRenderer {
                     set_ped_repulsion(ped, angle);
                     hit_any = true;
                 }
+            }
+            if hit_any {
+                // The sound of a punch that hits.
+                self.weapon_sounds.push(WeaponSound::PunchHit);
             }
         }
 

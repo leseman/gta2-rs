@@ -941,4 +941,27 @@ mod tests {
         assert_eq!(footstep_sound(1, 0), Some(WorldSfx::FootstepConcrete(1)));
         assert_eq!(footstep_sound(1, 5), Some(WorldSfx::FootstepConcrete(4)));
     }
+
+    /// The weapons make their sounds when they are fired.
+    #[test]
+    fn the_weapons_make_their_sounds() {
+        use crate::weapons::WeaponType as Weapon;
+        assert_eq!(weapon_sound(Weapon::Pistol), Some(WorldSfx::PistolShot));
+        assert_eq!(weapon_sound(Weapon::DualPistol), Some(WorldSfx::PistolShot));
+        assert_eq!(weapon_sound(Weapon::Smg), Some(WorldSfx::MachineGun));
+        assert_eq!(
+            weapon_sound(Weapon::SilencedSmg),
+            Some(WorldSfx::SilencedMachineGun)
+        );
+        assert_eq!(weapon_sound(Weapon::Shotgun), Some(WorldSfx::Shotgun));
+        assert_eq!(weapon_sound(Weapon::Rocket), Some(WorldSfx::RocketLauncher));
+        assert_eq!(
+            weapon_sound(Weapon::Flamethrower),
+            Some(WorldSfx::FlameThrower)
+        );
+        assert_eq!(weapon_sound(Weapon::ElectroGun), Some(WorldSfx::Tazer));
+        assert_eq!(weapon_sound(Weapon::Grenade), None, "no sound mapped");
+        assert_eq!(weapon_sound(Weapon::Molotov), None, "no sound mapped");
+        assert_eq!(weapon_sound(Weapon::CarBomb), None, "not a ped weapon");
+    }
 }
