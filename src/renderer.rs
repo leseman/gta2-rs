@@ -294,6 +294,19 @@ pub struct MapRenderer {
     /// from the `CARI` `rating` byte; the rebuild keeps them together and
     /// picks by the zone's good/bad ratios.
     pub(in crate::renderer) traffic_models: TrafficModels,
+    /// The RNG stream of the traffic (`TrafficSpawner`).
+    ///
+    /// The engine uses one global RNG (`gRng_6F6784`) for everything, but
+    /// the rebuild gives the traffic its own stream, so that spawning a
+    /// traffic car does not change the pedestrians (see
+    /// `docs/cars-traffic-plan.md`, Phase 0).
+    pub(in crate::renderer) traffic_rng: PedRng,
+    /// The indices of the cars that were removed since the last call of
+    /// [`MapRenderer::take_removed_car_indices`].
+    ///
+    /// The radio station of a car is remembered by its index, so the game
+    /// has to move the stations of the cars behind a removed car.
+    pub(in crate::renderer) removed_car_indices: Vec<usize>,
     /// Brightness adjustment factor for the final render (0.5..1.5, default 1.0).
     /// This is applied as a multiplier to the final color after all lighting
     /// calculations, effectively adjusting overall scene brightness.
@@ -357,6 +370,8 @@ impl MapRenderer {
             dummy_look: None,
             traffic_counter: 0,
             traffic_models,
+            traffic_rng: PedRng(0x7F4A_7C15),
+            removed_car_indices: Vec::new(),
             brightness: 1.0,
             radio_station_timer: 0.0,
             radio_station_name: None,

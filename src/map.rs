@@ -674,6 +674,27 @@ impl GmpMap {
         self.blocks.get(block_id as usize)
     }
 
+    /// The highest block of the column at (x, y) and the level it is at.
+    ///
+    /// The engine's `Map_0x370::FindHighestBlockForCoord_4E4C30`: the
+    /// traffic spawner looks at the highest block of a column to find out
+    /// whether there is a road there.
+    pub fn highest_block_at(&self, x: i32, y: i32) -> Option<(i32, &BlockInfo)> {
+        if !(0..256).contains(&x) || !(0..256).contains(&y) {
+            return None;
+        }
+        let column = self.columns[y as usize * 256 + x as usize].as_ref()?;
+        for (i, &block_id) in column.block_ids.iter().enumerate().rev() {
+            if block_id == 0 {
+                continue;
+            }
+            let block = self.blocks.get(block_id as usize)?;
+            let level = column.offset as i32 + i as i32;
+            return Some((level, block));
+        }
+        None
+    }
+
     /// The block under the feet of a ped at (x, y, z).
     ///
     /// The block whose top the ped stands on: the highest block of the

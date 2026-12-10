@@ -3079,7 +3079,14 @@ tells whether the player is above a parked car (the landing spot is blocked).
 | ped/player collision box | 0.2 × 0.2 tile | same | fixed in rework |
 | bullet vs ped | the sprite of the ped | same | fixed in rework (§36.1.1) |
 
-## 37. The traffic cars: roads, spawning and driving **[investigated, not yet implemented]**
+## 37. The traffic cars: roads, spawning and driving **[partly implemented in gta2-rs]**
+
+The facts in this section come from the decompiled engine sources of the
+public RE projects `CriminalRETeam/gta2_re` (the files `Source/Car.cpp`,
+`Source/CarAI.cpp`, `Source/Fix16_Rect.cpp`, `Source/RouteFinder.cpp` and
+`Source/map_0x370.cpp`, every function marked with the address it has in
+the original `10.5.exe`) and `reG2-project/reG2`.  The rebuild follows
+them; §37.5 says how far it has got.
 
 ### 37.1 The road blocks and their arrows
 
@@ -3113,12 +3120,34 @@ A green arrow shows the way a car may drive, a red arrow the way it must
 not.  The direction to angle mapping is
 `ReturnAngleFromRoadDirection_4F7940`: up = 180 (north), right = 90 (east),
 down = 0 (south), left = 270 (west) - the same convention as §24.
-Note that the engine's `road_direction` and the map's `gmp_arrow_direction`
-number left and right the other way round (the source says so explicitly).
 
-`Map_0x370::GetArrowDirectionFromBlock_4E5FC0` returns the direction of the
-first green arrow it finds (up, right, down or left), so a car can always
-tell which way the road it stands on runs.
+The engine has two enums for the four directions and they number left and
+right the other way round (`map_0x370.hpp`): `gmp_arrow_direction` has
+`LEFT_3 = 3` and `RIGHT_4 = 4`, while `road_direction` has `right_3 = 3`
+and `left_4 = 4`.  The *meanings* agree: the green right arrow (0x02) is
+the direction `road_direction::right_3` (3) and the green left arrow
+(0x01) is `road_direction::left_4` (4).  `Fix16_Rect::
+EveryTileMatchesArrowType_59DFB0` makes that mapping explicit:
+
+| `road_direction` | angle | green nibble that has to match |
+|---|---|---|
+| 1 = up | 180 | `0x04` (`green_up_4`) |
+| 2 = down | 0 | `0x08` (`green_down_8`) |
+| 3 = right | 90 | `0x02` (`green_right_2`) |
+| 4 = left | 270 | `0x01` (`green_left_1`) |
+
+The comparison is an **exact** one: the whole green nibble has to be equal
+to the wanted arrow, so a tile with the green arrows "up and down" does not
+match "up".  89.7 % of the 14 058 road blocks of `wil.gmp` at level 1 have
+exactly one green arrow, which fits that rule.
+
+`Map_0x370::GetArrowDirectionFromBlock_4E5FC0` returns the direction of a
+block: it looks at the arrows in the order **right, down, left, up** and
+takes the first one it finds.  It counts the red arrows as well
+(`HasBlockDesiredArrow_588CA0` with the type `green_or_red_3`), and its
+second argument flips the result: with `bDontFlip = true` the direction of
+the arrow is returned, with `false` the opposite one.  The traffic AI
+always asks with `true`.
 
 ### 37.2 The traffic spawner
 
@@ -3126,35 +3155,64 @@ tell which way the road it stands on runs.
 player's cameras.  For every camera that follows something,
 `MakeTrafficForCurrCamera_5832C0`:
 
-1. computes a density scale from the camera's padded view bounds:
+1. refuses to spawn when 16 recycled cars exist
+   (`field_28_recycled_cars + field_40_proto_recycled_cars != 16`);
+2. computes a density scale from the camera's padded view bounds:
    `(width * height) / 86 * wanted_traffic_scale`, where the scale is 1.0 for
    no wanted level, 0.6 at police_3, 0.8 at police_2/fbi and 0.4 at
-   swat/army;
-2. rolls `rng(5)` and tries `SpawnTrafficCar_582480` from the screen edges
-   (spawn type 1 = top, 2 = bottom, 3 = right, 4 = left; the second argument
-   is the road direction the car drives in, the third the one it may not)
-   until one of them succeeds.
+   swat/army.  The padded bounds are the view bounds plus three quarters of
+   a tile on every side (`Camera::UpdateBoundaries_435B90`);
+3. rolls `rng(5)` and walks the four edges of the view in the order of the
+   rolled case.  Every case has its own order and its own side of the view
+   (`field_8_spawn_side`, 0 or 1) to start on:
+
+   | case | side | the edges it tries |
+   |---|---|---|
+   | 0 | 1 | top, bottom, left, right |
+   | 1 | 0 | bottom, left, right, top |
+   | 2 | 1 | left, right, top, bottom |
+   | 3 | 0 | right, top, bottom, left |
+   | 4 | 1 | top, bottom, left, right |
+
+   The edges are the spawn types of `SpawnTrafficCar_582480`: 1 = top, 2 =
+   bottom, 3 = right, 4 = left.  Every edge comes with the direction the
+   car drives in: top = down, bottom = up, left = right, right = left.
 
 `SpawnTrafficCar_582480(spawn_type, arrow_direction, blocked_direction)`:
 
 1. gives up when 16 recycled cars exist, the direction is the blocked one or
-   spawning is blocked;
+   spawning is blocked (`field_54_spawn_block > 0`);
 2. takes the car model's collision box (`w`/`h` pixels through
-   `PixelsToFix16`), swaps them for the vertical directions and scales them
-   by 1.5 along the driving axis;
-3. starts 5 tiles outside the view edge and walks inwards along the edge,
-   looking for a block whose surface is a road (type 1), that is not a
-   gradient slope, and where the *whole* 5 tile column ahead matches the
-   wanted arrow type (`Fix16_Rect::EveryTileMatchesArrowType_59DFB0`);
-4. counts the free road ahead (1 to 4 tiles), picks a lane slot
-   (`GetLaneOffset_5838E0`: -2, -1, +1 or +2 tiles, 0 for the only tile)
-   and a speed band with `GetRandomTrafficSpeed_583750`:
-   slow = 0.03 .. 0.2, medium = 0.2 .. 0.3, fast = 0.3 .. 0.4 tiles per
-   logic tick;
-5. refuses to spawn when the zone's `car_density` is 0, when the model
-   category is `k_traffic_none` or when the spawn rect is blocked, visible
-   to a player or overlaps another zone;
-6. spawns the car with `CarManager::SpawnCarAtCorrectZ_WithScale(x, y,
+   `PixelsToFix16`), swaps the width and the height for the horizontal
+   directions (`SwapIf3or4_41FE40`) and scales them by 1.5 along the
+   driving axis;
+3. starts 5 tiles outside the view edge (`kFpFive_6FF6D4`) and one tile
+   before its first corner, and walks along the edge until
+   `IsInsideCameraEdge_582360` says that it has left the view.  On the
+   first side the walk stops one tile before the far corner of the view,
+   on the second side one tile after it;
+4. looks for a block whose surface is a road (type 1), that is not a
+   gradient slope (`IsFlatRoadAt_583870`), and whose rectangle - the
+   rectangle of the car itself - lies completely on tiles with the wanted
+   arrow (`Fix16_Rect::EveryTileMatchesArrowType_59DFB0`);
+5. counts the road lanes next to the tile: the two lanes towards the lower
+   coordinates and the two towards the higher ones.  The lanes are the
+   tiles of the road that lie side by side across it, and
+   `GetLaneOffset_5838E0` gives their distance from the middle of the
+   road: -2, -1, 0, +1 and +2 tiles;
+6. picks the lane of the car from the speed band and a roll from 0 to 99:
+   a fast car takes the outer lane (two thirds of the time), a medium one
+   the middle of the road and a slow one the inner lane.  The speed band
+   comes from the top speed of the car model (`GetRandomTrafficSpeed_
+   583750`): a top speed of 0.3 or more is fast (0.3 .. 0.4 tiles per
+   logic tick), one of 0.2 or more is medium (0.2 .. 0.3) and everything
+   below is slow (0.03 .. 0.2);
+7. refuses to spawn when the zone's `car_density` is 0, when the model
+   category is `k_traffic_none` or when the spawn rect is blocked or
+   visible to a player;
+8. rolls the chance that the car appears at all: a fast car only when the
+   roll is below 33, a medium one below 67 and a slow one always;
+9. spawns the car with `CarManager::SpawnCarAtCorrectZ_WithScale(x, y,
    angle, model, 1.0)` at the tile centre (`floor(x) + 0.5`), gives it a
    random remap (`Car::AssignRandomRemap_43A7D0`), a driver ped
    (`Car::SpawnDriverPed`), AI control (`Car::InitCarAIControl_440590`),
@@ -3165,6 +3223,13 @@ ratios pick good / bad / police / gang / average cars.  The lists are built
 by `CarManager::DistributeCarsByRating_444980` from the `CARI` `rating`
 byte - a rating below 10 is a "bad" car (added `rating % 10` times), 10..19
 "average", 20..29 "good" and 99 keeps the model out of the traffic.
+
+The same function computes the **spawn threshold** of the player: the car
+density of the zone (0..1000) and the density scale of the view give a
+number from 0 to 99, and `100 - density` is the number of ticks between two
+cars (`Player::field_682_traffic_spawn_threshold`).  The counter
+(`Player::field_680_traffic_spawn_counter`) grows every tick
+(`Player::Service_5687F0`) and is reset when a car appears.
 
 ### 37.3 The driving AI
 
@@ -3206,6 +3271,14 @@ input, forces, steering, max speed and collision each step; the car's sprite
 position and rotation are then taken from the physics
 (`UpdateCarAndTrailerSpriteFromPhysics_5636C0`).
 
+The numbers of the simulation are **not** in the game files but in the
+`.gci` file of the city (`data/nyc.gci`): every car model has its mass,
+thrust, top speed, brake friction, steering and gear multipliers.  The
+engine reads it with `CarInfoTable::LoadModelPhysics_4546D0` into
+`ModelPhysics` (`field_24_thrust`, `field_28_max_speed`, ...).  The top
+speed of the model is what the traffic spawner uses to pick the speed band
+of a car.
+
 ### 37.5 What this means for the rebuild
 
 Everything the traffic needs is already parsed: the map has the road blocks
@@ -3213,6 +3286,30 @@ and their arrows, the `CARI` chunk has the footprints, remaps and ratings,
 and the zones carry `car_density` and the model ratios.  The parked cars
 of the level script are already drawn and collide; the traffic adds a
 movement model on top of them.
+
+What the rebuild does today (see `docs/cars-traffic-plan.md` for the plan
+of the rest):
+
+* the traffic is spawned from the four edges of the view, five tiles
+  outside it, in the order of the engine's five cases, with the engine's
+  density formula and its spawn threshold (`src/renderer/traffic/spawn.rs`);
+* the tiles of the car's rectangle have to carry the wanted green arrow,
+  the whole green nibble has to be equal to it
+  (`src/renderer/traffic/arrows.rs`);
+* the car takes one of the five lanes of the road and gets a speed of the
+  band of its top speed - the top speed itself is a placeholder until the
+  `.gci` file is read;
+* the cars read the arrow of their block, turn towards it, drive along
+  their heading, brake for the cars and the pedestrians in their way and
+  are taken off the road when they are too far away from the player
+  (`src/renderer/traffic/drive.rs`);
+* the traffic has its own random number stream, so that it does not change
+  the behaviour of the pedestrians.
+
+What is still missing: the physics of the car (the `.gci` file), the
+driver peds, the route finder of the AI (the junctions, the red arrows
+and the lane keeping), the police and the gang cars, the traffic lights
+and the engine sound.
 
 ## 38. The credits roll **[implemented in gta2-rs]**
 

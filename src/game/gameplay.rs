@@ -538,6 +538,17 @@ impl GameApp {
             }
         }
 
+        // The cars that the traffic took off the road shift the indices of
+        // the cars behind them, so the radio stations have to follow.
+        let removed_cars = self
+            .map_renderer
+            .as_mut()
+            .map(|renderer| renderer.take_removed_car_indices())
+            .unwrap_or_default();
+        for index in removed_cars {
+            self.move_car_radio_stations(index);
+        }
+
         // The car radio takes over from the city ambience while the player
         // is driving, and the ambience comes back when they get out.
         self.on_car_state_change(entered_car, left_car);

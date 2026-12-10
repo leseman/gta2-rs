@@ -4,42 +4,68 @@ This document records the current state of the car/traffic implementation, the
 gaps against the original engine, the defects to fix first, a phased plan, and
 the questions that need another agent with Ghidra/REA access.
 
-Research was done by reading the source and the RE notes only. The game binary
-was not launched. No implementation was done as part of this research.
+The engine behaviour is taken from the decompiled sources of the public RE
+projects `CriminalRETeam/gta2_re` and `reG2-project/reG2`; see
+`docs/game-re.md` §37 for the facts and the addresses of the functions.
 
 ## Bottom line
 
-Traffic is a **partial kinematic prototype**, not an engine-faithful
-implementation:
+Traffic is a **partial implementation**, not an engine-faithful one:
 
 - Parked cars, base car sprites/remaps, collision footprints, basic entry/exit,
   and bullet damage/explosion are implemented.
-- Spawning and movement exist, but several control-flow and coordinate bugs
-  make them unreliable.
+- The spawning follows the engine: the four edges of the view, five tiles
+  outside it, the density formula of the engine, the exact green arrows of the
+  road blocks and the five lanes of a road.
+- The driving is still a kinematic approximation: the cars follow the arrow of
+  their block, but they have no physics, no route finder and no drivers.
 - Driving physics, driver peds, traffic lights, wrecks/damaged-car deltas,
   trailers, proper AI, and engine audio are missing.
-- `docs/game-re.md` §37 still says traffic is "not yet implemented"; that is
-  stale relative to the code.
+- The car models of the traffic have no top speed yet, because the `.gci` file
+  of the original game is not read.
 
-At the time of writing, `cargo test` passes: 339 tests, 0 failures. The working
-tree is otherwise clean apart from the untracked `notes/GTA2 Scripting.doc`.
+At the time of writing, `cargo test --lib` passes: 520 tests, 0 failures.
+
+## The modules of the traffic
+
+The traffic lives in `src/renderer/traffic.rs` and its submodules, so that no
+file grows too large:
+
+| file | what is in it |
+|---|---|
+| `src/renderer/traffic.rs` | the types (`ParkedCarSprite`, `TrafficState`, `TrafficModels`), the damage of the cars, the removal of a car and the tick that runs the whole traffic system |
+| `src/renderer/traffic/arrows.rs` | the road arrows of the map blocks, the `road_direction` values and the lanes of a road |
+| `src/renderer/traffic/spawn.rs` | the spawner: the density of the traffic, the edges of the view, the lanes, the car models and the speed bands |
+| `src/renderer/traffic/drive.rs` | the driving: the arrow of the road, the speed, the collisions and the cars that leave the view |
+
+The phases below add their files to the same place:
+
+| phase | new file | what is in it |
+|---|---|---|
+| 1 | `src/cars.rs` | the `CARI` fields that are still missing and the parsing of the `.gci` file (`ModelPhysics`) |
+| 2 | `src/renderer/traffic/spawn.rs` (grows) | the blocked direction, the spawn rectangle, the visibility and the zone checks |
+| 3 | `src/cars/physics.rs` | the `CarPhysics` component: the acceleration, the drag, the steering, the gears and the collision sweep |
+| 3 | `src/cars/player.rs` | the controls of the player behind the wheel |
+| 4 | `src/renderer/traffic/ai.rs` | the route finder of the AI: the junctions, the red arrows and the lane keeping |
+| 5 | `src/cars/damage.rs` | the damage of the cars, the wrecks and the blast damage |
+| 6 | `src/renderer/traffic/lights.rs` | the traffic lights and their phases |
 
 ## Capability table
 
 | Area | Status | Evidence | Gap |
 |---|---|---|---|
-| Road blocks + arrows | Implemented | `map.rs:342-363`, `traffic.rs:275-296` | Only first green arrow is used; red arrows ignored. |
-| Zone car density/ratios | Partial | `map.rs:106-129`, `map.rs:1228-1234` | `police_car_ratio` and `gang_car_ratio` parsed but unused; `traffic.rs:604-621` uses only good/bad. |
-| `CARI` data | Partial | `sty.rs:95-141`, `sty.rs:439-500` | `passengers`, `wreck`, wheel/window offsets, `info_flags_2` and doors are placeholders/zero at `sty.rs:455-463`, `486-495`. |
+| Road blocks + arrows | Implemented | `map.rs:661-700`, `traffic/arrows.rs` | The red arrows are parsed but not used yet (Phase 4). |
+| Zone car density/ratios | Partial | `map.rs:106-129`, `map.rs:1228-1234` | `police_car_ratio` and `gang_car_ratio` are parsed but unused; `traffic/spawn.rs` uses only good/bad/average. |
+| `CARI` data | Partial | `sty.rs:316-363`, `sty.rs:439-500` | `passengers`, `wreck`, wheel/window offsets, `info_flags_2` and doors are placeholders/zero at `sty.rs:455-463`, `486-495`. |
 | Script parked cars | Partial | `scr.rs:131-147`, `renderer.rs:393-455` | Script trailer field at offset `0x1E` is not parsed (`ScrCar` at `scr.rs:173-186`); cab+trailer spawning missing. |
 | Base sprite + remap rendering | Implemented | `mesh.rs:613-657`, `player.rs:1977-2023`, `sty.rs:508-514` | Dents/doors/lights from `DELS`/`DELX` are not drawn (`docs/game-re.md:2738-2740`). |
 | Car collision footprint | Implemented | `renderer.rs:407-430`, `peds.rs:501-518`, `docs/game-re.md:2819-2830` | Uses axis-aligned half-extents, not rotated boxes. |
 | Enter/exit | Partial | `renderer.rs:479-561` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; exit is approximate; traffic cars are enterable despite drivers being absent. |
 | Trailer non-entry | Partial | `renderer.rs:425-430`, `sty.rs:173-175`, `mesh.rs:127-131` | Only CARI `trailer` bit is checked; scripted trailer model remains unparsed. |
-| Traffic spawner | Partial / buggy | `traffic.rs:318-568` | See defects below. |
-| Traffic AI | Partial / buggy | `traffic.rs:623-736` | Kinematic approximation; no full physics, junction logic, red-arrow avoidance, lights, or chase states. |
+| Traffic spawner | Partial | `traffic/spawn.rs` | The density, the edges, the arrows and the lanes follow the engine; the blocked direction, the spawn rectangle, the visibility and the zone checks are missing (Phase 2). |
+| Traffic AI | Partial | `traffic/drive.rs` | Kinematic approximation; no full physics, junction logic, red-arrow avoidance, lights, or chase states. |
 | Player driving | Missing | `gameplay.rs:559-564`, `renderer.rs:901-907`, `player.rs:1637-1675` | In-car mode only runs `update_world`; no gas/brake/steer/gears/handbrake/collision physics. |
-| Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs:178-252`, `docs/game-re.md:1680-1706` | Health `100` is invented; no burning wreck, blast radius, collision damage, fire, or damaged-car sprites. |
+| Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs`, `docs/game-re.md:1680-1706` | Health `100` is invented; no burning wreck, blast radius, collision damage, fire, or damaged-car sprites. |
 | Driver peds | Missing/stub | `peds.rs:59-60`, `docs/game-re.md:2650-2654` | `PedKind::CarThief` exists but its objective is not implemented; no `SpawnDriverPed`. |
 | Traffic lights | Missing | only static `LGHT` lights in `map.rs:1460-1492` | Manager cheat `skip_traffic_lights` is known (`manager-re.md:912`), but no game-side light state/phase. |
 | Engine audio | Missing | `game/audio.rs` has radio only | No engine sound tied to car state/speed. |
@@ -47,57 +73,73 @@ tree is otherwise clean apart from the untracked `notes/GTA2 Scripting.doc`.
 
 ## Defects worth fixing before adding features
 
-1. **Traffic can stop moving entirely.**
+The first ten defects were found by the review of the traffic; the ones with a
+**[fixed]** in front of them are done in Phase 0.
+
+1. **[fixed] Traffic can stop moving entirely.**
    `tick_traffic` returns immediately when the cap is reached
    (`traffic.rs:324-326`) and also returns immediately after a successful spawn
    (`traffic.rs:355-360`). `move_traffic` at line 363 therefore only runs when
    spawning fails and the count is below the cap.
+   The movement is now the first step of the tick and always runs.
 
-2. **Despawned traffic cars become permanent parked cars.**
+2. **[fixed] Despawned traffic cars become permanent parked cars.**
    `move_traffic` sets `car.traffic = None` at `traffic.rs:728-734` but leaves
    the car in `parked_cars`. They keep blocking movement and can be entered.
+   The cars that left the view are now taken out of the world
+   (`MapRenderer::remove_car`), and the player and the radio stations follow
+   the cars that shifted their index.
 
-3. **Tile lookup uses `.round()` on tile centres.**
+3. **[fixed] Tile lookup uses `.round()` on tile centres.**
    Spawns use `xi + 0.5`, but `road_arrow_at`/movement round that back with
    `car.x.round()` / `car.y.round()` (`traffic.rs:638-640`). In the current test
    map only lane offset `-1` lands on the rounded road row; other lane offsets
    lose their arrow. The passing test at `tests.rs:5614` succeeds because the
    deterministic RNG happens to choose that offset.
+   The lookup uses `floor()` now.
 
-4. **Lane offset is immediately corrected toward zero.**
+4. **[fixed] Lane offset is immediately corrected toward zero.**
    `traffic.rs:680-687` stores a lane offset, then drives `lateral_error` to
    zero. The chosen lane slot is effectively discarded.
+   The lane offset is the lane the car drives in now.
 
-5. **Movement direction is frozen.**
+5. **[fixed] Movement direction is frozen.**
    The car turns visually via `target_angle` (`traffic.rs:654-671`) but moves
    using the original `traffic.direction` (`traffic.rs:689-692`).
+   The car drives along its heading now, so it follows the road it turns onto.
 
-6. **Spawner is hard-coded rather than view-driven.**
+6. **[fixed] Spawner is hard-coded rather than view-driven.**
    Fixed `16×12` tile bounds at `traffic.rs:381-383` and hard-coded scan ranges
    at `410-420`, instead of `view_bounds()` from `renderer.rs:909-918`.
+   The spawner walks the edges of `view_bounds()` now, five tiles outside them.
 
-7. **Density formula is not the engine formula.**
+7. **[fixed] Density formula is not the engine formula.**
    `threshold = 100 - density / 5` at `traffic.rs:345-350` is an invention. The
    notes describe `(width * height) / 86 * wanted_scale` plus an `rng(5)`
    attempt loop (`docs/game-re.md:2952-2959`).
+   The rebuild uses the formula of the engine, the padded view bounds and the
+   spawn threshold of the player.
 
-8. **Cap is wrong.**
+8. **[fixed] Cap is wrong.**
    `MAX_TRAFFIC_CARS = 12` at `traffic.rs:54-58`; the engine cap is 16
    (`docs/game-re.md:2963`).
 
-9. **Car vector indices are used as stable identities.**
+9. **Partly fixed: Car vector indices are used as stable identities.**
    Player, radio stations, and debug output reference `parked_cars` by index
    (`player.rs:557`, `audio.rs:620-642`, `renderer.rs:566`). `damage_car` shifts
    indices on removal (`traffic.rs:224-238`), but radio mappings keyed by index
    are not shifted.
+   The radio stations now follow the cars that are removed; the stable ids of
+   the cars are still to come (Phase 5).
 
-10. **Traffic shares the pedestrian RNG.**
+10. **[fixed] Traffic shares the pedestrian RNG.**
     `ped_rng` drives both systems (`traffic.rs:354`, `398`, `480`, `502`,
     `530-536`), so adding traffic changes pedestrian behaviour.
+    The traffic has its own stream (`MapRenderer::traffic_rng`).
 
 ## Phased plan
 
-### Phase 0 — Fix foundations and make behaviour observable
+### Phase 0 — Fix foundations and make behaviour observable **[done]**
 
 - Separate spawn and movement in `tick_traffic`; never skip movement because a
   spawn succeeded or the cap was reached.
@@ -109,6 +151,23 @@ tree is otherwise clean apart from the untracked `notes/GTA2 Scripting.doc`.
   index stability.
 - Update `docs/game-re.md` §37 from "not implemented" to an accurate
   partial-status description.
+- Make a plan which modules (files) are required to add, so we don't end up with very large files.
+
+What Phase 0 did:
+
+- the traffic module is split into `traffic.rs`, `traffic/arrows.rs`,
+  `traffic/spawn.rs` and `traffic/drive.rs` (the table above);
+- the spawner follows the engine: the five cases of
+  `MakeTrafficForCurrCamera_5832C0`, the edges of the view five tiles outside
+  it, the density formula, the spawn threshold of the player, the exact green
+  arrow of the tiles of the car's rectangle, the five lanes of the road, the
+  speed bands and the chance that a car appears at all;
+- the cars follow the arrow of their block, drive along their heading, brake
+  for the cars and the pedestrians in their way and are taken off the road when
+  they are too far away from the player;
+- the cars that are removed shift the index of the player and of the radio
+  stations;
+- nine new tests in `src/renderer/tests.rs` and one in `src/game/tests.rs`.
 
 ### Phase 1 — Data completeness
 
@@ -117,6 +176,8 @@ tree is otherwise clean apart from the untracked `notes/GTA2 Scripting.doc`.
 - Parse the scripted trailer field from `SCR_CAR_DATA`.
 - Represent green and red arrows separately; preserve slope/gradient checks
   from the engine spawner.
+- Read the `.gci` file of the city (`data/nyc.gci`) into a `ModelPhysics`
+  table, so that every car model has its top speed, its thrust and its gears.
 - Use police/gang ratios and wanted-level scaling.
 
 ### Phase 2 — Spawner fidelity
@@ -135,6 +196,7 @@ tree is otherwise clean apart from the untracked `notes/GTA2 Scripting.doc`.
 - Keep the player/camera attached to the driven car; exit through the parsed
   door positions.
 - Reuse this physics for traffic rather than the current kinematic movement.
+- Note that car physics are determined in the `nyc.gci` file in the original GTA2 game files.
 
 ### Phase 4 — Traffic AI
 
@@ -182,3 +244,7 @@ tree is otherwise clean apart from the untracked `notes/GTA2 Scripting.doc`.
 8. Meaning of the remaining `CARI` fields and the `car_model_enum` name table.
 9. Police/gang wanted-level scaling and model selection.
 10. Save-game fields for car state, if persistence is required.
+
+Most of these questions are answered by the decompiled sources of
+`CriminalRETeam/gta2_re`; the ones that are still open are marked in
+`docs/game-re.md` §37.

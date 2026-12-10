@@ -30,18 +30,19 @@ src/
 │   ├── mixer.rs         # The mixer of the sound effects (rodio; SFX only, music/radio separate)
 │   ├── paths.rs         # Finding the game data (the game-root probe)
 │   ├── fonts.rs         # The font of the game and the fallback fonts
-│   └── tests.rs         # Game unit tests (107)
+│   └── tests.rs         # Game unit tests (156)
 ├── renderer.rs          # MapRenderer: the struct, the public API, the world tick
 ├── renderer/
 │   ├── mesh.rs          # Tile geometry, sprite decoding, the block mesh
 │   ├── player.rs        # Player character: movement, animation, physics helpers
 │   ├── peds.rs          # Pedestrian population
-│   ├── traffic.rs       # Traffic cars
+│   ├── traffic.rs       # Traffic cars: the types, the damage and the tick
+│   ├── traffic/         # `arrows` (the road arrows) + `spawn` (the spawner) + `drive` (the driving)
 │   ├── combat.rs        # Bullets, thrown objects, explosions
 │   ├── powerups.rs      # The power-ups the player collects
 │   ├── lighting.rs      # Face shading and the light grid
 │   ├── hud.rs           # Heads-up display
-│   └── tests.rs         # Renderer unit tests (146)
+│   └── tests.rs         # Renderer unit tests (169)
 ├── map.rs               # Map/collision logic
 ├── objects.rs           # Game objects
 ├── radio.rs             # Radio stations as continuous broadcasts (transmitters)
@@ -95,6 +96,22 @@ use super::peds::{Ped, ped_blocks_move_index};
 
 The parent module (`renderer.rs`) uses `pub(in crate::renderer)` for the
 same thing, because `pub(super)` there would mean the whole crate.
+
+A submodule *of* a submodule (`renderer/traffic/spawn.rs`) needs
+`pub(in crate::renderer)` for the items that the rest of the renderer has
+to see: `pub(super)` there would only mean "visible in `renderer/traffic`".
+The module itself is declared `pub(in crate::renderer) mod spawn;` in the
+parent, so that the sibling modules and the tests can reach it:
+
+```rust
+// in renderer/traffic.rs
+pub(in crate::renderer) mod arrows;
+pub(in crate::renderer) mod drive;
+pub(in crate::renderer) mod spawn;
+
+// in renderer/traffic/spawn.rs
+pub(in crate::renderer) fn spawn_traffic(&mut self, ...) -> bool { ... }
+```
 
 The `game` module and its `game/*` submodules work the same way, with
 `pub(in crate::game)` in the parent.  The game's `GameApp` is the exception:
@@ -220,7 +237,7 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 
 ### Testing
 - Run `cargo test` after every change
-- **352 tests should pass** (all in the library: 245 engine + 107 game) - all of
+- **520 tests should pass** (all in the library: 298 engine + 222 game) - all of
   them, there are no known failures
 - Add tests for new modules when possible
 

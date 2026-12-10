@@ -1,0 +1,610 @@
+//! The traffic spawner (`TrafficSpawner`).
+//!
+//! The engine's spawner puts a traffic car on a road that lies a few tiles
+//! outside the view: `SpawnTrafficCar_582480` walks along the edge of the
+//! view, five tiles outside it, and looks for a road whose tiles all carry
+//! the green arrow of the direction the car will drive.  The car then
+//! appears on one of the lanes of that road.
+//!
+//! How often a car appears is decided by the size of the view and by the
+//! car density of the zone (`MakeTrafficForCurrCamera_5832C0` and
+//! `SelectTrafficCarModel_444AB0`).
+
+use super::arrows::*;
+use super::*;
+
+/// The spawn types of `SpawnTrafficCar_582480`: the edge of the view the
+/// car comes from.
+pub(in crate::renderer) const SPAWN_TOP: u8 = 1;
+
+pub(in crate::renderer) const SPAWN_BOTTOM: u8 = 2;
+
+pub(in crate::renderer) const SPAWN_RIGHT: u8 = 3;
+
+pub(in crate::renderer) const SPAWN_LEFT: u8 = 4;
+
+/// How far outside the view the traffic appears (`kFpFive_6FF6D4`).
+pub(in crate::renderer) const TRAFFIC_SPAWN_DISTANCE: f32 = 5.0;
+
+/// The lane slots of the engine's `GetLaneOffset_5838E0`: the slot 0 is
+/// two tiles to the left of the road's middle, slot 4 two tiles to the
+/// right.
+pub(in crate::renderer) const TRAFFIC_LANE_OFFSETS: [f32; 5] = [-2.0, -1.0, 0.0, 1.0, 2.0];
+
+/// The speed bands of the traffic (`GetRandomTrafficSpeed_583750`), in
+/// tiles per logic tick.
+pub(in crate::renderer) const TRAFFIC_SPEED_SLOW: (f32, f32) = (0.03, 0.2);
+
+pub(in crate::renderer) const TRAFFIC_SPEED_MEDIUM: (f32, f32) = (0.2, 0.3);
+
+pub(in crate::renderer) const TRAFFIC_SPEED_FAST: (f32, f32) = (0.3, 0.4);
+
+/// The divisor of the traffic density (`MakeTrafficForCurrCamera_5832C0`).
+const TRAFFIC_DENSITY_DIVISOR: f32 = 86.0;
+
+/// The scale of the traffic density by the wanted level of the player.
+///
+/// The engine lowers the traffic when the police are after the player
+/// (0.6 for the wanted level 3, 0.8 for the level 2 and 0.4 for the
+/// levels 4 to 6).  The rebuild has no wanted level yet, so the scale is
+/// always 1.
+const TRAFFIC_WANTED_SCALE: f32 = 1.0;
+
+/// The top speed of a traffic car, in tiles per logic tick.
+///
+/// The engine reads the top speed of every car model from the `.gci` file
+/// of the original game (`nyc.gci`): a model with a top speed of 0.3 or
+/// more drives fast, one with 0.2 or more drives at medium speed and the
+/// rest drives slowly.  The rebuild does not read that file yet, so every
+/// car uses the same placeholder until the car physics arrive (Phase 3 of
+/// `docs/cars-traffic-plan.md`).
+const TRAFFIC_DEFAULT_MAX_SPEED: f32 = 0.25;
+
+/// The speed band of a traffic car (`GetRandomTrafficSpeed_583750`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::renderer) enum TrafficSpeedBand {
+    Slow,
+    Medium,
+    Fast,
+}
+
+impl TrafficSpeedBand {
+    /// The range of the band (tiles per logic tick).
+    pub(in crate::renderer) fn range(self) -> (f32, f32) {
+        match self {
+            TrafficSpeedBand::Slow => TRAFFIC_SPEED_SLOW,
+            TrafficSpeedBand::Medium => TRAFFIC_SPEED_MEDIUM,
+            TrafficSpeedBand::Fast => TRAFFIC_SPEED_FAST,
+        }
+    }
+}
+
+/// The speed band of a car with the given top speed.
+///
+/// `GetRandomTrafficSpeed_583750`: a top speed of 0.3 or more is fast, one
+/// of 0.2 or more is medium and everything below is slow.
+pub(in crate::renderer) fn speed_band(max_speed: f32) -> TrafficSpeedBand {
+    if max_speed >= 0.3 {
+        TrafficSpeedBand::Fast
+    } else if max_speed >= 0.2 {
+        TrafficSpeedBand::Medium
+    } else {
+        TrafficSpeedBand::Slow
+    }
+}
+
+/// The chance that a car of the band appears at all.
+///
+/// The engine rolls a number from 0 to 99: a fast car only appears when
+/// the roll is below 33, a medium one below 67 and a slow one always.
+fn spawn_chance(band: TrafficSpeedBand, roll: u32) -> bool {
+    match band {
+        TrafficSpeedBand::Fast => roll < 33,
+        TrafficSpeedBand::Medium => roll < 67,
+        TrafficSpeedBand::Slow => true,
+    }
+}
+
+/// The traffic density scale of the view (`MakeTrafficForCurrCamera_5832C0`).
+///
+/// The engine multiplies the size of the view with the wanted level of the
+/// player and divides it by 86.  It measures the *padded* view bounds
+/// (`Camera::UpdateBoundaries_435B90`): the view bounds plus three quarters
+/// of a tile on every side.
+pub(in crate::renderer) fn traffic_density_scale(view: (f32, f32, f32, f32)) -> f32 {
+    let (min_x, min_y, max_x, max_y) = view;
+    let w = max_x - min_x + 1.5;
+    let h = max_y - min_y + 1.5;
+    (w * h) / TRAFFIC_DENSITY_DIVISOR * TRAFFIC_WANTED_SCALE
+}
+
+/// The number of ticks between two traffic cars (`SelectTrafficCarModel_444AB0`).
+///
+/// The car density of the zone (0..1000) and the size of the view decide
+/// how many cars there are: the density of the zone is a per mille of the
+/// maximum, the engine turns it into a number from 0 to 99 and uses the
+/// rest as the number of ticks between two cars.
+pub(in crate::renderer) fn traffic_spawn_threshold(zone: &ZoneInfo, density_scale: f32) -> u16 {
+    let density_calc = zone.car_density as f32 / 1000.0;
+    let density = ((100.0 * density_scale * density_calc) as i32).clamp(0, 99);
+    (100 - density) as u16
+}
+
+/// The spawn case of `MakeTrafficForCurrCamera_5832C0`.
+///
+/// Every case starts on one side of the view (`field_8_spawn_side`) and
+/// walks the four edges in its own order.  The pairs are the spawn type
+/// (the edge of the view) and the arrow direction (the way the car
+/// drives).
+fn spawn_case(case: u32) -> (u8, &'static [(u8, u8)]) {
+    match case {
+        0 => (
+            1,
+            &[
+                (SPAWN_TOP, ROAD_DOWN),
+                (SPAWN_BOTTOM, ROAD_UP),
+                (SPAWN_LEFT, ROAD_RIGHT),
+                (SPAWN_RIGHT, ROAD_LEFT),
+            ],
+        ),
+        1 => (
+            0,
+            &[
+                (SPAWN_BOTTOM, ROAD_UP),
+                (SPAWN_LEFT, ROAD_RIGHT),
+                (SPAWN_RIGHT, ROAD_LEFT),
+                (SPAWN_TOP, ROAD_DOWN),
+            ],
+        ),
+        2 => (
+            1,
+            &[
+                (SPAWN_LEFT, ROAD_RIGHT),
+                (SPAWN_RIGHT, ROAD_LEFT),
+                (SPAWN_TOP, ROAD_DOWN),
+                (SPAWN_BOTTOM, ROAD_UP),
+            ],
+        ),
+        3 => (
+            0,
+            &[
+                (SPAWN_RIGHT, ROAD_LEFT),
+                (SPAWN_TOP, ROAD_DOWN),
+                (SPAWN_BOTTOM, ROAD_UP),
+                (SPAWN_LEFT, ROAD_RIGHT),
+            ],
+        ),
+        _ => (
+            1,
+            &[
+                (SPAWN_TOP, ROAD_DOWN),
+                (SPAWN_BOTTOM, ROAD_UP),
+                (SPAWN_LEFT, ROAD_RIGHT),
+                (SPAWN_RIGHT, ROAD_LEFT),
+            ],
+        ),
+    }
+}
+
+/// The start position of the scan along an edge of the view.
+///
+/// `SpawnTrafficCar_582480` starts five tiles outside the edge of the
+/// view and one tile before its first corner; the side of the view tells
+/// it from which corner the walk starts.
+fn spawn_start(view: (f32, f32, f32, f32), spawn_type: u8, side: u8) -> (f32, f32, f32, f32) {
+    let (min_x, min_y, max_x, max_y) = view;
+    let (first_x, step_x) = if side == 0 {
+        (min_x - 1.0, 1.0)
+    } else {
+        (max_x + 1.0, -1.0)
+    };
+    let (first_y, step_y) = if side == 0 {
+        (min_y - 1.0, 1.0)
+    } else {
+        (max_y + 1.0, -1.0)
+    };
+    match spawn_type {
+        SPAWN_TOP => (first_x, min_y - TRAFFIC_SPAWN_DISTANCE, step_x, 0.0),
+        SPAWN_BOTTOM => (first_x, max_y + TRAFFIC_SPAWN_DISTANCE, step_x, 0.0),
+        SPAWN_LEFT => (min_x - TRAFFIC_SPAWN_DISTANCE, first_y, 0.0, step_y),
+        _ => (max_x + TRAFFIC_SPAWN_DISTANCE, first_y, 0.0, step_y),
+    }
+}
+
+/// Is the position still on the edge of the view?
+///
+/// `TrafficSpawner::IsInsideCameraEdge_582360` bounds the walk along the
+/// edge: on the first side the walk stops one tile before the far corner
+/// of the view, on the second side one tile after it.
+fn inside_camera_edge(
+    spawn_type: u8,
+    x: f32,
+    y: f32,
+    side: u8,
+    view: (f32, f32, f32, f32),
+) -> bool {
+    let (min_x, min_y, max_x, max_y) = view;
+    match spawn_type {
+        SPAWN_TOP | SPAWN_BOTTOM => {
+            if side == 0 {
+                x < max_x - 1.0
+            } else {
+                x > min_x + 1.0
+            }
+        }
+        _ => {
+            if side == 0 {
+                y < max_y - 1.0
+            } else {
+                y > min_y + 1.0
+            }
+        }
+    }
+}
+
+/// Do all the tiles of the rectangle around the position carry the arrow?
+///
+/// `Fix16_Rect::EveryTileMatchesArrowType_59DFB0`: every tile of the
+/// rectangle has to be a road whose green arrow is exactly the wanted
+/// one.
+fn every_tile_matches_arrow(
+    map: &GmpMap,
+    level: i32,
+    center_x: f32,
+    center_y: f32,
+    half_w: f32,
+    half_h: f32,
+    dir: u8,
+) -> bool {
+    let left = (center_x - half_w).floor() as i32;
+    let right = (center_x + half_w).floor() as i32;
+    let top = (center_y - half_h).floor() as i32;
+    let bottom = (center_y + half_h).floor() as i32;
+    for tile_y in top..=bottom {
+        for tile_x in left..=right {
+            let Some(block) = map.block_at(tile_x, tile_y, level) else {
+                return false;
+            };
+            if !block_matches_arrow(block.arrows, dir) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Is the lane at the given tile a road with the wanted arrow?
+///
+/// The engine checks the lanes next to the spawn tile with
+/// `IsFlatRoadAt_583870` (a flat road) and with
+/// `EveryTileMatchesArrowType_59DFB0` (the arrow of the direction).
+fn lane_matches(map: &GmpMap, tile_x: i32, tile_y: i32, dir: u8, half_w: f32, half_h: f32) -> bool {
+    let Some((level, block)) = map.highest_block_at(tile_x, tile_y) else {
+        return false;
+    };
+    if block.block_type() != BlockType::Road || slope_gradient(block.slope_type).is_some() {
+        return false;
+    }
+    every_tile_matches_arrow(
+        map,
+        level,
+        tile_x as f32 + 0.5,
+        tile_y as f32 + 0.5,
+        half_w,
+        half_h,
+        dir,
+    )
+}
+
+impl MapRenderer {
+    /// Spawn a traffic car for the zone of the player.
+    ///
+    /// `TrafficSpawner::MakeTrafficForCurrCamera_5832C0`: the size of the
+    /// view and the car density of the zone decide how often a car
+    /// appears, the RNG picks the edge of the view it comes from.
+    pub(in crate::renderer) fn spawn_traffic(&mut self, map: &GmpMap, zone: &ZoneInfo) -> bool {
+        // The engine refuses to have more than 16 recycled cars.
+        if self.traffic_car_count() >= MAX_TRAFFIC_CARS {
+            return false;
+        }
+        let Some(player) = self.player.as_ref() else {
+            return false;
+        };
+        let view = self.view_bounds(player.z);
+        let density_scale = traffic_density_scale(view);
+        let threshold = traffic_spawn_threshold(zone, density_scale);
+        // The counter of the engine's player
+        // (`field_680_traffic_spawn_counter`) has to reach the threshold
+        // before a car appears.
+        if self.traffic_counter < threshold {
+            return false;
+        }
+        // The engine picks one of five cases with the RNG; every case has
+        // its own order of the edges of the view and its own side to
+        // start on.
+        let (side, edges) = spawn_case(self.traffic_rng.int(5));
+        for &(spawn_type, arrow_direction) in edges {
+            if self.try_spawn_traffic(map, zone, spawn_type, arrow_direction, side, view) {
+                if self.traffic_counter > threshold {
+                    self.traffic_counter -= threshold;
+                } else {
+                    self.traffic_counter = 0;
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Try to spawn a traffic car on the given edge of the view.
+    ///
+    /// `SpawnTrafficCar_582480(spawn_type, arrow_direction,
+    /// blocked_direction)` walks along the edge of the view, five tiles
+    /// outside it, and looks for a road whose tiles all carry the green
+    /// arrow of the direction the car drives.
+    pub(in crate::renderer) fn try_spawn_traffic(
+        &mut self,
+        map: &GmpMap,
+        zone: &ZoneInfo,
+        spawn_type: u8,
+        arrow_direction: u8,
+        side: u8,
+        view: (f32, f32, f32, f32),
+    ) -> bool {
+        let (mut x, mut y, step_x, step_y) = spawn_start(view, spawn_type, side);
+        loop {
+            if !(0.0..255.0).contains(&x) || !(0.0..255.0).contains(&y) {
+                return false;
+            }
+            if self.spawn_at(map, zone, x, y, arrow_direction) {
+                return true;
+            }
+            x += step_x;
+            y += step_y;
+            if !inside_camera_edge(spawn_type, x, y, side, view) {
+                return false;
+            }
+        }
+    }
+
+    /// Try to spawn a traffic car at the given world position.
+    ///
+    /// The engine's spawner looks at the tiles of the car's rectangle: they
+    /// have to be flat road with the green arrow of the direction the car
+    /// drives.  The car then takes one of the lanes of the road
+    /// (`GetLaneOffset_5838E0`).
+    fn spawn_at(
+        &mut self,
+        map: &GmpMap,
+        zone: &ZoneInfo,
+        x: f32,
+        y: f32,
+        arrow_direction: u8,
+    ) -> bool {
+        let tile_x = x.floor() as i32;
+        let tile_y = y.floor() as i32;
+        let Some((level, block)) = map.highest_block_at(tile_x, tile_y) else {
+            return false;
+        };
+        // The traffic only drives on flat roads (`IsFlatRoadAt_583870`).
+        if block.block_type() != BlockType::Road || slope_gradient(block.slope_type).is_some() {
+            return false;
+        }
+        let nav_x = tile_x as f32 + 0.5;
+        let nav_y = tile_y as f32 + 0.5;
+
+        // The model of the car decides how big it is; the engine swaps the
+        // width and the height of a car that drives sideways
+        // (`SwapIf3or4_41FE40`) and makes its rectangle a half longer
+        // along the way it drives.
+        let Some(model) = self.pick_traffic_model(zone) else {
+            return false;
+        };
+        let car_info = self.car_info_of(model);
+        let (mut half_w, mut half_h) = car_info
+            .as_ref()
+            .map(|c| (c.w as f32 / 128.0, c.h as f32 / 128.0))
+            .unwrap_or((0.4, 0.4));
+        if matches!(arrow_direction, ROAD_RIGHT | ROAD_LEFT) {
+            std::mem::swap(&mut half_w, &mut half_h);
+            half_w *= 1.5;
+        } else {
+            half_h *= 1.5;
+        }
+
+        // The tiles of the car's rectangle have to carry the arrow of the
+        // direction the car drives.
+        if !every_tile_matches_arrow(map, level, nav_x, nav_y, half_w, half_h, arrow_direction) {
+            return false;
+        }
+
+        // The zone of the spawn position decides whether there is any
+        // traffic there at all.
+        let spawn_zone = map.zone_info_at(nav_x as i32, nav_y as i32);
+        if spawn_zone.car_density == 0 {
+            return false;
+        }
+
+        // The speed of the car comes from its top speed (the `.gci` file
+        // of the original game).
+        let (band, speed) = self.traffic_speed();
+
+        // The lanes next to the tile: the engine counts the road tiles
+        // around the spawn tile and picks the lane the car drives on.
+        let (step_x, step_y) = lane_step(arrow_direction);
+        let mut first_idx = 2usize;
+        let mut last_idx = 2usize;
+        if lane_matches(
+            map,
+            tile_x - step_x as i32,
+            tile_y - step_y as i32,
+            arrow_direction,
+            half_w,
+            half_h,
+        ) {
+            first_idx = 1;
+        }
+        if lane_matches(
+            map,
+            tile_x - 2 * step_x as i32,
+            tile_y - 2 * step_y as i32,
+            arrow_direction,
+            half_w,
+            half_h,
+        ) {
+            first_idx = 0;
+        }
+        if lane_matches(
+            map,
+            tile_x + step_x as i32,
+            tile_y + step_y as i32,
+            arrow_direction,
+            half_w,
+            half_h,
+        ) {
+            last_idx = 3;
+        }
+        if lane_matches(
+            map,
+            tile_x + 2 * step_x as i32,
+            tile_y + 2 * step_y as i32,
+            arrow_direction,
+            half_w,
+            half_h,
+        ) {
+            last_idx = 4;
+        }
+
+        // The engine picks the lane by the speed band and a roll from 0 to
+        // 99: a fast car takes the outer lane, a slow one the inner.
+        let front = TRAFFIC_LANE_OFFSETS[last_idx];
+        let back = TRAFFIC_LANE_OFFSETS[first_idx];
+        let middle = (back + front) / 2.0;
+        let lane_offset = match band {
+            TrafficSpeedBand::Fast => match self.traffic_rng.int(100) {
+                0 => front,
+                1 | 2 => middle,
+                _ => back,
+            },
+            TrafficSpeedBand::Medium => {
+                if self.traffic_rng.int(100) > 1 {
+                    middle
+                } else {
+                    front
+                }
+            }
+            TrafficSpeedBand::Slow => front,
+        };
+
+        // The car appears in the middle of the tile of its lane.
+        let (offset_x, offset_y) = perpendicular_offset(arrow_direction, lane_offset);
+        let spawn_x = (tile_x as f32 + offset_x).floor() + 0.5;
+        let spawn_y = (tile_y as f32 + offset_y).floor() + 0.5;
+
+        // The engine rolls the chance that the car appears at all.
+        if !spawn_chance(band, self.traffic_rng.int(100)) {
+            return false;
+        }
+
+        // A remap: either one of the remaps of the car or none.
+        let remap = car_info
+            .as_ref()
+            .and_then(|c| {
+                if c.remaps.is_empty() {
+                    None
+                } else {
+                    Some(c.remaps[self.traffic_rng.int(c.remaps.len() as u32) as usize])
+                }
+            })
+            .unwrap_or(0);
+
+        // Decode the sprite of the car.
+        let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
+        let sprite_index = car_info
+            .as_ref()
+            .map(|c| c.sprite as usize + bases[0] as usize)
+            .unwrap_or(0);
+        let sprite = match self.sty_file.parse_sprite(
+            &self.pal_data,
+            sprite_index,
+            crate::sty::SpritePalette::CarRemap(remap),
+        ) {
+            Some(s) => s,
+            None => {
+                // Fallback dummy sprite for tests
+                StySprite {
+                    width: 32,
+                    height: 32,
+                    pixels: vec![255; 32 * 32 * 4],
+                }
+            }
+        };
+
+        let angle = angle_of_direction(arrow_direction);
+        self.parked_cars.push(ParkedCarSprite {
+            model: model as u16,
+            x: spawn_x,
+            y: spawn_y,
+            z: level as f32 + 1.0,
+            rotation: angle,
+            remap,
+            half_w: car_info.as_ref().map(|c| c.w as f32 / 128.0).unwrap_or(0.4),
+            half_h: car_info.as_ref().map(|c| c.h as f32 / 128.0).unwrap_or(0.4),
+            enterable: true,
+            sprite,
+            texture: None,
+            traffic: Some(TrafficState {
+                direction: arrow_direction,
+                target_angle: angle,
+                speed,
+                max_speed: speed,
+                lane_offset,
+            }),
+            health: CAR_MAX_HEALTH,
+        });
+        true
+    }
+
+    /// The `CARI` entry of a car model.
+    fn car_info_of(&self, model: u8) -> Option<crate::sty::StyCarInfo> {
+        self.sty_file
+            .car_info()?
+            .into_iter()
+            .find(|c| c.model == model)
+    }
+
+    /// The speed of a traffic car (`GetRandomTrafficSpeed_583750`).
+    ///
+    /// The band of the speed comes from the top speed of the car model; the
+    /// speed itself is a random value inside the band.
+    fn traffic_speed(&mut self) -> (TrafficSpeedBand, f32) {
+        let band = speed_band(TRAFFIC_DEFAULT_MAX_SPEED);
+        let (lo, hi) = band.range();
+        let roll = self.traffic_rng.int(100) as f32 / 100.0;
+        (band, lo + roll * (hi - lo))
+    }
+
+    /// The model of the next traffic car (`SelectTrafficCarModel_444AB0`).
+    ///
+    /// The ratios of the zone decide how often a good, a bad or an average
+    /// car appears; the police and the gang cars come with the wanted
+    /// level and are not there yet (Phase 1 of
+    /// `docs/cars-traffic-plan.md`).
+    pub(in crate::renderer) fn pick_traffic_model(&mut self, zone: &ZoneInfo) -> Option<u8> {
+        let value = self.traffic_rng.int(1000);
+        let good_ratio = zone.good_car_ratio.max(0) as u32;
+        let bad_ratio = zone.bad_car_ratio.max(0) as u32;
+        let list = if value < good_ratio {
+            &self.traffic_models.good
+        } else if value < good_ratio + bad_ratio {
+            &self.traffic_models.bad
+        } else {
+            &self.traffic_models.average
+        };
+        if list.is_empty() {
+            return None;
+        }
+        let index = self.traffic_rng.int(list.len() as u32) as usize;
+        Some(list[index])
+    }
+}

@@ -856,6 +856,37 @@ fn car_radio_assigns_a_station_per_car_and_keeps_it() {
     assert_eq!(app.car_radio_stations[&1], second);
 }
 
+/// The radio stations move with the cars when a car is removed.
+///
+/// The cars are remembered by their index, so a car that the traffic takes
+/// off the road shifts the indices of all the cars behind it.
+#[test]
+fn the_car_radio_stations_move_with_the_cars() {
+    let mut app = test_app();
+    app.car_radio_stations.insert(0, 3);
+    app.car_radio_stations.insert(1, 4);
+    app.car_radio_stations.insert(2, 5);
+
+    // The car with the index 1 is gone.
+    app.move_car_radio_stations(1);
+
+    assert_eq!(
+        app.car_radio_stations.get(&0),
+        Some(&3),
+        "the first car keeps its station"
+    );
+    assert_eq!(
+        app.car_radio_stations.get(&1),
+        Some(&5),
+        "the third car moved one place to the front"
+    );
+    assert_eq!(
+        app.car_radio_stations.len(),
+        2,
+        "the station of the removed car is gone"
+    );
+}
+
 #[test]
 fn cycling_the_car_radio_wraps_around() {
     // 11 stations + "Radio off" = 12 total options

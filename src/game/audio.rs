@@ -788,6 +788,28 @@ impl GameApp {
             .and_then(|p| p.car_index())
     }
 
+    /// The radio stations of the cars behind a car that was removed.
+    ///
+    /// The cars are remembered by their index, so a car that is taken off
+    /// the road shifts the indices of all the cars behind it.  The station
+    /// of the removed car is gone, the stations of the others move one
+    /// place to the front.
+    pub(super) fn move_car_radio_stations(&mut self, removed: usize) {
+        // The stations of the cars behind the removed one.
+        let behind: Vec<(usize, u32)> = self
+            .car_radio_stations
+            .iter()
+            .filter(|(&index, _)| index > removed)
+            .map(|(&index, &station)| (index - 1, station))
+            .collect();
+        // The cars in front keep their station, the station of the removed
+        // car is gone and the ones behind move one place to the front.
+        self.car_radio_stations.retain(|&index, _| index < removed);
+        for (index, station) in behind {
+            self.car_radio_stations.insert(index, station);
+        }
+    }
+
     /// The radio station assigned to the car the player is driving.
     ///
     /// The first time the player enters a car the station is picked at

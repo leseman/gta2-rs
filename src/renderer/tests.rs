@@ -22,7 +22,12 @@ use super::player::{
     PLAYER_WALK_SPEED, RESPAWN_INVINCIBILITY, RUN_FRAMES, STANDING_FRAMES, WALK_FRAMES,
 };
 use super::powerups::{PowerUp, POWERUP_DURATION};
-use super::traffic::{ParkedCarSprite, TrafficModels, BLOCK_ARROW_LEFT, CAR_MAX_HEALTH};
+use super::traffic::arrows::{
+    BLOCK_ARROW_DOWN, BLOCK_ARROW_LEFT, BLOCK_ARROW_RIGHT, BLOCK_ARROW_UP, ROAD_DOWN, ROAD_LEFT,
+    ROAD_RIGHT, ROAD_UP,
+};
+use super::traffic::spawn::TRAFFIC_LANE_OFFSETS;
+use super::traffic::{ParkedCarSprite, TrafficModels, CAR_MAX_HEALTH, MAX_TRAFFIC_CARS};
 use super::*;
 use crate::map::SlopeGradient;
 use crate::sty_font::TextStyle;
@@ -458,6 +463,8 @@ fn test_renderer() -> MapRenderer {
         dummy_look: None,
         traffic_counter: 0,
         traffic_models: TrafficModels::default(),
+        traffic_rng: PedRng(0x7F4A_7C15),
+        removed_car_indices: Vec::new(),
         brightness: 1.0,
         radio_station_timer: 0.0,
         radio_station_name: None,
@@ -3143,6 +3150,8 @@ fn bare_renderer() -> MapRenderer {
         dummy_look: None,
         traffic_counter: 0,
         traffic_models: TrafficModels::default(),
+        traffic_rng: PedRng(0x7F4A_7C15),
+        removed_car_indices: Vec::new(),
         brightness: 1.0,
         radio_station_timer: 0.0,
         radio_station_name: None,
@@ -6153,13 +6162,21 @@ fn landing_on_a_ped_pushes_it_aside() {
     );
 }
 
-/// A map with a road on the level 1 (its top at z = 2.0) and pavement
-/// everywhere else, for the traffic tests.
+/// The red arrow bits of a road block (the high nibble of the arrow byte).
+const RED_ARROW_LEFT: u8 = 0x10;
+const RED_ARROW_RIGHT: u8 = 0x20;
+const RED_ARROW_UP: u8 = 0x40;
+const RED_ARROW_DOWN: u8 = 0x80;
+
+/// A map for the traffic tests.
 ///
-/// The road is at y = 121 (where the spawner checks) and has a green
-/// arrow to the left, so a car that spawns on the right edge drives west.
-fn road_map() -> GmpMap {
+/// Every position of `roads` is a road tile at level 1 (its top is at
+/// z = 2.0) with the given arrows; every other position is pavement at
+/// level 0.
+fn traffic_map(roads: &[(i32, i32, u8)]) -> GmpMap {
     use crate::map::Column;
+    // The block table: the air, the pavement and one road block per
+    // arrow value.
     let mut blocks = vec![
         BlockInfo {
             left: 0,
@@ -6179,32 +6196,54 @@ fn road_map() -> GmpMap {
             arrows: 0,
             slope_type: 2, // block 1 = pavement (ground at z=0)
         },
-        BlockInfo {
+    ];
+    let mut road_blocks: Vec<(u8, u16)> = Vec::new();
+    for &(_, _, arrows) in roads {
+        if road_blocks.iter().any(|(a, _)| *a == arrows) {
+            continue;
+        }
+        let id = blocks.len() as u16;
+        blocks.push(BlockInfo {
             left: 0,
             right: 0,
             top: 0,
             bottom: 0,
             lid: 0,
-            arrows: BLOCK_ARROW_LEFT,
-            slope_type: 1, // block 2 = road with left arrow (z=1) - matches leftward driving from right edge
-        },
-    ];
+            arrows,
+            slope_type: 1, // a road
+        });
+        road_blocks.push((arrows, id));
+    }
+    // The road tile of every column.
+    let mut road_ids = vec![0u16; 256 * 256];
+    for &(x, y, arrows) in roads {
+        let id = road_blocks
+            .iter()
+            .find(|(a, _)| *a == arrows)
+            .expect("the block of the road")
+            .1;
+        road_ids[y as usize * 256 + x as usize] = id;
+    }
     let mut base = vec![[0u16; 256]; 256];
     let mut columns = vec![None; 256 * 256];
-    for y in 0..256 {
-        for x in 0..256 {
-            base[y][x] = 1; // has a column
-                            // Road at y=121 (where the spawner checks), pavement elsewhere
-            let block_ids = if y == 121 {
-                vec![1, 2] // pavement at z=0, road at z=1
+    for y in 0..256i32 {
+        for x in 0..256i32 {
+            base[y as usize][x as usize] = 1; // has a column
+            let road = road_ids[y as usize * 256 + x as usize];
+            let column = if road == 0 {
+                Column {
+                    height: 1,
+                    offset: 0,
+                    block_ids: vec![1], // just pavement at z=0
+                }
             } else {
-                vec![1] // just pavement at z=0
+                Column {
+                    height: 2,
+                    offset: 0,
+                    block_ids: vec![1, road], // pavement at z=0, road at z=1
+                }
             };
-            columns[y * 256 + x] = Some(Column {
-                height: if y == 121 { 2 } else { 1 },
-                offset: 0,
-                block_ids,
-            });
+            columns[y as usize * 256 + x as usize] = Some(column);
         }
     }
     GmpMap {
@@ -6232,38 +6271,90 @@ fn road_map() -> GmpMap {
     }
 }
 
+/// A map with a road on the level 1 (its top at z = 2.0) and pavement
+/// everywhere else, for the traffic tests.
+///
+/// The road is at y = 121 (where the spawner checks) and has a green
+/// arrow to the left, so a car that spawns on the right edge drives west.
+fn road_map() -> GmpMap {
+    let roads: Vec<(i32, i32, u8)> = (0..256).map(|x| (x, 121, BLOCK_ARROW_LEFT)).collect();
+    traffic_map(&roads)
+}
+
+/// A renderer with a player in the middle of the road and the car models
+/// the traffic may use.
+fn traffic_renderer() -> MapRenderer {
+    let mut renderer = test_renderer();
+    renderer.set_player(100.0, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.traffic_models.good = vec![13]; // model 13 is a standard car
+    renderer.traffic_models.bad = vec![14];
+    renderer.traffic_models.average = vec![15];
+    renderer
+}
+
+/// A car with a traffic state, for the traffic tests.
+fn traffic_car(x: f32, y: f32, half_w: f32, half_h: f32, direction: u8) -> ParkedCarSprite {
+    let mut car = test_car(x, y, half_w, half_h);
+    let angle = match direction {
+        ROAD_UP => 180.0,
+        ROAD_RIGHT => 90.0,
+        ROAD_LEFT => 270.0,
+        _ => 0.0,
+    };
+    car.rotation = angle;
+    car.traffic = Some(super::traffic::TrafficState {
+        direction,
+        target_angle: angle,
+        speed: 0.2,
+        max_speed: 0.2,
+        lane_offset: 0.0,
+    });
+    car
+}
+
+/// Ticks the traffic until a car appears and returns the number of cars.
+///
+/// The density of the zone decides how many ticks pass between two cars,
+/// so a test that wants a car has to wait for it.
+fn tick_until_traffic(renderer: &mut MapRenderer, map: &GmpMap, ticks: usize) -> usize {
+    for _ in 0..ticks {
+        renderer.tick_traffic(map);
+        if renderer.traffic_car_count() > 0 {
+            break;
+        }
+    }
+    renderer.traffic_car_count()
+}
+
 /// Traffic cars spawn on roads and drive along them.
 #[test]
 fn traffic_cars_spawn_and_drive() {
     let map = road_map();
+    let mut renderer = traffic_renderer();
 
-    let mut renderer = test_renderer();
-    renderer.set_player(100.0, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
-    renderer.screen_rect = ped_screen();
-
-    // Add some traffic models
-    renderer.traffic_models.good = vec![13]; // model 13 is a standard car
-    renderer.traffic_models.bad = vec![14];
-
-    // First tick: should try to spawn
-    renderer.tick_traffic(&map);
-    assert_eq!(
-        renderer.parked_cars.len(),
-        1,
-        "one traffic car should spawn"
-    );
-    let car_idx = renderer.parked_cars.len() - 1;
     assert!(
-        renderer.parked_cars[car_idx].traffic.is_some(),
+        tick_until_traffic(&mut renderer, &map, 300) > 0,
+        "a traffic car should spawn"
+    );
+    let car = &renderer.parked_cars[0];
+    assert!(
+        car.traffic.is_some(),
         "spawned car should have traffic state"
     );
+    // The road has the green arrow to the left, so the car drives west.
+    assert_eq!(
+        car.traffic.as_ref().expect("the traffic state").direction,
+        ROAD_LEFT,
+        "the car follows the arrow of the road"
+    );
 
-    // Tick a few times: car should drive west (decrease x) because road has left arrows
-    let initial_x = renderer.parked_cars[car_idx].x;
+    // Tick a few times: the car should drive west (decrease x).
+    let initial_x = renderer.parked_cars[0].x;
     for _ in 0..10 {
         renderer.tick_traffic(&map);
     }
-    let final_x = renderer.parked_cars[car_idx].x;
+    let final_x = renderer.parked_cars[0].x;
     assert!(
         final_x < initial_x,
         "car should have driven west: {} -> {}",
@@ -6280,14 +6371,12 @@ fn traffic_cars_spawn_and_drive() {
 #[test]
 fn the_traffic_car_stands_on_the_road() {
     let map = road_map();
-    let mut renderer = test_renderer();
-    renderer.set_player(100.0, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
-    renderer.screen_rect = ped_screen();
-    renderer.traffic_models.good = vec![13];
-    renderer.traffic_models.bad = vec![14];
+    let mut renderer = traffic_renderer();
 
-    renderer.tick_traffic(&map);
-    assert_eq!(renderer.parked_cars.len(), 1, "one traffic car spawned");
+    assert!(
+        tick_until_traffic(&mut renderer, &map, 300) > 0,
+        "one traffic car spawned"
+    );
     let car = &renderer.parked_cars[0];
     assert_eq!(car.z, 2.0, "the car stands on the top of the road block");
     // The car blocks the player: the player is on the same level.
@@ -6296,6 +6385,271 @@ fn the_traffic_car_stands_on_the_road() {
         ped_blocks_move_index(&positions, None, car.x, car.y, 2.0).is_some(),
         "the car blocks the player"
     );
+}
+
+/// The traffic moves on every tick, even when no new car appears.
+///
+/// The engine's spawner and the driving AI are two separate steps: a car
+/// that is already on the road keeps driving while the spawner looks for
+/// a place for the next one.
+#[test]
+fn the_traffic_moves_on_every_tick() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer
+        .parked_cars
+        .push(traffic_car(108.5, 121.5, 0.45, 0.45, ROAD_LEFT));
+
+    let initial_x = renderer.parked_cars[0].x;
+    for _ in 0..10 {
+        renderer.tick_traffic(&map);
+    }
+    assert!(
+        renderer.parked_cars[0].x < initial_x,
+        "the car drives west: {} -> {}",
+        initial_x,
+        renderer.parked_cars[0].x
+    );
+    assert_eq!(
+        renderer.traffic_car_count(),
+        1,
+        "the traffic did not grow: the counter of the zone is not reached yet"
+    );
+}
+
+/// The traffic never grows over the cap of the engine's 16 cars.
+#[test]
+fn the_traffic_never_grows_over_the_cap() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    for i in 0..MAX_TRAFFIC_CARS {
+        renderer
+            .parked_cars
+            .push(traffic_car(108.5 + i as f32, 121.5, 0.45, 0.45, ROAD_LEFT));
+    }
+    let zone = map.zone_info_at(100, 120);
+    assert!(
+        !renderer.spawn_traffic(&map, &zone),
+        "the spawner refuses to add a 17th car"
+    );
+    assert_eq!(renderer.traffic_car_count(), MAX_TRAFFIC_CARS);
+}
+
+/// The traffic spawns on all four edges of the view.
+///
+/// The engine's `SpawnTrafficCar_582480` walks along the four edges of the
+/// view, five tiles outside it: a car that comes from the top drives
+/// south, one from the bottom north, one from the left east and one from
+/// the right west.
+#[test]
+fn the_traffic_spawns_on_all_four_edges() {
+    // The edges of the view of the test renderer: the roads have to lie
+    // five tiles outside of them.
+    let renderer = traffic_renderer();
+    let (min_x, min_y, max_x, max_y) = renderer.view_bounds(2.0);
+    let top = min_y.floor() as i32 - 5;
+    let bottom = max_y.floor() as i32 + 5;
+    let left = min_x.floor() as i32 - 5;
+    let right = max_x.floor() as i32 + 5;
+
+    // The roads: a strip of three tiles, so that the rectangle of the car
+    // lies on the road.
+    let mut roads: Vec<(i32, i32, u8)> = Vec::new();
+    for x in 0..256 {
+        for y in [top - 1, top, top + 1] {
+            roads.push((x, y, BLOCK_ARROW_DOWN));
+        }
+        for y in [bottom - 1, bottom, bottom + 1] {
+            roads.push((x, y, BLOCK_ARROW_UP));
+        }
+    }
+    for y in 0..256 {
+        for x in [left - 1, left, left + 1] {
+            roads.push((x, y, BLOCK_ARROW_RIGHT));
+        }
+        for x in [right - 1, right, right + 1] {
+            roads.push((x, y, BLOCK_ARROW_LEFT));
+        }
+    }
+    // Every edge has its own map, so the traffic of one edge cannot hide
+    // the spawn of another one.
+    for (edge, arrows, direction) in [
+        ("top", BLOCK_ARROW_DOWN, ROAD_DOWN),
+        ("bottom", BLOCK_ARROW_UP, ROAD_UP),
+        ("left", BLOCK_ARROW_RIGHT, ROAD_RIGHT),
+        ("right", BLOCK_ARROW_LEFT, ROAD_LEFT),
+    ] {
+        // Only the road of the edge is on the map.
+        let edge_roads: Vec<(i32, i32, u8)> = roads
+            .iter()
+            .copied()
+            .filter(|(_, _, a)| *a == arrows)
+            .collect();
+        let map = traffic_map(&edge_roads);
+        let mut renderer = traffic_renderer();
+        assert!(
+            tick_until_traffic(&mut renderer, &map, 300) > 0,
+            "a traffic car spawns at the {} edge",
+            edge
+        );
+        let car = &renderer.parked_cars[0];
+        assert_eq!(
+            car.traffic.as_ref().expect("the traffic state").direction,
+            direction,
+            "the car of the {} edge drives in the right direction",
+            edge
+        );
+    }
+}
+
+/// The traffic drives in a lane of the road.
+///
+/// The engine's `GetLaneOffset_5838E0` knows five lanes: two tiles to the
+/// left of the middle of the road, one tile to the left, the middle, one
+/// tile to the right and two tiles to the right.  The car always stands on
+/// a road tile with the arrow of its direction.
+#[test]
+fn the_traffic_drives_in_a_lane_of_the_road() {
+    // A road that is five tiles wide, so that it has all the lanes.
+    let mut roads: Vec<(i32, i32, u8)> = Vec::new();
+    for x in 0..256 {
+        for y in 119..=123 {
+            roads.push((x, y, BLOCK_ARROW_LEFT));
+        }
+    }
+    let map = traffic_map(&roads);
+    let mut renderer = traffic_renderer();
+
+    assert!(
+        tick_until_traffic(&mut renderer, &map, 300) > 0,
+        "a traffic car spawned"
+    );
+    let car = &renderer.parked_cars[0];
+    let traffic = car.traffic.as_ref().expect("the traffic state");
+    assert!(
+        TRAFFIC_LANE_OFFSETS.contains(&traffic.lane_offset),
+        "the lane of the car is one of the five lanes: {}",
+        traffic.lane_offset
+    );
+    // The car stands on a road tile with the arrow of its direction.
+    let block = map
+        .block_at(car.x.floor() as i32, car.y.floor() as i32, 1)
+        .expect("the road under the car");
+    assert_eq!(
+        block.arrows & 0x0f,
+        BLOCK_ARROW_LEFT,
+        "the car stands on the road it drives on"
+    );
+}
+
+/// The traffic ignores the red arrows of a road.
+///
+/// A red arrow is the way a car must *not* drive: the spawner looks at the
+/// green arrows only (`EveryTileMatchesArrowType_59DFB0`).
+#[test]
+fn the_traffic_ignores_the_red_arrows() {
+    // A road with a red arrow only: no traffic at all.
+    let roads: Vec<(i32, i32, u8)> = (0..256).map(|x| (x, 121, RED_ARROW_LEFT)).collect();
+    let map = traffic_map(&roads);
+    let mut renderer = traffic_renderer();
+    assert_eq!(
+        tick_until_traffic(&mut renderer, &map, 300),
+        0,
+        "a road with only red arrows has no traffic"
+    );
+
+    // A road with a green and a red arrow: the traffic drives along the
+    // green one.
+    let roads: Vec<(i32, i32, u8)> = (0..256)
+        .map(|x| (x, 121, BLOCK_ARROW_LEFT | RED_ARROW_DOWN))
+        .collect();
+    let map = traffic_map(&roads);
+    let mut renderer = traffic_renderer();
+    assert!(
+        tick_until_traffic(&mut renderer, &map, 300) > 0,
+        "the green arrow of the road is enough for the traffic"
+    );
+    assert_eq!(
+        renderer.parked_cars[0]
+            .traffic
+            .as_ref()
+            .expect("the traffic state")
+            .direction,
+        ROAD_LEFT,
+        "the car follows the green arrow"
+    );
+}
+
+/// A traffic car that is too far away from the player is gone.
+///
+/// The engine recycles the cars that no player can see any more; the
+/// rebuild takes them out of the world, so they do not block the road and
+/// cannot be entered.
+#[test]
+fn the_traffic_that_is_too_far_away_is_gone() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer
+        .parked_cars
+        .push(traffic_car(200.0, 200.0, 0.45, 0.45, ROAD_LEFT));
+
+    renderer.tick_traffic(&map);
+    assert_eq!(
+        renderer.parked_cars.len(),
+        0,
+        "the car that is too far away is gone"
+    );
+    assert_eq!(
+        renderer.take_removed_car_indices(),
+        vec![0],
+        "the game is told which car was removed"
+    );
+}
+
+/// The car index of the player shifts when a traffic car is gone.
+///
+/// The cars are remembered by their index, so the player that sits in a
+/// car behind a removed car has to move with it.
+#[test]
+fn the_car_index_of_the_player_shifts_with_the_traffic() {
+    let mut renderer = test_renderer();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+    renderer
+        .parked_cars
+        .push(traffic_car(50.0, 50.0, 0.45, 0.45, ROAD_LEFT));
+    renderer.parked_cars.push(test_car(60.0, 60.0, 0.45, 0.45));
+    renderer.set_player(60.0, 60.0, 2.0, 0.0, jumping_player_sprites(), None);
+    let player = renderer.player_mut().expect("player");
+    player.set_in_car(true, Some(2));
+
+    // The traffic car in the middle is removed.
+    renderer.remove_car(1);
+
+    assert_eq!(
+        renderer.player().expect("player").car_index(),
+        Some(1),
+        "the index of the player moved with the cars"
+    );
+    assert_eq!(renderer.parked_cars.len(), 2);
+    assert_eq!(renderer.take_removed_car_indices(), vec![1]);
+}
+
+/// The player that sits in a traffic car comes out when the car is gone.
+#[test]
+fn the_player_leaves_a_traffic_car_that_is_removed() {
+    let mut renderer = test_renderer();
+    renderer
+        .parked_cars
+        .push(traffic_car(50.0, 50.0, 0.45, 0.45, ROAD_LEFT));
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), None);
+    let player = renderer.player_mut().expect("player");
+    player.set_in_car(true, Some(0));
+
+    renderer.remove_car(0);
+
+    let player = renderer.player().expect("player");
+    assert!(!player.in_car(), "the player is on foot again");
+    assert_eq!(player.car_index(), None);
 }
 
 /// The surface group of the floor under a point comes from the lid tile
