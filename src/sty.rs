@@ -864,25 +864,40 @@ impl StyFile {
             let raw_sprite = section.data[pos + 1];
             let w = section.data[pos + 2];
             let h = section.data[pos + 3];
-            let num_remaps = section.data[pos + 4];
-            let _passengers = section.data[pos + 5];
-            let _wreck = section.data[pos + 6];
+            let num_remaps = section.data[pos + 4] as usize;
+            let passengers = section.data[pos + 5];
+            let wreck = section.data[pos + 6];
             let rating = section.data[pos + 7];
-            let remaps: Vec<u8> = section.data[pos + 14..pos + 14 + num_remaps as usize].to_vec();
-            let _fwo = section.data[pos + 8];
-            let _rwo = section.data[pos + 9];
-            let _fwo2 = section.data[pos + 10];
-            let _rwo2 = section.data[pos + 11];
-            let _info_flags_2 = section.data[pos + 13];
+            let front_wheel_offset = section.data[pos + 8] as i8;
+            let rear_wheel_offset = section.data[pos + 9] as i8;
+            let front_window_offset = section.data[pos + 10] as i8;
+            let rear_window_offset = section.data[pos + 11] as i8;
             let info_flags = section.data[pos + 12];
-            pos += 14;
-            pos += num_remaps as usize;
-            if pos >= section.data.len() {
+            let info_flags_2 = section.data[pos + 13];
+            // The remap palettes come first, then the number of doors,
+            // then `num_doors` two-byte door entries.
+            let remap_start = pos + 14;
+            let remap_end = remap_start + num_remaps;
+            if remap_end > section.data.len() {
                 break;
             }
-            let num_doors = section.data[pos];
-            pos += 1;
-            pos += num_doors as usize * 2;
+            let remaps: Vec<u8> = section.data[remap_start..remap_end].to_vec();
+            if remap_end + 1 > section.data.len() {
+                break;
+            }
+            let num_doors = section.data[remap_end];
+            let door_start = remap_end + 1;
+            let door_len = num_doors as usize * 2;
+            if door_start + door_len > section.data.len() {
+                break;
+            }
+            let mut doors = Vec::with_capacity(num_doors as usize);
+            for i in 0..num_doors as usize {
+                let rx = section.data[door_start + i * 2] as i8;
+                let ry = section.data[door_start + i * 2 + 1] as i8;
+                doors.push(door_info { rx, ry });
+            }
+            pos = door_start + door_len;
             // `BuildCarInfoContainer_5AA9A0`: a non-zero byte starts a new
             // sprite, a zero byte reuses the current one.
             if raw_sprite != 0 {
@@ -894,18 +909,18 @@ impl StyFile {
                 sprite: total_sprite,
                 w,
                 h,
-                num_remaps,
+                num_remaps: num_remaps as u8,
                 num_doors,
-                passengers: 0,
-                wreck: 0,
-                front_wheel_offset: 0,
-                rear_wheel_offset: 0,
-                front_window_offset: 0,
-                rear_window_offset: 0,
-                info_flags_2: 0,
+                passengers,
+                wreck,
+                front_wheel_offset,
+                rear_wheel_offset,
+                front_window_offset,
+                rear_window_offset,
+                info_flags_2,
                 info_flags,
                 remaps,
-                doors: vec![],
+                doors,
                 rating,
             });
         }
@@ -1095,6 +1110,63 @@ impl StyFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `CARI` chunk holds 14 fixed bytes per model, then `num_remaps`
+    /// remap bytes, a `num_doors` byte and `num_doors` two-byte door
+    /// entries.  The fields `passengers`, `wreck`, the wheel/window offsets,
+    /// `info_flags_2` and `doors` are read from it.
+    #[test]
+    fn cari_parses_door_and_damage_fields() {
+        let neg = |v: i8| v as u8;
+        let record: Vec<u8> = vec![
+            7,       // model
+            1,       // sprite (starts a new sprite)
+            48,      // w
+            32,      // h
+            1,       // num_remaps
+            4,       // passengers
+            2,       // wreck
+            25,      // rating
+            neg(-3), // front_wheel_offset
+            neg(-4), // rear_wheel_offset
+            neg(-5), // front_window_offset
+            neg(-6), // rear_window_offset
+            0x10,    // info_flags: trailer
+            0x03,    // info_flags_2
+            9,       // remap[0]
+            2,       // num_doors
+            neg(-12),
+            12,
+            neg(-8),
+            8, // doors[0] and doors[1] (rx, ry)
+        ]
+        .into_iter()
+        .collect();
+        let mut data = b"GBST".to_vec();
+        data.extend_from_slice(&700u16.to_le_bytes()); // version
+        data.extend_from_slice(b"CARI");
+        data.extend_from_slice(&(record.len() as u32).to_le_bytes());
+        data.extend_from_slice(&record);
+
+        let sty = StyFile::parse(&data).expect("the style file");
+        let infos = sty.car_info().expect("CARI");
+        let car = infos.iter().find(|c| c.model == 7).expect("model 7");
+        assert_eq!(car.passengers, 4);
+        assert_eq!(car.wreck, 2);
+        assert_eq!(car.front_wheel_offset, -3);
+        assert_eq!(car.rear_wheel_offset, -4);
+        assert_eq!(car.front_window_offset, -5);
+        assert_eq!(car.rear_window_offset, -6);
+        assert_eq!(car.info_flags, 0x10);
+        assert_eq!(car.info_flags_2, 0x03);
+        assert_eq!(car.num_remaps, 1);
+        assert_eq!(car.remaps, vec![9]);
+        assert_eq!(car.num_doors, 2);
+        assert_eq!(
+            car.doors,
+            vec![door_info { rx: -12, ry: 12 }, door_info { rx: -8, ry: 8 }]
+        );
+    }
 
     #[test]
     fn test_parse_fstyle_sty() {

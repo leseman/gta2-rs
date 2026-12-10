@@ -294,6 +294,12 @@ pub struct MapRenderer {
     /// from the `CARI` `rating` byte; the rebuild keeps them together and
     /// picks by the zone's good/bad ratios.
     pub(in crate::renderer) traffic_models: TrafficModels,
+    /// The per-model handling read from the city's `.gci` file
+    /// (`nyc.gci`, `ModelPhysics`).
+    pub(in crate::renderer) model_physics: crate::cars::CarInfoTable,
+    /// The wanted level of the player (0..=6); it scales the traffic
+    /// density down when the police are after the player.
+    pub(in crate::renderer) wanted_level: u8,
     /// The RNG stream of the traffic (`TrafficSpawner`).
     ///
     /// The engine uses one global RNG (`gRng_6F6784`) for everything, but
@@ -370,6 +376,8 @@ impl MapRenderer {
             dummy_look: None,
             traffic_counter: 0,
             traffic_models,
+            model_physics: crate::cars::CarInfoTable::default(),
+            wanted_level: 0,
             traffic_rng: PedRng(0x7F4A_7C15),
             removed_car_indices: Vec::new(),
             brightness: 1.0,
@@ -379,6 +387,19 @@ impl MapRenderer {
             weapon_sounds: Vec::new(),
             frame_dt: 1.0 / 60.0,
         })
+    }
+
+    /// Set the per-model car handling (`ModelPhysics`) read from a `.gci`
+    /// file.
+    pub fn set_model_physics(&mut self, physics: Vec<crate::cars::ModelPhysics>) {
+        self.model_physics = crate::cars::CarInfoTable::new(physics);
+    }
+
+    /// Set the wanted level of the player (0..=6): how hard the police are
+    /// after them.  Higher levels mean less ordinary traffic
+    /// (`wanted_traffic_scale`).
+    pub fn set_wanted_level(&mut self, level: u8) {
+        self.wanted_level = level.min(6);
     }
 
     /// Give the dummy peds another look, or take the cheat code away.

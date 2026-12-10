@@ -42,23 +42,28 @@ pub(in crate::renderer) const TRAFFIC_SPEED_FAST: (f32, f32) = (0.3, 0.4);
 /// The divisor of the traffic density (`MakeTrafficForCurrCamera_5832C0`).
 const TRAFFIC_DENSITY_DIVISOR: f32 = 86.0;
 
-/// The scale of the traffic density by the wanted level of the player.
+/// The traffic density scale by the wanted level of the player.
 ///
-/// The engine lowers the traffic when the police are after the player
-/// (0.6 for the wanted level 3, 0.8 for the level 2 and 0.4 for the
-/// levels 4 to 6).  The rebuild has no wanted level yet, so the scale is
-/// always 1.
-const TRAFFIC_WANTED_SCALE: f32 = 1.0;
+/// `MakeTrafficForCurrCamera_5832C0`: no wanted level or police 1 keeps
+/// the traffic, police 3 lowers it to 0.6, police 2 / FBI to 0.8 and
+/// SWAT / army to 0.4.
+pub(in crate::renderer) fn wanted_traffic_scale(wanted_level: u8) -> f32 {
+    match wanted_level {
+        0 | 1 => 1.0,
+        2 | 5 => 0.8,
+        3 => 0.6,
+        4 | 6 => 0.4,
+        _ => 1.0,
+    }
+}
 
 /// The top speed of a traffic car, in tiles per logic tick.
 ///
-/// The engine reads the top speed of every car model from the `.gci` file
-/// of the original game (`nyc.gci`): a model with a top speed of 0.3 or
-/// more drives fast, one with 0.2 or more drives at medium speed and the
-/// rest drives slowly.  The rebuild does not read that file yet, so every
-/// car uses the same placeholder until the car physics arrive (Phase 3 of
-/// `docs/cars-traffic-plan.md`).
-const TRAFFIC_DEFAULT_MAX_SPEED: f32 = 0.25;
+/// `GetRandomTrafficSpeed_583750`: a top speed of 0.3 or more drives
+/// fast, one of 0.2 or more at medium speed and the rest slowly.  The
+/// speeds come from the `.gci` file of the original game (`nyc.gci`,
+/// `ModelPhysics::mMaxSpeed`); a car without a record uses a placeholder.
+const TRAFFIC_FALLBACK_MAX_SPEED: f32 = 0.25;
 
 /// The speed band of a traffic car (`GetRandomTrafficSpeed_583750`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,7 +120,7 @@ pub(in crate::renderer) fn traffic_density_scale(view: (f32, f32, f32, f32)) -> 
     let (min_x, min_y, max_x, max_y) = view;
     let w = max_x - min_x + 1.5;
     let h = max_y - min_y + 1.5;
-    (w * h) / TRAFFIC_DENSITY_DIVISOR * TRAFFIC_WANTED_SCALE
+    (w * h) / TRAFFIC_DENSITY_DIVISOR
 }
 
 /// The number of ticks between two traffic cars (`SelectTrafficCarModel_444AB0`).
@@ -311,7 +316,7 @@ impl MapRenderer {
             return false;
         };
         let view = self.view_bounds(player.z);
-        let density_scale = traffic_density_scale(view);
+        let density_scale = traffic_density_scale(view) * wanted_traffic_scale(self.wanted_level);
         let threshold = traffic_spawn_threshold(zone, density_scale);
         // The counter of the engine's player
         // (`field_680_traffic_spawn_counter`) has to reach the threshold
@@ -427,7 +432,7 @@ impl MapRenderer {
 
         // The speed of the car comes from its top speed (the `.gci` file
         // of the original game).
-        let (band, speed) = self.traffic_speed();
+        let (band, speed) = self.traffic_speed(model);
 
         // The lanes next to the tile: the engine counts the road tiles
         // around the spawn tile and picks the lane the car drives on.
@@ -577,8 +582,12 @@ impl MapRenderer {
     ///
     /// The band of the speed comes from the top speed of the car model; the
     /// speed itself is a random value inside the band.
-    fn traffic_speed(&mut self) -> (TrafficSpeedBand, f32) {
-        let band = speed_band(TRAFFIC_DEFAULT_MAX_SPEED);
+    fn traffic_speed(&mut self, model: u8) -> (TrafficSpeedBand, f32) {
+        let max_speed = self
+            .model_physics
+            .max_speed(model)
+            .unwrap_or(TRAFFIC_FALLBACK_MAX_SPEED);
+        let band = speed_band(max_speed);
         let (lo, hi) = band.range();
         let roll = self.traffic_rng.int(100) as f32 / 100.0;
         (band, lo + roll * (hi - lo))
@@ -586,25 +595,40 @@ impl MapRenderer {
 
     /// The model of the next traffic car (`SelectTrafficCarModel_444AB0`).
     ///
-    /// The ratios of the zone decide how often a good, a bad or an average
-    /// car appears; the police and the gang cars come with the wanted
-    /// level and are not there yet (Phase 1 of
-    /// `docs/cars-traffic-plan.md`).
+    /// The zone's ratios pick good, bad, police, gang or average cars;
+    /// among the lists a model is drawn at random.  The police cars are
+    /// `COPCAR` (model 12); the gang cars come from the gangs of the
+    /// player's current location, which are not implemented yet, so the
+    /// gang share can leave a roll unfilled.  The wanted-level scaling of
+    /// the density is applied in [`MapRenderer::spawn_traffic`].
     pub(in crate::renderer) fn pick_traffic_model(&mut self, zone: &ZoneInfo) -> Option<u8> {
         let value = self.traffic_rng.int(1000);
         let good_ratio = zone.good_car_ratio.max(0) as u32;
         let bad_ratio = zone.bad_car_ratio.max(0) as u32;
-        let list = if value < good_ratio {
-            &self.traffic_models.good
+        let police_ratio = zone.police_car_ratio.max(0) as u32;
+        let gang_ratio = zone.gang_car_ratio.max(0) as u32;
+        if value < good_ratio {
+            pick_from_list(&mut self.traffic_rng, &self.traffic_models.good)
         } else if value < good_ratio + bad_ratio {
-            &self.traffic_models.bad
+            pick_from_list(&mut self.traffic_rng, &self.traffic_models.bad)
+        } else if value < good_ratio + bad_ratio + police_ratio {
+            Some(POLICE_CAR_MODEL)
+        } else if value < good_ratio + bad_ratio + police_ratio + gang_ratio {
+            pick_from_list(&mut self.traffic_rng, &self.traffic_models.gang)
         } else {
-            &self.traffic_models.average
-        };
-        if list.is_empty() {
-            return None;
+            pick_from_list(&mut self.traffic_rng, &self.traffic_models.average)
         }
-        let index = self.traffic_rng.int(list.len() as u32) as usize;
-        Some(list[index])
     }
+}
+
+/// The police car model (`car_model_enum::COPCAR`, `SelectTrafficCarModel_444AB0`).
+pub(in crate::renderer) const POLICE_CAR_MODEL: u8 = 12;
+
+/// Pick a random model from a list, `None` when the list is empty.
+fn pick_from_list(rng: &mut PedRng, list: &[u8]) -> Option<u8> {
+    if list.is_empty() {
+        return None;
+    }
+    let index = rng.int(list.len() as u32) as usize;
+    Some(list[index])
 }

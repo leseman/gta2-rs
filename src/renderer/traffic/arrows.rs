@@ -35,6 +35,31 @@ pub(in crate::renderer) const BLOCK_ARROW_DOWN: u8 = 0x08;
 /// The mask of the green arrows (the low nibble of the arrow byte).
 pub(in crate::renderer) const BLOCK_ARROW_GREEN_MASK: u8 = 0x0f;
 
+/// The red arrow bit for the way a car must *not* drive left (`red_left_10`).
+pub(in crate::renderer) const BLOCK_ARROW_RED_LEFT: u8 = 0x10;
+
+/// The red arrow bit for the way a car must *not* drive right (`red_right_20`).
+pub(in crate::renderer) const BLOCK_ARROW_RED_RIGHT: u8 = 0x20;
+
+/// The red arrow bit for the way a car must *not* drive up (`red_up_40`).
+pub(in crate::renderer) const BLOCK_ARROW_RED_UP: u8 = 0x40;
+
+/// The red arrow bit for the way a car must *not* drive down (`red_down_80`).
+pub(in crate::renderer) const BLOCK_ARROW_RED_DOWN: u8 = 0x80;
+
+/// The mask of the red arrows (the high nibble of the arrow byte).
+pub(in crate::renderer) const BLOCK_ARROW_RED_MASK: u8 = 0xf0;
+
+/// The green arrows of a block: the ways a car may drive.
+pub(in crate::renderer) fn green_arrows(arrows: u8) -> u8 {
+    arrows & BLOCK_ARROW_GREEN_MASK
+}
+
+/// The red arrows of a block: the ways a car must not drive.
+pub(in crate::renderer) fn red_arrows(arrows: u8) -> u8 {
+    arrows & BLOCK_ARROW_RED_MASK
+}
+
 /// The engine's `road_direction` values.
 pub(in crate::renderer) const ROAD_UP: u8 = 1;
 
@@ -67,7 +92,7 @@ pub(in crate::renderer) fn arrow_bit_for_direction(dir: u8) -> u8 {
 /// "up and down" does not match "up".
 pub(in crate::renderer) fn block_matches_arrow(arrows: u8, dir: u8) -> bool {
     let bit = arrow_bit_for_direction(dir);
-    bit != 0 && arrows & BLOCK_ARROW_GREEN_MASK == bit
+    bit != 0 && green_arrows(arrows) == bit
 }
 
 /// The road direction of a block (`GetArrowDirectionFromBlock_4E5FC0`).
@@ -128,4 +153,28 @@ pub(in crate::renderer) fn lane_step(dir: u8) -> (f32, f32) {
 pub(in crate::renderer) fn perpendicular_offset(dir: u8, lane_offset: f32) -> (f32, f32) {
     let (step_x, step_y) = lane_step(dir);
     (step_x * lane_offset, step_y * lane_offset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Green arrows (the ways a car may drive) and red arrows (the ways it
+    /// must not) are separate nibbles of the arrow byte; the spawner only
+    /// reads the green ones.
+    #[test]
+    fn green_and_red_arrows_are_separate() {
+        let arrows =
+            BLOCK_ARROW_LEFT | BLOCK_ARROW_DOWN | BLOCK_ARROW_RED_LEFT | BLOCK_ARROW_RED_UP;
+        assert_eq!(green_arrows(arrows), BLOCK_ARROW_LEFT | BLOCK_ARROW_DOWN);
+        assert_eq!(
+            red_arrows(arrows),
+            BLOCK_ARROW_RED_LEFT | BLOCK_ARROW_RED_UP
+        );
+        // `EveryTileMatchesArrowType_59DFB0` requires the whole green
+        // nibble to be exactly the wanted arrow; the red ones don't matter.
+        let left_only = BLOCK_ARROW_LEFT | BLOCK_ARROW_RED_LEFT | BLOCK_ARROW_RED_UP;
+        assert!(block_matches_arrow(left_only, ROAD_LEFT));
+        assert!(!block_matches_arrow(left_only, ROAD_UP)); // red up is not green up
+    }
 }

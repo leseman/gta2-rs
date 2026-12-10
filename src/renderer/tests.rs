@@ -23,8 +23,8 @@ use super::player::{
 };
 use super::powerups::{PowerUp, POWERUP_DURATION};
 use super::traffic::arrows::{
-    BLOCK_ARROW_DOWN, BLOCK_ARROW_LEFT, BLOCK_ARROW_RIGHT, BLOCK_ARROW_UP, ROAD_DOWN, ROAD_LEFT,
-    ROAD_RIGHT, ROAD_UP,
+    BLOCK_ARROW_DOWN, BLOCK_ARROW_LEFT, BLOCK_ARROW_RED_DOWN, BLOCK_ARROW_RED_LEFT,
+    BLOCK_ARROW_RIGHT, BLOCK_ARROW_UP, ROAD_DOWN, ROAD_LEFT, ROAD_RIGHT, ROAD_UP,
 };
 use super::traffic::spawn::TRAFFIC_LANE_OFFSETS;
 use super::traffic::{ParkedCarSprite, TrafficModels, CAR_MAX_HEALTH, MAX_TRAFFIC_CARS};
@@ -463,6 +463,8 @@ fn test_renderer() -> MapRenderer {
         dummy_look: None,
         traffic_counter: 0,
         traffic_models: TrafficModels::default(),
+        model_physics: crate::cars::CarInfoTable::default(),
+        wanted_level: 0,
         traffic_rng: PedRng(0x7F4A_7C15),
         removed_car_indices: Vec::new(),
         brightness: 1.0,
@@ -3150,6 +3152,8 @@ fn bare_renderer() -> MapRenderer {
         dummy_look: None,
         traffic_counter: 0,
         traffic_models: TrafficModels::default(),
+        model_physics: crate::cars::CarInfoTable::default(),
+        wanted_level: 0,
         traffic_rng: PedRng(0x7F4A_7C15),
         removed_car_indices: Vec::new(),
         brightness: 1.0,
@@ -6162,12 +6166,6 @@ fn landing_on_a_ped_pushes_it_aside() {
     );
 }
 
-/// The red arrow bits of a road block (the high nibble of the arrow byte).
-const RED_ARROW_LEFT: u8 = 0x10;
-const RED_ARROW_RIGHT: u8 = 0x20;
-const RED_ARROW_UP: u8 = 0x40;
-const RED_ARROW_DOWN: u8 = 0x80;
-
 /// A map for the traffic tests.
 ///
 /// Every position of `roads` is a road tile at level 1 (its top is at
@@ -6549,7 +6547,7 @@ fn the_traffic_drives_in_a_lane_of_the_road() {
 #[test]
 fn the_traffic_ignores_the_red_arrows() {
     // A road with a red arrow only: no traffic at all.
-    let roads: Vec<(i32, i32, u8)> = (0..256).map(|x| (x, 121, RED_ARROW_LEFT)).collect();
+    let roads: Vec<(i32, i32, u8)> = (0..256).map(|x| (x, 121, BLOCK_ARROW_RED_LEFT)).collect();
     let map = traffic_map(&roads);
     let mut renderer = traffic_renderer();
     assert_eq!(
@@ -6561,7 +6559,7 @@ fn the_traffic_ignores_the_red_arrows() {
     // A road with a green and a red arrow: the traffic drives along the
     // green one.
     let roads: Vec<(i32, i32, u8)> = (0..256)
-        .map(|x| (x, 121, BLOCK_ARROW_LEFT | RED_ARROW_DOWN))
+        .map(|x| (x, 121, BLOCK_ARROW_LEFT | BLOCK_ARROW_RED_DOWN))
         .collect();
     let map = traffic_map(&roads);
     let mut renderer = traffic_renderer();
@@ -6956,4 +6954,112 @@ fn a_flamethrower_shot_shows_a_flame() {
     // another object.
     assert_eq!(bullet.sprite.width, flame.width);
     assert_eq!(bullet.sprite.height, flame.height);
+}
+
+/// `pick_traffic_model` uses the police and gang shares of the zone as
+/// well as good/bad/average, not only the three ordinary lists.
+#[test]
+fn traffic_model_selection_includes_police_and_gang_ratios() {
+    let mut zone = ZoneInfo::default();
+    zone.good_car_ratio = 250;
+    zone.bad_car_ratio = 250;
+    zone.police_car_ratio = 200;
+    zone.gang_car_ratio = 100;
+    // The rest (200) goes to average cars.
+
+    fn renderer_with_roll(roll: u32) -> MapRenderer {
+        let mut renderer = test_renderer();
+        renderer.traffic_models.good = vec![1];
+        renderer.traffic_models.bad = vec![2];
+        renderer.traffic_models.average = vec![3];
+        renderer.traffic_models.gang = vec![4];
+        let seed = (1u32..1_000_000)
+            .find(|&seed| {
+                let mut probe = PedRng(seed);
+                probe.int(1000) == roll
+            })
+            .expect("a seed for the roll");
+        renderer.traffic_rng = PedRng(seed);
+        renderer
+    }
+
+    assert_eq!(renderer_with_roll(249).pick_traffic_model(&zone), Some(1)); // good
+    assert_eq!(renderer_with_roll(499).pick_traffic_model(&zone), Some(2)); // bad
+    assert_eq!(
+        renderer_with_roll(699).pick_traffic_model(&zone),
+        Some(super::traffic::spawn::POLICE_CAR_MODEL) // police
+    );
+    assert_eq!(renderer_with_roll(799).pick_traffic_model(&zone), Some(4)); // gang
+    assert_eq!(renderer_with_roll(800).pick_traffic_model(&zone), Some(3)); // average
+}
+
+/// The wanted level of the player scales the traffic density.
+///
+/// `MakeTrafficForCurrCamera_5832C0`: levels 0/1 = 1.0, 3 = 0.6,
+/// 2/5 = 0.8, 4/6 = 0.4.
+#[test]
+fn the_wanted_level_scales_the_traffic_density() {
+    use super::traffic::spawn::wanted_traffic_scale;
+    assert_eq!(wanted_traffic_scale(0), 1.0);
+    assert_eq!(wanted_traffic_scale(1), 1.0);
+    assert_eq!(wanted_traffic_scale(2), 0.8);
+    assert_eq!(wanted_traffic_scale(3), 0.6);
+    assert_eq!(wanted_traffic_scale(4), 0.4);
+    assert_eq!(wanted_traffic_scale(5), 0.8);
+    assert_eq!(wanted_traffic_scale(6), 0.4);
+    // `set_wanted_level` clamps to the highest level.
+    let mut renderer = test_renderer();
+    renderer.set_wanted_level(9);
+    assert_eq!(renderer.wanted_level, 6);
+}
+
+/// The top speed of a model from `nyc.gci` picks its speed band.
+#[test]
+fn the_gci_top_speed_picks_the_speed_band() {
+    use super::traffic::spawn::speed_band;
+    let mut renderer = test_renderer();
+    renderer.set_model_physics(vec![crate::cars::ModelPhysics {
+        model: 13,
+        max_speed: 0.38,
+        ..Default::default()
+    }]);
+    let max_speed = renderer.model_physics.max_speed(13).expect("model 13");
+    assert_eq!(
+        speed_band(max_speed),
+        super::traffic::spawn::TrafficSpeedBand::Fast
+    );
+    assert_eq!(renderer.model_physics.max_speed(14), None);
+}
+
+/// A gradient slope on the road is not spawnable; a flat road is.
+#[test]
+fn traffic_does_not_spawn_on_gradient_slope_roads() {
+    let mut roads = Vec::new();
+    for x in 0..256 {
+        roads.push((x, 121, BLOCK_ARROW_LEFT));
+    }
+    let mut map = traffic_map(&roads);
+    let road_block = map
+        .blocks
+        .iter()
+        .position(|b| b.block_type() == BlockType::Road && b.arrows == BLOCK_ARROW_LEFT)
+        .expect("the road block");
+    let mut renderer = traffic_renderer();
+    let zone = ZoneInfo::default();
+
+    // Flat road: a car can spawn.
+    renderer.traffic_counter = 100;
+    assert!(
+        renderer.spawn_traffic(&map, &zone),
+        "a flat road has traffic"
+    );
+
+    // Gradient slope on every road tile: no traffic.
+    map.blocks[road_block].slope_type = 5; // a gradient slope
+    let mut renderer = traffic_renderer();
+    renderer.traffic_counter = 100;
+    assert!(
+        !renderer.spawn_traffic(&map, &zone),
+        "a gradient road is not spawnable"
+    );
 }

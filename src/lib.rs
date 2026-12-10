@@ -1,3 +1,4 @@
+pub mod cars;
 pub mod game;
 pub mod map;
 pub mod objects;

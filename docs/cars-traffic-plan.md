@@ -21,10 +21,10 @@ Traffic is a **partial implementation**, not an engine-faithful one:
   their block, but they have no physics, no route finder and no drivers.
 - Driving physics, driver peds, traffic lights, wrecks/damaged-car deltas,
   trailers, proper AI, and engine audio are missing.
-- The car models of the traffic have no top speed yet, because the `.gci` file
-  of the original game is not read.
+- The per-model handling (top speed, thrust, gears, ...) can be read from
+  the original `nyc.gci`; what is not implemented is *using* it for driving.
 
-At the time of writing, `cargo test --lib` passes: 520 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 529 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -42,7 +42,7 @@ The phases below add their files to the same place:
 
 | phase | new file | what is in it |
 |---|---|---|
-| 1 | `src/cars.rs` | the `CARI` fields that are still missing and the parsing of the `.gci` file (`ModelPhysics`) |
+| 1 | `src/cars.rs` | the `.gci` parsing (`ModelPhysics`, `CarInfoTable`); the `CARI` fields live in `src/sty.rs` |
 | 2 | `src/renderer/traffic/spawn.rs` (grows) | the blocked direction, the spawn rectangle, the visibility and the zone checks |
 | 3 | `src/cars/physics.rs` | the `CarPhysics` component: the acceleration, the drag, the steering, the gears and the collision sweep |
 | 3 | `src/cars/player.rs` | the controls of the player behind the wheel |
@@ -55,13 +55,13 @@ The phases below add their files to the same place:
 | Area | Status | Evidence | Gap |
 |---|---|---|---|
 | Road blocks + arrows | Implemented | `map.rs:661-700`, `traffic/arrows.rs` | The red arrows are parsed but not used yet (Phase 4). |
-| Zone car density/ratios | Partial | `map.rs:106-129`, `map.rs:1228-1234` | `police_car_ratio` and `gang_car_ratio` are parsed but unused; `traffic/spawn.rs` uses only good/bad/average. |
-| `CARI` data | Partial | `sty.rs:316-363`, `sty.rs:439-500` | `passengers`, `wreck`, wheel/window offsets, `info_flags_2` and doors are placeholders/zero at `sty.rs:455-463`, `486-495`. |
-| Script parked cars | Partial | `scr.rs:131-147`, `renderer.rs:393-455` | Script trailer field at offset `0x1E` is not parsed (`ScrCar` at `scr.rs:173-186`); cab+trailer spawning missing. |
+| Zone car density/ratios | Partial | `map.rs`, `traffic/spawn.rs` | `police_car_ratio`, `gang_car_ratio`, `good`, `bad`, `average`, `police` and `gang` model selection are wired; the gang list fills only when gangs exist, and `wanted_level` can scale the density. |
+| `CARI` data | Implemented (read) | `sty.rs`, `src/cars.rs` | The `CARI` fields `passengers`, `wreck`, wheel/window offsets, `info_flags_2`, `doors`, remaps and flags are read; which are *used* by the game is per feature. |
+| Script parked cars | Partial | `scr.rs`, `renderer.rs` | The scripted trailer field `mTrailerId` at offset `0x1E` is parsed; cab+trailer spawning is missing. |
 | Base sprite + remap rendering | Implemented | `mesh.rs:613-657`, `player.rs:1977-2023`, `sty.rs:508-514` | Dents/doors/lights from `DELS`/`DELX` are not drawn (`docs/game-re.md:2738-2740`). |
 | Car collision footprint | Implemented | `renderer.rs:407-430`, `peds.rs:501-518`, `docs/game-re.md:2819-2830` | Uses axis-aligned half-extents, not rotated boxes. |
 | Enter/exit | Partial | `renderer.rs:479-561` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; exit is approximate; traffic cars are enterable despite drivers being absent. |
-| Trailer non-entry | Partial | `renderer.rs:425-430`, `sty.rs:173-175`, `mesh.rs:127-131` | Only CARI `trailer` bit is checked; scripted trailer model remains unparsed. |
+| Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | The density, the edges, the arrows and the lanes follow the engine; the blocked direction, the spawn rectangle, the visibility and the zone checks are missing (Phase 2). |
 | Traffic AI | Partial | `traffic/drive.rs` | Kinematic approximation; no full physics, junction logic, red-arrow avoidance, lights, or chase states. |
 | Player driving | Missing | `gameplay.rs:559-564`, `renderer.rs:901-907`, `player.rs:1637-1675` | In-car mode only runs `update_world`; no gas/brake/steer/gears/handbrake/collision physics. |

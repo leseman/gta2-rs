@@ -95,6 +95,12 @@ impl<'a> ScrCommand<'a> {
         Some(u16::from_le_bytes([b[0], b[1]]))
     }
 
+    /// Read an `i16` at `offset` in the command.
+    fn i16_at(&self, offset: usize) -> Option<i16> {
+        let b = self.bytes.get(offset..offset + 2)?;
+        Some(i16::from_le_bytes([b[0], b[1]]))
+    }
+
     /// The object this command places (`SCR_OBJ_DATA`).
     ///
     /// `SCRCMD_OBJ_DECSET_3D` and its `INT`/`STR` variants all start with
@@ -143,6 +149,9 @@ impl<'a> ScrCommand<'a> {
             z: self.fix16(0x14)?,
             rotation_deg: self.u16_at(0x18)? as f32,
             remap: *self.bytes.get(0x1A)?,
+            // `mTrailerId`: -1 = no trailer, -2 = mini car, otherwise the
+            // model of the trailer.
+            trailer_id: self.i16_at(0x1E)?,
         })
     }
 }
@@ -183,6 +192,12 @@ pub struct ScrCar {
     pub rotation_deg: f32,
     /// The car remap palette (`car_remap_enum`).
     pub remap: u8,
+    /// The trailer of the car (`mTrailerId`).
+    ///
+    /// `-1` means no trailer, `-2` a mini car, any other value the model of
+    /// the trailer to hitch.  The rebuild parses it; spawning trailers is
+    /// not implemented yet.
+    pub trailer_id: i16,
 }
 
 /// A parsed script file.
@@ -339,6 +354,29 @@ mod tests {
     /// The data of the original game; it is not part of the repository.
     fn base() -> std::path::PathBuf {
         crate::test_data::data_dir()
+    }
+
+    /// `SCR_CAR_DATA_DEC::mTrailerId` at offset 0x1E is read: -1 no
+    /// trailer, -2 mini car, any other value the model of the trailer.
+    #[test]
+    fn a_car_has_its_trailer_id() {
+        let mut bytes = vec![0u8; 0x20];
+        bytes[0x1C..0x1E].copy_from_slice(&66i16.to_le_bytes()); // car model
+        bytes[0x1E..0x20].copy_from_slice(&3i16.to_le_bytes()); // trailer id
+        let command = ScrCommand {
+            index: 0,
+            offset: 0,
+            header: ScrHeader {
+                cmd_this: 0,
+                kind: SCRCMD_PARKED_CAR_DECSET_3D,
+                cmd_next: 0,
+                return_value: 0,
+            },
+            bytes: &bytes,
+        };
+        let car = command.car().expect("a parked car");
+        assert_eq!(car.model, 66);
+        assert_eq!(car.trailer_id, 3);
     }
 
     /// The level scripts place the objects, the phones, the powerups and the

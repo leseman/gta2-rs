@@ -202,6 +202,14 @@ pub(super) fn load_map(
     };
     let mut renderer = MapRenderer::new(sty, pal_data)
         .map_err(|e| format!("failed to create renderer for {}: {e}", selection.style))?;
+    // The handling of the car models: `data/nyc.gci` (`ModelPhysics`).
+    let gci_path = data_file(game_root, "nyc.gci");
+    if let Ok(gci_data) = std::fs::read(&gci_path) {
+        let mut physics = crate::cars::parse_gci(&gci_data)
+            .map_err(|e| format!("failed to parse {}: {e}", gci_path.display()))?;
+        crate::cars::convert_mass(&mut physics);
+        renderer.set_model_physics(physics);
+    }
     renderer.set_lighting(&gmp_map.lights, ambient, shading_level, lighting);
     // The map's tile animations (`ANIM` chunk): the engine registers them
     // with its `TileAnimManager` when the map is loaded.
