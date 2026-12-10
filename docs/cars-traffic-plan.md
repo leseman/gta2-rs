@@ -317,10 +317,10 @@ map, probes ahead and produces the same inputs the player produces.
    `UpdateDrivingAI_452DF0`.
 2. **What the driving step does.** `UpdateDrivingAI` reads the block under the
    car (`Map_0x370::GetArrowDirectionFromBlock_4E5FC0`), notes whether it is on
-   a gradient slope, calls `ScanAheadForObstacles_452060`, `ManageCollisions_
-   452A20`, optionally `UpdateStateMachine_44E560`, and finally
-   `ManageTrafficCarDirection_448CE0`.  The result is a set of inputs (gas,
-   brake, left, right, handbrake) that go into
+   a gradient slope, calls `ScanAheadForObstacles_452060` and
+   `ManageCollisions_452A20`, optionally `UpdateStateMachine_44E560`, and
+   finally `ManageTrafficCarDirection_448CE0`.  The result is a set of inputs
+   (gas, brake, left, right, handbrake) that go into
    `CarPhysics::HandleUserInputs_55A860` through
    `Car::HandleUserInput_4418D0`.
 3. **Arrows and red arrows.** `ManageTrafficCarDirection` reads the green and
@@ -350,10 +350,10 @@ map, probes ahead and produces the same inputs the player produces.
    `BrakeForBlockedRoadAhead_4482C0` cover the road ahead.
 6. **The route finder.** `RouteFinder` (`Source/RouteFinder.cpp`) is a
    separate system: `Load_RGEN_588B30` reads the junction graph
-   (`mJunctions`, `mHorzSegments`, `mVertSegments`), `FindHorzSegmentJunction_
-   588E60`, `FindVertSegmentJunction_588F30` and `FindSegmentJunction_589000`
-   build the segments, `HasBlockDesiredArrow_588CA0` and
-   `HasBlockArrowInRoadDirection_588DE0` filter them by the arrow type, and
+   (`mJunctions`, `mHorzSegments`, `mVertSegments`), the helpers
+   `FindHorzSegmentJunction_588E60` and `FindVertSegmentJunction_588F30` and
+   `FindSegmentJunction_589000` build the segments, `HasBlockDesiredArrow_588CA0`
+   and `HasBlockArrowInRoadDirection_588DE0` filter them by the arrow type, and
    the search (`InitSearch_589480`, `InitSearchWithDirection_5895C0`,
    `ExpandNode_5899C0`, `SearchToDest_589E20`, `SearchUntilOffScreen_589E70`,
    `StartRoute_58A190`, `DoStartRoute_58A0D0`, `FindOffScreenRoute_58A130`)

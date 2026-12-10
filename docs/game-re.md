@@ -3203,8 +3203,9 @@ player's cameras.  For every camera that follows something,
 6. picks the lane of the car from the speed band and a roll from 0 to 99:
    a fast car takes the outer lane (two thirds of the time), a medium one
    the middle of the road and a slow one the inner lane.  The speed band
-   comes from the top speed of the car model (`GetRandomTrafficSpeed_
-   583750`): a top speed of 0.3 or more is fast (0.3 .. 0.4 tiles per
+   comes from the top speed of the car model
+   (`GetRandomTrafficSpeed_583750`): a top speed of 0.3 or more is fast
+   (0.3 .. 0.4 tiles per
    logic tick), one of 0.2 or more is medium (0.2 .. 0.3) and everything
    below is slow (0.03 .. 0.2);
 7. refuses to spawn when the zone's `car_density` is 0, when the model
