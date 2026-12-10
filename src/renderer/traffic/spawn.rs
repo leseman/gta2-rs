@@ -765,6 +765,8 @@ impl MapRenderer {
             // `SpawnDriverPed` + `InitCarAIControl` + `StartEngine`.
             driver: Some(DriverPed::dummy_driver()),
             health: CAR_MAX_HEALTH,
+            // The traffic drives with the physics of the model from Phase 4.
+            physics: None,
         });
         true
     }

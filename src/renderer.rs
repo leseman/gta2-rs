@@ -43,6 +43,7 @@ pub(in crate::renderer) use eframe::egui;
 pub(in crate::renderer) use std::collections::HashMap;
 pub(in crate::renderer) use std::sync::Arc;
 
+mod car;
 mod combat;
 mod hud;
 mod lighting;
@@ -163,6 +164,13 @@ pub struct PlayerInput {
     /// (`Player::field_8A_hand_brake_or_jump_changed`), so this must only be
     /// set on the frame the key goes down.
     pub jump: bool,
+    /// The jump button is held down (`input_bit::HandbrakeJump`).
+    ///
+    /// The same key is the handbrake of the car
+    /// (`Player::DoCarControlInputs_566C30`), and the handbrake counts
+    /// while it is held, so the driving needs the held state and not the
+    /// rising edge.
+    pub hand_brake: bool,
     /// The direction the player sprite should face, in degrees (the
     /// engine's `Ang16` / 4, 0 = south).
     ///
@@ -327,6 +335,12 @@ pub struct MapRenderer {
     pub(in crate::renderer) footsteps: Vec<Footstep>,
     /// The sounds of weapons and attacks since `take_weapon_sounds`.
     pub(in crate::renderer) weapon_sounds: Vec<WeaponSound>,
+    /// The inputs of the driver of the car of the player.
+    ///
+    /// The gameplay reads the keys of the player every frame and stores them
+    /// here; the physics of the car uses them on the logic tick
+    /// (`Car::HandleUserInput_4418D0`).
+    pub(in crate::renderer) car_input: crate::cars::CarInput,
     /// Duration of a frame in seconds (used for timer countdown).
     pub frame_dt: f32,
 }
@@ -388,6 +402,7 @@ impl MapRenderer {
             radio_station_name: None,
             footsteps: Vec::new(),
             weapon_sounds: Vec::new(),
+            car_input: crate::cars::CarInput::none(),
             frame_dt: 1.0 / 60.0,
         })
     }
@@ -563,6 +578,8 @@ impl MapRenderer {
                 traffic: None,
                 driver: None,
                 health: CAR_MAX_HEALTH,
+                // The physics is built when somebody drives the car.
+                physics: None,
             });
         }
     }
@@ -619,11 +636,8 @@ impl MapRenderer {
         if in_car {
             // Leave the car: step out to the right of it, outside of its
             // collision box.
-            let car = self
-                .player
-                .as_ref()
-                .and_then(|player| player.car_index())
-                .and_then(|index| self.parked_cars.get(index));
+            let car_index = self.player.as_ref().and_then(|player| player.car_index());
+            let car = car_index.and_then(|index| self.parked_cars.get(index));
             let (x, y, z, angle) = match car {
                 Some(car) => {
                     let (sin, cos) = car.rotation.to_radians().sin_cos();
@@ -641,6 +655,10 @@ impl MapRenderer {
                     None => return None,
                 },
             };
+            // The car stands still when nobody drives it.
+            if let Some(index) = car_index {
+                self.stop_car(index);
+            }
             if let Some(player) = self.player.as_mut() {
                 player.x = x;
                 player.y = y;
@@ -1048,6 +1066,9 @@ impl MapRenderer {
 
             self.update_thrown(gmp_map);
             self.update_explosions();
+            // The car of the player drives on the logic tick, like every
+            // other car of the world (`Car::ServicePhysics_442190`).
+            self.drive_player_car(gmp_map);
             self.tick_peds(gmp_map);
             self.tick_traffic(gmp_map);
 

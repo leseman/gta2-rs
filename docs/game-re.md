@@ -3338,6 +3338,16 @@ the rear drive bias and the skid limits) are computed by
 `CarInfoTable::CalculateAllCarInfo_454850`.  The top speed of the model is
 what the traffic spawner uses to pick the speed band of a car.
 
+The rebuild ports this step to `src/cars/physics.rs` (`CarInfo` for the
+`CarInfo_2C`, `CarPhysics` for the simulation).  The differences are the
+fixed point arithmetic (`Fix16` has 14 fractional bits, the rebuild computes
+in `f32`), the angles (`Ang16` counts four units per degree, the rebuild
+keeps the heading in degrees and the angles of the simulation in radians),
+the separation of the centre of mass (`mCm1`) and the contact point
+(`mCp1`), which the rebuild uses one point for, and the parts of the step
+that need the map (the slopes, the air state, the collision sweep), which
+are not part of the port yet.
+
 ### 37.5 The damage of the cars
 
 The damage of a car is a 16 bit value and not a health of 100:
@@ -3396,12 +3406,22 @@ of the rest):
   are taken off the road when they are too far away from the player
   (`src/renderer/traffic/drive.rs`);
 * the traffic has its own random number stream, so that it does not change
-  the behaviour of the pedestrians.
+  the behaviour of the pedestrians;
+* the **physics of a car is ported** (`src/cars/physics.rs`): the state of
+  the engine's `CarPhysics` and its step - the inputs of the driver, the
+  throttle, the brake, the steering, the engine torque with the gears, the
+  forces of the front and the rear wheel, the drag, the limit of the speed
+  and the movement - run in `f32` tiles per logic tick.  The numbers come
+  from the `ModelPhysics` of `nyc.gci` and from the footprint of the `CARI`
+  section (`CarInfo_2C::CalculateCarInfo_4542A0`), and the player drives a
+  parked car with it (`src/cars/player.rs`, `src/renderer/car.rs`).
 
-What is still missing: `CarPhysics`, real driver peds, the route finder
-of the AI (the junctions, the red arrows and full lane keeping), police
-and gang cars, traffic lights and engine sound.  The `.gci` handling data
-is read; it is not yet applied by a full physics simulation.
+What is still missing: the traffic does not use the physics yet (it is still
+kinematic), real driver peds, the route finder of the AI (the junctions, the
+red arrows and full lane keeping), police and gang cars, traffic lights and
+engine sound.  The collision of the car with the map is a check of the
+corners of the car, not the sweep of the engine, and the slopes, the air
+state and the trailers are missing.
 
 The plan for all of this is in `docs/cars-traffic-plan.md`; the phases 3
 to 7 of that plan are written against the functions of the decompiled
@@ -3414,6 +3434,16 @@ of the plan:
 * the damage of a car is a value from 0 to 32000 with fixed thresholds,
   and the dents and the broken lights are pixel deltas of the style file
   and not overlay sprites (§37.5).
+
+Two facts about the game data shape the rest of the plan:
+
+* the `.rgen` junction file of the city is **not part of an official GTA2
+  installation**, so the junction graph of the `RouteFinder` cannot be
+  read; the rebuild builds it from the GMP map (the road blocks, their
+  arrows and the navigation zones) and marks it as a rebuild extension;
+* the wreck models and the damage deltas of the cars live in the **style
+  file** (`CARI.wreck`, the `DELX`/`DELS` chunks); both are already decoded
+  by the STY viewer project, which is the reference for them.
 
 ## 38. The credits roll **[implemented in gta2-rs]**
 

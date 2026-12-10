@@ -20,16 +20,20 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The spawning follows the engine: the four edges of the view, five tiles
   outside it, the density formula of the engine, the exact green arrows of the
   road blocks and the five lanes of a road.
-- The driving is still a kinematic approximation: the cars follow the arrow of
+- The **physics of a car is implemented** (Phase 3): the `CarPhysics` of the
+  engine is ported to `src/cars/physics.rs`, the per-model handling of
+  `nyc.gci` and the footprint of the `CARI` section drive it, and the player
+  drives a parked car with it (`src/renderer/car.rs`).
+- The **traffic** still drives kinematically: the cars follow the arrow of
   their block, but they have no physics, no route finder and no scheduled,
   rendered or controllable driver peds.  Traffic spawning attaches a lightweight
   `DriverPed` record; it is not a full in-car `Ped`.
-- Driving physics, real driver peds, traffic lights, wrecks/damaged-car deltas,
-  trailers, proper AI, and engine audio are missing.
+- Real driver peds, traffic lights, wrecks/damaged-car deltas, trailers,
+  proper AI, and engine audio are missing.
 - The per-model handling (top speed, thrust, gears, ...) is read from the
-  original `nyc.gci`; what is not implemented is *using* it for driving.
+  original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 536 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 555 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -51,6 +55,7 @@ The phases below add their files to the same place:
 | 2 | `src/renderer/traffic/spawn.rs` (grows) | the blocked direction, the spawn rectangle, the visibility and the zone checks |
 | 3 | `src/cars/physics.rs` | the `CarPhysics` component: the acceleration, the drag, the steering, the gears and the collision sweep |
 | 3 | `src/cars/player.rs` | the controls of the player behind the wheel |
+| 3 | `src/renderer/car.rs` | the car of the player: the physics on the logic tick, the collision with the map and with the other cars, the camera |
 | 4 | `src/renderer/traffic/ai.rs` | the route finder of the AI: the junctions, the red arrows and the lane keeping |
 | 4 | `src/renderer/traffic/route.rs` | the junction graph and the route search of `RouteFinder` |
 | 5 | `src/cars/damage.rs` | the damage of the cars, the wrecks, the `DELS`/`DELX` deltas and the blast damage |
@@ -69,8 +74,8 @@ The phases below add their files to the same place:
 | Enter/exit | Partial | `renderer.rs:479-561` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; exit is approximate; traffic cars are enterable despite drivers being absent. |
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; full `mRecycledCars`/`mProtoRecycledCars` accounting and the remaining original `SpawnTrafficCarFacing` / police fallbacks are not. |
-| Traffic AI | Partial | `traffic/drive.rs` | Kinematic approximation; no full physics, junction logic, red-arrow avoidance, lights, or chase states. |
-| Player driving | Missing | `gameplay.rs:559-564`, `renderer.rs:901-907`, `player.rs:1637-1675` | In-car mode only runs `update_world`; no gas/brake/steer/gears/handbrake/collision physics. |
+| Traffic AI | Partial | `traffic/drive.rs` | Kinematic approximation; no physics, junction logic, red-arrow avoidance, lights, or chase states. |
+| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `renderer/car.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step) and the player drives a parked car with it; the map collision is a corner check, not the engine's sweep, and the slopes, the air state, the trailers, the doors and the engine sound are missing. |
 | Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs`, `docs/game-re.md:1680-1706` | Health `100` is invented; the original damage scale (0..32000) and its thresholds are known but not used; no burning wreck, blast radius, collision damage, fire, or damaged-car deltas. |
 | Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. `PedKind::CarThief` exists but its objective is not implemented. |
 | Traffic lights | Missing | only static `LGHT` lights in `map.rs:1460-1492` | The engine has `TrafficLights` (reG2 `Source/TrafficLights.cpp`); no game-side light state/phase.  The manager cheat `skip_traffic_lights` is known (`manager-re.md:912`). |
@@ -209,12 +214,55 @@ Still missing for full fidelity:
 - full `IsRectBlockedByMap` port (currently matching road + boundary walls +
   diagonal check + slope checks);
 
-### Phase 3 — Driving and physics
+### Phase 3 — Driving and physics **[core done]**
 
 Original sources checked: reG2 `Source/CarPhysics.cpp`, `Source/CarInfoTable.cpp`,
 `Source/Car.cpp`, `Source/Ped.cpp`, `Source/Char_Pool.cpp`, `Source/Camera.cpp`,
 `Source/sprite.cpp`, `Source/map_0x370.cpp`, `Source/SpriteGrid.cpp`.  The
 per-model numbers come from `nyc.gci`, **not** from invented constants.
+
+**What is done** (`src/cars/physics.rs`, `src/cars/player.rs`,
+`src/renderer/car.rs`):
+
+* `CarInfo` is the engine's `CarInfo_2C`: the moment of inertia, the place of
+  the centre of mass, the wheel offsets, the half and fifth thrust, the rear
+  drive bias and the skid limits, computed from the `ModelPhysics` of
+  `nyc.gci` and the footprint of the `CARI` section
+  (`CarInfo_2C::CalculateCarInfo_4542A0`, `ComputeCarMassAndInertia_454410`,
+  `ComputeThrustWithTurbo_5618F0`).
+* `CarPhysics` holds the state of the simulation and the step: the inputs
+  (`HandleUserInputs_55A860`), the throttle (`ApplyThrottleInput_562480`), the
+  brake (`ApplyBrakePhysics_5624F0`), the steering (`UpdateSteeringAngle_562560`),
+  the engine torque with the gears (`ComputeEngineTorque_561970`), the forces
+  of the front and the rear wheel (`CalculateFrontWheelForce_561E50`,
+  `CalculateRearWheelForce_5620D0`, `ApplyDriveForce_5615D0`), the
+  accumulation (`UpdateLinearAndAngularAccel_560F20`,
+  `IntegrateAndClampVelocities_5610B0`), the drag
+  (`StabilizeVelocityAtSpeed_562910`), the limit of the speed
+  (`EnforceGearSensitiveMaxSpeed_562D00`) and the movement
+  (`ApplyMovementStep_560F20`).
+* The player drives a parked car with it: the keys of the player are the
+  inputs of the driver (`Car::HandleUserInput_4418D0`), the physics runs on the
+  30 Hz logic tick of the game and the camera follows the car.
+* The map collision: the corners of the collision shape of the car are checked
+  against the walls of the map and the box of the car against the boxes of the
+  other cars; a blocked car stops.
+
+**What is still missing** (the rest of the phase):
+
+* the collision sweep of the engine (`StepMovementAndCollisions`, the
+  `SpriteGrid` rectangle collision) instead of the corner check;
+* the slopes and the height of the car (`UpdateZFromSlope`,
+  `HandleGravityOnSlope`, the air state `mSurfaceType` 0x98);
+* the doors and the exits (`Ped::EnterCarStateMachine_46BDC0`,
+  `Car::GetDoorWorldPos_43B420`), the camera of the engine
+  (`Camera::UpdateFollowCarCamera_4364A0`), the engine sound
+  (`ShowSpeedRevsDamage_5597B0`);
+* the trailers (`CarManager::SpawnCabAndTrailer`);
+* the traffic uses the same physics (`Car::InitCarAIControl_440590`), see
+  Phase 4.
+
+The original sources of the phase:
 
 1. **Data.** `ModelPhysics` (`Source/CarInfoTable.hpp:40-68`, size `0x48`):
    `mModel` 0x0, `mTurbo` 0x1, `mValue` 0x2, `mPadding3` 0x3, `mMass` 0x4,
@@ -358,10 +406,15 @@ map, probes ahead and produces the same inputs the player produces.
    `ExpandNode_5899C0`, `SearchToDest_589E20`, `SearchUntilOffScreen_589E70`,
    `StartRoute_58A190`, `DoStartRoute_58A0D0`, `FindOffScreenRoute_58A130`)
    produces the junction list that `CarAI` walks (`mRouteIdx`, `mRoutePos`).
-   The rebuild needs this as `src/renderer/traffic/route.rs`; the `.rgen`
-   data of the city is not in the local game data yet, so the junction graph
-   has to be derived from the map (the blocks and their arrows) or the file
-   has to be shipped with the game data.
+   The rebuild needs this as `src/renderer/traffic/route.rs`.
+   **The `.rgen` file is not part of an official GTA2 installation**, so the
+   junction graph cannot be read: it is **built by the rebuild from the GMP
+   map** - the road blocks, their green and red arrows and the navigation
+   zones of the map (`zone_info`) - and marked as a rebuild extension.  The
+   graph of the engine consists of the horizontal and the vertical segments
+   between the junctions, so the rebuild's segments are the runs of road
+   blocks that carry the same arrow, and its junctions are the places where
+   two such runs meet.
 7. **Police and gang chase.** `UpdateStateMachine_44E560` is the chase state
    machine (`follow_behind_0`, `follow_behind_2`, `move_left_3`, ...), with
    `UpdateChase_44E0C0`; the police level comes from the wanted level of the
@@ -394,6 +447,12 @@ Original sources checked: reG2 `Source/Car.cpp`, `Source/sprite.cpp`,
    `Car::TurnToWreck_4436A0` switches the sprite to the wreck model
    (`pCarInfo->wreck + car_model_enum::WRECK0`).  The burning car is an
    effect (`Car::SpawnDamageFireEffect_43B870`).
+   **The wreck models are in the style file**: the `CARI` entry of a car model
+   holds the number of its wreck (`wreck`), and the sprite of the wreck is
+   `wreck + car_model_enum::WRECK0` in the car sprite range of the style
+   file.  The wreck sprites of the shipped style files are already decoded by
+   the STY viewer project (`/Users/jimleseman/Opencode/STY viewer/`), which is
+   the reference for the sprite lookup of Phase 5.
 3. **The damage overlays (DELS/DELX).** The deltas are *not* separate sprites
    drawn on top: the style file has a `DELX` chunk (the index) and a `DELS`
    chunk (the pixel data), which the engine reads with
@@ -407,6 +466,10 @@ Original sources checked: reG2 `Source/Car.cpp`, `Source/sprite.cpp`,
    windshield, the brake lights, the headlights, the roof lights and the four
    doors of each side (bits 0..31).  The rebuild has to read the two chunks
    and apply the deltas to the drawn sprite, not to invent overlay sprites.
+   **The two chunks are in the style file and are already decoded by the STY
+   viewer project** (`/Users/jimleseman/Opencode/STY viewer/src/sty.rs`),
+   which is the reference for the layout of the deltas and for the tiles they
+   are painted on.
 4. **The occupants.** `Car::SpawnDriverPed_4405F0` takes a spare driver from
    the pool or creates one with `PedManager::CreateDummyDriver_470CC0`
    (`dummy_driver_4`, `in_car_10`, `ped2_driving_10`, health 100, target door
@@ -514,11 +577,16 @@ The questions that were on the list for a Ghidra/REA agent are answered by the
 decompiled sources; what is left is:
 
 1. The `.rgen` junction file of the city (`RouteFinder::Load_RGEN_588B30`) is
-   not in the local game data.  Either the file has to be shipped with the
-   game data, or the junction graph has to be built from the map blocks and
-   their arrows - which is not the same algorithm and has to be marked as a
-   rebuild extension.
+   **not part of an official GTA2 installation**, so the junction graph cannot
+   be read.  **Decision:** the rebuild builds the graph itself from the GMP map
+   - the road blocks with their green and red arrows and the navigation zones
+   of the map - and marks it as a rebuild extension (Phase 4, item 6).  What
+   is still open is how close that graph can come to the graph of the engine,
+   which can only be measured against a city that has a `.rgen` file.
 2. The exact sample numbers and the names of the car sounds in the shipped
    audio banks have to be read out of the `.raw`/`.sdt` files of `data/`.
-3. Whether the wreck model of a car is always `wreck + WRECK0` for every
-   model, and which `CARI` models have a wreck at all.
+3. The wreck models are in the style file and are decoded by the STY viewer
+   project; what is still open is whether the wreck of **every** car model is
+   `wreck + WRECK0` and which `CARI` models have a wreck at all (the `CARI`
+   entries of the shipped style files carry a wreck number for every model,
+   but the sprite may be missing for some of them).

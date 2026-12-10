@@ -1699,6 +1699,8 @@ impl MapRenderer {
         if !player.is_dead() {
             return false;
         }
+        // The car the player sat in is left behind.
+        let car_index = player.car_index();
         let (x, y, angle) = (player.x, player.y, player.angle);
         let (x, y) = gmp_map.restart_point(x, y).unwrap_or((x, y));
         let z = gmp_map.ground_z(x, y).unwrap_or(0.0);
@@ -1706,6 +1708,9 @@ impl MapRenderer {
             return false;
         };
         player.revive(x, y, z, angle);
+        if let Some(index) = car_index {
+            self.stop_car(index);
+        }
         // The camera follows the player, so it has to jump to the hospital.
         self.camera.center_x = x;
         self.camera.center_y = y;

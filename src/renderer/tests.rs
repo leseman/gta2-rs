@@ -473,6 +473,7 @@ fn test_renderer() -> MapRenderer {
         radio_station_name: None,
         footsteps: Vec::new(),
         weapon_sounds: Vec::new(),
+        car_input: crate::cars::CarInput::none(),
         frame_dt: 1.0 / 60.0,
     }
 }
@@ -3165,6 +3166,7 @@ fn bare_renderer() -> MapRenderer {
         radio_station_name: None,
         footsteps: Vec::new(),
         weapon_sounds: Vec::new(),
+        car_input: crate::cars::CarInput::none(),
         frame_dt: 1.0 / 60.0,
     }
 }
@@ -4169,6 +4171,7 @@ fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSprite {
         traffic: None,
         driver: None,
         health: CAR_MAX_HEALTH,
+        physics: None,
     }
 }
 
@@ -4317,6 +4320,204 @@ fn the_world_keeps_running_while_the_player_is_in_a_car() {
         renderer.player().expect("player").in_car(),
         "the player is still in the car"
     );
+}
+
+/// A style file with a `CARI` section for one car model.
+///
+/// The `CARI` section holds the footprint of the car and the places of its
+/// wheels; the physics needs both (`CarInfo_2C::CalculateCarInfo_4542A0`).
+fn style_with_car_info(model: u8, w: u8, h: u8, front: i8, rear: i8) -> StyFile {
+    let data = vec![
+        model,
+        1, // the sprite of the car
+        w, // the width in pixels
+        h, // the height in pixels
+        0, // the number of remaps
+        0, // the number of passengers
+        2, // the wreck model
+        1, // the rating
+        front as u8,
+        rear as u8,
+        0, // the front window offset
+        0, // the rear window offset
+        0, // the info flags
+        0, // the info flags 2
+        0, // the number of doors
+    ];
+    StyFile {
+        version: 0,
+        sections: vec![crate::sty::StySection {
+            section_type: *b"CARI",
+            data,
+        }],
+        tile_groups: crate::sty::TileGroups::default(),
+    }
+}
+
+/// The handling of a car model, as the `.gci` file of the city has it.
+fn handling_of(model: u8) -> crate::cars::ModelPhysics {
+    crate::cars::ModelPhysics {
+        model,
+        turbo: false,
+        value: 50,
+        mass: 16.5,
+        front_drive_bias: 1.0,
+        front_mass_bias: 0.5,
+        brake_friction: 1.75,
+        turn_in: 0.145,
+        turn_ratio: 0.45,
+        rear_end_stability: 1.25,
+        handbrake_slide_value: 0.18,
+        thrust: 0.152,
+        max_speed: 0.245,
+        anti_strength: 1.0,
+        sked_threshold: 0.065,
+        gear1_multiplier: 0.55,
+        gear2_multiplier: 0.68,
+        gear3_multiplier: 1.0,
+        gear2_speed: 0.107,
+        gear3_speed: 0.165,
+    }
+}
+
+/// A renderer with a car the player can drive.
+fn renderer_with_drivable_car() -> MapRenderer {
+    let mut renderer = test_renderer();
+    renderer.sty_file = Arc::new(style_with_car_info(13, 32, 64, 20, -14));
+    renderer.set_model_physics(vec![handling_of(13)]);
+    renderer.parked_cars.push(test_car(128.5, 128.5, 0.25, 0.5));
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+    renderer
+}
+
+/// The player drives the car: the car moves, the ped sits in it and the
+/// camera follows it.
+#[test]
+fn the_player_drives_the_car() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..20 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    // The heading of the car is 0 (south), so it drives to the south.
+    assert!(car.y > 128.5, "the car drives to the south: {}", car.y);
+    let player = renderer.player_position().expect("player");
+    assert!(
+        (player[1] - car.y).abs() < 1e-4 && (player[0] - car.x).abs() < 1e-4,
+        "the player sits in the car: {player:?} vs ({}, {})",
+        car.x,
+        car.y
+    );
+    assert!(
+        (renderer.camera().center_y - car.y).abs() < 1e-4,
+        "the camera follows the car"
+    );
+}
+
+/// The car stops at a wall of the map.
+#[test]
+fn the_car_stops_at_a_wall() {
+    let mut map = walkable_flat_map();
+    // A wall on the south face of the tile (128, 129).
+    map.columns[129 * 256 + 128] = Some(crate::map::Column {
+        height: 3,
+        offset: 1,
+        block_ids: vec![1, 2],
+    });
+    map.blocks.push(BlockInfo {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0x0400,
+        lid: 0,
+        arrows: 0,
+        slope_type: 0x03,
+    });
+    let mut renderer = renderer_with_drivable_car();
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    assert!(car.y < 130.0, "the car stops at the wall: {}", car.y);
+}
+
+/// The car stops at another car.
+#[test]
+fn the_car_stops_at_another_car() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    // A car two tiles in front of the player's car.
+    renderer.parked_cars.push(test_car(128.5, 130.5, 0.25, 0.5));
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    assert!(
+        car.y < 130.0,
+        "the car stops in front of the other car: {}",
+        car.y
+    );
+}
+
+/// The down key is the reverse gear of a car that stands still.
+///
+/// `CarPhysics::HandleUserInputs_55A860`: while the car stands still, the
+/// brake is the reverse gear, so the car drives backwards.
+#[test]
+fn the_down_key_reverses_the_car() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    renderer.set_car_input(crate::cars::CarInput {
+        foot_brake: true,
+        ..Default::default()
+    });
+    for _ in 0..20 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    // The heading of the car is 0 (south), so it reverses to the north.
+    assert!(car.y < 128.5, "the car reverses to the north: {}", car.y);
+}
+
+/// The car steers: the left key turns the car to the east.
+#[test]
+fn the_player_steers_the_car() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        left: true,
+        ..Default::default()
+    });
+    for _ in 0..20 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    // The car drives to the south and turns to the east, so the angle grows
+    // (the angles grow counter-clockwise).
+    assert!(
+        car.rotation > 0.0 && car.rotation < 90.0,
+        "the car turns to the east: {}",
+        car.rotation
+    );
+    assert!(car.x > 128.5, "the car drives to the east: {}", car.x);
 }
 
 /// Pedestrians only walk on pavement, not on road or field tiles.

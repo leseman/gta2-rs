@@ -12,6 +12,12 @@
 //! byte fields (`model`, `turbo`, `value`, `pad`) and `Fix16` fields
 //! marked with `f`, in the order of the original `ModelPhysics` struct.
 
+pub mod physics;
+pub mod player;
+
+pub use physics::{CarInfo, CarPhysics};
+pub use player::{car_physics, CarInput};
+
 /// The handling of one car model (`.gci` `ModelPhysics`, `nyc.gci`).
 ///
 /// `Fix16` fields are read as plain values in tiles-per-tick units; no

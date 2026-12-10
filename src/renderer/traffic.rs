@@ -172,6 +172,12 @@ pub(super) struct ParkedCarSprite {
     /// the engine's parked cars do.  A traffic car has a state and drives
     /// along the road arrows (see the notes §37).
     pub(super) traffic: Option<TrafficState>,
+    /// The physics of the car (`CarPhysics`).
+    ///
+    /// `None` while nobody drives the car: a parked car of the level script
+    /// stands still, like in the engine.  The physics is built when the
+    /// player gets into the car (or when the traffic starts to drive it).
+    pub(super) physics: Option<crate::cars::CarPhysics>,
     /// The dummy driver of a traffic car (`Car::SpawnDriverPed`).
     pub(super) driver: Option<DriverPed>,
     /// The health of the car (0..=[`CAR_MAX_HEALTH`]).

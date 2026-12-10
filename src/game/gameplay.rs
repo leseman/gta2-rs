@@ -486,6 +486,9 @@ impl GameApp {
             attack: dik_down(ui, self.settings.attack_dik)
                 || ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary)),
             jump: dik_pressed(ui, self.settings.jump_dik),
+            // The same key is the handbrake of the car, and the handbrake
+            // counts while it is held (`Player::DoCarControlInputs_566C30`).
+            hand_brake: dik_down(ui, self.settings.jump_dik),
             // The weapon buttons cycle through the weapons the player has
             // ammo for (`Player::SelectNextOrPrevWeapon_5649D0`).
             next_weapon: dik_pressed(ui, self.settings.next_weapon_dik),
@@ -537,6 +540,18 @@ impl GameApp {
                 // switched off.
                 let in_car = renderer.player().is_some_and(|p| p.in_car());
                 if in_car {
+                    // The keys of the player drive the car: the up key is
+                    // the accelerator, the down key the brake (and the
+                    // reverse gear while the car stands still), the left
+                    // and right keys the steering and the space key the
+                    // handbrake (`Car::HandleUserInput_4418D0`).
+                    renderer.set_car_input(crate::cars::CarInput {
+                        forward_gas: player_input.forward,
+                        foot_brake: player_input.backward,
+                        left: player_input.strafe_left,
+                        right: player_input.strafe_right,
+                        hand_brake: player_input.hand_brake,
+                    });
                     renderer.update_world(gmp_map, dt);
                 } else {
                     renderer.update_player(player_input, gmp_map, dt);
