@@ -1,12 +1,15 @@
 # Cars and traffic: status and project plan
 
 This document records the current state of the car/traffic implementation, the
-gaps against the original engine, the defects to fix first, a phased plan, and
-the questions that need another agent with Ghidra/REA access.
+gaps against the original engine, the defects that were fixed first, and the
+phased plan for the rest.
 
 The engine behaviour is taken from the decompiled sources of the public RE
 projects `CriminalRETeam/gta2_re` and `reG2-project/reG2`; see
-`docs/game-re.md` §37 for the facts and the addresses of the functions.
+`docs/game-re.md` §37 for the facts and the addresses of the functions.  Every
+function of the plan below is cited with its name, its address in the original
+`10.5.exe` and, where it helps, the file and the line of the decompiled
+source (the paths are relative to the root of `reG2`).
 
 ## Bottom line
 
@@ -18,11 +21,13 @@ Traffic is a **partial implementation**, not an engine-faithful one:
   outside it, the density formula of the engine, the exact green arrows of the
   road blocks and the five lanes of a road.
 - The driving is still a kinematic approximation: the cars follow the arrow of
-  their block, but they have no physics, no route finder and no drivers.
-- Driving physics, driver peds, traffic lights, wrecks/damaged-car deltas,
+  their block, but they have no physics, no route finder and no scheduled,
+  rendered or controllable driver peds.  Traffic spawning attaches a lightweight
+  `DriverPed` record; it is not a full in-car `Ped`.
+- Driving physics, real driver peds, traffic lights, wrecks/damaged-car deltas,
   trailers, proper AI, and engine audio are missing.
-- The per-model handling (top speed, thrust, gears, ...) can be read from
-  the original `nyc.gci`; what is not implemented is *using* it for driving.
+- The per-model handling (top speed, thrust, gears, ...) is read from the
+  original `nyc.gci`; what is not implemented is *using* it for driving.
 
 At the time of writing, `cargo test --lib` passes: 536 tests, 0 failures.
 
@@ -47,7 +52,8 @@ The phases below add their files to the same place:
 | 3 | `src/cars/physics.rs` | the `CarPhysics` component: the acceleration, the drag, the steering, the gears and the collision sweep |
 | 3 | `src/cars/player.rs` | the controls of the player behind the wheel |
 | 4 | `src/renderer/traffic/ai.rs` | the route finder of the AI: the junctions, the red arrows and the lane keeping |
-| 5 | `src/cars/damage.rs` | the damage of the cars, the wrecks and the blast damage |
+| 4 | `src/renderer/traffic/route.rs` | the junction graph and the route search of `RouteFinder` |
+| 5 | `src/cars/damage.rs` | the damage of the cars, the wrecks, the `DELS`/`DELX` deltas and the blast damage |
 | 6 | `src/renderer/traffic/lights.rs` | the traffic lights and their phases |
 
 ## Capability table
@@ -65,9 +71,9 @@ The phases below add their files to the same place:
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; full `mRecycledCars`/`mProtoRecycledCars` accounting and the remaining original `SpawnTrafficCarFacing` / police fallbacks are not. |
 | Traffic AI | Partial | `traffic/drive.rs` | Kinematic approximation; no full physics, junction logic, red-arrow avoidance, lights, or chase states. |
 | Player driving | Missing | `gameplay.rs:559-564`, `renderer.rs:901-907`, `player.rs:1637-1675` | In-car mode only runs `update_world`; no gas/brake/steer/gears/handbrake/collision physics. |
-| Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs`, `docs/game-re.md:1680-1706` | Health `100` is invented; no burning wreck, blast radius, collision damage, fire, or damaged-car sprites. |
-| Driver peds | Missing/stub | `peds.rs:59-60`, `docs/game-re.md:2650-2654` | `PedKind::CarThief` exists but its objective is not implemented; no `SpawnDriverPed`. |
-| Traffic lights | Missing | only static `LGHT` lights in `map.rs:1460-1492` | Manager cheat `skip_traffic_lights` is known (`manager-re.md:912`), but no game-side light state/phase. |
+| Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs`, `docs/game-re.md:1680-1706` | Health `100` is invented; the original damage scale (0..32000) and its thresholds are known but not used; no burning wreck, blast radius, collision damage, fire, or damaged-car deltas. |
+| Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. `PedKind::CarThief` exists but its objective is not implemented. |
+| Traffic lights | Missing | only static `LGHT` lights in `map.rs:1460-1492` | The engine has `TrafficLights` (reG2 `Source/TrafficLights.cpp`); no game-side light state/phase.  The manager cheat `skip_traffic_lights` is known (`manager-re.md:912`). |
 | Engine audio | Missing | `game/audio.rs` has radio only | No engine sound tied to car state/speed. |
 | Save/persistence | Deliberately omitted | `gameplay.rs:478-480`, `player.rs:1189-1190` | Saves restore progress, not player/car world state. |
 
@@ -133,9 +139,9 @@ The first ten defects were found by the review of the traffic; the ones with a
    the cars are still to come (Phase 5).
 
 10. **[fixed] Traffic shares the pedestrian RNG.**
-    `ped_rng` drives both systems (`traffic.rs:354`, `398`, `480`, `502`,
-    `530-536`), so adding traffic changes pedestrian behaviour.
-    The traffic has its own stream (`MapRenderer::traffic_rng`).
+     `ped_rng` drives both systems (`traffic.rs:354`, `398`, `480`, `502`,
+     `530-536`), so adding traffic changes pedestrian behaviour.
+     The traffic has its own stream (`MapRenderer::traffic_rng`).
 
 ## Phased plan
 
@@ -169,7 +175,7 @@ What Phase 0 did:
   stations;
 - nine new tests in `src/renderer/tests.rs` and one in `src/game/tests.rs`.
 
-### Phase 1 — Data completeness
+### Phase 1 — Data completeness **[mostly done]**
 
 - Parse the missing `CARI` fields: passengers, wreck, wheel/window offsets,
   `info_flags_2`, and doors.
@@ -205,61 +211,314 @@ Still missing for full fidelity:
 
 ### Phase 3 — Driving and physics
 
-- Route throttle/brake/steer/handbrake into the in-car path in `gameplay.rs`.
-- Introduce a `CarPhysics` component with acceleration, drag, steering, gears,
-  collision sweep, and z/slope handling.
-- Keep the player/camera attached to the driven car; exit through the parsed
-  door positions.
-- Reuse this physics for traffic rather than the current kinematic movement.
-- Note that car physics are determined in the `nyc.gci` file in the original GTA2 game files.
+Original sources checked: reG2 `Source/CarPhysics.cpp`, `Source/CarInfoTable.cpp`,
+`Source/Car.cpp`, `Source/Ped.cpp`, `Source/Char_Pool.cpp`, `Source/Camera.cpp`,
+`Source/sprite.cpp`, `Source/map_0x370.cpp`, `Source/SpriteGrid.cpp`.  The
+per-model numbers come from `nyc.gci`, **not** from invented constants.
+
+1. **Data.** `ModelPhysics` (`Source/CarInfoTable.hpp:40-68`, size `0x48`):
+   `mModel` 0x0, `mTurbo` 0x1, `mValue` 0x2, `mPadding3` 0x3, `mMass` 0x4,
+   `mFrontDriveBias` 0x8, `mFrontMassBias` 0xC, `mBrakeFriction` 0x10,
+   `mTurnIn` 0x14, `mTurnRatio` 0x18, `mRearEndStability` 0x1C,
+   `mHandbrakeSlideValue` 0x20, `mThrust` 0x24, `mMaxSpeed` 0x28,
+   `mAntiStrngth` 0x2C, `mSkedThreshold` 0x30, `mGear1Multiplier` 0x34,
+   `mGear2Multiplier` 0x38, `mGear3Multiplier` 0x3C, `mGear2Speed` 0x40,
+   `mGear3Speed` 0x44.  The file is a tokenized text stream: the engine reads
+   it with `CarInfoTable::LoadFromGciFile_454A00` ->
+   `parse_gci_file_430A30` -> `ReadToken_430B10` and
+   `FloatStrToFix16_431000`, which is what `src/cars.rs::parse_gci` does
+   already.  Derived values: `CarInfo_2C` (`Source/CarInfoTable.hpp:70-83`,
+   size `0x2C`) with `mMomentOfInertia` 0x0, `mFrontWheelOffset` 0x4,
+   `mRearWheelOffset` 0x8, `mCenterOfMassOffset` 0xC, `mHalfThrust` 0x14,
+   `mFithThrust` 0x18, `mMaxThrustWithTurbo` 0x1C, `mRearDriveBias` 0x20,
+   `mSkidThreshhold1` 0x24, `mSkidThreshhold2` 0x28; computed by
+   `ModelPhysics::ConvertMass_454680`, `CarInfoTable::ConvertAllMass_4549C0`,
+   `CarInfo_2C::CalculateCarInfo_4542A0` and
+   `CarInfoTable::CalculateAllCarInfo_454850`.  Per car: `Car::mScale`,
+   `mDamage`, `mCarInfoIdx`, `Car::GetCarModelForPhysics_43A850`,
+   `Car::GetAntiStrength_43A1D0`, `CarPhysics::mFrontSkid` 0x84,
+   `mRearSkid` 0x88, `mDriveWheelsLockedQ` 0xAC, and the trailer effects.
+2. **Inputs.** Route forward-gas, foot-brake, steer-left, steer-right and
+   handbrake inputs through `gameplay.rs`; `Car::HandleUserInput_4418D0`
+   (`forward_gas_on`, `foot_brake_on`, `left_on`, `right_on`,
+   `hand_brake_on`, `now_special_pressed`, `was_special_pressed`, `attack`) ->
+   `CarPhysics::HandleUserInputs_55A860`; the state lives in
+   `mGasPedal` 0x60, `mBrakePressure` 0x64, `mIsFootBrakeOn` 0x91,
+   `mIsHandBrakeOn` 0x92, `mIsForwardGasOn` 0x93, `mIsBackwardGasOn` 0x94,
+   `mIsCoasting` 0x95, `mHandBrakeForce` 0xA8, `mTurnDirection` 0xAD.
+   Reverse/backward semantics must match the original `Player::HandleControls`
+   rather than adding a separate invented input.
+3. **Update order.** `CarPhysics::ProcessCarPhysicsStateMachine_562FE0` runs
+   the body of the step: `HandleUserInputs_55A860`;
+   `ApplyThrottleInput_562480`; `ApplyBrakePhysics_5624F0`;
+   `UpdateSteeringAngle_562560`; `ComputeEngineTorque_561970`;
+   `CalculateFrontWheelForce_561E50`; `CalculateRearWheelForce_5620D0`;
+   force/torque accumulation into `mForceAccum` 0x48, `mTorqueAccum` 0x7C,
+   `mLinearAccel` 0x50, `mAngularAccel` 0x80, `mVelReadOnly` 0x0,
+   `mLinvel1` 0x40, `mTheta` 0x58, `mAngVelRad` 0x74, `mPointingAngRad` 0x78;
+   drag/friction as the original wheel forces produce it, not as a separate
+   invented scalar; `EnforceGearSensitiveMaxSpeed_562D00`;
+   `ApplyMovementStep_560F20` (the step is the logic tick, so the velocities
+   are tiles per logic tick); the sprite is then taken from the physics with
+   `UpdateCarAndTrailerSpriteFromPhysics_5636C0`.
+4. **Gears.** `mGear1Multiplier`, `mGear2Multiplier`, `mGear3Multiplier`,
+   `mGear2Speed`, `mGear3Speed`, `mMaxSpeed`, `mHalfThrust`, `mFithThrust`,
+   `mMaxThrustWithTurbo`, `mTurbo`, `IsTurboActive`, `mIsBackwardGasOn`,
+   `mIsCoasting`, `mIsHandBrakeOn`; `ShowSpeedRevsDamage_5597B0`.
+5. **Map collision + z/slope.** `SpriteGrid::CheckRectForCollisions_477F60`,
+   `Sprite::CheckSpriteMovementRegion_5A2500`, `IsMovementRegionBlocked`,
+   `SpriteHitsBlockFacesInArea`, the collision sweep, and the slope handling
+   (`CheckSlopeTopInSpriteGrid`, `SlopeBordersFlatInSpriteGrid`,
+   `UpdateZFromSlope`): `mSurfaceType` 0x98, `mBlockSpec` 0x9C, `mAirZVel` 0x68,
+   `mZVel` 0x70, `mCp1` 0x38, `mCp3` 0x6C, `mCm1` 0x30, `mSbw` 0xAA,
+   `mTpa` 0xAB, `mCurrentSlopeLength` 0xA5, `mCurrentSlopeLeftTiles` 0xA6,
+   `mCurrentTileZ` 0xA7; `mScale`; collision response plus the
+   `CollisionSoundQueue` of `sound_obj`.
+6. **Camera + exits.** `Ped::EnterCarStateMachine_46BDC0`,
+   `Ped::EnterCarAsPassenger_45C7F0`, `Ped::EnterCarByBackDoor_45C7A0`,
+   `Ped::ExitCarStateMachine_46C250`, `Ped::LeaveCarThenStop_46BBD0`,
+   `Ped::LeaveCarAndFleeFromIt_467BD0`, `Car::GetDoorCount_43B360`,
+   `Car::GetDoorWorldPos_43B420`, `Car::GetDoorWorldPosition`,
+   `Car::OpenAllDoors`, `Car::CloseAllDoors`, `Car::ServiceDoors_441B00`,
+   `CarDoorAlignmentSolver`, `Car_Door`, `Car_10`; `set_target_car_door`;
+   `GetNearestFrontVehicle_445210`; `Camera::UpdateFollowCarCamera_4364A0` and
+   `Camera::UpdateFollowPedCamera_436540` (`mTargetCar` / `mTargetPed`); exit
+   through the original parsed `door_info` plus the adjustments, blocked exits
+   and the ped safe-position checks; inside-car rendering.
+7. **Reuse for traffic.** `Car::InitCarAIControl_440590`,
+   `Car::SpawnDriverPed_4405F0` (`PedManager::CreateDummyDriver_470CC0`:
+   `dummy_driver_4`, `in_car_10`, `ped2_driving_10`, health 100, target door 0),
+   `Car::AddGangDriver_440630` (`PedManager::SpawnGangDriver_470BA0`),
+   `Car::SetDriver_43A9A0`, `CarAI::mMaxSpeed`; ordinary traffic uses the same
+   `CarPhysics`, not the current kinematic `move_traffic`.
+8. **Trailers.** `SCR_CAR_DATA_DEC::mTrailerId`,
+   `CarManager::SpawnCabAndTrailer` (`Source/Car.cpp:1552`),
+   `SpawnCabAndTrailerHelper` (`Source/Car.cpp:1516`),
+   `Car::AttachTrailer_4427A0`, `Car::DetachTrailer_442760`,
+   `Car::TryHitchTrailer_442810`, `Car::GetHitchPoint_439FB0`, the cab/trailer
+   `mPedType`, `TRUKCAB1`, `TRUKCAB2`, `TRUKTRNS`, `Container`,
+   `GetCarModelForPhysics` remaps, `CAR_INFO_FLAG_TRAILER`, `truck_cab`,
+   `num_doors`, trailer rendering and the combined mass/inertia; no silently
+   invented hitching.
 
 ### Phase 4 — Traffic AI
 
-- Implement arrow-plane target selection, junction turns, red-arrow avoidance,
-  halting, obstacle avoidance, and police/gang chase states.
-- Make peds react to moving cars instead of only blocking them.
-- Replace the current `direction`/`rotation` split with one consistent heading.
+Original sources checked: reG2 `Source/CarAI.cpp` and `Source/RouteFinder.cpp`.
+The AI is **not** a kinematic follower: it is a physics driver that reads the
+map, probes ahead and produces the same inputs the player produces.
+
+1. **The service chain.** `Car::PoolUpdate_443170` calls
+   `CarAI::AI_Service_453BB0` for every car that has physics, an AI and a
+   driver that is not the player.  `AI_Service` reads the car's rotation into
+   `mAngle`, turns it into a compass direction with `Ang16::GetAngleFace` and
+   calls `UpdateDriving_453470`, which brakes when the AI is halted
+   (`Car::SetAIHalted` / `ClearAIHalted` / `IsAIHalted`, `Car::DoBrake_43A950`
+   and `Car::DoBrakeAndHandbrake_43A970`) and otherwise calls
+   `UpdateDrivingAI_452DF0`.
+2. **What the driving step does.** `UpdateDrivingAI` reads the block under the
+   car (`Map_0x370::GetArrowDirectionFromBlock_4E5FC0`), notes whether it is on
+   a gradient slope, calls `ScanAheadForObstacles_452060`, `ManageCollisions_
+   452A20`, optionally `UpdateStateMachine_44E560`, and finally
+   `ManageTrafficCarDirection_448CE0`.  The result is a set of inputs (gas,
+   brake, left, right, handbrake) that go into
+   `CarPhysics::HandleUserInputs_55A860` through
+   `Car::HandleUserInput_4418D0`.
+3. **Arrows and red arrows.** `ManageTrafficCarDirection` reads the green and
+   the red arrow of the block in the direction of travel: green
+   `green_up_4` / `green_down_8` / `green_right_2` / `green_left_1`, red
+   `red_up_40` / `red_down_80` / `red_right_20` / `red_left_10`.  It probes
+   half a car length ahead (`Ang16::PolarToCartesian_41FC20`), then steers
+   with `TrySetTargetDirectionFromArrows_447D40` and
+   `GoToBlock_447CA0`; `PlanTurnAtNextJunction_447710` and
+   `DoShortcutsUsingJunctions_447970` handle the junctions, and
+   `ChooseRandomTurn_4537D0` / `IsClockwiseTurning_448270` decide the turn.
+   `Car::CountConsecutiveArrowBlocks_4410D0` counts the arrow run ahead of the
+   car, and `CarAI::UpdateSpeedTowardTarget_4539D0` /
+   `RaiseSpeedTo_453990` set the speed.
+4. **Lane keeping.** `FollowRoadDirection_44A1F0` steers towards the middle of
+   the road (the lane centre is the 0.4..0.6 part of the tile, with +-10 and
+   +-4 degree thresholds); `AlignToLaneCenter_44AF00` moves between the lanes
+   and uses the arrow run length (`mArrowEnd`) to know when the change is
+   finished.
+5. **Obstacles.** `ScanAheadForObstacles_452060` moves the car's sprite
+   forward (probe height 1.0, 1.75 while turning) and asks
+   `gSpriteGrid_1->FindCollidingSpritePreferType` what is in the way;
+   `ReactToNearbyCar_451980`, `ReactToNearbyObject_451FA0` (roadblock_21 and
+   pedestrian_crossing_marker_122 -> brake and handbrake) and
+   `ReactToNearbyPed_451FF0` (brake, and `Car::TryHonkHorn_4416D0`) react to
+   it.  `DetectCarAhead_44D1D0`, `CheckRoadAhead_448770` and
+   `BrakeForBlockedRoadAhead_4482C0` cover the road ahead.
+6. **The route finder.** `RouteFinder` (`Source/RouteFinder.cpp`) is a
+   separate system: `Load_RGEN_588B30` reads the junction graph
+   (`mJunctions`, `mHorzSegments`, `mVertSegments`), `FindHorzSegmentJunction_
+   588E60`, `FindVertSegmentJunction_588F30` and `FindSegmentJunction_589000`
+   build the segments, `HasBlockDesiredArrow_588CA0` and
+   `HasBlockArrowInRoadDirection_588DE0` filter them by the arrow type, and
+   the search (`InitSearch_589480`, `InitSearchWithDirection_5895C0`,
+   `ExpandNode_5899C0`, `SearchToDest_589E20`, `SearchUntilOffScreen_589E70`,
+   `StartRoute_58A190`, `DoStartRoute_58A0D0`, `FindOffScreenRoute_58A130`)
+   produces the junction list that `CarAI` walks (`mRouteIdx`, `mRoutePos`).
+   The rebuild needs this as `src/renderer/traffic/route.rs`; the `.rgen`
+   data of the city is not in the local game data yet, so the junction graph
+   has to be derived from the map (the blocks and their arrows) or the file
+   has to be shipped with the game data.
+7. **Police and gang chase.** `UpdateStateMachine_44E560` is the chase state
+   machine (`follow_behind_0`, `follow_behind_2`, `move_left_3`, ...), with
+   `UpdateChase_44E0C0`; the police level comes from the wanted level of the
+   target ped (`cop_level_enum`), the speed limit from the number of pursuers
+   and `MakeAgressiveSirensAndLights_4476F0` switches the sirens on.  The
+   chase state machine disables the ordinary traffic steering
+   (`sCurrCarAIAllowTrafficSteering`), so the two systems do not fight.
+8. **Peds.** The rebuild's peds must react to the moving cars instead of only
+   blocking them, as the original peds do (`Ped` threat reactions).
+9. **One heading.** Replace the current `direction`/`rotation` split with the
+   single `mAngle` of the original.
 
 ### Phase 5 — Damage, occupants and visuals
 
-- Add engine damage constants, burning/wreck sprites, `DELS`/`DELX` damage
-  overlays, blast damage to nearby peds/player/cars, and collision damage.
-- Model driver visibility, death, and car-thief stealing behaviour.
-- Use stable car IDs rather than vector indices for player occupancy and radio
-  state.
+Original sources checked: reG2 `Source/Car.cpp`, `Source/sprite.cpp`,
+`Source/gtx_0x106C.cpp`, `Source/Char_Pool.cpp`, `Source/Object_5C.cpp`.
+
+1. **The damage scale.** The original damage is a 16 bit value, not a health
+   of 100: `Car::AccumulateDamage_43DA90` scales the incoming damage with the
+   `mAntiStrngth` of the model and clamps `mDamage` to 32000; `IsMaxDamage()`
+   is `mDamage == 32001`.  The thresholds are 16000 (fire effect size 1,
+   `mDamageLevel` 3), 25000 (fire effect size 2, `mDamageLevel` 4), 31500
+   (`Car::PrepareForExplosion_43C1C0`) and 32000
+   (`Car::HandleCarExplosion_43D840`).  Collision damage comes from
+   `Car::ApplyImpactDamage_43D5D0` (`damage * 200`) and
+   `GetDamageFactorOnSpeed_439EE0`; the blast damage is the explosion of the
+   `Object_5C`/`Ped` code.
+2. **Wrecks.** `Car::StartWreckCountdown_441380` starts a countdown of 50
+   ticks, `Car::CountDownToWreck_441360` ticks it and
+   `Car::TurnToWreck_4436A0` switches the sprite to the wreck model
+   (`pCarInfo->wreck + car_model_enum::WRECK0`).  The burning car is an
+   effect (`Car::SpawnDamageFireEffect_43B870`).
+3. **The damage overlays (DELS/DELX).** The deltas are *not* separate sprites
+   drawn on top: the style file has a `DELX` chunk (the index) and a `DELS`
+   chunk (the pixel data), which the engine reads with
+   `gtx_0x106C::load_delta_index_5AAD80` ->
+   `load_delx_5AAB30` -> `build_delta_container` and
+   `gtx_0x106C::load_delta_store_5AADD0`; the pixels are then merged into the
+   sprite mask by `DamageAreaFlags::ApplyDamageDeltas_48F820` (the deltas of
+   the right side are applied mirrored) and cached by
+   `SpriteMaskCache::FindCachedMask_48F600`.  The damage bits are
+   `CarDeltaBitsEnum` (`Source/enums.hpp:3-48`): four corner damages, the
+   windshield, the brake lights, the headlights, the roof lights and the four
+   doors of each side (bits 0..31).  The rebuild has to read the two chunks
+   and apply the deltas to the drawn sprite, not to invent overlay sprites.
+4. **The occupants.** `Car::SpawnDriverPed_4405F0` takes a spare driver from
+   the pool or creates one with `PedManager::CreateDummyDriver_470CC0`
+   (`dummy_driver_4`, `in_car_10`, `ped2_driving_10`, health 100, target door
+   0), `Car::AddGangDriver_440630` adds a gang driver and
+   `Car::AttachGangIcon_440660` its icon, and `Car::KillContainedPeds_43DB80`
+   kills the driver and the passengers when the car explodes.  The rebuild's
+   `DriverPed` record has to grow into a scheduled and rendered ped, and the
+   car thief (`ped_ocupation_enum::car_thief`, `Ped::SetPedClass`) has to
+   steal a car.
+5. **Stable ids.** Use the `mCarId` of the original (`Car::mCarId` 0x6C)
+   instead of the vector index for the player occupancy and the radio state.
 
 ### Phase 6 — Traffic lights
 
-- Add a traffic-light data source and phase timing; wire the AI to stop at red
-  lights.
-- Respect the existing `skip_traffic_lights` manager cheat concept.
+Original sources checked: reG2 `Source/TrafficLights.cpp`,
+`Source/TrafficLights.hpp`, `Source/Object_5C.cpp`, `Source/LightPool.cpp`,
+`Source/Ped.cpp`, `Source/Game.cpp`.
+
+- `TrafficLights::CreateFromMapZones_5C2AC0` reads the map zones of type
+  `traffic_light` (type 2) and takes their `x/y/w/h`; up to 100
+  `TrafficLight`s.
+- `traffic_light_phase` (`Source/TrafficLights.hpp:10-22`):
+  `north_south_green_1`, `north_south_amber_2`, `north_south_red_3`,
+  `east_west_green_4`, `east_west_amber_5`, `east_west_red_6`,
+  `peds_crossing_7`, `all_red_8`.
+- The phase timers are `traffic_light_phase_timers_626840`
+  (`Source/TrafficLights.cpp:50`): 100, 24, 24, 100, 24, 24, 150 and 80 ticks.
+  `TrafficLights::TrafficLightsService_5C2950` counts the timer down, moves to
+  the next phase (wrapping after phase 8), and calls
+  `TrafficLight::UpdateLightsFromPhase_5C27A0` for every intersection.  When
+  phase 5 ends it calls `CarManager::ToggleTrafficLightState` (gta2_re:
+  `ToggleTrafficLightState_4C39F0`), which flips `mLightStateA` between 4 and
+  3 and `mLightStateB` between 1 and 2.
+- Per intersection and side (north/south/east/west) the engine creates the
+  objects `objects::traffic_light_hull_170` and
+  `objects::traffic_light_lighting_255` (`Source/TrafficLights.cpp:63-130`),
+  and the lighting object uses the sprite offsets `red_0`, `green_1`,
+  `amber_2` (`Source/TrafficLights.cpp:38`); the lights themselves are
+  coloured through the `LightPool`.
+- Pedestrian crossings: the crossing trigger is
+  `objects::ped_crossing_trigger_258` (`Source/Ped.cpp:1754`), the marker on
+  the road is `objects::pedestrian_crossing_marker_122`
+  (`Source/enums.hpp:676`); `TrafficLights::ArePedsCrossing` is true in phase
+  7 and the peds stop at the crossing.
+- `bSkip_traffic_lights` / the `skip_traffic_lights` cheat skips the creation
+  and the service of the lights (`Source/Game.cpp:342` and `:580`).
+- **Do not invent car-stopping at red lights.**  `CarAI` never reads the
+  traffic-light phase: `mLightStateA` / `mLightStateB` are toggled but not
+  read anywhere (`grep` over reG2 finds only the writes).  The original
+  traffic lights are a rendering, a phase and a pedestrian-crossing effect;
+  the cars stop for the *crossing marker* and for roadblocks, not for the
+  colour of the light.  Stopping at red is a deliberate rebuild extension, not
+  engine-faithful scope.
 
 ### Phase 7 — Audio and persistence
 
-- Add engine sound tied to speed/state/gear.
-- Decide whether car state should be saved; current behaviour deliberately
-  restores progress only.
+Original sources checked: reG2 `Source/sound_obj.cpp`, `Source/sampManager.cpp`,
+`Source/Car.cpp`.  Sound effects stay separate from the music and the radio
+(`cd_vol` vs `sfx_vol`).
 
-## Questions for a Ghidra/REA agent
+**Audio**
 
-1. Exact layouts/offsets of `Car`, `CarAI`, `CarPhysics`, `TrafficSpawner`, and
-   the traffic-light structures.
-2. Traffic-light storage, phase timing, map/script source, and how `CarAI`
-   queries red/green state.
-3. Car damage thresholds, damage sources, burn/wreck sequence, and explosion
-   radii/damage.
-4. `DELS`/`DELX` selection for dents, doors, lights, and wreck stages.
-5. Physics constants: acceleration, drag, gear ratios, max speeds, wheel
-   offsets, slip, collision response, skid marks.
-6. Exact `SpawnTrafficCar_582480` parameters: view padding, lane-slot
-   distribution, RNG streams, visibility/blocking/zone-overlap tests, and
-   recycling/despawn rules.
-7. `GetNearestFrontVehicle_445210` and door-based enter/exit rules, including
-   blocked exits and traffic cars with drivers.
-8. Meaning of the remaining `CARI` fields and the `car_model_enum` name table.
-9. Police/gang wanted-level scaling and model selection.
-10. Save-game fields for car state, if persistence is required.
+- The car's own sounds: `sound_obj::ProcessCar_412B80` and
+  `ProcessOtherCarTypes` pick the sample; `HandleCarEngineSound_4157C0` is the
+  engine of the driven car, `HandleAICarEngineSound_418190` the engine of the
+  other cars, `Type_1_6_InitCarEngineOrDamageSound_416260` and
+  `Type_2_InitAICarEngineSound_4182A0` start them,
+  `Type_9_InitCarEngineStartSound_4186D0` is the start of the engine and
+  `Type_10_HandleCarSkidSound_418940` the skid.  The engine sound follows
+  `Car::mEngineStatus` (`car_engine_status::on_3`),
+  `mSpeed`, `mMaxSpeed`, `mGear2Speed`, `mGear3Speed`, `mGasPedal`,
+  `mIsBackwardGasOn`, `mScale` and the distance; the sample is played at
+  `mRate` 8000 with `mSpeedMultiplier`, `mEmittingVolume` and the 3D
+  position.
+- The other car sounds: the collisions
+  (`SelectCarCarCollisionSound_412D40` and the object/ped/wall/floor
+  variants), the tyre scrub, the horn (`Car::TryHonkHorn_4416D0`), the door
+  sounds (`Car::ServiceDoors_441B00`, `Car_Door`), the skid marks
+  (`mFrontSkid` 0x84, `mRearSkid` 0x88) and the damage sounds.
+- The sample banks come from the shipped `data/` directory; the current
+  `game/sfx`, `WorldSfx` and the rodio `Mixer` of the rebuild must not be
+  replaced, and the radio/music volume (`cd_vol`) must stay independent of the
+  effect volume (`sfx_vol`).
 
-Most of these questions are answered by the decompiled sources of
-`CriminalRETeam/gta2_re`; the ones that are still open are marked in
-`docs/game-re.md` §37.
+**Persistence**
+
+- The original `ScriptManager::SaveGame` saves the script counters, the
+  player data (`Player::CopyPlayerDataToSave`), the objects
+  (`Object_5C::SaveObjects_52A500`), the uncollected tokens, the secret tokens
+  and the modified map data (`Map_0x370::GetModifiedMapData`); the file is
+  `player\plyslot%d.svg` and the scripts drive it with `SCRCMD_SAVE_GAME` /
+  `SCRCMD_DO_SAVE_GAME`.  **The car pool is not part of it.**
+- The reG2 port adds the world to the save (`PortSaves::FillSave`,
+  `PortSaves::Write`, `PortSaves::Read`); if the rebuild ever wants to
+  persist the cars, the fields to save are the ones of the original car
+  (`mCarInfo`, `mDamage`, `mCarSprite`, `mCarKind`, `mRemap`, `mScale`,
+  `mDoor`, `mWreck`, `mTrailer`, `mDamagedAreas`, `mCarInfoIdx`,
+  `mCarRadio`, `mTraffic`).
+- The current rebuild keeps the saves local-only and restores the progress,
+  not the world state.  **Never push a save.**
+
+## Open questions
+
+The questions that were on the list for a Ghidra/REA agent are answered by the
+decompiled sources; what is left is:
+
+1. The `.rgen` junction file of the city (`RouteFinder::Load_RGEN_588B30`) is
+   not in the local game data.  Either the file has to be shipped with the
+   game data, or the junction graph has to be built from the map blocks and
+   their arrows - which is not the same algorithm and has to be marked as a
+   rebuild extension.
+2. The exact sample numbers and the names of the car sounds in the shipped
+   audio banks have to be read out of the `.raw`/`.sdt` files of `data/`.
+3. Whether the wreck model of a car is always `wreck + WRECK0` for every
+   model, and which `CARI` models have a wreck at all.

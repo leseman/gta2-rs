@@ -3086,7 +3086,7 @@ public RE projects `CriminalRETeam/gta2_re` (the files `Source/Car.cpp`,
 `Source/CarAI.cpp`, `Source/Fix16_Rect.cpp`, `Source/RouteFinder.cpp` and
 `Source/map_0x370.cpp`, every function marked with the address it has in
 the original `10.5.exe`) and `reG2-project/reG2`.  The rebuild follows
-them; §37.5 says how far it has got.
+them; §37.6 says how far it has got.
 
 ### 37.1 The road blocks and their arrows
 
@@ -3243,22 +3243,61 @@ that has physics, an AI and a driver that is not the player:
 * `AI_Service` reads the car's rotation into `field_10_angle`, turns it
   into a compass direction with `Ang16::GetAngleFace_4F78F0` and calls
   `UpdateDriving_453470`;
-* `UpdateDriving` brakes when the AI is halted, otherwise
+* `UpdateDriving` brakes when the AI is halted (`Car::DoBrake_43A950`,
+  `Car::DoBrakeAndHandbrake_43A970`), otherwise it calls
   `UpdateDrivingAI_452DF0`;
 * `UpdateDrivingAI` reads the block under the car, gets its arrow
   direction (`GetArrowDirectionFromBlock_4E5FC0`), scans ahead for
-  obstacles, handles collisions and then `ManageTrafficCarDirection_448CE0`;
+  obstacles (`ScanAheadForObstacles_452060`), handles collisions
+  (`ManageCollisions_452A20`), optionally runs the chase state machine and
+  then calls `ManageTrafficCarDirection_448CE0`;
 * `ManageTrafficCarDirection` steers the car towards the arrow direction:
   it probes half a car length ahead, follows the green arrows, avoids the
   red ones and turns at junctions with
-  `CarAI::TrySetTargetDirectionFromArrows_447D40`;
+  `CarAI::TrySetTargetDirectionFromArrows_447D40` and
+  `CarAI::GoToBlock_447CA0` (`PlanTurnAtNextJunction_447710`,
+  `DoShortcutsUsingJunctions_447970`, `ChooseRandomTurn_4537D0`);
 * the result is a set of inputs (gas, brake, left, right, handbrake) that
   go into `CarPhysics::HandleUserInputs_55A860` through
   `Car::HandleUserInput_4418D0`.
 
+The lane keeping is explicit: `CarAI::FollowRoadDirection_44A1F0` steers
+towards the middle of the road - the lane centre is the 0.4..0.6 part of
+the tile, with +-10 and +-4 degree thresholds - and
+`CarAI::AlignToLaneCenter_44AF00` moves between the lanes.  It uses
+`Car::CountConsecutiveArrowBlocks_4410D0`, which counts how many arrow
+blocks lie ahead of the car in the direction of travel, to know when a lane
+change is finished.
+
+The obstacles are found by probing: `ScanAheadForObstacles_452060` moves
+the car's sprite forward (one tile ahead, 1.75 tiles while turning) and
+asks `gSpriteGrid_1->FindCollidingSpritePreferType` what is in the way.
+`CarAI::ReactToNearbyCar_451980`, `ReactToNearbyObject_451FA0` (roadblock
+21 and pedestrian crossing marker 122) and `ReactToNearbyPed_451FF0`
+react to it: the car brakes, uses the handbrake and honks
+(`Car::TryHonkHorn_4416D0`).
+
+The routes between the junctions come from a separate system,
+`RouteFinder` (`Source/RouteFinder.cpp`): `Load_RGEN_588B30` reads the
+junction graph of the city (the junctions and the horizontal and vertical
+segments), `FindSegmentJunction_589000` and its two helpers find the
+segments, `HasBlockDesiredArrow_588CA0` and
+`HasBlockArrowInRoadDirection_588DE0` filter them by the arrow type, and
+the search (`InitSearch_589480`, `ExpandNode_5899C0`,
+`SearchToDest_589E20`, `StartRoute_58A190`) gives the list of junctions
+that `CarAI` walks (`mRouteIdx`, `mRoutePos`).
+
 `CarAI::UpdateStateMachine_44E560` is the police / gang chase state
 machine (follow behind, move left, alongside, ...) - it only runs for cars
-that chase something and is not needed for ordinary traffic.
+that chase something and is not needed for ordinary traffic.  It turns the
+ordinary traffic steering off (`sCurrCarAIAllowTrafficSteering`), so that
+the two systems do not fight over the wheel.
+
+The AI never reads the traffic lights.  `CarManager::mLightStateA` and
+`mLightStateB` are toggled by `CarManager::ToggleTrafficLightState`
+(`ToggleTrafficLightState_4C39F0`) but nothing reads them, and `CarAI`
+does not know the phase of the light.  The cars stop for the roadblock and
+for the pedestrian crossing marker, not for the colour of the light.
 
 ### 37.4 The physics
 
@@ -3273,17 +3312,64 @@ is in **tiles per logic tick**, which is why the traffic speeds of 0.03 to
 `CarPhysics::ProcessCarPhysicsStateMachine_562FE0` runs the whole body of
 input, forces, steering, max speed and collision each step; the car's sprite
 position and rotation are then taken from the physics
-(`UpdateCarAndTrailerSpriteFromPhysics_5636C0`).
+(`UpdateCarAndTrailerSpriteFromPhysics_5636C0`).  The order inside the step
+is `HandleUserInputs_55A860`, `ApplyThrottleInput_562480`,
+`ApplyBrakePhysics_5624F0`, `UpdateSteeringAngle_562560`,
+`ComputeEngineTorque_561970`, `CalculateFrontWheelForce_561E50`,
+`CalculateRearWheelForce_5620D0`, the accumulation of the forces
+(`mForceAccum`, `mTorqueAccum`, `mLinearAccel`, `mAngularAccel`), the
+gear dependent limit (`EnforceGearSensitiveMaxSpeed_562D00`) and
+`ApplyMovementStep_560F20`.
 
 The numbers of the simulation are **not** in the game files but in the
 `.gci` file of the city (`data/nyc.gci`): every car model has its mass,
 thrust, top speed, brake friction, steering and gear multipliers.  The
 engine reads it with `CarInfoTable::LoadModelPhysics_4546D0` into
-`ModelPhysics` (`field_24_thrust`, `field_28_max_speed`, ...).  The top
-speed of the model is what the traffic spawner uses to pick the speed band
-of a car.
+`ModelPhysics` (`mMass` 0x4, `mThrust` 0x24, `mMaxSpeed` 0x28,
+`mAntiStrngth` 0x2C, `mGear1Multiplier` 0x34, ..., `mGear3Speed` 0x44;
+the struct is 0x48 bytes).  The file is a tokenized text stream: the
+engine reads it with `CarInfoTable::LoadFromGciFile_454A00` ->
+`parse_gci_file_430A30` -> `ReadToken_430B10`, and the derived values
+(wheel offsets, moment of inertia, centre of mass, half and fifth thrust,
+the rear drive bias and the skid limits) are computed by
+`ModelPhysics::ConvertMass_454680`, `CarInfoTable::ConvertAllMass_4549C0`,
+`CarInfo_2C::CalculateCarInfo_4542A0` and
+`CarInfoTable::CalculateAllCarInfo_454850`.  The top speed of the model is
+what the traffic spawner uses to pick the speed band of a car.
 
-### 37.5 What this means for the rebuild
+### 37.5 The damage of the cars
+
+The damage of a car is a 16 bit value and not a health of 100:
+`Car::AccumulateDamage_43DA90` scales the incoming damage with the
+`mAntiStrngth` of the model and clamps `mDamage` to 32000; `IsMaxDamage()`
+is `mDamage == 32001`.  The thresholds are 16000 (a fire effect of size 1,
+`mDamageLevel` 3), 25000 (a fire effect of size 2, `mDamageLevel` 4), 31500
+(`Car::PrepareForExplosion_43C1C0`) and 32000
+(`Car::HandleCarExplosion_43D840`).  A collision does
+`Car::ApplyImpactDamage_43D5D0`, which is `damage * 200` scaled by the anti
+strength, and `GetDamageFactorOnSpeed_439EE0` makes the impact depend on the
+speed.  When the car explodes, `Car::KillContainedPeds_43DB80` kills the
+driver and the passengers.
+
+A car that is damaged enough does not keep its shape: `Car::
+StartWreckCountdown_441380` starts a countdown of 50 ticks,
+`Car::CountDownToWreck_441360` ticks it down and
+`Car::TurnToWreck_4436A0` switches the sprite to the wreck model
+(`pCarInfo->wreck + car_model_enum::WRECK0`).
+
+The dents, the broken doors and the broken lights are **not** separate
+sprites drawn on top of the car.  The style file has a `DELX` chunk (the
+index) and a `DELS` chunk (the pixel data); the engine reads them with
+`gtx_0x106C::load_delta_index_5AAD80` -> `load_delx_5AAB30` ->
+`build_delta_container` and `gtx_0x106C::load_delta_store_5AADD0`, and
+`DamageAreaFlags::ApplyDamageDeltas_48F820` merges the delta pixels into
+the sprite mask (the deltas of the right hand side are applied mirrored).
+The mask is cached by `SpriteMaskCache::FindCachedMask_48F600`.  The bits
+that select the deltas are `CarDeltaBitsEnum` (`Source/enums.hpp:3-48`):
+the four corners, the windshield, the brake lights, the headlights, the
+roof lights and the four doors of each side (bits 0..31).
+
+### 37.6 What this means for the rebuild
 
 Everything the traffic needs is already parsed: the map has the road blocks
 and their arrows, the `CARI` chunk has the footprints, remaps and ratings,
@@ -3301,8 +3387,9 @@ of the rest):
   the whole green nibble has to be equal to it
   (`src/renderer/traffic/arrows.rs`);
 * the car takes one of the five lanes of the road and gets a speed of the
-  band of its top speed - the top speed itself is a placeholder until the
-  `.gci` file is read;
+  band of its top speed; per-model `mMaxSpeed`, `mThrust`, gear and handling
+  values are read from `nyc.gci` (`ModelPhysics`), but only `mMaxSpeed`
+  currently influences the traffic speed band;
 * the cars read the arrow of their block, turn towards it, drive along
   their heading, brake for the cars and the pedestrians in their way and
   are taken off the road when they are too far away from the player
@@ -3310,10 +3397,22 @@ of the rest):
 * the traffic has its own random number stream, so that it does not change
   the behaviour of the pedestrians.
 
-What is still missing: the physics of the car (the `.gci` file), the
-driver peds, the route finder of the AI (the junctions, the red arrows
-and the lane keeping), the police and the gang cars, the traffic lights
-and the engine sound.
+What is still missing: `CarPhysics`, real driver peds, the route finder
+of the AI (the junctions, the red arrows and full lane keeping), police
+and gang cars, traffic lights and engine sound.  The `.gci` handling data
+is read; it is not yet applied by a full physics simulation.
+
+The plan for all of this is in `docs/cars-traffic-plan.md`; the phases 3
+to 7 of that plan are written against the functions of the decompiled
+sources and name their addresses.  Two of the findings change the scope
+of the plan:
+
+* the original cars do **not** stop at a red light - the traffic lights
+  are a rendering, a phase and a pedestrian crossing effect, and the AI
+  reacts to the crossing marker and to the roadblocks (§37.3);
+* the damage of a car is a value from 0 to 32000 with fixed thresholds,
+  and the dents and the broken lights are pixel deltas of the style file
+  and not overlay sprites (§37.5).
 
 ## 38. The credits roll **[implemented in gta2-rs]**
 
