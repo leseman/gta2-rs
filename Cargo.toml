@@ -22,7 +22,7 @@ path = "src/bin/gta2.rs"
 # The game is drawn with OpenGL, so the `glow` backend of eframe is used.
 # The default features of eframe 0.37 would pull in the `wgpu` backend as
 # well, which is not needed here, so they are named one by one.
-eframe = { version = "0.37", default-features = false, features = [
+eframe = { version = "0.38", default-features = false, features = [
     "glow",
     "accesskit",
     "clipboard",
