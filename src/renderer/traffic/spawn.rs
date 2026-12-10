@@ -247,6 +247,145 @@ fn inside_camera_edge(
     }
 }
 
+/// The axis-aligned rectangle checked before a car is placed
+/// (`Fix16_Rect`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::renderer) struct SpawnRect {
+    pub(in crate::renderer) left: f32,
+    pub(in crate::renderer) right: f32,
+    pub(in crate::renderer) top: f32,
+    pub(in crate::renderer) bottom: f32,
+}
+
+impl SpawnRect {
+    /// A rectangle `half_w`/`half_h` around (x, y).
+    pub(in crate::renderer) fn centered(x: f32, y: f32, half_w: f32, half_h: f32) -> Self {
+        Self {
+            left: x - half_w,
+            right: x + half_w,
+            top: y - half_h,
+            bottom: y + half_h,
+        }
+    }
+}
+
+/// Do two horizontal rectangles overlap?  (`Fix16_Rect::AABB_Intersects`.)
+pub(in crate::renderer) fn rects_overlap(a: SpawnRect, b: SpawnRect) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+/// The tiles of a rectangle, inclusive on both ends
+/// (`EveryTileMatchesArrowType_59DFB0`).
+fn rect_tiles(rect: SpawnRect) -> (i32, i32, i32, i32) {
+    (
+        rect.left.floor() as i32,
+        rect.right.floor() as i32,
+        rect.top.floor() as i32,
+        rect.bottom.floor() as i32,
+    )
+}
+
+/// Does a spawn rectangle overlap any of these cars?  (`CheckRectForCollisions`.)
+pub(in crate::renderer) fn rect_overlaps_cars(
+    rect: SpawnRect,
+    z: f32,
+    cars: &[ParkedCarSprite],
+) -> bool {
+    cars.iter().any(|car| {
+        rects_overlap(
+            rect,
+            SpawnRect::centered(car.x, car.y, car.half_w, car.half_h),
+        ) && z >= car.z - 1.0
+            && z < car.z + 1.0
+    })
+}
+
+/// Does a spawn rectangle overlap any pedestrian?  (`CheckRectForCollisions`.)
+pub(in crate::renderer) fn rect_overlaps_peds(
+    rect: SpawnRect,
+    z: f32,
+    peds: &[Ped],
+    player: Option<(f32, f32, f32)>,
+) -> bool {
+    let ped_half = PED_HALF_SIZE;
+    peds.iter().any(|ped| {
+        rects_overlap(rect, SpawnRect::centered(ped.x, ped.y, ped_half, ped_half))
+            && z >= ped.z
+            && z < ped.z + 1.0
+    }) || player.is_some_and(|(x, y, pz)| {
+        rects_overlap(rect, SpawnRect::centered(x, y, ped_half, ped_half))
+            && z >= pz
+            && z < pz + 1.0
+    })
+}
+
+/// The zone type `RectOverlapsZone(2)` checks (`traffic_light`).
+pub(in crate::renderer) const SPAWN_BLOCKED_ZONE_TYPE: u8 = 2;
+
+/// Does a rectangle overlap a zone of `zone_type`?  (`RectOverlapsZone`.)
+pub(in crate::renderer) fn rect_overlaps_zone(
+    map: &GmpMap,
+    rect: SpawnRect,
+    zone_type: u8,
+) -> bool {
+    let (left, right, top, bottom) = rect_tiles(rect);
+    for tile_y in top.clamp(0, 255)..=bottom.clamp(0, 255) {
+        for tile_x in left.clamp(0, 255)..=right.clamp(0, 255) {
+            if map.zone_of_type_at(tile_x, tile_y, zone_type).is_some() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The padded view bounds (`Camera::UpdateBoundaries_435B90`): the view
+/// plus three quarters of a tile on every side.
+pub(in crate::renderer) fn padded_view_bounds(view: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+    let (min_x, min_y, max_x, max_y) = view;
+    (min_x - 0.75, min_y - 0.75, max_x + 0.75, max_y + 0.75)
+}
+
+/// `Game::IsRectVisibleToAnyPlayer` / `Camera::IsRectInBounds`.
+pub(in crate::renderer) fn rect_visible_to_view(
+    rect: SpawnRect,
+    view: (f32, f32, f32, f32),
+) -> bool {
+    let (min_x, min_y, max_x, max_y) = padded_view_bounds(view);
+    rect.top <= max_y && rect.bottom >= min_y && rect.left <= max_x && rect.right >= min_x
+}
+
+/// `Fix16_Rect::IsRectBlockedByMap`.
+///
+/// The arrow check has already proved that every rect tile is matching
+/// road; this checks walls on the rectangle's boundary.  Gradient slope
+/// rejection is done by `spawn_at`.  Conservative on purpose: any boundary
+/// wall that stops peds/cars rejects the spawn.
+pub(in crate::renderer) fn rect_blocked_by_map(map: &GmpMap, rect: SpawnRect, level: i32) -> bool {
+    use crate::map::{face_wall, FaceSide};
+    let (left, right, top, bottom) = rect_tiles(rect);
+    let left = left.clamp(0, 255);
+    let right = right.clamp(0, 255);
+    let top = top.clamp(0, 255);
+    let bottom = bottom.clamp(0, 255);
+    for tile_y in top..=bottom {
+        for tile_x in left..=right {
+            let Some(block) = map.block_at(tile_x, tile_y, level) else {
+                return true;
+            };
+            if (tile_x == left && face_wall(block.face(FaceSide::Left)))
+                || (tile_x == right && face_wall(block.face(FaceSide::Right)))
+                || (tile_y == top && face_wall(block.face(FaceSide::Top)))
+                || (tile_y == bottom && face_wall(block.face(FaceSide::Bottom)))
+                || map.diagonal_solid_at(tile_x as f32 + 0.5, tile_y as f32 + 0.5, level)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Do all the tiles of the rectangle around the position carry the arrow?
 ///
 /// `Fix16_Rect::EveryTileMatchesArrowType_59DFB0`: every tile of the
@@ -312,6 +451,10 @@ impl MapRenderer {
         if self.traffic_car_count() >= MAX_TRAFFIC_CARS {
             return false;
         }
+        // `CarManager::mSpawnBlock`: no new car while spawning is blocked.
+        if self.spawn_block > 0 {
+            return false;
+        }
         let Some(player) = self.player.as_ref() else {
             return false;
         };
@@ -328,8 +471,17 @@ impl MapRenderer {
         // its own order of the edges of the view and its own side to
         // start on.
         let (side, edges) = spawn_case(self.traffic_rng.int(5));
+        let blocked_direction = 0u8; // `MakeTrafficForCurrCamera_5832C0`
         for &(spawn_type, arrow_direction) in edges {
-            if self.try_spawn_traffic(map, zone, spawn_type, arrow_direction, side, view) {
+            if self.try_spawn_traffic(
+                map,
+                zone,
+                spawn_type,
+                arrow_direction,
+                blocked_direction,
+                side,
+                view,
+            ) {
                 if self.traffic_counter > threshold {
                     self.traffic_counter -= threshold;
                 } else {
@@ -353,15 +505,20 @@ impl MapRenderer {
         zone: &ZoneInfo,
         spawn_type: u8,
         arrow_direction: u8,
+        blocked_direction: u8,
         side: u8,
         view: (f32, f32, f32, f32),
     ) -> bool {
+        // `SpawnTrafficCar_582480`: this direction may not come in.
+        if arrow_direction == blocked_direction {
+            return false;
+        }
         let (mut x, mut y, step_x, step_y) = spawn_start(view, spawn_type, side);
         loop {
             if !(0.0..255.0).contains(&x) || !(0.0..255.0).contains(&y) {
                 return false;
             }
-            if self.spawn_at(map, zone, x, y, arrow_direction) {
+            if self.spawn_at(map, zone, x, y, arrow_direction, view) {
                 return true;
             }
             x += step_x;
@@ -385,6 +542,7 @@ impl MapRenderer {
         x: f32,
         y: f32,
         arrow_direction: u8,
+        view: (f32, f32, f32, f32),
     ) -> bool {
         let tile_x = x.floor() as i32;
         let tile_y = y.floor() as i32;
@@ -511,17 +669,51 @@ impl MapRenderer {
             return false;
         }
 
-        // A remap: either one of the remaps of the car or none.
-        let remap = car_info
-            .as_ref()
-            .and_then(|c| {
-                if c.remaps.is_empty() {
-                    None
-                } else {
-                    Some(c.remaps[self.traffic_rng.int(c.remaps.len() as u32) as usize])
-                }
-            })
-            .unwrap_or(0);
+        // The final rectangle at the place the car really appears:
+        // matching road, no blocking walls, no sprite, no zone and not
+        // visible to any player (`CheckRectForCollisions_477F60`,
+        // `IsRectBlockedByMap_59DE80`, `RectOverlapsZone_59DF20`,
+        // `IsRectVisibleToAnyPlayer_4B9B10`).
+        let rect = SpawnRect::centered(spawn_x, spawn_y, half_w, half_h);
+        let z = level as f32 + 1.0;
+        if !every_tile_matches_arrow(
+            map,
+            level,
+            spawn_x,
+            spawn_y,
+            half_w,
+            half_h,
+            arrow_direction,
+        ) {
+            return false;
+        }
+        if rect_blocked_by_map(map, rect, level) {
+            return false;
+        }
+        if rect_overlaps_cars(rect, z, &self.parked_cars)
+            || rect_overlaps_peds(
+                rect,
+                z,
+                &self.peds,
+                self.player
+                    .as_ref()
+                    .map(|player| (player.x, player.y, player.z)),
+            )
+            || rect_overlaps_zone(map, rect, SPAWN_BLOCKED_ZONE_TYPE)
+            || rect_visible_to_view(rect, view)
+        {
+            return false;
+        }
+
+        // `AssignRandomRemap_43A7D0`: with `num_remaps` remaps, roll
+        // `num_remaps + 1`; the last choice restores the car's own palette.
+        let remap_choice = pick_remap(
+            &mut self.traffic_rng,
+            car_info
+                .as_ref()
+                .map(|c| c.remaps.as_slice())
+                .unwrap_or(&[]),
+        );
 
         // Decode the sprite of the car.
         let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
@@ -529,11 +721,14 @@ impl MapRenderer {
             .as_ref()
             .map(|c| c.sprite as usize + bases[0] as usize)
             .unwrap_or(0);
-        let sprite = match self.sty_file.parse_sprite(
-            &self.pal_data,
-            sprite_index,
-            crate::sty::SpritePalette::CarRemap(remap),
-        ) {
+        let sprite_palette = match remap_choice {
+            Some(remap) => crate::sty::SpritePalette::CarRemap(remap),
+            None => crate::sty::SpritePalette::Own,
+        };
+        let sprite = match self
+            .sty_file
+            .parse_sprite(&self.pal_data, sprite_index, sprite_palette)
+        {
             Some(s) => s,
             None => {
                 // Fallback dummy sprite for tests
@@ -550,9 +745,9 @@ impl MapRenderer {
             model: model as u16,
             x: spawn_x,
             y: spawn_y,
-            z: level as f32 + 1.0,
+            z,
             rotation: angle,
-            remap,
+            remap: remap_choice.unwrap_or(0),
             half_w: car_info.as_ref().map(|c| c.w as f32 / 128.0).unwrap_or(0.4),
             half_h: car_info.as_ref().map(|c| c.h as f32 / 128.0).unwrap_or(0.4),
             enterable: true,
@@ -564,7 +759,11 @@ impl MapRenderer {
                 speed,
                 max_speed: speed,
                 lane_offset,
+                ai_control: true,
+                engine_started: true,
             }),
+            // `SpawnDriverPed` + `InitCarAIControl` + `StartEngine`.
+            driver: Some(DriverPed::dummy_driver()),
             health: CAR_MAX_HEALTH,
         });
         true
@@ -623,6 +822,24 @@ impl MapRenderer {
 
 /// The police car model (`car_model_enum::COPCAR`, `SelectTrafficCarModel_444AB0`).
 pub(in crate::renderer) const POLICE_CAR_MODEL: u8 = 12;
+
+/// `AssignRandomRemap_43A7D0`.
+///
+/// With `num_remaps`, roll `num_remaps + 1`.  Values below `num_remaps`
+/// pick `remaps[value]`; the last value resets the sprite to its own
+/// palette (`SetPaletteSprites_420700`).  Returns `None` for that last
+/// choice and when the model has no remaps; `Some(remap)` otherwise.
+pub(in crate::renderer) fn pick_remap(rng: &mut PedRng, remaps: &[u8]) -> Option<u8> {
+    if remaps.is_empty() {
+        return None;
+    }
+    let index = rng.int(remaps.len() as u32 + 1) as usize;
+    if index == remaps.len() {
+        None
+    } else {
+        Some(remaps[index])
+    }
+}
 
 /// Pick a random model from a list, `None` when the list is empty.
 fn pick_from_list(rng: &mut PedRng, list: &[u8]) -> Option<u8> {

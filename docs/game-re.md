@@ -3208,14 +3208,18 @@ player's cameras.  For every camera that follows something,
    logic tick), one of 0.2 or more is medium (0.2 .. 0.3) and everything
    below is slow (0.03 .. 0.2);
 7. refuses to spawn when the zone's `car_density` is 0, when the model
-   category is `k_traffic_none` or when the spawn rect is blocked or
-   visible to a player;
+   category is `k_traffic_none` or when the spawn rect is blocked
+   (`CheckRectForCollisions_477F60`, `IsRectBlockedByMap_59DE80`,
+   `RectOverlapsZone_59DF20`, `IsRectVisibleToAnyPlayer_4B9B10`; the zone
+   type checked is `traffic_light`, type 2);
 8. rolls the chance that the car appears at all: a fast car only when the
    roll is below 33, a medium one below 67 and a slow one always;
 9. spawns the car with `CarManager::SpawnCarAtCorrectZ_WithScale(x, y,
    angle, model, 1.0)` at the tile centre (`floor(x) + 0.5`), gives it a
-   random remap (`Car::AssignRandomRemap_43A7D0`), a driver ped
-   (`Car::SpawnDriverPed`), AI control (`Car::InitCarAIControl_440590`),
+   random remap (`Car::AssignRandomRemap_43A7D0`, `num_remaps + 1` rolls
+   including "no remap"), a driver ped (`Car::SpawnDriverPed`;
+   `PedManager::CreateDummyDriver`: `dummy_driver_4`, in-car/driving,
+   health 100, target door 0), AI control (`Car::InitCarAIControl_440590`),
    starts the engine and stores `max_speed` in `field_74_max_speed`.
 
 The model comes from `CarManager::SelectTrafficCarModel_444AB0`: the zone's

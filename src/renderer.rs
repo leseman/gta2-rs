@@ -300,6 +300,8 @@ pub struct MapRenderer {
     /// The wanted level of the player (0..=6); it scales the traffic
     /// density down when the police are after the player.
     pub(in crate::renderer) wanted_level: u8,
+    /// `CarManager::mSpawnBlock`: ticks in which no traffic car may appear.
+    pub(in crate::renderer) spawn_block: u32,
     /// The RNG stream of the traffic (`TrafficSpawner`).
     ///
     /// The engine uses one global RNG (`gRng_6F6784`) for everything, but
@@ -378,6 +380,7 @@ impl MapRenderer {
             traffic_models,
             model_physics: crate::cars::CarInfoTable::default(),
             wanted_level: 0,
+            spawn_block: 0,
             traffic_rng: PedRng(0x7F4A_7C15),
             removed_car_indices: Vec::new(),
             brightness: 1.0,
@@ -400,6 +403,12 @@ impl MapRenderer {
     /// (`wanted_traffic_scale`).
     pub fn set_wanted_level(&mut self, level: u8) {
         self.wanted_level = level.min(6);
+    }
+
+    /// Block traffic spawning for `ticks` logic ticks
+    /// (`CarManager::mSpawnBlock`).
+    pub fn set_spawn_block(&mut self, ticks: u32) {
+        self.spawn_block = ticks;
     }
 
     /// Give the dummy peds another look, or take the cheat code away.
@@ -552,6 +561,7 @@ impl MapRenderer {
                 sprite,
                 texture: None,
                 traffic: None,
+                driver: None,
                 health: CAR_MAX_HEALTH,
             });
         }

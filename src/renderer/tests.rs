@@ -465,6 +465,7 @@ fn test_renderer() -> MapRenderer {
         traffic_models: TrafficModels::default(),
         model_physics: crate::cars::CarInfoTable::default(),
         wanted_level: 0,
+        spawn_block: 0,
         traffic_rng: PedRng(0x7F4A_7C15),
         removed_car_indices: Vec::new(),
         brightness: 1.0,
@@ -2295,6 +2296,8 @@ fn the_destroyed_traffic_cars_are_not_restored() {
         speed: 1.0,
         max_speed: 2.0,
         lane_offset: 0.0,
+        ai_control: true,
+        engine_started: true,
     });
     renderer.parked_cars.push(car);
 
@@ -3154,6 +3157,7 @@ fn bare_renderer() -> MapRenderer {
         traffic_models: TrafficModels::default(),
         model_physics: crate::cars::CarInfoTable::default(),
         wanted_level: 0,
+        spawn_block: 0,
         traffic_rng: PedRng(0x7F4A_7C15),
         removed_car_indices: Vec::new(),
         brightness: 1.0,
@@ -4163,6 +4167,7 @@ fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSprite {
         },
         texture: None,
         traffic: None,
+        driver: None,
         health: CAR_MAX_HEALTH,
     }
 }
@@ -6307,6 +6312,8 @@ fn traffic_car(x: f32, y: f32, half_w: f32, half_h: f32, direction: u8) -> Parke
         speed: 0.2,
         max_speed: 0.2,
         lane_offset: 0.0,
+        ai_control: true,
+        engine_started: true,
     });
     car
 }
@@ -7062,4 +7069,163 @@ fn traffic_does_not_spawn_on_gradient_slope_roads() {
         !renderer.spawn_traffic(&map, &zone),
         "a gradient road is not spawnable"
     );
+}
+
+/// `pick_remap` (`AssignRandomRemap_43A7D0`): `num_remaps` remaps plus
+/// one roll restores the sprite's own palette; no remaps always does.
+#[test]
+fn assign_random_remap_includes_the_no_remap_choice() {
+    use super::traffic::spawn::pick_remap;
+
+    let remaps = [3u8, 4, 5];
+    fn renderer_with_remap_roll(roll: u32, remaps: &[u8]) -> Option<u8> {
+        let seed = (1u32..1_000_000)
+            .find(|&seed| {
+                let mut p = PedRng(seed);
+                p.int(remaps.len() as u32 + 1) == roll
+            })
+            .expect("a seed for the roll");
+        let mut rng = PedRng(seed);
+        pick_remap(&mut rng, remaps)
+    }
+
+    assert_eq!(renderer_with_remap_roll(0, &remaps), Some(3));
+    assert_eq!(renderer_with_remap_roll(1, &remaps), Some(4));
+    assert_eq!(renderer_with_remap_roll(2, &remaps), Some(5));
+    assert_eq!(renderer_with_remap_roll(3, &remaps), None); // own palette
+    let mut rng = PedRng(1);
+    assert_eq!(pick_remap(&mut rng, &[]), None); // no remaps
+}
+
+/// A traffic car has a dummy driver, AI control, a started engine, a
+/// random remap or the own palette; a parked car has none of it.
+#[test]
+fn a_traffic_car_spawns_its_driver_and_ai_state() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.traffic_counter = 100;
+    assert!(renderer.spawn_traffic(&map, &ZoneInfo::default()));
+    let car = renderer
+        .parked_cars
+        .iter()
+        .find(|c| c.traffic.is_some())
+        .expect("a traffic car");
+    let traffic = car.traffic.as_ref().expect("traffic");
+    assert!(traffic.ai_control);
+    assert!(traffic.engine_started);
+    assert!(car.is_driven_ai_car());
+    let driver = car.driver.expect("a dummy driver");
+    assert_eq!(driver.occupation, 4); // dummy_driver_4
+    assert!(driver.in_car);
+    assert!(driver.driving);
+    assert_eq!(driver.target_car_door, 0);
+    assert_eq!(driver.health, 100);
+}
+
+/// The spawn rectangle is rejected when it overlaps a car, a pedestrian,
+/// a player, a traffic-light zone or visible area, or has blocked walls.
+#[test]
+fn spawn_rect_checks_blocked_overlap_zone_and_visibility() {
+    use super::traffic::spawn::*;
+
+    let rect = SpawnRect::centered(10.5, 10.5, 0.5, 0.5);
+    let mut car = test_car(10.5, 10.5, 0.45, 0.45);
+    car.z = 2.0;
+    assert!(rect_overlaps_cars(rect, 2.0, &[car]));
+
+    let ped = test_ped(10.5, 10.5, 2.0, 0.0);
+    assert!(rect_overlaps_peds(rect, 2.0, &[ped], None));
+    assert!(rect_overlaps_peds(rect, 2.0, &[], Some((10.5, 10.5, 2.0))));
+
+    let mut map = traffic_map(&[(10, 10, BLOCK_ARROW_LEFT)]);
+    map.zones.push(crate::map::GmpZone {
+        zone_type: SPAWN_BLOCKED_ZONE_TYPE,
+        x: 10,
+        y: 10,
+        w: 1,
+        h: 1,
+        name: "traffic light".into(),
+    });
+    assert!(rect_overlaps_zone(&map, rect, SPAWN_BLOCKED_ZONE_TYPE));
+
+    assert!(rect_visible_to_view(rect, (0.0, 0.0, 11.0, 11.0)));
+    assert!(!rect_visible_to_view(rect, (0.0, 0.0, 1.0, 1.0)));
+
+    let plain = traffic_map(&[(10, 10, BLOCK_ARROW_LEFT)]);
+    let inside_tile = SpawnRect::centered(10.5, 10.5, 0.4, 0.4);
+    assert!(!rect_blocked_by_map(&plain, inside_tile, 1));
+    let mut blocked = traffic_map(&[(10, 10, BLOCK_ARROW_LEFT)]);
+    // Add a wall on the left face of the block at (10, 10).
+    let road_block = blocked
+        .blocks
+        .iter()
+        .position(|b| b.block_type() == BlockType::Road)
+        .expect("the road block");
+    let left = blocked.blocks[road_block].left | (1u16 << 10);
+    blocked.blocks[road_block].left = left;
+    // The wall check only rejects when (10,10) is on the rect's left edge.
+    let left_rect = SpawnRect::centered(10.5, 10.5, 0.4, 0.4);
+    assert!(rect_blocked_by_map(&blocked, left_rect, 1));
+}
+
+/// `blocked_direction` prevents a car in that direction from spawning.
+#[test]
+fn a_blocked_direction_cannot_spawn() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    let view = renderer.view_bounds(2.0);
+    assert!(!renderer.try_spawn_traffic(
+        &map,
+        &ZoneInfo::default(),
+        super::traffic::spawn::SPAWN_TOP,
+        ROAD_DOWN,
+        ROAD_DOWN,
+        0,
+        view
+    ));
+}
+
+/// `mSpawnBlock` stops new traffic.
+#[test]
+fn spawn_block_temporarily_prevents_traffic() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.traffic_counter = 100;
+    renderer.spawn_block = 1;
+    assert!(!renderer.spawn_traffic(&map, &ZoneInfo::default()));
+
+    renderer.traffic_counter = 100;
+    renderer.spawn_block = 0;
+    assert!(renderer.spawn_traffic(&map, &ZoneInfo::default()));
+}
+
+/// The cap is on traffic cars, not on parked cars.
+#[test]
+fn parked_cars_do_not_count_against_the_traffic_cap() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer
+        .parked_cars
+        .push(test_car(200.0, 200.0, 0.45, 0.45));
+    renderer.traffic_counter = 100;
+    assert!(renderer.spawn_traffic(&map, &ZoneInfo::default()));
+}
+
+/// Removing one traffic car leaves room under the cap again.
+#[test]
+fn removing_traffic_makes_room_under_the_cap() {
+    let mut renderer = traffic_renderer();
+    for i in 0..MAX_TRAFFIC_CARS {
+        renderer
+            .parked_cars
+            .push(traffic_car(108.5 + i as f32, 121.5, 0.45, 0.45, ROAD_LEFT));
+    }
+    assert_eq!(renderer.traffic_car_count(), MAX_TRAFFIC_CARS);
+    let index = renderer
+        .parked_cars
+        .iter()
+        .position(|car| car.traffic.is_some())
+        .expect("a traffic car");
+    renderer.remove_car(index);
+    assert_eq!(renderer.traffic_car_count(), MAX_TRAFFIC_CARS - 1);
 }

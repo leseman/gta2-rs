@@ -97,6 +97,46 @@ pub(super) struct TrafficState {
     /// to the left, the middle itself, one tile to the right and two
     /// tiles to the right.
     pub(super) lane_offset: f32,
+    /// `InitCarAIControl_440590`: the car's AI controls it.
+    ///
+    /// A `TrafficState` means AI control; this makes the engine's split
+    /// explicit.  Ordinary traffic has it, parked cars do not.
+    pub(super) ai_control: bool,
+    /// `StartEngine_426E00`: the engine of the car is running.
+    pub(super) engine_started: bool,
+}
+
+/// A dummy driver inside a traffic car (`PedManager::CreateDummyDriver`).
+///
+/// The original creates a real ped in `ped_state_1::in_car_10` /
+/// `ped_state_2::ped2_driving_10`, with occupation `dummy_driver_4`, health
+/// 100 and a target door 0.  The rebuild keeps the driver state with the
+/// car; it does not render or schedule this ped separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DriverPed {
+    /// `ped_ocupation_enum::dummy_driver_4`.
+    pub(super) occupation: u8,
+    /// `ped_state_1::in_car_10`.
+    pub(super) in_car: bool,
+    /// `ped_state_2::ped2_driving_10`.
+    pub(super) driving: bool,
+    /// `set_target_car_door(0)`.
+    pub(super) target_car_door: u8,
+    /// `set_health(100)`.
+    pub(super) health: u32,
+}
+
+impl DriverPed {
+    /// `PedManager::CreateDummyDriver` + `Car::SpawnDriverPed`.
+    pub(super) fn dummy_driver() -> Self {
+        Self {
+            occupation: 4,
+            in_car: true,
+            driving: true,
+            target_car_door: 0,
+            health: 100,
+        }
+    }
 }
 
 /// A parked car placed by the level script.
@@ -132,11 +172,24 @@ pub(super) struct ParkedCarSprite {
     /// the engine's parked cars do.  A traffic car has a state and drives
     /// along the road arrows (see the notes §37).
     pub(super) traffic: Option<TrafficState>,
+    /// The dummy driver of a traffic car (`Car::SpawnDriverPed`).
+    pub(super) driver: Option<DriverPed>,
     /// The health of the car (0..=[`CAR_MAX_HEALTH`]).
     ///
     /// The bullets that hit the car take its health away, and a car without
     /// health explodes (the notes §28.8).
     pub(super) health: u32,
+}
+
+impl ParkedCarSprite {
+    /// A car with a dummy driver, AI control and a started engine.
+    pub(super) fn is_driven_ai_car(&self) -> bool {
+        self.driver.is_some()
+            && self
+                .traffic
+                .as_ref()
+                .is_some_and(|traffic| traffic.ai_control && traffic.engine_started)
+    }
 }
 
 /// The health of a car.
@@ -291,6 +344,9 @@ impl MapRenderer {
     /// always move, no matter whether a new car appears or the cap of the
     /// traffic is reached.  See `docs/cars-traffic-plan.md`, Phase 0.
     pub(super) fn tick_traffic(&mut self, map: &GmpMap) {
+        // `CarManager::mSpawnBlock` counts down independently of whether a
+        // car can be placed.
+        self.spawn_block = self.spawn_block.saturating_sub(1);
         // The movement always runs first: a successful spawn or a full cap
         // never keeps the cars that are already there from moving.
         self.move_traffic(map);

@@ -24,7 +24,7 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The per-model handling (top speed, thrust, gears, ...) can be read from
   the original `nyc.gci`; what is not implemented is *using* it for driving.
 
-At the time of writing, `cargo test --lib` passes: 529 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 536 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -62,7 +62,7 @@ The phases below add their files to the same place:
 | Car collision footprint | Implemented | `renderer.rs:407-430`, `peds.rs:501-518`, `docs/game-re.md:2819-2830` | Uses axis-aligned half-extents, not rotated boxes. |
 | Enter/exit | Partial | `renderer.rs:479-561` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; exit is approximate; traffic cars are enterable despite drivers being absent. |
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
-| Traffic spawner | Partial | `traffic/spawn.rs` | The density, the edges, the arrows and the lanes follow the engine; the blocked direction, the spawn rectangle, the visibility and the zone checks are missing (Phase 2). |
+| Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; full `mRecycledCars`/`mProtoRecycledCars` accounting and the remaining original `SpawnTrafficCarFacing` / police fallbacks are not. |
 | Traffic AI | Partial | `traffic/drive.rs` | Kinematic approximation; no full physics, junction logic, red-arrow avoidance, lights, or chase states. |
 | Player driving | Missing | `gameplay.rs:559-564`, `renderer.rs:901-907`, `player.rs:1637-1675` | In-car mode only runs `update_world`; no gas/brake/steer/gears/handbrake/collision physics. |
 | Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs`, `docs/game-re.md:1680-1706` | Health `100` is invented; no burning wreck, blast radius, collision damage, fire, or damaged-car sprites. |
@@ -180,13 +180,28 @@ What Phase 0 did:
   table, so that every car model has its top speed, its thrust and its gears.
 - Use police/gang ratios and wanted-level scaling.
 
-### Phase 2 — Spawner fidelity
+### Phase 2 — Spawner fidelity **[mostly done]**
 
-- Implement the documented density formula, 5-tile-outside scanning, inward
-  scan, 5-tile arrow column, lane slots, blocked direction, spawn-rect blocking,
-  visibility and zone-overlap checks, and the 16-car cap/recycling rules.
-- Use `AssignRandomRemap` semantics, including the "no remap" choice.
-- Spawn a driver ped and initialise AI/engine state.
+Implemented:
+
+- documented density formula, padded view, 5-tile-outside scanning, inward
+  rectangle scan, 5-tile arrow column, lane slots, blocked direction;
+- spawn-rect checks: matching road + exact arrows, map walls, car/ped/player
+  collisions, traffic-light zones, visibility against padded view;
+- 16-car cap, `spawn_block`, cap release on removal, parked-car separation;
+- `AssignRandomRemap`, including the "no remap" choice;
+- dummy driver ped (`DriverPed::dummy_driver`), AI control, started engine.
+
+Still missing for full fidelity:
+
+- split `mRecycledCars` + `mProtoRecycledCars` accounting (currently one
+  traffic-car count); `DespawnSoon` is represented by removal;
+- `SpawnTrafficCarFacing`, `bOwnerMoving`, police-3 fallbacks in
+  `MakeTrafficForCurrCamera`, roadblock hooks;
+- render/schedule a separate ped inside the car (driver state is stored on
+  the car); original `mSpawnBlock` recycling details;
+- full `IsRectBlockedByMap` port (currently matching road + boundary walls +
+  diagonal check + slope checks);
 
 ### Phase 3 — Driving and physics
 
