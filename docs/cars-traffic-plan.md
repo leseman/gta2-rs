@@ -30,6 +30,10 @@ Traffic is a **partial implementation**, not an engine-faithful one:
   and the traffic keeps to its lane, follows the arrows of the road, brakes
   for the cars and the pedestrians in its way and plans its turns with the
   junction graph of the map (`src/renderer/traffic/route.rs`).
+- The player can **take a car away from its driver**: the AI of the car is
+  gone, the car keeps its speed and becomes the physics of the player, the
+  driver gets out and runs away, and the player gets the score of the car
+  (`MapRenderer::hijack_car` in `src/renderer/car.rs`).
 - The traffic still has no scheduled, rendered or controllable driver peds.
   Traffic spawning attaches a lightweight `DriverPed` record; it is not a full
   in-car `Ped`.
@@ -38,7 +42,7 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 569 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 583 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -78,13 +82,13 @@ The phases below add their files to the same place:
 | Script parked cars | Partial | `scr.rs`, `renderer.rs` | The scripted trailer field `mTrailerId` at offset `0x1E` is parsed; cab+trailer spawning is missing. |
 | Base sprite + remap rendering | Implemented | `mesh.rs:613-657`, `player.rs:1977-2023`, `sty.rs:508-514` | Dents/doors/lights from `DELS`/`DELX` are not drawn (`docs/game-re.md:2738-2740`). |
 | Car collision footprint | Implemented | `renderer.rs:407-430`, `peds.rs:501-518`, `docs/game-re.md:2819-2830` | Uses axis-aligned half-extents, not rotated boxes. |
-| Enter/exit | Partial | `renderer.rs:479-561` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; exit is approximate; traffic cars are enterable despite drivers being absent. |
+| Enter/exit | Partial | `renderer.rs:479-561` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; exit is approximate; the doors of the car and `Car::CanBeEnteredByPed` (the door lock and the emergency driver) are not checked.  The player takes a car away from its driver (`hijack_car`): the AI of the car is gone, the car keeps its speed and the driver runs away. |
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; full `mRecycledCars`/`mProtoRecycledCars` accounting and the remaining original `SpawnTrafficCarFacing` / police fallbacks are not. |
 | Traffic AI | Partial | `traffic/ai.rs`, `traffic/route.rs`, `traffic/drive.rs` | The port of `CarAI` drives the traffic with the physics of the car: the arrows of the road, the lane keeping, the obstacles in the way, the speed control and the turns at the junctions are in; the chase state machine, the traffic lights, the lane change (`DetectCarAhead_44D1D0`), the roadblock objects and the ped reactions are not. |
 | Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `renderer/car.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step) and the player drives a parked car with it; the map collision is a corner check, not the engine's sweep, and the slopes, the air state, the trailers, the doors and the engine sound are missing. |
 | Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs`, `docs/game-re.md:1680-1706` | Health `100` is invented; the original damage scale (0..32000) and its thresholds are known but not used; no burning wreck, blast radius, collision damage, fire, or damaged-car deltas. |
-| Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. `PedKind::CarThief` exists but its objective is not implemented. |
+| Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. The driver of a car that the player took is a real pedestrian that runs away (`PedManager::SpawnRunAwayGuy`). `PedKind::CarThief` exists but its objective is not implemented. |
 | Traffic lights | Missing | only static `LGHT` lights in `map.rs:1460-1492` | The engine has `TrafficLights` (reG2 `Source/TrafficLights.cpp`); no game-side light state/phase.  The manager cheat `skip_traffic_lights` is known (`manager-re.md:912`). |
 | Engine audio | Missing | `game/audio.rs` has radio only | No engine sound tied to car state/speed. |
 | Save/persistence | Deliberately omitted | `gameplay.rs:478-480`, `player.rs:1189-1190` | Saves restore progress, not player/car world state. |
@@ -154,6 +158,16 @@ The first ten defects were found by the review of the traffic; the ones with a
      `ped_rng` drives both systems (`traffic.rs:354`, `398`, `480`, `502`,
      `530-536`), so adding traffic changes pedestrian behaviour.
      The traffic has its own stream (`MapRenderer::traffic_rng`).
+
+11. **[fixed] The player cannot control a car that drives.**
+    `toggle_car` only sets the flag of the player; the traffic state of the
+    car stays, so the AI of the car writes the pedals and the steering wheel
+    over the keys of the player and the physics of the car is stepped twice a
+    tick (`renderer.rs:619`, `traffic/drive.rs:73`).
+    The player takes the car away from its driver now
+    (`MapRenderer::hijack_car`): the AI of the car is gone, the car keeps its
+    speed and becomes the physics of the player, the driver gets out and runs
+    away and the player gets the score of the car (see the end of Phase 4).
 
 ## Phased plan
 
@@ -557,6 +571,39 @@ deviations of the rebuild:
    step is small.
 8. **One heading.** Replace the current `direction`/`rotation` split with the
    single `mAngle` of the original.
+
+**The player takes a car away from its driver** (the follow-up of Phase 4, see
+`docs/game-re.md` §37.7).  A traffic car has a driver, so getting into it is
+a car theft, and the engine hands the car over to the player:
+
+- `Car::AssignDriver` (`Car.cpp:4339`) calls `DeAllocateAI` (`Car.cpp:4345`)
+  when the new driver is the player, and `InitCarAIControl` (`Car.cpp:4272`)
+  allocates the AI of a car only for a driver that is not the player.  *The
+  rebuild drops the traffic state of the car when the player gets into it*
+  (`MapRenderer::hijack_car` in `src/renderer/car.rs`), so the traffic loop
+  does not write the pedals of the car any more and does not step its
+  physics a second time.
+- The car keeps its place, its heading and its speed, and its physics becomes
+  the physics of the player: the flag `player_driven` of `CarPhysics` makes
+  the steering of the player get weaker with the speed
+  (`CarPhysics::UpdateSteeringAngle_562560`).
+- The driver of the car gets out and runs away: the engine replaces the dummy
+  driver with a new ped (`PedManager::SpawnRunAwayGuy`, `Char_Pool.cpp:949`)
+  with the occupation `robbed_driver_10` and the threat reaction
+  `run_away_3` (`char.cpp:1051`).  *The rebuild spawns such a pedestrian next
+  to the car* (`MapRenderer::spawn_robbed_driver` in
+  `src/renderer/peds.rs`); it runs away from the car until it is four tiles
+  away from it.
+- The player gets the score of the car: `PlayerScoreTracker::
+  AwardCarHijackedScore` (`PlayerScoreTracker.cpp:954`) adds the value of the
+  model of the car from the `.gci` file (`mValue`).
+- The car of the player is an obstacle for the traffic like every other car
+  (`ScanAheadForObstacles_452060` asks the sprite grid for the cars in the
+  way), so the traffic brakes for it instead of driving into it.
+
+A car that the player took is not the parked car of the level script: it is
+not brought back when the player comes back from the hospital (the traffic
+brings a new car instead).
 
 ### Phase 5 — Damage, occupants and visuals
 

@@ -74,11 +74,15 @@ impl MapRenderer {
         // The obstacles in the way of the traffic: the other cars and the
         // pedestrians.  The engine asks the sprite grid for them
         // (`ScanAheadForObstacles_452060`); the rebuild knows them.
+        //
+        // The car of the player is an obstacle as well: it is a car in the
+        // road, also when the player took it from its driver.
+        let player_car = self.player.as_ref().and_then(|player| player.car_index());
         let obstacles: Vec<Obstacle> = self
             .parked_cars
             .iter()
             .enumerate()
-            .filter(|(_, car)| car.traffic.is_some())
+            .filter(|(index, car)| car.traffic.is_some() || Some(*index) == player_car)
             .map(|(index, car)| Obstacle {
                 x: car.x,
                 y: car.y,

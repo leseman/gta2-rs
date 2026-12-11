@@ -2991,6 +2991,9 @@ container (the model 65) and the truck trailer (the model 66) have that bit
 (0x11), the truck cabs (the models 63, 64) have the `truck_cab` bit and can
 be entered.
 
+A car that drives has a driver, and the player who gets into it takes the car
+away from that driver: see §37.7.
+
 ### 35.6 What the rebuild implements
 
 * The parked cars of the level script are parsed (`ScrFile::cars`), placed on
@@ -3567,9 +3570,15 @@ of the rest):
   and the movement - run in `f32` tiles per logic tick.  The numbers come
   from the `ModelPhysics` of `nyc.gci` and from the footprint of the `CARI`
   section (`CarInfo_2C::CalculateCarInfo_4542A0`), and the player drives a
-  parked car with it (`src/cars/player.rs`, `src/renderer/car.rs`).
+  parked car with it (`src/cars/player.rs`, `src/renderer/car.rs`);
+* the player can **take a car away from its driver** (§37.7): the AI of the
+  car is gone, the car keeps its speed and becomes the physics of the player,
+  the driver gets out and runs away, and the player gets the score of the
+  car.
 
-What is still missing: real driver peds, the lane change of the engine
+What is still missing: real driver peds (the driver of a stolen car runs
+away, but the drivers of the traffic cars are still only a record), the lane
+change of the engine
 (`DetectCarAhead_44D1D0`, `AlignToLaneCenter_44AF00`), the distance bands
 and the heading tests of `ReactToNearbyCar_451980`, the objects of the map
 (the roadblocks and the pedestrian crossing markers), the police and gang
@@ -3602,6 +3611,75 @@ Two facts about the game data shape the rest of the plan:
 * the wreck models and the damage deltas of the cars live in the **style
   file** (`CARI.wreck`, the `DELX`/`DELS` chunks); both are already decoded
   by the STY viewer project, which is the reference for them.
+
+### 37.7 Taking a car away from its driver
+
+A car that drives has a driver, and the player who gets into it takes the car
+away from that driver.  The engine does that in four steps.
+
+**The car belongs to the player.**  `Car::AssignDriver` (`Car.cpp:4339`) calls
+`SetDriver` and `InitCarAIControl`; `InitCarAIControl` (`Car.cpp:4272`)
+allocates the AI of the car **only when the driver is not the player**
+(`pDriver->GetPedType() != ped_type::player_2`).  `AssignDriver` then calls
+`DeAllocateAI` (`Car.cpp:4345`) for the player, so the car has no AI any more:
+the traffic AI of the car is gone the moment the player is its driver.  The
+car keeps its physics, its place and its speed.
+
+**The driver becomes a robbed driver.**  The animation of the ped that gets
+into the car is in `char.cpp`: the frame 9 of the animation
+`Char_Anim_state::Entering_Car_6` is the frame that steals the car, and it
+looks at the driver of the car (`char.cpp:1035`).  A dummy driver
+(`ped_ocupation_enum::dummy_driver_4`, the driver of the traffic cars) is
+replaced by a new ped (`PedManager::SpawnRunAwayGuy`, `Char_Pool.cpp:949`)
+with the occupation `robbed_driver_10` and the threat reaction
+`threat_reaction_enum::run_away_3`; a real driver (`ped_ocupation_enum::
+driver`) only changes its occupation.  `Ped::SpawnDriverRunAway`
+(`Ped.cpp:1422`) does the same for the cars that have doors.
+
+**The score.**  `Ped::EnterCarStateMachine` awards the score of the car when
+the animation reaches the frame 4 (`Ped.cpp:9913`):
+`PlayerScoreTracker::AwardCarHijackedScore` (`PlayerScoreTracker.cpp:954`)
+takes the value of the model of the car from the `.gci` file
+(`GetCarScoreValue`, `PlayerScoreTracker.cpp:400`: `mValue` of the model) and
+adds it to the score of the player.  A car without a driver gives no score.
+
+**The steering of the car changes.**  `CarPhysics::UpdateSteeringAngle`
+(`CarPhysics.cpp:3407`) branches on `mpCar->mPedType != ped_type::player_2`:
+the AI turns the wheels by the whole turn ratio of the model
+(`GetTrailerAwareTurnRatio`), while the steering of the player gets weaker
+with the speed (`speed_factor = 0.6 - speed²`, at least 0.25).
+
+The car of the player is an obstacle for the traffic like every other car: the
+traffic asks the sprite grid for the sprites in its way
+(`ScanAheadForObstacles_452060`, `FindCollidingSpritePreferType`), and the car
+of the player is a car sprite in the grid.
+
+### 37.8 What the rebuild does with it
+
+The rebuild takes the car away from its driver in
+`MapRenderer::hijack_car` (`src/renderer/car.rs`), which
+`MapRenderer::toggle_car` calls when the player gets into a car that drives:
+
+* the traffic state of the car is dropped, so the traffic loop does not drive
+  it any more and does not step its physics a second time (the engine frees
+  the AI of the car, `Car::DeAllocateAI`);
+* the dummy driver of the car is dropped (`Car::ClearDriver`);
+* the physics of the car keeps its place, its heading and its speed, and
+  becomes the physics of the player: the flag `player_driven` makes the
+  steering get weaker with the speed
+  (`CarPhysics::UpdateSteeringAngle_562560`);
+* the driver gets out of the car and runs away from it: the rebuild spawns a
+  pedestrian with the occupation `robbed_driver_10` and the threat reaction
+  `run_away_3` (`PedManager::SpawnRunAwayGuy`), which runs away from the car
+  until it is four tiles away from it;
+* the player gets the score of the car: the value of the model in the `.gci`
+  file (`PlayerScoreTracker::AwardCarHijackedScore`);
+* the car of the player is an obstacle for the traffic, so the traffic brakes
+  for it instead of driving into it.
+
+A car that the player took is not the parked car of the level script: it is
+not brought back when the player comes back from the hospital (the traffic
+brings a new car instead).
 
 ## 38. The credits roll **[implemented in gta2-rs]**
 

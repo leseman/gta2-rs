@@ -1188,7 +1188,7 @@ fn each_car_gets_its_own_station() {
 #[test]
 fn the_real_level_plays_the_car_radio() {
     let game_root = game_root();
-    let (mut renderer, _gmp_map, _start) =
+    let (mut renderer, gmp_map, _start) =
         load_map(&game_root, MapSelection::area(1), false).expect("ste map");
     let cars = renderer.parked_cars_debug();
     assert!(!cars.is_empty(), "the ste level must place parked cars");
@@ -1203,7 +1203,7 @@ fn the_real_level_plays_the_car_radio() {
     app.game_root = game_root;
 
     // Getting in reports the transition and starts the radio.
-    let entered = renderer.toggle_car();
+    let entered = renderer.toggle_car(&gmp_map);
     assert_eq!(entered, Some(true));
     app.map_renderer = Some(renderer);
     // Pin the station of the car to the last one before "Radio off", so the
@@ -1236,7 +1236,7 @@ fn the_real_level_plays_the_car_radio() {
     assert!(wait_for_car_radio(&mut app));
 
     // Getting out stops the radio, getting back in resumes the station.
-    let left = app.map_renderer.as_mut().unwrap().toggle_car();
+    let left = app.map_renderer.as_mut().unwrap().toggle_car(&gmp_map);
     assert_eq!(left, Some(false));
     app.on_car_state_change(false, true);
     assert!(app.car_radio.playing().is_none());

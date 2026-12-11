@@ -561,6 +561,7 @@ impl MapRenderer {
                 sprite,
                 texture: None,
                 traffic: None,
+                hijacked: false,
                 driver: None,
                 health: CAR_MAX_HEALTH,
                 // The physics is built when somebody drives the car.
@@ -613,10 +614,14 @@ impl MapRenderer {
     /// The ped moves into the car when it gets in - so the camera follows
     /// the car - and steps out of it when it leaves.
     ///
+    /// A car that drives by itself has a driver: the player takes it away
+    /// from the driver and has the full control of it (see
+    /// [`MapRenderer::hijack_car`]).
+    ///
     /// Returns `Some(true)` when the player got into a car, `Some(false)`
     /// when they got out, and `None` when nothing changed (no car nearby or
     /// no player).
-    pub fn toggle_car(&mut self) -> Option<bool> {
+    pub fn toggle_car(&mut self, map: &GmpMap) -> Option<bool> {
         let in_car = self.player.as_ref().is_some_and(Player::in_car);
         if in_car {
             // Leave the car: step out to the right of it, outside of its
@@ -664,7 +669,23 @@ impl MapRenderer {
             let Some(car) = self.parked_cars.get(car_index) else {
                 return None;
             };
-            let (x, y, z, angle) = (car.x, car.y, car.z, car.rotation);
+            let (x, y, z, angle, model) = (car.x, car.y, car.z, car.rotation, car.model);
+            // A car that drives by itself has a driver: the player takes it
+            // away from the driver (`Ped::EnterCarStateMachine`, the
+            // animation frame 9 of `char.cpp:1051`).  The AI of the car is
+            // gone and the player has the full control of it.
+            if self.hijack_car(car_index, map) {
+                // `PlayerScoreTracker::AwardCarHijackedScore`: the score of
+                // a stolen car is the value of its model in the `.gci` file.
+                let value = self
+                    .model_physics
+                    .physics_of(model as u8)
+                    .map(|handling| handling.value as u32)
+                    .unwrap_or(0);
+                if let Some(player) = self.player.as_mut() {
+                    player.add_score(value);
+                }
+            }
             if let Some(player) = self.player.as_mut() {
                 player.x = x;
                 player.y = y;

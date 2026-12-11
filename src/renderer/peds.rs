@@ -48,6 +48,14 @@ pub(super) const PED_REMAP_ELVIS: u8 = 12;
 /// The remap of the car thief (`ped_remap_green_shorts`).
 pub(super) const PED_REMAP_CAR_THIEF: u8 = 15;
 
+/// The remaps of the driver of a car that the player took
+/// (`PedManager::SpawnRunAwayGuy`).
+///
+/// The engine gives the ped one of four civilian remaps: the blue dummy,
+/// the light blue dummy, the t-shirt and shorts dummy and the short
+/// sleeve one.
+pub(super) const PED_REMAP_RUNAWAY: [u8; 4] = [18, 19, 20, 21];
+
 /// How the dummy peds are drawn because of a cheat code.
 ///
 /// The original game has the codes `BUCKFAST` (the dummy peds are muggers),
@@ -106,6 +114,14 @@ pub(super) enum PedKind {
     Elvis,
     /// The one walking cop (`graphic_type::cop_2`, `ped_remap_blue_police`).
     Cop,
+    /// The driver of a car that the player took away from him
+    /// (`PedManager::SpawnRunAwayGuy`).
+    ///
+    /// The engine spawns a civilian with the occupation
+    /// `ped_ocupation_enum::robbed_driver_10` and the threat reaction
+    /// `threat_reaction_enum::run_away_3`: the driver gets out of the car
+    /// and runs away from the thief.
+    RobbedDriver,
 }
 
 /// The elvis chain: the leader plus the number of followers
@@ -136,6 +152,17 @@ pub(super) const PED_BODY_TIME: u32 = 400; // ~13 seconds at 30 Hz
 /// (`gCharB4_WorldCollisionOffset_6FD8D8`), so two peds bump into each
 /// other when their centres are less than 0.2 tiles apart.
 pub(super) const PED_HALF_SIZE: f32 = 0.1;
+
+/// How far the driver of a car that the player took runs away from the
+/// car (`threat_reaction_enum::run_away_3`).
+///
+/// The engine runs while the threat is near; the rebuild runs until the
+/// driver is this far away from the car.
+pub(super) const PED_FLEE_DISTANCE: f32 = 4.0;
+
+/// The ticks the driver of a car that the player took keeps his behaviour
+/// while he runs away.
+pub(super) const PED_FLEE_TICKS: u32 = 100;
 
 /// The speed of the repulsion, in tiles per logic tick.
 ///
@@ -196,6 +223,12 @@ pub(super) struct Ped {
     pub(super) repulsion_angle: f32,
     /// Ticks the ped has been off screen (`Ped::field_20E_offscreen_counter`).
     pub(super) offscreen: u32,
+    /// The place the ped runs away from
+    /// (`threat_reaction_enum::run_away_3`).
+    ///
+    /// The driver of a car that the player took runs away from the car.
+    /// The field is `None` for an ordinary pedestrian.
+    pub(super) flee_from: Option<(f32, f32)>,
 }
 
 /// The animation frames of one ped sprite set and remap.
@@ -700,6 +733,22 @@ impl MapRenderer {
             if repelled {
                 ped.repulsion -= 1;
             }
+            // The driver of a car that the player took runs away from the
+            // car (`threat_reaction_enum::run_away_3`).  He runs until he is
+            // far enough from the car, and then he walks like every other
+            // pedestrian.
+            if let Some((cx, cy)) = ped.flee_from {
+                let distance = ((ped.x - cx).powi(2) + (ped.y - cy).powi(2)).sqrt();
+                if distance > PED_FLEE_DISTANCE {
+                    ped.flee_from = None;
+                } else {
+                    ped.state = 4; // the run
+                    ped.angle = angle_between((cx, cy), (ped.x, ped.y));
+                    // The driver does not choose a new behaviour while he
+                    // runs away.
+                    ped.timer = PED_FLEE_TICKS;
+                }
+            }
             if ped.timer > 0 {
                 ped.timer -= 1;
             }
@@ -988,6 +1037,14 @@ impl MapRenderer {
             PedKind::CarThief => (PED_GRAPHIC_CIVILIAN, PED_REMAP_CAR_THIEF, false),
             PedKind::Elvis => (PED_GRAPHIC_CHARACTER, PED_REMAP_ELVIS, true),
             PedKind::Cop => (PED_GRAPHIC_COP, 0, false),
+            // The spawner of the dummy peds never makes a robbed driver;
+            // the driver of a car that the player took is made by
+            // `spawn_robbed_driver`.
+            PedKind::RobbedDriver => (
+                PED_GRAPHIC_CIVILIAN,
+                PED_REMAP_RUNAWAY[self.ped_rng.int(4) as usize],
+                false,
+            ),
         };
         self.ensure_ped_sprites(graphic, remap);
 
@@ -1018,6 +1075,49 @@ impl MapRenderer {
             repulsion: 0,
             repulsion_angle: 0.0,
             offscreen: 1,
+            flee_from: None,
+        });
+    }
+
+    /// `PedManager::SpawnRunAwayGuy`: the driver of a car that the player
+    /// took gets out of the car and runs away from the thief.
+    ///
+    /// The engine gives the ped one of four civilian remaps and the
+    /// occupation `ped_ocupation_enum::robbed_driver_10`; the threat
+    /// reaction `threat_reaction_enum::run_away_3` makes him run away from
+    /// the car.
+    ///
+    /// `car` is the place of the car the driver comes from.
+    pub(super) fn spawn_robbed_driver(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        angle: f32,
+        car: (f32, f32),
+    ) {
+        let remap = PED_REMAP_RUNAWAY[self.ped_rng.int(4) as usize];
+        self.ensure_ped_sprites(PED_GRAPHIC_CIVILIAN, remap);
+        self.peds.push(Ped {
+            x,
+            y,
+            z,
+            angle,
+            graphic: PED_GRAPHIC_CIVILIAN,
+            remap,
+            kind: PedKind::RobbedDriver,
+            elvis_leader: false,
+            health: 100,
+            dead_timer: 0,
+            anim: FrameAnim::new(),
+            // The driver runs (`Char::field_10_char_state`: 4 = run).
+            state: 4,
+            timer: PED_FLEE_TICKS,
+            jitter: 0.0,
+            repulsion: 0,
+            repulsion_angle: 0.0,
+            offscreen: 1,
+            flee_from: Some(car),
         });
     }
 
@@ -1053,6 +1153,7 @@ impl MapRenderer {
             repulsion: 0,
             repulsion_angle: 0.0,
             offscreen: 1,
+            flee_from: None,
         });
         for i in 0..ELVIS_FOLLOWERS {
             self.peds.push(Ped {
@@ -1073,6 +1174,7 @@ impl MapRenderer {
                 repulsion: 0,
                 repulsion_angle: 0.0,
                 offscreen: 1,
+                flee_from: None,
             });
         }
     }

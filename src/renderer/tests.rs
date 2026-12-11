@@ -4143,6 +4143,7 @@ fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         repulsion: 0,
         repulsion_angle: 0.0,
         offscreen: 0,
+        flee_from: None,
     }
 }
 
@@ -4165,6 +4166,7 @@ fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSprite {
         },
         texture: None,
         traffic: None,
+        hijacked: false,
         driver: None,
         health: CAR_MAX_HEALTH,
         physics: None,
@@ -7782,5 +7784,150 @@ fn the_traffic_of_the_real_map_keeps_to_its_lanes() {
         wrong_lane * 10 <= lane_error.len(),
         "the cars keep to their lane: {wrong_lane} of {} cars drive in the wrong lane",
         lane_error.len()
+    );
+}
+
+/// The player takes a car that drives away from its driver.
+///
+/// The engine gives the car to the player and the AI of the car is gone
+/// (`Car::AssignDriver` calls `Car::DeAllocateAI` when the new driver is
+/// the player, `Car.cpp:4345`), so the player has the full control of the
+/// car: the car keeps its speed and follows the keys of the player.
+#[test]
+fn the_player_takes_a_driving_car() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    // The value of the model in the `.gci` file is the score of a stolen
+    // car (`PlayerScoreTracker::AwardCarHijackedScore`).
+    renderer.set_model_physics(vec![handling_of(13)]);
+    // A traffic car that drives west in the middle of the lane.
+    let mut car = traffic_car(108.5, 121.5, 0.45, 0.45, ROAD_LEFT);
+    car.z = 2.0;
+    renderer.parked_cars.push(car);
+
+    // The traffic drives the car for a while.
+    for _ in 0..30 {
+        renderer.tick_traffic(&map);
+    }
+    let (x, y, speed, heading) = {
+        let car = &renderer.parked_cars[0];
+        let physics = car.physics.as_ref().expect("the physics of the car");
+        (car.x, car.y, physics.speed(), physics.theta)
+    };
+    assert!(speed > 0.01, "the car drives: {speed}");
+
+    // The player gets into the car.
+    renderer.set_player(x, y, 2.0, heading, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+
+    let car = &renderer.parked_cars[0];
+    assert!(car.traffic.is_none(), "the AI of the car is gone");
+    assert!(car.driver.is_none(), "the driver of the car is gone");
+    assert!(car.hijacked, "the car was taken from its driver");
+    let physics = car.physics.as_ref().expect("the physics of the car");
+    assert!(physics.player_driven, "the player drives the car");
+    assert!(
+        (physics.speed() - speed).abs() < 1e-5,
+        "the car keeps its speed: {} instead of {speed}",
+        physics.speed()
+    );
+    // The player gets the score of the car.
+    assert_eq!(
+        renderer.player().expect("player").score(),
+        50,
+        "the player gets the score of the stolen car"
+    );
+
+    // The keys of the player steer the car: the car leaves the lane of the
+    // road, because the lane keeping of the AI is gone.
+    renderer.set_car_input(crate::cars::CarInput {
+        right: true,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    assert!(car.traffic.is_none(), "the AI does not take the car back");
+    // The angle of the engine grows to the left, so the heading of the car
+    // falls when the driver turns to the right.
+    assert!(
+        car.rotation < heading - 5.0,
+        "the car turns to the right: {} instead of {heading}",
+        car.rotation
+    );
+}
+
+/// The traffic brakes for the car of the player.
+///
+/// The engine asks the sprite grid for the cars in the way
+/// (`ScanAheadForObstacles_452060`), and the car of the player is a car in
+/// the road, also when the player took it from its driver.
+#[test]
+fn the_traffic_brakes_for_the_car_of_the_player() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    // The car of the player stands in the road, a traffic car drives west
+    // behind it.
+    let mut player_car = traffic_car(106.5, 121.5, 0.45, 0.45, ROAD_LEFT);
+    player_car.z = 2.0;
+    player_car.traffic = None;
+    player_car.hijacked = true;
+    renderer.parked_cars.push(player_car);
+    let mut car = traffic_car(108.5, 121.5, 0.45, 0.45, ROAD_LEFT);
+    car.z = 2.0;
+    renderer.parked_cars.push(car);
+    renderer.set_player(106.5, 121.5, 2.0, 270.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+
+    let mut fastest: f32 = 0.0;
+    for _ in 0..60 {
+        renderer.tick_traffic(&map);
+        let physics = renderer.parked_cars[1]
+            .physics
+            .as_ref()
+            .expect("the physics of the traffic car");
+        fastest = fastest.max(physics.speed());
+    }
+    assert!(
+        fastest < 0.02,
+        "the traffic car brakes for the car of the player: {fastest}"
+    );
+}
+
+/// The driver of a car that the player took gets out and runs away.
+///
+/// The engine spawns a "run away guy" (`PedManager::SpawnRunAwayGuy`) with
+/// the occupation `ped_ocupation_enum::robbed_driver_10` and the threat
+/// reaction `threat_reaction_enum::run_away_3`.
+#[test]
+fn the_driver_of_a_stolen_car_runs_away() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    let mut car = traffic_car(108.5, 121.5, 0.45, 0.45, ROAD_LEFT);
+    car.z = 2.0;
+    renderer.parked_cars.push(car);
+    let (x, y) = (renderer.parked_cars[0].x, renderer.parked_cars[0].y);
+    renderer.set_player(x, y, 2.0, 270.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+
+    // The driver is out of the car.
+    assert_eq!(renderer.peds.len(), 1, "the driver gets out of the car");
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.kind, PedKind::RobbedDriver);
+    assert!(ped.flee_from.is_some(), "the driver runs away from the car");
+
+    // The driver runs away from the car.
+    for _ in 0..60 {
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+    let distance = ((ped.x - x).powi(2) + (ped.y - y).powi(2)).sqrt();
+    assert!(
+        distance > 1.0,
+        "the driver runs away from the car: {distance} tiles"
     );
 }

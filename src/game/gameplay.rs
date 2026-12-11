@@ -534,7 +534,7 @@ impl GameApp {
                 // Car entry/exit: press Enter near a parked car to enter it;
                 // press again to exit.
                 if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    match renderer.toggle_car() {
+                    match renderer.toggle_car(gmp_map) {
                         Some(true) => entered_car = true,
                         Some(false) => left_car = true,
                         None => {}

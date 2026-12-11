@@ -297,6 +297,13 @@ pub(super) struct ParkedCarSprite {
     /// the engine's parked cars do.  A traffic car has a state and drives
     /// along the road arrows (see the notes §37).
     pub(super) traffic: Option<TrafficState>,
+    /// Whether the player has taken the car away from its driver.
+    ///
+    /// The engine gives the car to the player and the AI of the car is gone
+    /// (`Car::AssignDriver` calls `Car::DeAllocateAI` when the new driver
+    /// is the player).  The car keeps its physics and its speed, but the
+    /// traffic does not drive it any more.
+    pub(super) hijacked: bool,
     /// The physics of the car (`CarPhysics`).
     ///
     /// `None` while nobody drives the car: a parked car of the level script
@@ -430,9 +437,10 @@ impl MapRenderer {
         // The car is gone.  The parked cars of the level script are kept,
         // so they can come back when the player comes back from the
         // hospital; the traffic cars are not kept - the traffic brings new
-        // ones.
+        // ones.  A car that the player took from its driver is a traffic
+        // car as well: the traffic brings a new one.
         let car = self.parked_cars.remove(index);
-        if car.traffic.is_none() {
+        if car.traffic.is_none() && !car.hijacked {
             self.destroyed_cars.push(car);
         }
         // The player comes out of the car, and the cars behind it move one

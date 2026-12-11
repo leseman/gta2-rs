@@ -15,6 +15,7 @@
 use super::*;
 use crate::cars::player::{car_physics, CarInput};
 use crate::cars::CarPhysics;
+use crate::renderer::peds::ped_ground;
 
 /// How far the car may differ from the ground before it keeps its height.
 ///
@@ -111,6 +112,52 @@ impl MapRenderer {
         }
     }
 
+    /// Take the car away from the driver that drives it.
+    ///
+    /// The engine gives the car to the player and the AI of the car is
+    /// gone: `Car::AssignDriver` calls `Car::DeAllocateAI` when the new
+    /// driver is the player (`Car.cpp:4345`), and the driver of the car
+    /// becomes a robbed driver (`char.cpp:1051`).
+    ///
+    /// The car keeps its place, its heading and its speed: the physics of
+    /// the traffic becomes the physics of the player, so the steering of the
+    /// player gets weaker with the speed
+    /// (`CarPhysics::UpdateSteeringAngle_562560`).
+    ///
+    /// Returns `true` when the car was driving and the player took it.
+    pub(in crate::renderer) fn hijack_car(&mut self, index: usize, map: &GmpMap) -> bool {
+        let Some(car) = self.parked_cars.get_mut(index) else {
+            return false;
+        };
+        if car.traffic.is_none() {
+            // A parked car has no driver: there is nothing to take away.
+            return false;
+        }
+        // The AI of the car is deallocated (`Car::DeAllocateAI`) and the
+        // dummy driver is gone (`Car::ClearDriver`).
+        car.traffic = None;
+        car.driver = None;
+        car.hijacked = true;
+        // The physics of the traffic is the physics of the player now.
+        if let Some(physics) = car.physics.as_mut() {
+            physics.player_driven = true;
+        }
+        // The driver gets out of the car and runs away from the thief
+        // (`char.cpp:1051`: `PedManager::SpawnRunAwayGuy`).
+        let (x, y, z, angle, half_w, half_h) =
+            (car.x, car.y, car.z, car.rotation, car.half_w, car.half_h);
+        let (sin, cos) = angle.to_radians().sin_cos();
+        // Just outside of the car's collision box, like the ped that gets
+        // out of the car.
+        let distance = half_w.max(half_h) + PED_HALF_SIZE;
+        let (px, py) = (x - cos * distance, y + sin * distance);
+        // The driver stands on the ground next to the car: the pavement
+        // beside the road is lower than the road the car drives on.
+        let ground = ped_ground(map, px, py, z, true).unwrap_or(z);
+        self.spawn_robbed_driver(px, py, ground, (angle - 90.0).rem_euclid(360.0), (x, y));
+        true
+    }
+
     /// The car the player sits in.
     fn player_car(&self) -> Option<(usize, &ParkedCarSprite)> {
         let player = self.player.as_ref()?;
@@ -147,6 +194,11 @@ impl MapRenderer {
         let Some(mut physics) = self.parked_cars[index].physics.take() else {
             return;
         };
+        // The player drives the car: the steering of the player gets weaker
+        // with the speed (`CarPhysics::UpdateSteeringAngle_562560`).  A car
+        // that the player took from its driver keeps the physics of the
+        // traffic, so the flag is set here as well.
+        physics.player_driven = true;
         let (half_w, half_h, z) = {
             let car = &self.parked_cars[index];
             (car.half_w, car.half_h, car.z)

@@ -761,6 +761,7 @@ impl MapRenderer {
             sprite,
             texture: None,
             traffic: Some(TrafficState::new(arrow_direction, speed, lane_offset)),
+            hijacked: false,
             // `SpawnDriverPed` + `InitCarAIControl` + `StartEngine`.
             driver: Some(DriverPed::dummy_driver()),
             health: CAR_MAX_HEALTH,
