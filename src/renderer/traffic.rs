@@ -264,6 +264,25 @@ impl DriverPed {
     }
 }
 
+/// The kind of a car (`car_kind`).
+///
+/// The engine counts the traffic cars in two counters
+/// (`CarManager::mRecycledCars` and `CarManager::mProtoRecycledCars`).
+/// A car that the player takes away from its driver moves from the first
+/// counter to the second one (`Car::MarkProtoRecycled`), but both counters
+/// count against the limit of the traffic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CarKind {
+    /// `car_kind::parked_car_9`: a car of the level script.  It does not
+    /// count against the traffic.
+    Parked,
+    /// `car_kind::recycled_1`: a traffic car.
+    Recycled,
+    /// `car_kind::proto_recycled_2`: a traffic car the player took away
+    /// from its driver.
+    ProtoRecycled,
+}
+
 /// A parked car placed by the level script.
 pub(super) struct ParkedCarSprite {
     /// The car model ID.
@@ -304,6 +323,13 @@ pub(super) struct ParkedCarSprite {
     /// is the player).  The car keeps its physics and its speed, but the
     /// traffic does not drive it any more.
     pub(super) hijacked: bool,
+    /// The kind of the car (`car_kind`).
+    ///
+    /// The engine counts the traffic cars in two counters
+    /// (`CarManager::mRecycledCars` and `CarManager::mProtoRecycledCars`);
+    /// a car the player took away from its driver is a "proto recycled"
+    /// car (`Car::MarkProtoRecycled`).
+    pub(super) kind: CarKind,
     /// The physics of the car (`CarPhysics`).
     ///
     /// `None` while nobody drives the car: a parked car of the level script
@@ -525,10 +551,29 @@ impl MapRenderer {
     }
 
     /// The number of traffic cars on the map.
+    ///
+    /// The engine has two counters for the traffic
+    /// (`CarManager::mRecycledCars` and `CarManager::mProtoRecycledCars`);
+    /// both of them count against the limit of 16 cars.
     pub(super) fn traffic_car_count(&self) -> usize {
+        self.recycled_car_count() + self.proto_recycled_car_count()
+    }
+
+    /// The traffic cars that drive by themselves
+    /// (`CarManager::mRecycledCars`).
+    pub(super) fn recycled_car_count(&self) -> usize {
         self.parked_cars
             .iter()
-            .filter(|c| c.traffic.is_some())
+            .filter(|c| c.kind == CarKind::Recycled)
+            .count()
+    }
+
+    /// The traffic cars the player took away from their driver
+    /// (`CarManager::mProtoRecycledCars`).
+    pub(super) fn proto_recycled_car_count(&self) -> usize {
+        self.parked_cars
+            .iter()
+            .filter(|c| c.kind == CarKind::ProtoRecycled)
             .count()
     }
 

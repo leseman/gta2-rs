@@ -371,29 +371,111 @@ pub struct door_info {
     pub ry: i8,
 }
 
-/// Bitmap fields for car info_flags.
-/// Bit definitions for the car's info_flags byte.
+impl StyCarInfo {
+    /// Does the model carry the given `info_flags` bit?
+    fn has_flag(&self, flag: CarInfoFlag) -> bool {
+        self.info_flags & flag as u8 != 0
+    }
+
+    /// `car_info::IsTrailer` (0x41FF00): the model is a trailer.
+    ///
+    /// A trailer cannot be entered (`Car::IsTrailerInfo_421640`).
+    pub fn is_trailer(&self) -> bool {
+        self.has_flag(CarInfoFlag::Trailer)
+    }
+
+    /// `car_info::IsTruckCab` (0x41FEA0): the car can pull a trailer.
+    pub fn is_truck_cab(&self) -> bool {
+        self.has_flag(CarInfoFlag::TruckCab)
+    }
+
+    /// `Car::IsEmergency_421670` (`Car.hpp:833`): the car has the lights of
+    /// a police car, an ambulance or an FBI car.
+    pub fn is_emergency(&self) -> bool {
+        self.has_flag(CarInfoFlag::Emergency)
+    }
+
+    /// `Car::HasRoofLight_4216A0` (`Car.hpp:885`): the car has a light on
+    /// its roof.
+    pub fn has_roof_light(&self) -> bool {
+        self.has_flag(CarInfoFlag::RoofLight)
+    }
+
+    /// `Car::IsTaxi_4216B0` (`Car.hpp:897`): the car has the sign of a taxi.
+    pub fn is_taxi(&self) -> bool {
+        self.has_flag(CarInfoFlag::TaxiLight)
+    }
+
+    /// `Car::HasBottomRoofLight_4216C0` (`Car.hpp:903`).
+    pub fn has_bottom_roof_light(&self) -> bool {
+        self.has_flag(CarInfoFlag::BottomRoofLight)
+    }
+
+    /// `Car::HasTopRoofLights_4216D0` (`Car.hpp:909`).
+    pub fn has_top_roof_lights(&self) -> bool {
+        self.has_flag(CarInfoFlag::TopRoofLights)
+    }
+
+    /// `car_info::IsHeavy` (0x41FEA0): the car crushes the other cars.
+    pub fn is_heavy(&self) -> bool {
+        self.info_flags_2 & CarInfoFlag2::Heavy as u8 != 0
+    }
+
+    /// `Car::HasPopupHeadlights_4216E0` (`Car.hpp:879`): the headlights of
+    /// the car pop up.
+    pub fn has_popup_headlights(&self) -> bool {
+        self.info_flags_2 & CarInfoFlag2::PopupHeadlights as u8 != 0
+    }
+}
+
+/// The bits of the `info_flags` byte of a car model (`car_info_flag`).
 ///
-/// Bit 0: emerg_lights  - Emergency vehicle lights
-/// Bit 1: roof_lights   - Roof-mounted lights (e.g., taxi, roof sign)
-/// Bit 2: forhire_lights - For hire lights (e.g., taxi sign)
-/// Bit 3: roof_decal   - Roof decorative decal
+/// The engine's `car_info_flag` namespace (`Source/gtx_0x106C.hpp:77-89`):
 ///
-/// Constraints:
-/// - No car can have more than one of emerg_lights, roof_lights, forhire_lights & roof_decal
-/// - No car can be both cab and trailer (bit 0x10)
-/// - A car with rear emerg lights must have emerg lights as well
+/// ```text
+/// emergency = 0x2         roof_light = 0x4        truck_cab = 0x8
+/// trailer = 0x10          taxi_light = 0x20       bottom_roof_light = 0x40
+/// top_roof_lights = 0x80
+/// ```
+///
+/// The bits are read by the engine through the helpers of `car_info`
+/// (`IsTruckCab` 0x41FEA0, `IsTrailer` 0x41FF00) and by `Car`
+/// (`Car.hpp:833-909`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum info_flag {
-    EmergLights = 0x01,
-    RoofLights = 0x02,
-    ForHireLights = 0x04,
-    RoofDecal = 0x08,
+pub enum CarInfoFlag {
+    /// `emergency`: the lights of a police car or an ambulance.  The engine
+    /// keeps these cars out of the respray (`ScriptThread.cpp:4765`).
+    Emergency = 0x02,
+    /// `roof_light`: a light on the roof of the car.
+    RoofLight = 0x04,
+    /// `truck_cab`: the car can pull a trailer (`car_info::IsTruckCab`).
+    TruckCab = 0x08,
+    /// `trailer`: the model is a trailer, it cannot be entered
+    /// (`Car::IsTrailerInfo_421640`).
+    Trailer = 0x10,
+    /// `taxi_light`: the sign of a taxi.
+    TaxiLight = 0x20,
+    /// `bottom_roof_light`: a light at the bottom of the roof.
+    BottomRoofLight = 0x40,
+    /// `top_roof_lights`: the lights on the top of the roof.
+    TopRoofLights = 0x80,
+}
+
+/// The bits of the `info_flags_2` byte of a car model (`car_info_flag2`).
+///
+/// The engine's `car_info_flag2` namespace (`Source/gtx_0x106C.hpp:92-99`):
+/// `heavy = 0x1` and `popup_headlights = 0x2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CarInfoFlag2 {
+    /// `heavy`: the car crushes the other cars (`car_info::IsHeavy`).
+    Heavy = 0x01,
+    /// `popup_headlights`: the headlights pop up (`Car.hpp:879`).
+    PopupHeadlights = 0x02,
 }
 
 /// The `trailer` bit of a car model's `info_flags` (`car_info_flag`).
 /// Bit 0x10 marks a trailer.
-pub const CAR_INFO_FLAG_TRAILER: u8 = 0x10;
+pub const CAR_INFO_FLAG_TRAILER: u8 = CarInfoFlag::Trailer as u8;
 
 /// One entry of the `OBJI` section: an object type and its sprite count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

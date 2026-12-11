@@ -124,12 +124,6 @@ pub(super) fn segment_hit_sprite(
 /// Tile ids >= this are sentinels and must be skipped.
 pub(super) const TILE_COUNT: usize = 992;
 
-/// The `trailer` bit of a car model's `info_flags` (`car_info_flag`).
-///
-/// A car with this flag is a trailer: the engine's
-/// `Car::IsTrailerInfo_421640` refuses to enter it.
-pub(super) const CAR_INFO_FLAG_TRAILER: u8 = 0x10;
-
 /// Block layer a sprite belongs to, from `Sprite::ComputeZLayer_5A1BD0`.
 ///
 /// The engine truncates `z - 1` and adds `CheckSlopeTopInFootprint_5A1A60`.

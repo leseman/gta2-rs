@@ -26,8 +26,8 @@ use super::traffic::arrows::{
     BLOCK_ARROW_DOWN, BLOCK_ARROW_LEFT, BLOCK_ARROW_RED_DOWN, BLOCK_ARROW_RED_LEFT,
     BLOCK_ARROW_RIGHT, BLOCK_ARROW_UP, ROAD_DOWN, ROAD_LEFT, ROAD_RIGHT, ROAD_UP,
 };
-use super::traffic::spawn::TRAFFIC_LANE_OFFSETS;
-use super::traffic::{ParkedCarSprite, TrafficModels, CAR_MAX_HEALTH, MAX_TRAFFIC_CARS};
+use super::traffic::spawn::{TRAFFIC_LANE_OFFSETS, TRAFFIC_SPAWN_DISTANCE};
+use super::traffic::{CarKind, ParkedCarSprite, TrafficModels, CAR_MAX_HEALTH, MAX_TRAFFIC_CARS};
 use super::*;
 use crate::map::SlopeGradient;
 use crate::sty_font::TextStyle;
@@ -4167,6 +4167,7 @@ fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSprite {
         texture: None,
         traffic: None,
         hijacked: false,
+        kind: CarKind::Parked,
         driver: None,
         health: CAR_MAX_HEALTH,
         physics: None,
@@ -6543,6 +6544,8 @@ fn traffic_car(x: f32, y: f32, half_w: f32, half_h: f32, direction: u8) -> Parke
     };
     car.rotation = angle;
     car.traffic = Some(super::traffic::TrafficState::new(direction, 0.2, 0.0));
+    // A traffic car is a recycled car (`car_kind::recycled_1`).
+    car.kind = CarKind::Recycled;
     car
 }
 
@@ -6617,6 +6620,126 @@ fn the_traffic_car_stands_on_the_road() {
     assert!(
         ped_blocks_move_index(&positions, None, car.x, car.y, 2.0).is_some(),
         "the car blocks the player"
+    );
+}
+
+/// The car the player takes away from its driver is a "proto recycled" car.
+///
+/// The engine counts the traffic cars in two counters
+/// (`CarManager::mRecycledCars` and `CarManager::mProtoRecycledCars`).  The
+/// car the player took moves to the second one (`Car::MarkProtoRecycled`),
+/// but both of them count against the limit of the traffic.
+#[test]
+fn the_car_of_the_player_counts_against_the_traffic() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer
+        .parked_cars
+        .push(traffic_car(108.5, 121.5, 0.45, 0.45, ROAD_LEFT));
+
+    assert_eq!(
+        renderer.recycled_car_count(),
+        1,
+        "the traffic car is a recycled car"
+    );
+    assert_eq!(renderer.proto_recycled_car_count(), 0);
+
+    // The player takes the car away from its driver.
+    assert!(renderer.hijack_car(0, &map), "the car had a driver");
+
+    assert_eq!(
+        renderer.recycled_car_count(),
+        0,
+        "the car is not a traffic car any more"
+    );
+    assert_eq!(
+        renderer.proto_recycled_car_count(),
+        1,
+        "the car belongs to the player now"
+    );
+    // Both counters count against the limit of 16 cars.
+    assert_eq!(renderer.traffic_car_count(), 1);
+}
+
+/// A map with a short road on the right edge of the view, with the green
+/// arrow to the right.
+///
+/// The car of the camera appears on the edge of the view that is in the
+/// direction the camera looks (`SpawnTrafficCarFacing_583260`).  The road is
+/// three tiles wide, because the rectangle of a car that drives to the right
+/// is one and a half times the height of the car.
+fn facing_road_map(renderer: &MapRenderer) -> GmpMap {
+    let view = renderer.view_bounds(2.0);
+    let x = (view.2 + TRAFFIC_SPAWN_DISTANCE).floor() as i32;
+    let y = ((view.1 + view.3) / 2.0).floor() as i32;
+    let roads: Vec<(i32, i32, u8)> = (-1..=1).map(|dx| (x + dx, y, BLOCK_ARROW_RIGHT)).collect();
+    traffic_map(&roads)
+}
+
+/// A traffic RNG whose first case is the wanted one.
+///
+/// `MakeTrafficForCurrCamera_5832C0` picks one of five cases with the RNG.
+fn traffic_rng_for_case(case: u32) -> PedRng {
+    let mut seed = 1u32;
+    loop {
+        let mut rng = PedRng(seed);
+        if rng.int(5) == case {
+            return PedRng(seed);
+        }
+        seed += 1;
+    }
+}
+
+/// A car appears in the direction the camera looks.
+///
+/// `TrafficSpawner::MakeTrafficForCurrCamera_5832C0`: when the edges of the
+/// view have no road and the owner of the camera moves, the engine spawns a
+/// car that drives in the direction the camera looks
+/// (`SpawnTrafficCarFacing_583260`).
+#[test]
+fn a_car_appears_in_the_direction_the_camera_looks() {
+    let mut renderer = traffic_renderer();
+    // The camera looks to the east: the player faces the east.
+    let map = facing_road_map(&renderer);
+    // The owner of the camera moves (`Camera::ReturnOwnerVelocity`).
+    if let Some(player) = renderer.player.as_mut() {
+        player.speed = 0.1;
+    }
+    // The case 0 of the engine tries all the edges of the view before the
+    // car of the camera.
+    renderer.traffic_rng = traffic_rng_for_case(0);
+
+    assert!(
+        tick_until_traffic(&mut renderer, &map, 300) > 0,
+        "a traffic car should spawn"
+    );
+    let car = &renderer.parked_cars[0];
+    assert_eq!(
+        car.traffic.as_ref().expect("the traffic state").direction,
+        ROAD_RIGHT,
+        "the car drives in the direction the camera looks"
+    );
+}
+
+/// The police stop the car that appears in the direction the camera looks.
+///
+/// `MakeTrafficForCurrCamera_5832C0`: the car of the camera is only spawned
+/// when the wanted level is below police 3.
+#[test]
+fn the_police_stop_the_car_in_the_direction_the_camera_looks() {
+    let mut renderer = traffic_renderer();
+    let map = facing_road_map(&renderer);
+    if let Some(player) = renderer.player.as_mut() {
+        player.speed = 0.1;
+    }
+    renderer.traffic_rng = traffic_rng_for_case(0);
+    // The police are after the player (`cop_level_enum::police_3`).
+    renderer.set_wanted_level(3);
+
+    assert_eq!(
+        tick_until_traffic(&mut renderer, &map, 300),
+        0,
+        "no car appears in the direction the camera looks"
     );
 }
 

@@ -2980,6 +2980,29 @@ is `car_remap_base + remap` (3081 in `wil.sty`).  The list of remaps in the
 `CARI` entry is a different thing: it holds the palettes the *random* remap
 of a traffic car picks from (`Car::AssignRandomRemap_43A7D0`).
 
+The flags of a car model are two bytes.  `info_flags` holds the bits of the
+engine's `car_info_flag` namespace (`Source/gtx_0x106C.hpp:77-89`):
+
+| bit | name | what it means |
+|---|---|---|
+| 0x02 | `emergency` | the lights of a police car or an ambulance; these cars are kept out of the respray (`ScriptThread.cpp:4765`) |
+| 0x04 | `roof_light` | a light on the roof of the car (`Car.hpp:885`) |
+| 0x08 | `truck_cab` | the car can pull a trailer (`car_info::IsTruckCab`, 0x41FEA0) |
+| 0x10 | `trailer` | the model is a trailer: it cannot be entered and it has a hitch point (`car_info::IsTrailer`, 0x41FF00) |
+| 0x20 | `taxi_light` | the sign of a taxi (`Car.hpp:897`) |
+| 0x40 | `bottom_roof_light` | a light at the bottom of the roof (`Car.hpp:903`) |
+| 0x80 | `top_roof_lights` | the lights on the top of the roof (`Car.hpp:909`) |
+
+`info_flags_2` holds the bits of `car_info_flag2` (`gtx_0x106C.hpp:92-99`):
+`heavy` 0x01 (the car crushes the other cars, `car_info::IsHeavy`) and
+`popup_headlights` 0x02 (`Car.hpp:879`).
+
+The rebuild had the first four bits shifted by one (it used 0x01, 0x02, 0x04
+and 0x08 for the emergency lights, the roof lights, the "for hire" lights and
+the roof decal) and it did not know the taxi light, the two roof light bits
+or the `info_flags_2` byte.  The bits have the names and the values of the
+engine now (`CarInfoFlag`, `CarInfoFlag2` in `src/sty.rs`).
+
 ### 35.5 Entering a car
 
 The player enters the car in front of him with the enter key
@@ -3217,55 +3240,69 @@ player's cameras.  For every camera that follows something,
    rolled case.  Every case has its own order and its own side of the view
    (`field_8_spawn_side`, 0 or 1) to start on:
 
-   | case | side | the edges it tries |
-   |---|---|---|
-   | 0 | 1 | top, bottom, left, right |
-   | 1 | 0 | bottom, left, right, top |
-   | 2 | 1 | left, right, top, bottom |
-   | 3 | 0 | right, top, bottom, left |
-   | 4 | 1 | top, bottom, left, right |
+   | case | side | the edges it tries | the car of the camera |
+   |---|---|---|---|
+   | 0 | 1 | top, bottom, left, right | after the four edges |
+   | 1 | 0 | bottom, left, right | before the top edge |
+   | 2 | 1 | left, right | before the top and the bottom edge |
+   | 3 | 0 | right | before the top, the bottom and the left edge |
+   | 4 | 1 | - | before all four edges |
 
    The edges are the spawn types of `SpawnTrafficCar_582480`: 1 = top, 2 =
    bottom, 3 = right, 4 = left.  Every edge comes with the direction the
    car drives in: top = down, bottom = up, left = right, right = left.
 
+   The **car of the camera** is the fallback
+   `TrafficSpawner::SpawnTrafficCarFacing_583260`: it spawns a car on the
+   edge of the view that is in the direction the camera looks
+   (`Ang16::GetAngleFace(mCam->ComputeTargetFacingAngle())`, the same
+   number for the edge and for the arrow).  The engine only uses it when the
+   owner of the camera moves (`mCam->ReturnOwnerVelocity() > 0`) and the
+   wanted level is below `cop_level_enum::police_3`
+   (`Car.cpp:7142-7193`).
+
 `SpawnTrafficCar_582480(spawn_type, arrow_direction, blocked_direction)`:
 
-1. gives up when 16 recycled cars exist, the direction is the blocked one or
-   spawning is blocked (`field_54_spawn_block > 0`);
+1. gives up when 16 recycled cars exist
+   (`mRecycledCars + mProtoRecycledCars == 16`), the direction is the blocked
+   one or spawning is blocked (`field_54_spawn_block > 0`);
 2. takes the car model's collision box (`w`/`h` pixels through
    `PixelsToFix16`), swaps the width and the height for the horizontal
    directions (`SwapIf3or4_41FE40`) and scales them by 1.5 along the
    driving axis;
-3. starts 5 tiles outside the view edge (`kFpFive_6FF6D4`) and one tile
+3. draws the roll that picks the lane of the car (`DAT_006FF8C4`, 0..99)
+   **once**, before it walks along the edge;
+4. starts 5 tiles outside the view edge (`kFpFive_6FF6D4`) and one tile
    before its first corner, and walks along the edge until
    `IsInsideCameraEdge_582360` says that it has left the view.  On the
    first side the walk stops one tile before the far corner of the view,
    on the second side one tile after it;
-4. looks for a block whose surface is a road (type 1), that is not a
+5. looks for a block whose surface is a road (type 1), that is not a
    gradient slope (`IsFlatRoadAt_583870`), and whose rectangle - the
    rectangle of the car itself - lies completely on tiles with the wanted
    arrow (`Fix16_Rect::EveryTileMatchesArrowType_59DFB0`);
-5. counts the road lanes next to the tile: the two lanes towards the lower
+6. counts the road lanes next to the tile: the two lanes towards the lower
    coordinates and the two towards the higher ones.  The lanes are the
    tiles of the road that lie side by side across it, and
    `GetLaneOffset_5838E0` gives their distance from the middle of the
    road: -2, -1, 0, +1 and +2 tiles;
-6. picks the lane of the car from the speed band and a roll from 0 to 99:
-   a fast car takes the outer lane (two thirds of the time), a medium one
-   the middle of the road and a slow one the inner lane.  The speed band
+7. picks the lane of the car from the speed band and the roll of step 3:
+   a fast car takes the outer lane (when the roll is above 2), the middle of
+   the road (the rolls 1 and 2) or the inner lane (the roll 0), a medium
+   one the middle of the road (the rolls above 1) or the inner lane, and a
+   slow one always the inner lane (`Car.cpp:7648-7688`).  The speed band
    comes from the top speed of the car model
    (`GetRandomTrafficSpeed_583750`): a top speed of 0.3 or more is fast
    (0.3 .. 0.4 tiles per
    logic tick), one of 0.2 or more is medium (0.2 .. 0.3) and everything
-   below is slow (0.03 .. 0.2);
-7. refuses to spawn when the zone's `car_density` is 0, when the model
+   below is slow (0.03 .. 0.2).  A car that stands on a road of a single
+   tile gets the speed of a slow car (`GetRandomTrafficSpeed(0.03)`,
+   `Car.cpp:7625`);
+8. refuses to spawn when the zone's `car_density` is 0, when the model
    category is `k_traffic_none` or when the spawn rect is blocked
    (`CheckRectForCollisions_477F60`, `IsRectBlockedByMap_59DE80`,
    `RectOverlapsZone_59DF20`, `IsRectVisibleToAnyPlayer_4B9B10`; the zone
    type checked is `traffic_light`, type 2);
-8. rolls the chance that the car appears at all: a fast car only when the
-   roll is below 33, a medium one below 67 and a slow one always;
 9. spawns the car with `CarManager::SpawnCarAtCorrectZ_WithScale(x, y,
    angle, model, 1.0)` at the tile centre (`floor(x) + 0.5`), gives it a
    random remap (`Car::AssignRandomRemap_43A7D0`, `num_remaps + 1` rolls
@@ -3273,6 +3310,17 @@ player's cameras.  For every camera that follows something,
    `PedManager::CreateDummyDriver`: `dummy_driver_4`, in-car/driving,
    health 100, target door 0), AI control (`Car::InitCarAIControl_440590`),
    starts the engine and stores `max_speed` in `field_74_max_speed`.
+
+There is **no roll that decides whether the car appears at all**: the number
+the engine draws (`DAT_006FF8C4`) only picks the lane of the car.  A car
+appears whenever the spawner finds a tile that fits.
+
+The traffic cars are counted in two counters of the `CarManager`:
+`mRecycledCars` (`car_kind::recycled_1`) and `mProtoRecycledCars`
+(`car_kind::proto_recycled_2`).  A car that the player takes away from its
+driver moves from the first counter to the second one
+(`Car::MarkProtoRecycled`, `Car.cpp:6523`), and both counters count
+against the limit of 16 cars (`CanAllocateCarOfKind`, `Car.cpp:1738`).
 
 The model comes from `CarManager::SelectTrafficCarModel_444AB0`: the zone's
 ratios pick good / bad / police / gang / average cars.  The lists are built
@@ -3510,6 +3558,10 @@ of the rest):
 * the traffic is spawned from the four edges of the view, five tiles
   outside it, in the order of the engine's five cases, with the engine's
   density formula and its spawn threshold (`src/renderer/traffic/spawn.rs`);
+  the five cases also use the fallback of the engine, the car that drives in
+  the direction the camera looks (`SpawnTrafficCarFacing_583260`), and the
+  traffic cars are counted in the two counters of the engine
+  (`mRecycledCars`, `mProtoRecycledCars`);
 * the tiles of the car's rectangle have to carry the wanted green arrow,
   the whole green nibble has to be equal to it
   (`src/renderer/traffic/arrows.rs`);

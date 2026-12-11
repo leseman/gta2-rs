@@ -138,6 +138,9 @@ impl MapRenderer {
         car.traffic = None;
         car.driver = None;
         car.hijacked = true;
+        // `Car::MarkProtoRecycled`: the car counts as a car of the player
+        // now, not as a traffic car (`CarManager::mProtoRecycledCars`).
+        car.kind = CarKind::ProtoRecycled;
         // The physics of the traffic is the physics of the player now.
         if let Some(physics) = car.physics.as_mut() {
             physics.player_driven = true;
@@ -159,7 +162,7 @@ impl MapRenderer {
     }
 
     /// The car the player sits in.
-    fn player_car(&self) -> Option<(usize, &ParkedCarSprite)> {
+    pub(in crate::renderer) fn player_car(&self) -> Option<(usize, &ParkedCarSprite)> {
         let player = self.player.as_ref()?;
         if !player.in_car {
             return None;
@@ -167,6 +170,50 @@ impl MapRenderer {
         let index = player.car_index?;
         let car = self.parked_cars.get(index)?;
         Some((index, car))
+    }
+
+    /// The angle the camera looks at (`Camera::ComputeTargetFacingAngle`).
+    ///
+    /// The camera follows the car of the player or the player itself.  A
+    /// car that drives backwards is seen from the other side, so the angle
+    /// of the camera is the angle of the car plus 180 degrees
+    /// (`Camera.cpp:227-275`).
+    pub(in crate::renderer) fn camera_target_facing_angle(&self) -> f32 {
+        if let Some((_, car)) = self.player_car() {
+            // `CarPhysics::mIsBackwardGasOn`: the car is in reverse.
+            let reverse = car
+                .physics
+                .as_ref()
+                .is_some_and(|physics| physics.backward_gas);
+            if reverse {
+                return (car.rotation + 180.0).rem_euclid(360.0);
+            }
+            return car.rotation;
+        }
+        self.player
+            .as_ref()
+            .map(|player| player.angle)
+            .unwrap_or(0.0)
+    }
+
+    /// Does the owner of the camera move?  (`Camera::ReturnOwnerVelocity`.)
+    ///
+    /// The engine looks at the speed of the car of the player or at the
+    /// speed of the player (`Camera.cpp:278-295`).  The traffic spawner
+    /// uses it to decide whether a car may appear in the direction the
+    /// camera looks (`MakeTrafficForCurrCamera_5832C0`).
+    pub(in crate::renderer) fn camera_owner_is_moving(&self) -> bool {
+        if let Some((_, car)) = self.player_car() {
+            // `Car::GetCarLinearSpeed`: the speed of the car.
+            return car
+                .physics
+                .as_ref()
+                .is_some_and(|physics| physics.speed() > 0.0);
+        }
+        // `Char::field_38_velocity`: the walking speed of the player.
+        self.player
+            .as_ref()
+            .is_some_and(|player| player.speed > 0.0)
     }
 
     /// Drive the car of the player (`Player::DoCarControlInputs_566C30`).

@@ -58,9 +58,7 @@ pub use self::camera::MapCamera;
 use self::combat::{Bullet, Explosion, ThrownObject, WeaponIcon};
 use self::lighting::LightGrid;
 pub use self::mesh::TileTextureCache;
-use self::mesh::{
-    engine_angle, MapObjectSprite, ScriptObjectSprite, CAR_INFO_FLAG_TRAILER, VOID_COLOR,
-};
+use self::mesh::{engine_angle, MapObjectSprite, ScriptObjectSprite, VOID_COLOR};
 pub use self::peds::DummyLook;
 use self::peds::{
     camera_view_bounds, cars_block_move_index, Ped, PedRng, PedSpriteSet, PED_HALF_SIZE,
@@ -69,7 +67,7 @@ use self::player::{fall_step, GAME_TICK};
 pub use self::player::{FallState, Player, PlayerSprites, MAX_SCORE};
 use self::powerups::POWERUP_DURATION;
 pub use self::powerups::{PowerUp, PowerUps};
-use self::traffic::{ParkedCarSprite, TrafficModels, CAR_MAX_HEALTH};
+use self::traffic::{CarKind, ParkedCarSprite, TrafficModels, CAR_MAX_HEALTH};
 
 /// The engine's angle convention (`Ang16`).
 ///
@@ -536,10 +534,7 @@ impl MapRenderer {
             let half_h = car_info.as_ref().map(|c| c.h as f32 / 128.0).unwrap_or(0.4);
             // `Car::IsEnterable_445360`: a trailer (the `trailer` bit of the
             // `info_flags`) cannot be entered.
-            let enterable = car_info
-                .as_ref()
-                .map(|c| c.info_flags & CAR_INFO_FLAG_TRAILER == 0)
-                .unwrap_or(true);
+            let enterable = car_info.as_ref().map(|c| !c.is_trailer()).unwrap_or(true);
             let z = if car.z == 255.0 {
                 match gmp_map.ground_z(car.x, car.y) {
                     Some(z) => z,
@@ -562,6 +557,9 @@ impl MapRenderer {
                 texture: None,
                 traffic: None,
                 hijacked: false,
+                // A car of the level script is a parked car, it does not
+                // count against the traffic (`car_kind::parked_car_9`).
+                kind: CarKind::Parked,
                 driver: None,
                 health: CAR_MAX_HEALTH,
                 // The physics is built when somebody drives the car.

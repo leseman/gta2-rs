@@ -78,13 +78,13 @@ The phases below add their files to the same place:
 |---|---|---|---|
 | Road blocks + arrows | Implemented | `map.rs:661-700`, `traffic/arrows.rs` | The red arrows are read by the AI of the traffic (`TrySetTargetDirectionFromArrows_447D40`), but the traffic lights that use them are missing. |
 | Zone car density/ratios | Partial | `map.rs`, `traffic/spawn.rs` | `police_car_ratio`, `gang_car_ratio`, `good`, `bad`, `average`, `police` and `gang` model selection are wired; the gang list fills only when gangs exist, and `wanted_level` can scale the density. |
-| `CARI` data | Implemented (read) | `sty.rs`, `src/cars.rs` | The `CARI` fields `passengers`, `wreck`, wheel/window offsets, `info_flags_2`, `doors`, remaps and flags are read; which are *used* by the game is per feature. |
+| `CARI` data | Implemented (read) | `sty.rs`, `src/cars.rs` | The `CARI` fields `passengers`, `wreck`, wheel/window offsets, `info_flags_2`, `doors`, remaps and flags are read; which are *used* by the game is per feature.  The bits of `info_flags` and `info_flags_2` have the names of the engine (`CarInfoFlag`, `CarInfoFlag2`). |
 | Script parked cars | Partial | `scr.rs`, `renderer.rs` | The scripted trailer field `mTrailerId` at offset `0x1E` is parsed; cab+trailer spawning is missing. |
 | Base sprite + remap rendering | Implemented | `mesh.rs:613-657`, `player.rs:1977-2023`, `sty.rs:508-514` | Dents/doors/lights from `DELS`/`DELX` are not drawn (`docs/game-re.md:2738-2740`). |
 | Car collision footprint | Implemented | `renderer.rs:407-430`, `peds.rs:501-518`, `docs/game-re.md:2819-2830` | Uses axis-aligned half-extents, not rotated boxes. |
 | Enter/exit | Partial | `renderer.rs:479-561` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; exit is approximate; the doors of the car and `Car::CanBeEnteredByPed` (the door lock and the emergency driver) are not checked.  The player takes a car away from its driver (`hijack_car`): the AI of the car is gone, the car keeps its speed and the driver runs away. |
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
-| Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; full `mRecycledCars`/`mProtoRecycledCars` accounting and the remaining original `SpawnTrafficCarFacing` / police fallbacks are not. |
+| Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; the two counters of the engine (`mRecycledCars`, `mProtoRecycledCars`), the five cases of `MakeTrafficForCurrCamera` and the fallback `SpawnTrafficCarFacing` are in; the police cars of the engine (`TryBeginRoadblock`, the police crews) are not. |
 | Traffic AI | Partial | `traffic/ai.rs`, `traffic/route.rs`, `traffic/drive.rs` | The port of `CarAI` drives the traffic with the physics of the car: the arrows of the road, the lane keeping, the obstacles in the way, the speed control and the turns at the junctions are in; the chase state machine, the traffic lights, the lane change (`DetectCarAhead_44D1D0`), the roadblock objects and the ped reactions are not. |
 | Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `renderer/car.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step) and the player drives a parked car with it; the map collision is a corner check, not the engine's sweep, and the slopes, the air state, the trailers, the doors and the engine sound are missing. |
 | Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs`, `docs/game-re.md:1680-1706` | Health `100` is invented; the original damage scale (0..32000) and its thresholds are known but not used; no burning wreck, blast radius, collision damage, fire, or damaged-car deltas. |
@@ -210,6 +210,26 @@ What Phase 0 did:
   from the engine spawner.
 - Read the `.gci` file of the city (`data/nyc.gci`) into a `ModelPhysics`
   table, so that every car model has its top speed, its thrust and its gears.
+
+What Phase 1 added:
+
+- the `CARI` entries carry the fields of the engine's `car_info`
+  (`Source/gtx_0x106C.hpp:101-121`): `passengers`, `wreck`, the wheel and
+  the window offsets, `info_flags`, `info_flags_2` and the doors;
+- the bits of `info_flags` and `info_flags_2` have the names and the values
+  of the engine (`car_info_flag` and `car_info_flag2`,
+  `Source/gtx_0x106C.hpp:77-99`): `emergency` 0x2, `roof_light` 0x4,
+  `truck_cab` 0x8, `trailer` 0x10, `taxi_light` 0x20, `bottom_roof_light`
+  0x40, `top_roof_lights` 0x80, `heavy` 0x1 and `popup_headlights` 0x2.
+  The rebuild had the bits of the first four shifted by one and the fifth
+  one missing; `StyCarInfo` has a helper for every bit now
+  (`is_trailer`, `is_truck_cab`, `is_emergency`, `is_heavy`, ...);
+- the green and the red arrows are two nibbles of the arrow byte and the
+  spawner only reads the green ones (`traffic/arrows.rs`), like
+  `Fix16_Rect::EveryTileMatchesArrowType_59DFB0`;
+- the `.gci` file of the city is a table of `ModelPhysics` (`src/cars.rs`).
+
+**Not done yet, since we did not implement a police and gang system yet:**
 - Use police/gang ratios and wanted-level scaling.
 
 ### Phase 2 — Spawner fidelity **[mostly done]**
@@ -224,16 +244,38 @@ Implemented:
 - `AssignRandomRemap`, including the "no remap" choice;
 - dummy driver ped (`DriverPed::dummy_driver`), AI control, started engine.
 
+What Phase 2 added:
+
+- **the two counters of the engine.**  `CarManager::mRecycledCars` counts
+  the traffic cars, `CarManager::mProtoRecycledCars` the cars the player
+  took away from their driver (`Car::MarkProtoRecycled`, `Car.cpp:6523`).
+  Both count against the limit of 16 cars
+  (`MakeTrafficForCurrCamera_5832C0`).  The rebuild had one counter.
+- **the five cases of `MakeTrafficForCurrCamera_5832C0`** (`Car.cpp:7144`).
+  Every case has its own order of the edges of the view, and the fallback
+  `SpawnTrafficCarFacing_583260` - the car that drives in the direction the
+  camera looks - sits at a different place in every case.  The fallback is
+  only used when the owner of the camera moves
+  (`Camera::ReturnOwnerVelocity`) and the wanted level is below police 3.
+- **no "chance that the car appears".**  The rebuild rolled a number to
+  decide whether a car appears at all (a fast car only 33% of the time).
+  The engine has no such roll: the number it draws (`DAT_006FF8C4`) only
+  picks the lane of the car (`Car.cpp:7335`, `:7648-7688`).  The traffic of
+  the rebuild was therefore much thinner than the traffic of the game.
+- **the slow car on a road of one tile.**  `SpawnTrafficCar_582480` gives a
+  car that stands on a road of a single tile the speed of a slow car
+  (`GetRandomTrafficSpeed(0.03)`, `Car.cpp:7625`).
+
 Still missing for full fidelity:
 
-- split `mRecycledCars` + `mProtoRecycledCars` accounting (currently one
-  traffic-car count); `DespawnSoon` is represented by removal;
-- `SpawnTrafficCarFacing`, `bOwnerMoving`, police-3 fallbacks in
-  `MakeTrafficForCurrCamera`, roadblock hooks;
+- the police cars of the engine (`TryBeginRoadblock`, the police crews and
+  the bank van of a roadblock, `Car.cpp:7483-7516`);
+- the `SpawnTrafficCar` fallback of the engine when the traffic category is
+  "none" (`k_traffic_none`);
 - render/schedule a separate ped inside the car (driver state is stored on
   the car); original `mSpawnBlock` recycling details;
 - full `IsRectBlockedByMap` port (currently matching road + boundary walls +
-  diagonal check + slope checks);
+  diagonal check + slope checks).
 
 ### Phase 3 — Driving and physics **[core done]**
 
