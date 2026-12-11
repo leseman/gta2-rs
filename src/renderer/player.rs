@@ -76,18 +76,6 @@ pub(super) const PLAYER_AIM_GAIN: f32 = 4.0;
 /// A dead zone keeps a jittery mouse from making the sprite twitch.
 pub(super) const PLAYER_AIM_DEAD_ZONE: f32 = 0.5;
 
-/// The engine's default camera zoom.
-///
-/// `kDefaultZoom_6766D4` is `Fix16(0x38CC, 0)` = 0x38CC / 16384.
-pub(super) const ENGINE_DEFAULT_ZOOM: f32 = 0x38CC as f32 / 16384.0;
-
-/// The engine's camera height above a ped walking on the street.
-///
-/// `Camera::UpdateFollowPedCamera_436540` puts the camera at
-/// `Max(ped_z - 2, 1)`; a ped on the street stands at z = 2, so the camera
-/// sits at z = 1.
-pub(super) const ENGINE_STREET_CAM_Z: f32 = 1.0;
-
 /// Ticks a jump animation frame is shown (`field_71_frame_delay` = 2).
 pub(super) const JUMP_FRAME_DELAY: u32 = 2;
 
@@ -2061,8 +2049,8 @@ impl MapRenderer {
         // is driven at the top of this function, together with the tile
         // animations.
 
-        self.camera.center_x = player.x;
-        self.camera.center_y = player.y;
+        // The camera follows the player (`Camera::UpdateFollowPedCamera_436540`).
+        self.camera.follow_subject(player.x, player.y, player.z);
 
         // The pickups the player walks over.
         self.collect_pickups();

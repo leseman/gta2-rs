@@ -31,6 +31,7 @@ use super::traffic::{ParkedCarSprite, TrafficModels, CAR_MAX_HEALTH, MAX_TRAFFIC
 use super::*;
 use crate::map::SlopeGradient;
 use crate::sty_font::TextStyle;
+use std::collections::HashMap;
 
 fn point_in_triangle(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> bool {
     let d1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
@@ -4515,6 +4516,43 @@ fn the_player_steers_the_car() {
     assert!(car.x > 128.5, "the car drives to the east: {}", car.x);
 }
 
+/// The camera moves away from a car that drives fast.
+///
+/// `Camera::ApplyCarVelocityCameraOffset_436200`: above the speed of 1.5
+/// (0.094 tiles per tick) the camera is raised by the speed of the car and
+/// moves in front of it, along its velocity.
+#[test]
+fn the_camera_moves_away_from_a_fast_car() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    let camera_height = renderer.camera().depth;
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    // The car needs a while to reach its top speed.
+    for _ in 0..60 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    let camera = renderer.camera();
+    assert!(
+        camera.depth > camera_height,
+        "the camera is higher when the car drives fast: {} -> {}",
+        camera_height,
+        camera.depth
+    );
+    // The car drives to the south, so the camera moves in front of it, to
+    // the south.
+    assert!(
+        camera.center_y > car.y,
+        "the camera is in front of the car: {} vs {}",
+        camera.center_y,
+        car.y
+    );
+    assert_eq!(camera.center_x, car.x, "the camera stays on the road");
+}
+
 /// Pedestrians only walk on pavement, not on road or field tiles.
 #[test]
 fn the_peds_only_walk_on_pavement() {
@@ -7532,4 +7570,217 @@ fn removing_traffic_makes_room_under_the_cap() {
         .expect("a traffic car");
     renderer.remove_car(index);
     assert_eq!(renderer.traffic_car_count(), MAX_TRAFFIC_CARS - 1);
+}
+
+/// The traffic keeps its lane and drives slowly.
+///
+/// The direction assist of the engine (`bFlag10`) limits the speed of a car
+/// that drives on an arrowed road to 0.06 tiles per tick
+/// (`ScanAheadForObstacles_452060`).  The rebuild keeps the assist on (see
+/// `direction_assist_is_over` in `traffic/ai.rs`), so the traffic stays in
+/// its lane instead of driving at the top speed of its model.
+#[test]
+fn the_traffic_keeps_its_lane() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    // The car drives west in the middle of the lane of the road.
+    let mut car = traffic_car(108.5, 121.5, 0.45, 0.45, ROAD_LEFT);
+    car.z = 2.0;
+    renderer.parked_cars.push(car);
+
+    for _ in 0..60 {
+        renderer.tick_traffic(&map);
+        let car = &renderer.parked_cars[0];
+        let traffic = car.traffic.as_ref().expect("the traffic state");
+        assert!(
+            traffic.direction_assist,
+            "the direction assist is on while the car drives on the arrowed road"
+        );
+        assert!(
+            traffic.arrow_ahead,
+            "the block under the car carries the arrow of the way it drives"
+        );
+        let physics = car.physics.as_ref().expect("the physics of the car");
+        assert!(
+            physics.speed() <= 0.07,
+            "the car drives at the slow speed of the engine: {}",
+            physics.speed()
+        );
+        // The lane is the part of the tile between 0.4 and 0.6; the car may
+        // be a little outside of it while the lane keeping corrects it.
+        let offset = car.y - car.y.floor();
+        assert!(
+            (0.3..0.7).contains(&offset),
+            "the car stays in its lane: {}",
+            offset
+        );
+    }
+    // The car drove west.
+    assert!(
+        renderer.parked_cars[0].x < 108.5,
+        "the car drives west: {}",
+        renderer.parked_cars[0].x
+    );
+}
+
+/// The traffic of a road without an arrow in its direction of travel drives
+/// at the speed it wants.
+///
+/// The engine clears its direction assist (`bFlag10`) in
+/// `FollowRoadDirection_44A1F0`, so the car is not limited to the slow
+/// speed of the arrowed road.
+#[test]
+fn the_traffic_without_an_arrow_drives_at_its_wanted_speed() {
+    // A road without any arrow.
+    let roads: Vec<(i32, i32, u8)> = (0..256).map(|x| (x, 121, 0)).collect();
+    let map = traffic_map(&roads);
+    let mut renderer = traffic_renderer();
+    let mut car = traffic_car(108.5, 121.5, 0.45, 0.45, ROAD_LEFT);
+    car.z = 2.0;
+    renderer.parked_cars.push(car);
+
+    for _ in 0..120 {
+        renderer.tick_traffic(&map);
+    }
+    let car = &renderer.parked_cars[0];
+    let traffic = car.traffic.as_ref().expect("the traffic state");
+    assert!(
+        !traffic.direction_assist,
+        "the direction assist is off without an arrow"
+    );
+    let physics = car.physics.as_ref().expect("the physics of the car");
+    assert!(
+        physics.speed() > 0.07,
+        "the car drives faster than on an arrowed road: {}",
+        physics.speed()
+    );
+}
+
+/// The traffic of the real map drives in its lanes.
+///
+/// The test drives the traffic of `wil.gmp` for 600 ticks and counts the
+/// cars that leave the road and the cars that stand still.  The cars of the
+/// engine keep to the lane of the road and drive on, so the rebuild has to
+/// do the same: a car that leaves the road drives over the pavement and
+/// crashes into the map, and a car that stands still blocks the traffic
+/// behind it.
+#[test]
+fn the_traffic_of_the_real_map_keeps_to_its_lanes() {
+    let gmp_data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
+    let map = crate::map::parse_gmp(&gmp_data).expect("wil.gmp should parse");
+    let sty_data = std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty");
+    let sty = crate::sty::StyFile::parse(&sty_data).expect("wil.sty should parse");
+    let pal = sty.extract_palette_data();
+    let mut renderer = MapRenderer::new(sty, pal).expect("the renderer");
+    if let Ok(gci) = std::fs::read(crate::test_data::data_file("nyc.gci")) {
+        let mut physics = crate::cars::parse_gci(&gci).expect("nyc.gci");
+        crate::cars::convert_mass(&mut physics);
+        renderer.set_model_physics(physics);
+    }
+    if let Some(graph) = crate::map::parse_route_graph(&gmp_data) {
+        renderer.set_route_graph(graph);
+    }
+    renderer.screen_rect = ped_screen();
+    // The player stands on a road with traffic, so that the cars drive
+    // around it.
+    let mut placed = false;
+    'outer: for y in 0..256i32 {
+        for x in 0..256i32 {
+            if map.zone_info_at(x, y).car_density == 0 {
+                continue;
+            }
+            let Some((level, block)) = map.highest_block_at(x, y) else {
+                continue;
+            };
+            if block.block_type() != BlockType::Road {
+                continue;
+            }
+            renderer.set_player(
+                x as f32 + 0.5,
+                y as f32 + 0.5,
+                level as f32 + 1.0,
+                0.0,
+                jumping_player_sprites(),
+                Some(&map),
+            );
+            placed = true;
+            break 'outer;
+        }
+    }
+    assert!(placed, "a road with traffic");
+
+    let mut cars_seen = 0usize;
+    let mut off_road = 0usize;
+    let mut fast = 0usize;
+    let mut off_road_cars = std::collections::HashSet::new();
+    let mut stuck_cars = std::collections::HashSet::new();
+    let mut slow_ticks: HashMap<usize, u32> = HashMap::new();
+    // The cars that drive in the wrong lane.
+    let mut lane_error: HashMap<usize, f32> = HashMap::new();
+    for _ in 0..600 {
+        renderer.tick_traffic(&map);
+        for (index, car) in renderer.parked_cars.iter().enumerate() {
+            let Some(traffic) = car.traffic.as_ref() else {
+                continue;
+            };
+            cars_seen += 1;
+            let speed = traffic.speed;
+            if speed < 0.005 {
+                let ticks = slow_ticks.entry(index).or_insert(0);
+                *ticks += 1;
+                if *ticks > 60 {
+                    stuck_cars.insert(index);
+                }
+            } else {
+                slow_ticks.insert(index, 0);
+            }
+            if speed > 0.07 {
+                fast += 1;
+            }
+            // The block under the wheels of the car: the road it drives on.
+            let bx = car.x.floor() as i32;
+            let by = car.y.floor() as i32;
+            let level = car.z.floor() as i32 - 1;
+            let on_road = map
+                .block_at(bx, by, level)
+                .map_or(false, |b| b.block_type() == BlockType::Road);
+            if !on_road {
+                off_road += 1;
+                off_road_cars.insert(index);
+            }
+            // The distance of the car from the middle of its lane.  A car
+            // that turns is not in a lane.
+            if speed > 0.03 && !traffic.turning {
+                let off = match traffic.direction {
+                    1 | 2 => car.x - car.x.floor(),
+                    _ => car.y - car.y.floor(),
+                };
+                let error = lane_error.entry(index).or_insert(0.0);
+                *error = error.max((off - 0.5).abs());
+            }
+        }
+    }
+    assert!(cars_seen > 100, "the traffic drives: {cars_seen} car ticks");
+    assert!(
+        fast * 100 < cars_seen,
+        "the cars keep the speed of the engine: {fast} of {cars_seen} car ticks are too fast"
+    );
+    assert!(
+        stuck_cars.is_empty(),
+        "no car stands still: {:?}",
+        stuck_cars
+    );
+    assert!(
+        off_road * 100 < cars_seen,
+        "the cars keep to the road: {off_road} of {cars_seen} car ticks are off the road ({:?} cars)",
+        off_road_cars
+    );
+    // The cars drive in the middle of their lane (the part of the tile
+    // between 0.4 and 0.6).
+    let wrong_lane = lane_error.values().filter(|error| **error > 0.2).count();
+    assert!(
+        wrong_lane * 10 <= lane_error.len(),
+        "the cars keep to their lane: {wrong_lane} of {} cars drive in the wrong lane",
+        lane_error.len()
+    );
 }

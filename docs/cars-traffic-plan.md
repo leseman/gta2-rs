@@ -340,6 +340,19 @@ The original sources of the phase:
    `Camera::UpdateFollowPedCamera_436540` (`mTargetCar` / `mTargetPed`); exit
    through the original parsed `door_info` plus the adjustments, blocked exits
    and the ped safe-position checks; inside-car rendering.
+   **The camera of the original game moves away from the car when the car
+   drives fast**: `Camera::ApplyCarVelocityCameraOffset_436200` takes the
+   velocity of the car (`GetLinearVelocity() * kFpSixteen`) and, above the
+   speed of 1.5 (0.094 tiles per tick), it raises the camera by the speed of
+   the car and moves it in front of the car, along its velocity: 180 pixels
+   straight ahead and 240 pixels on the diagonal, turned into tiles with the
+   screen scale of the engine (`640 * zoom`).  The rebuild ports this
+   (`src/renderer/camera.rs`), together with the smoothing of the engine
+   (`SmoothApproach_4F7540` for the place of the camera,
+   `SmoothApproachClamped_4F75D0` for its height) and the manual height of
+   the camera (`Camera::IncreaseElevation_4357F0`,
+   `Camera::DecreaseElevation_435810`, `mTargetElevation`, at most 20 and a
+   step of 0.5).
 7. **Reuse for traffic.** `Car::InitCarAIControl_440590`,
    `Car::SpawnDriverPed_4405F0` (`PedManager::CreateDummyDriver_470CC0`:
    `dummy_driver_4`, `in_car_10`, `ped2_driving_10`, health 100, target door 0),
@@ -416,6 +429,95 @@ writes the fields of the physics itself.
   (`Car::DespawnSoon_421490`) and the collision with the map and with the
   other cars stops them (`CarPhysics::ProcessCollisionAndClampVelocity_55F280`).
 
+**The smoothness of the traffic** (the follow-up of Phase 4).  The first
+version of the traffic drove at the top speed of its model, left its lane and
+crashed into the map.  The findings of the original sources and the
+deviations of the rebuild:
+
+- **The coast of the engine takes the grip of the tyres away.**  The engine
+  coasts a car that is faster than it wants to be (`CarAI.cpp:4651` and
+  `:4685`), but the coast sets `mIsCoasting`, and
+  `CarPhysics::ApplyDriveForce_5615D0` sets the force of the wheel to zero
+  when it is set: **a car that coasts cannot steer**.  It keeps its speed and
+  its direction and slides out of its lane in every turn.  *The rebuild does
+  not coast*: it releases the accelerator and lets the drag of the car
+  (`CarPhysics::StabilizeVelocityAtSpeed_562910`) slow it down, so the car
+  keeps the grip of its tyres.  The physics itself is not changed, so the car
+  of the player coasts like it does in the engine.
+- **The direction assist (`bFlag10`) stays on.**  The engine clears the flag
+  only when the car points *exactly* along the road (`mAngle == kAng180`) and
+  it is in the middle of its lane (the 0.4..0.6 part of the tile), and in
+  `FollowRoadDirection_44A1F0`, when the car is not on an arrowed road.  The
+  heading of the rebuild is a float that keeps the cardinal value exactly, so
+  the flag would be cleared for the whole drive and the car would drive at the
+  top speed of its model - too fast for the weak lane keeping of the engine.
+  In the engine the heading is a fixed point `Ang16` that is almost never
+  exactly cardinal after the first correction of the lane keeping.  *The
+  rebuild keeps the assist*, so the traffic drives at the slow speed of the
+  engine (0.06 tiles per tick) while it is on an arrowed road.
+- **The turn of the physics of the rebuild is wider than the turn of the
+  engine.**  The car drifts while it turns, so the turn is much wider than
+  the circle of the wheels of the car: the radius of the turn of the models
+  of `nyc.gci` is between 0.6 and 2.9 tiles, while the circle of the wheels
+  is between 0.3 and 1.2 tiles.  A formula is not close enough (the turn of
+  a car with a big turn ratio is wider than the turn of a car with a small
+  one, but not in the way the circle says), so the radius is **measured with
+  the physics of the car** when the car is built
+  (`CarPhysics::measure_turn_radius`, a turn of 90 degrees at the speed of
+  the traffic).
+- **The turn starts before the corner.**  The engine starts the turn when
+  the block 0.8 tiles ahead of the car asks for it (`CheckRoadAhead_448770`,
+  `CarAI.cpp:1035`).  With the wide turn of the rebuild the car would drive
+  over the pavement next to the corner and end up in the lane of the
+  oncoming traffic.  *The rebuild starts the turn when the block about the
+  radius of the turn of the car ahead of it asks for it* (the probe is
+  `radius - 0.5` tiles ahead), so the car ends up in the middle of the lane
+  it drives to.  The price is a short cut of the corner: the car drives over
+  the pavement of the corner for a few ticks.
+- **The rebuild keeps the lane of the turn.**  The engine ends the turn when
+  the cardinal direction of the heading of the car is the direction it drives
+  to, so the car can be up to 45 degrees off and a whole tile away from the
+  lane it drives to; the lane keeping pulls it back over the next thirty
+  tiles.  *The rebuild ends the turn when the heading is within 8 degrees of
+  the direction it drives to and the car steers into the middle of the lane
+  it drives to* (the lane is the tile of the block that asks for the turn).
+- **The obstacles are compared as rotated boxes.**  The engine moves the
+  sprite of the car to the probe point and asks the sprite grid for the
+  sprites that collide with it (`FindCollidingSpritePreferType`), so the
+  rebuild compares the rotated boxes of the cars and of the pedestrians
+  (the separating axis theorem) and not the boxes of the world axes.  A car
+  in the next lane is no obstacle.
+- **The flags of the turn of the engine are read the way the engine reads
+  them.**  `SetTurnLeft` is the flag of a turn to the *right* of the driver:
+  `PlanTurnAtNextJunction_447710` sets it for a car that drives north and
+  turns east (`CarAI.cpp:186`), and `TrySetTargetDirectionFromArrows_447D40`
+  reads the arrow on the right hand of the driver for it (`CarAI.cpp:425`).
+- **The car that looks for the road.**  `FollowRoadDirection_44A1F0` reaches
+  its `default:` case when the road in front of the car has no arrow; the
+  engine then looks for the road straight ahead, to the left, to the right
+  and behind the car (`mSeekingRoad`, `mSeekRoadTurn`), reverses when the
+  road is behind it (`mBf24.bReversing`, `ReverseOrNeutral_453C00`) and
+  gives the car up after 200 ticks (`mOffRoadTimer`, `mCar->mAbandoned`).
+  The rebuild ports all of it.
+- **The lane keeping of `FollowRoadDirection_44A1F0` is symmetrical.**  The
+  `lane_angle` and the `travel_angle` of the branches of the engine are both
+  the dead constant `kAng0`, and the arithmetic of `Ang16` normalises into
+  0..1439, so the branches of the roads that drive north and east always
+  turn the same way, whatever the error of the heading of the car is.  *The
+  rebuild steers to the other side of the middle of the lane* (right when
+  the car is at 0.4 or less of the tile, left when it is at 0.6 or more),
+  which is what the branch means.  The other sixteen branches of the
+  function (the four roads times the four directions of the car) are ported
+  as they are.
+- **The speed of the car is the speed of the model.**  The engine gives the
+  traffic a speed of 0.03 to 0.4 tiles per tick
+  (`GetRandomTrafficSpeed_583750`, the band of the top speed of the model,
+  `Car.cpp:7765`), but the limit of 0.06 tiles per tick of the speed control
+  keeps the traffic of an arrowed road much slower than that.  The rebuild
+  measures the same thing on the map of `wil.gmp`: the traffic drives
+  between 0 and 0.067 tiles per tick, with a mean of 0.054, and only the
+  cars that look for the road drive a little faster.
+
 **What is still missing** (the rest of the phase):
 
 1. **The lane change.** `DetectCarAhead_44D1D0` looks for a car in the lane
@@ -443,6 +545,12 @@ writes the fields of the physics itself.
 6. **The collision sweep.** `ManageCollisions_452A20` and
    `CarPhysics::ProcessCollisionAndClampVelocity_55F280` sweep the box of
    the car against the sprites; the rebuild checks the corners of the car.
+   The collision is **one way**: the car of the player stops the traffic, but
+   the traffic drives through the car of the player, because the rebuild
+   does not push the other car away.  The engine gives the impulse to both
+   cars (`mLinvel1` of the car that is hit and the damage of it), so the
+   traffic has to be able to hit the player as well - that is the phase of
+   the collisions of the cars with each other.
 7. **The slopes and the air state.** `UpdateZFromSlope` and
    `HandleGravityOnSlope` put the car on the slope and let it fall; the
    rebuild keeps the height of the car and follows the ground only when the

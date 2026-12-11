@@ -196,6 +196,10 @@ impl MapRenderer {
             }
         }
 
+        // The velocity of the car decides how far the camera moves away
+        // from it (`Camera::ApplyCarVelocityCameraOffset_436200`).
+        let velocity = physics.linvel;
+
         // The sprite of the car is taken from the physics
         // (`CarPhysics::UpdateCarAndTrailerSpriteFromPhysics_5636C0`).
         let car = &mut self.parked_cars[index];
@@ -206,15 +210,15 @@ impl MapRenderer {
         car.physics = Some(physics);
 
         // The player sits in the car, so the ped follows it, and so does
-        // the camera.
+        // the camera (`Camera::UpdateFollowCarCamera_4364A0`).
         if let Some(player) = self.player.as_mut() {
             player.x = car.x;
             player.y = car.y;
             player.z = car.z;
             player.angle = car.rotation;
         }
-        self.camera.center_x = self.parked_cars[index].x;
-        self.camera.center_y = self.parked_cars[index].y;
+        // The camera of a fast car is higher and in front of the car.
+        self.camera.follow_car(car.x, car.y, car.z, velocity);
     }
 
     /// Is the car blocked by a wall or by another car?
@@ -259,8 +263,9 @@ pub(in crate::renderer) fn car_collision_blocks(
         }
     }
     // The other cars: the box of the car against the box of the other
-    // car.  The engine uses the rotated shapes of the sprites; the
-    // rebuild uses the boxes of the `CARI` footprint.
+    // car.  The engine uses the rotated shapes of the sprites
+    // (`Sprite::FindCollidingSpritePreferType`), so the rebuild uses the
+    // rotated boxes of the `CARI` footprint.
     for (i, other) in cars.iter().enumerate() {
         if i == index {
             continue;
@@ -268,16 +273,53 @@ pub(in crate::renderer) fn car_collision_blocks(
         if other.z > old.z + 1.0 || old.z > other.z + 1.0 {
             continue;
         }
-        let overlaps = |x: f32, y: f32| {
-            (x - other.x).abs() < old.half_w + other.half_w
-                && (y - other.y).abs() < old.half_h + other.half_h
+        let other_box = CarBox {
+            x: other.x,
+            y: other.y,
+            angle: other.rotation,
+            z: other.z,
+            half_w: other.half_w,
+            half_h: other.half_h,
         };
         // The car is only stopped when it drives into the other car.
-        if !overlaps(old.x, old.y) && overlaps(new.x, new.y) {
+        if !boxes_overlap(&old, &other_box) && boxes_overlap(&new, &other_box) {
             return true;
         }
     }
     false
+}
+
+/// Do two boxes of the world overlap?
+///
+/// The boxes are the footprints of the cars (`CARI`): a rectangle in the
+/// frame of the car.  The engine compares the rotated shapes of the
+/// sprites (`Sprite::FindCollidingSpritePreferType`), so the rebuild uses
+/// the separating axis theorem: the boxes do not overlap when one of the
+/// four axes of the boxes separates them.
+pub(in crate::renderer) fn boxes_overlap(a: &CarBox, b: &CarBox) -> bool {
+    let (a_sin, a_cos) = a.angle.to_radians().sin_cos();
+    let (b_sin, b_cos) = b.angle.to_radians().sin_cos();
+    // The axes of the boxes: the width of the car and its length.
+    let axes = [
+        (a_cos, -a_sin),
+        (a_sin, a_cos),
+        (b_cos, -b_sin),
+        (b_sin, b_cos),
+    ];
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    for (nx, ny) in axes {
+        let distance = (dx * nx + dy * ny).abs();
+        let radius_a =
+            a.half_w * (a_cos * nx - a_sin * ny).abs() + a.half_h * (a_sin * nx + a_cos * ny).abs();
+        let radius_b =
+            b.half_w * (b_cos * nx - b_sin * ny).abs() + b.half_h * (b_sin * nx + b_cos * ny).abs();
+        if distance > radius_a + radius_b {
+            // The axis separates the two boxes.
+            return false;
+        }
+    }
+    true
 }
 
 /// The place and the shape of a car, for the collision checks.

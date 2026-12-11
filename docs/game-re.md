@@ -489,6 +489,54 @@ second** at *any* resolution - that is the "feel" of the original.
 (The rebuild's logic tick is 1/30 s, the engine's is 33 ms; that 1 %
 difference is the only remaining gap in the walking speed.)
 
+### 15.7 The camera of a fast car
+
+The camera of the original game moves away from the car of the player when
+the car drives fast, and it moves in front of it, so that the player sees
+the road ahead.  `Camera::UpdateFollowCarCamera_4364A0` (Camera.cpp:641)
+puts the camera at `Max(car.z - 2, 1)` with the zoom `kDefaultZoom` and
+calls `Camera::ApplyCarVelocityCameraOffset_436200` (Camera.cpp:303) before
+it sets the target:
+
+```cpp
+vel = pCar->GetLinearVelocity() * kFpSixteen;   // 16
+speed = vel.GetLength_41E260();
+if (speed > kFpOneAndHalf)                      // 1.5
+{
+    *pOutZ += speed;                            // the camera is higher
+    if (!train && !tank)
+    {
+        angle = vel.GetAngle();                 // atan2(x, y)
+        dist = (diagonal) ? Fix16(240) : Fix16(180);
+        radius = dist * (Fix16(8) - car.z + *pOutZ) / mScreenScale.y;
+        offset.FromPolar_41E210(radius, angle);
+        *pOutX += offset.x;
+        *pOutY += offset.y;
+    }
+}
+```
+
+The speed of the engine is the speed of the car times 16, so the camera
+moves away above **0.094 tiles per tick** (2.8 tiles per second).  The
+distance in front of the car is 180 pixels straight ahead and 240 pixels on
+the diagonal, turned into tiles with the screen scale of the engine
+(`640 * zoom`); a trailer cab scales it by 0.75 and the suspicion of the
+camera (`mSuspicion`, at most 80) scales it down.
+
+The camera eases towards its target (`Camera::Update_435FF0`,
+Camera.cpp:546): the place of the camera with `SmoothApproach_4F7540` (the
+speed of the camera grows by 1/64 per tick and is at most
+`mCurPos.mZ * 3/16`), its height with `SmoothApproachClamped_4F75D0` (the
+height may rise by 5/8 per tick and falls by 1/640), and the manual height
+of the camera (`mTargetElevation`, `Camera::IncreaseElevation_4357F0`) is
+added to the height of the target.
+
+The rebuild ports this in `src/renderer/camera.rs`
+(`MapCamera::follow_car`, `car_velocity_camera_offset`,
+`smooth_approach`, `smooth_approach_clamped`), and the camera of the car
+of the player calls it after the step of the physics
+(`src/renderer/car.rs`).
+
 ## 16. Frame pacing: why the ped crawled until the mouse moved
 
 A symptom that looked like a speed bug but was a timing bug: the ped
@@ -3276,6 +3324,18 @@ the tile, with +-10 and +-4 degree thresholds - and
 blocks lie ahead of the car in the direction of travel, to know when a lane
 change is finished.
 
+`FollowRoadDirection` has a quirk: the `lane_angle` and the `travel_angle`
+of its branches are both the constant `kAng0`, and the arithmetic of
+`Ang16` normalises into 0..1439, so the branches for the roads that drive
+north and east always take the same turn (`TurnAntiClockwise`), whatever
+the error of the heading of the car is.  The rebuild steers to the middle
+of the lane the other way when the car is on the other side of it (the
+car steers right when it is at 0.4 or less of the tile and left when it is
+at 0.6 or more), which is what the branch means.  The rest of the sixteen
+branches of the function (the four roads times the four directions of the
+car, with the `mAngle > kAng45`, `kAng270` and `kAng180` tests and the
+`bTurning` cases) is ported as it is.
+
 The obstacles are found by probing: `ScanAheadForObstacles_452060` moves
 the car's sprite forward (1.75 tiles ahead, and one tile ahead when nothing
 is there; while the car turns it probes one tile in the direction of the
@@ -3297,6 +3357,26 @@ speed.  `bFlag10` is set at the start of every
 `ManageTrafficCarDirection_448CE0` and cleared only when the car points
 exactly along the road and it is in the middle of its lane, so a car that
 drives straight down an arrowed road is slow.
+
+The coast of the engine is not a neutral state: it sets `mIsCoasting`, and
+`CarPhysics::ApplyDriveForce_5615D0` sets the force of the wheel to zero
+when it is set.  **A car that coasts cannot steer** - it keeps its speed and
+its direction and slides out of its lane in every turn.  This is the reason
+why the traffic of the original game drives slowly on the arrowed roads: it
+is not only the limit of 0.06 tiles per tick, it is also the grip of the
+tyres.
+
+The flags of the turn of the engine are read the way the engine reads them:
+`SetTurnLeft` is the flag of a turn to the *right* of the driver.
+`PlanTurnAtNextJunction_447710` sets it for a car that drives north and
+turns east (`CarAI.cpp:186`), and `TrySetTargetDirectionFromArrows_447D40`
+reads the arrow on the right hand of the driver for it (`CarAI.cpp:425`).
+
+The order of the steps of `UpdateDrivingAI_452DF0` matters: the car that
+looks for the road is handled first, then the obstacles and the speed
+control (which uses the flags of the last tick), then the collisions and
+finally `ManageTrafficCarDirection_448CE0`, so the road has the last word
+about the steering wheel.
 
 The routes between the junctions come from a separate system,
 `RouteFinder` (`Source/RouteFinder.cpp`): `Load_RGEN_588B30` reads the
@@ -3448,6 +3528,28 @@ of the rest):
   (`ScanAheadForObstacles_452060`, 1.75 and one tile ahead) and the speed
   control at the end of it (the flags `0x80`, `0x0100`, `0x0400` and
   `0x4000` limit the car to 0.06 tiles per tick);
+* the traffic does **not** coast: the coast of the engine takes the grip of
+  the tyres away (`ApplyDriveForce_5615D0`), so a car that coasts slides
+  out of its lane in every turn.  The rebuild releases the accelerator
+  instead and lets the drag of the car slow it down (§37.3);
+* the turn of a traffic car starts before the corner, as far ahead of it as
+  the radius of the turn of the car: the turn of the physics of the rebuild
+  is much wider than the circle of the wheels of the car (the radius of the
+  turn of the models of `nyc.gci` is between 0.6 and 2.9 tiles), so the
+  radius is measured with the physics of the car when it is built
+  (`CarPhysics::measure_turn_radius`).  The rebuild also keeps the lane of
+  the turn and steers the car into it, where the engine ends the turn when
+  the cardinal direction of the heading of the car is the direction it
+  drives to (up to 45 degrees off);
+* the obstacles are compared as rotated boxes (the separating axis
+  theorem), like the engine compares the rotated shapes of the sprites
+  (`FindCollidingSpritePreferType`);
+* the camera of the car moves away from it when the car drives fast
+  (`Camera::ApplyCarVelocityCameraOffset_436200`): above the speed of 1.5
+  (0.094 tiles per tick) the camera is raised by the speed of the car and
+  moves in front of it, along its velocity (`src/renderer/camera.rs`), with
+  the smoothing of the engine (`SmoothApproach_4F7540` and
+  `SmoothApproachClamped_4F75D0`);
 * the route finder is a port of the engine's `RouteFinder`: the junction
   graph comes from the `RGEN` chunk of the map file
   (`src/map.rs::parse_route_graph`), the search keeps the quirks of the
@@ -3474,7 +3576,10 @@ and the heading tests of `ReactToNearbyCar_451980`, the objects of the map
 cars (the chase state machine `UpdateStateMachine_44E560`), the traffic
 lights and the engine sound.  The collision of the car with the map is a
 check of the corners of the car, not the sweep of the engine, and the
-slopes, the air state and the trailers are missing.
+slopes, the air state and the trailers are missing.  The collision between
+the cars is one way: the car of the player stops the traffic, but the
+traffic drives through the car of the player, because the rebuild does not
+give the impulse to the other car.
 
 The plan for all of this is in `docs/cars-traffic-plan.md`; the phases 3
 to 7 of that plan are written against the functions of the decompiled

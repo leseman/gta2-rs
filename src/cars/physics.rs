@@ -185,6 +185,48 @@ pub fn angle_delta(from: f32, to: f32) -> f32 {
     delta
 }
 
+/// The radius of the turn of a car, measured with its physics.
+///
+/// The car drives north and turns to the east with the wheels at full lock
+/// and with the pedals of the traffic AI (the gas below 0.06 tiles per
+/// tick); the radius is how far the car drove to the side while its
+/// heading turned by 90 degrees.
+///
+/// The car drifts while it turns, so the turn is much wider than the circle
+/// of the wheels of the car, and how wide it is depends on the model of the
+/// car.  The traffic AI starts its turn as far ahead of the corner as the
+/// radius of the turn of the car, so that the car ends up in the lane it
+/// drives to (see `renderer/traffic/ai.rs`).
+fn measure_turn_radius(physics: &CarPhysics) -> f32 {
+    let mut car = physics.clone();
+    // The car drives north and turns to the east.
+    car.place(0.0, 0.0, 180.0);
+    car.linvel = (0.0, -0.06);
+    car.turn_direction = -1;
+    let mut ticks = 0;
+    while ticks < 240 && (car.theta - 180.0).abs() < 90.0 {
+        // The pedals of the traffic AI: the gas below 0.06 tiles per tick
+        // and nothing above.
+        car.forward_gas = car.speed() < 0.06;
+        car.coasting = false;
+        car.foot_brake = false;
+        car.step();
+        ticks += 1;
+    }
+    let radius = car.y.abs();
+    if radius < 0.1 {
+        // The car did not turn at all: the circle of its wheels is the
+        // best guess that is left.
+        let wheelbase = (car.info.front_wheel_offset - car.info.rear_wheel_offset).abs();
+        let ratio = car.model.turn_ratio;
+        if ratio < 0.05 || wheelbase < 0.01 {
+            return 3.0;
+        }
+        return (wheelbase / ratio.tan()).abs().clamp(0.5, 3.0);
+    }
+    radius.clamp(0.5, 3.0)
+}
+
 /// The simulation of one car (`CarPhysics`).
 ///
 /// The velocities are in **tiles per logic tick** and the angular velocity
@@ -246,12 +288,19 @@ pub struct CarPhysics {
     pub player_driven: bool,
     /// `gDamageSpeedFactor`: a damaged car is slower.
     damage_speed_factor: f32,
+    /// The radius of the turn of the car, in tiles.
+    ///
+    /// The value is measured with the physics of the car when it is built
+    /// (see [`CarPhysics::turn_radius`]), because the turn of the physics
+    /// is much wider than the circle of the wheels of the car and how wide
+    /// it is depends on the model of the car.
+    turn_radius: f32,
 }
 
 impl CarPhysics {
     /// A car that stands still, with the physics of its model.
     pub fn new(model: &ModelPhysics, info: CarInfo, player_driven: bool) -> Self {
-        CarPhysics {
+        let mut physics = CarPhysics {
             x: 0.0,
             y: 0.0,
             theta: 0.0,
@@ -277,7 +326,10 @@ impl CarPhysics {
             info,
             player_driven,
             damage_speed_factor: 1.0,
-        }
+            turn_radius: 0.0,
+        };
+        physics.turn_radius = measure_turn_radius(&physics);
+        physics
     }
 
     /// Put the car at a position, with a heading (degrees).
@@ -323,6 +375,45 @@ impl CarPhysics {
     /// the engine asks for its top speed (the AI and the instruments).
     pub fn max_speed(&self) -> f32 {
         self.damage_speed_factor * self.model.max_speed
+    }
+
+    /// The radius of the turn of the car, in tiles.
+    ///
+    /// The wheels of the car turn by `mTurnRatio` radians
+    /// (`CarPhysics::GetTrailerAwareTurnRatio_55A100`), so the car would
+    /// drive on a circle whose radius is the wheelbase of the car divided
+    /// by the tangent of the angle of the wheels.  The car drifts while it
+    /// turns, so the turn of the physics is much wider than that circle,
+    /// and how wide it is depends on the model of the car: the radius of
+    /// the turn of the models of `nyc.gci` is between 0.6 and 2.9 tiles.
+    ///
+    /// The traffic AI needs the radius: it starts the turn as far ahead of
+    /// the corner as the radius of the turn of the car, so that the car
+    /// ends up in the lane it drives to (see `renderer/traffic/ai.rs`).
+    ///
+    /// The value is measured with the physics of the car when the car is
+    /// built (see [`measure_turn_radius`]), because a formula is not close
+    /// enough: the turn of a car with a big turn ratio is wider than the
+    /// turn of a car with a small one, but not in the way the circle of
+    /// the wheels says.
+    pub fn turn_radius(&self) -> f32 {
+        self.turn_radius
+    }
+
+    /// The radius of the turn of the car, measured with its physics.
+    ///
+    /// The car drifts while it turns, so the turn is wider than the circle
+    /// of its wheels, and how wide it is depends on the model of the car:
+    /// the radius of the turn of the models of `nyc.gci` is between 0.6 and
+    /// 2.9 tiles.  The traffic AI starts its turn as far ahead of the
+    /// corner as the radius of the turn of the car, so that the car ends up
+    /// in the lane it drives to (see `renderer/traffic/ai.rs`).
+    ///
+    /// The measurement drives the car through a turn of 90 degrees at the
+    /// speed of the traffic (0.06 tiles per tick) and returns how far the
+    /// car drove to the side while it turned.
+    pub fn measure_turn_radius(&self) -> f32 {
+        measure_turn_radius(self)
     }
 
     /// `CarPhysics::HandleUserInputs_55A860`: the inputs of the driver.
@@ -717,6 +808,64 @@ mod tests {
         let mut physics = CarPhysics::new(&model, info, true);
         physics.place(10.0, 10.0, 0.0);
         physics
+    }
+
+    /// The radius of the turn of a car (`CarPhysics::turn_radius`).
+    ///
+    /// The traffic AI starts its turn as far ahead of the corner as the
+    /// radius of the turn of the car, so that the car ends up in the lane
+    /// it drives to (`renderer/traffic/ai.rs`).  The car drifts while it
+    /// turns, so the turn is wider than the circle of its wheels.
+    #[test]
+    fn the_radius_of_the_turn_of_a_car() {
+        // The handling of model 13 of `nyc.gci`.
+        let m = ModelPhysics {
+            model: 13,
+            turbo: false,
+            value: 0,
+            mass: 15.950 * 1.0999756,
+            front_drive_bias: 0.0,
+            front_mass_bias: 0.5,
+            brake_friction: 0.5,
+            turn_in: 0.145,
+            turn_ratio: 0.45,
+            rear_end_stability: 1.0,
+            handbrake_slide_value: 0.5,
+            thrust: 0.140,
+            max_speed: 0.240,
+            anti_strength: 1.0,
+            sked_threshold: 0.085,
+            gear1_multiplier: 0.55,
+            gear2_multiplier: 0.68,
+            gear3_multiplier: 1.00,
+            gear2_speed: 0.120,
+            gear3_speed: 0.166,
+        };
+        let info = CarInfo::calculate(&m, 32, 64, 20, -14);
+        let mut physics = CarPhysics::new(&m, info, false);
+        physics.place(10.0, 10.0, 270.0);
+        physics.linvel = (-0.06, 0.0);
+        physics.turn_direction = 1;
+        let mut ticks = 0;
+        let start = physics.theta;
+        while ticks < 200 && (physics.theta - start).abs() < 90.0 {
+            // The pedals of the traffic AI: the gas below 0.06 tiles per
+            // tick and nothing above.
+            physics.forward_gas = physics.speed() < 0.06;
+            physics.coasting = false;
+            physics.step();
+            ticks += 1;
+        }
+        // The chord of a turn of 90 degrees: the radius of the circle of
+        // the turn is the chord divided by the square root of two.
+        let chord = ((physics.x - 10.0).powi(2) + (physics.y - 10.0).powi(2)).sqrt();
+        let radius = chord / std::f32::consts::SQRT_2;
+        // The estimate of the AI has to be near the turn of the physics.
+        assert!(
+            (physics.turn_radius() - radius).abs() < 0.35,
+            "the turn of the physics has a radius of {radius:.2}, the estimate is {:.2}",
+            physics.turn_radius()
+        );
     }
 
     #[test]

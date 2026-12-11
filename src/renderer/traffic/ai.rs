@@ -44,6 +44,7 @@ use super::*;
 use crate::cars::physics::angle_delta;
 use crate::cars::CarPhysics;
 use crate::map::{BlockInfo, GmpMap, RouteGraph};
+use crate::renderer::car::{boxes_overlap, CarBox};
 
 /// The lane centre: the part of the tile between 0.4 and 0.6.
 ///
@@ -105,12 +106,52 @@ pub(in crate::renderer) const AI_SLOW_CAR_SPEED: f32 = 0.04;
 /// The distance of the far arrow probe of `CheckRoadAhead_448770`.
 pub(in crate::renderer) const AI_FAR_PROBE: f32 = 3.0;
 
+/// The greatest distance of the probe that starts the turn of the rebuild.
+///
+/// The engine starts the turn when the block 0.8 tiles ahead of the car
+/// asks for it (`CheckRoadAhead_448770`, `CarAI.cpp:1035`).  The turn of
+/// the physics of the rebuild needs about the radius of the turn of the
+/// car, which is between half a tile and two and a half tiles: a car that
+/// starts its turn at the corner drives over the pavement next to it and
+/// ends up in the lane of the oncoming traffic.
+///
+/// The rebuild starts the turn when the block about the radius of the turn
+/// of the car ahead of it asks for it: the car then ends up in the middle
+/// of the lane it drives to.
+pub(in crate::renderer) const AI_TURN_PROBE: f32 = 2.5;
+
 /// The distance of the half-ahead probe of `CheckRoadAhead_448770`.
 pub(in crate::renderer) const AI_HALF_PROBE: f32 = 0.5;
 
 /// The angle between the heading of the car and the direction of the road
 /// that a turn needs (`kAng45`).
 pub(in crate::renderer) const AI_TURN_ANGLE: f32 = 45.0;
+
+/// The angle of the heading of the car that ends its turn.
+///
+/// The engine ends the turn when the cardinal direction of the heading of
+/// the car is the direction it drives to, so the car can be up to 45
+/// degrees off.  The rebuild ends the turn when the heading is within this
+/// angle of the direction it drives to: the turn of the physics lasts
+/// longer than the turn of the engine, so the car has to finish it before
+/// it leaves the junction.
+pub(in crate::renderer) const AI_TURN_END_ANGLE: f32 = 8.0;
+
+/// `CarAI::mSeekRoadTurn`: the car looks for the road straight ahead.
+pub(in crate::renderer) const AI_SEEK_AHEAD: u8 = 0;
+
+/// `CarAI::mSeekRoadTurn`: the car looks for the road to its left.
+pub(in crate::renderer) const AI_SEEK_LEFT: u8 = 1;
+
+/// `CarAI::mSeekRoadTurn`: the car looks for the road to its right.
+pub(in crate::renderer) const AI_SEEK_RIGHT: u8 = 2;
+
+/// `CarAI::mSeekRoadTurn`: the car looks for the road behind it.
+pub(in crate::renderer) const AI_SEEK_BACK: u8 = 3;
+
+/// How long a car looks for the road before it is given up
+/// (`CarAI::UpdateDrivingAI_452DF0`, `mOffRoadTimer`).
+pub(in crate::renderer) const AI_OFF_ROAD_TICKS: u32 = 200;
 
 /// The inputs the traffic AI writes into the physics of the car.
 ///
@@ -126,6 +167,8 @@ pub(in crate::renderer) struct TrafficInputs {
     pub(in crate::renderer) hand_brake: bool,
     /// `CarPhysics::mIsCoasting`: the car coasts.
     pub(in crate::renderer) coasting: bool,
+    /// `CarPhysics::mIsBackwardGasOn`: the car drives backwards.
+    pub(in crate::renderer) backward_gas: bool,
     /// `CarPhysics::mTurnDirection`: -1 = clockwise, 0 = straight,
     /// 1 = anticlockwise.
     pub(in crate::renderer) turn_direction: i32,
@@ -161,6 +204,11 @@ pub(in crate::renderer) struct Obstacle {
     /// The engine moves the sprite of the car to the probe point before it
     /// looks for a colliding sprite, so the car does not find itself.
     pub(in crate::renderer) car_index: Option<usize>,
+    /// The heading of the obstacle.
+    ///
+    /// The engine compares the rotated shapes of the sprites, so the
+    /// rebuild compares the rotated boxes.
+    pub(in crate::renderer) angle: f32,
 }
 
 /// `Ang16::GetAngleFace`: the cardinal direction of a heading.
@@ -366,28 +414,61 @@ fn check_road_ahead(
 
     let (near_x, near_y) = probe_point(physics, probe_distance);
     let near = block_at_point(map, near_x, near_y, z);
+    // The probe that starts the turn of the rebuild: it is as far ahead of
+    // the car as the radius of the turn of the car, less the half tile of
+    // the lane the car turns into.
+    let turn_distance = (physics.turn_radius() - 0.5).clamp(0.3, AI_TURN_PROBE);
+    let (turn_x, turn_y) = probe_point(physics, turn_distance);
+    let turn = block_at_point(map, turn_x, turn_y, z);
     let (far_x, far_y) = probe_point(physics, AI_FAR_PROBE);
     let far = block_at_point(map, far_x, far_y, z);
 
-    let Some(near) = near else {
-        state.target_direction = 0;
-        return;
-    };
-    if try_set_target_direction_from_arrows(state, near.arrows, physics.theta) {
-        state.maneuver_active = 20;
-        state.target_from_arrows = false;
-        state.turning = true;
-        return;
+    // The rebuild reads its own probe first: it is farther ahead than the
+    // probe of the engine, so it sees the corner of the junction before
+    // the probe of the engine does.  The turn of the physics of the
+    // rebuild is wider than the turn of the engine, so the car has to
+    // start it earlier to end up in the lane it drives to.
+    if let Some(turn) = turn {
+        if try_set_target_direction_from_arrows(state, turn.arrows, physics.theta) {
+            state.maneuver_active = 20;
+            state.target_from_arrows = false;
+            state.turning = true;
+            state.target_lane = Some(lane_of_turn(
+                turn_x.floor() as i32,
+                turn_y.floor() as i32,
+                state.target_direction,
+            ));
+            return;
+        }
     }
-    let Some(far) = far else {
-        state.target_direction = 0;
-        return;
-    };
-    if try_set_target_direction_from_arrows(state, far.arrows, physics.theta) {
-        state.target_from_arrows = true;
+    // The engine reads the near block first and the far block only when the
+    // near block does not ask for a turn (`CarAI.cpp:1029`).
+    if let Some(near) = near {
+        if try_set_target_direction_from_arrows(state, near.arrows, physics.theta) {
+            state.maneuver_active = 20;
+            state.target_from_arrows = false;
+            state.turning = true;
+            state.target_lane = Some(lane_of_turn(
+                near_x.floor() as i32,
+                near_y.floor() as i32,
+                state.target_direction,
+            ));
+            return;
+        }
     } else {
         state.target_direction = 0;
+        return;
     }
+    if let Some(far) = far {
+        if try_set_target_direction_from_arrows(state, far.arrows, physics.theta) {
+            // The engine only notes the turn of the far block
+            // (`bTargetSetFromArrows`); the turn itself starts at the near
+            // block.
+            state.target_from_arrows = true;
+            return;
+        }
+    }
+    state.target_direction = 0;
 }
 
 /// The lane keeping of the arrow assist (`ManageTrafficCarDirection_448CE0`).
@@ -442,13 +523,23 @@ fn lane_coordinate(direction: u8, physics: &CarPhysics) -> f32 {
 
 /// `ManageTrafficCarDirection_448CE0`: the direction assist is over.
 ///
-/// The engine sets `bFlag10` at the start of every
-/// `ManageTrafficCarDirection` and clears it only in two places: when the
-/// car points **exactly** along the road (`mAngle == kAng180`) and it is in
-/// the middle of its lane (the part of the tile between 0.4 and 0.6), and
-/// in `FollowRoadDirection_44A1F0`, when the car is not on an arrowed
-/// road.  While the flag is set, the speed of the car is limited to 0.06
-/// tiles per tick.
+/// The engine clears `bFlag10` only when the car points **exactly** along
+/// the road (`mAngle == kAng180`) and it is in the middle of its lane (the
+/// part of the tile between 0.4 and 0.6), and in
+/// `FollowRoadDirection_44A1F0`, when the car is not on an arrowed road.
+/// While the flag is set, the speed of the car is limited to 0.06 tiles
+/// per tick.
+///
+/// The rebuild does **not** clear the flag in the first case: its heading
+/// is a float that keeps the cardinal value exactly, so the flag would be
+/// cleared for the whole drive and the car would drive at the top speed of
+/// its model - too fast for the weak lane keeping of the engine, and the
+/// car would leave its lane and crash into the map.  In the engine the
+/// heading is a fixed point `Ang16` that is almost never exactly cardinal
+/// after the first correction of the lane keeping, so the flag is set
+/// while the car drives on an arrowed road - and that is what the rebuild
+/// does.
+#[allow(dead_code)]
 fn direction_assist_is_over(direction: u8, theta: f32, coordinate: f32) -> bool {
     let target = match direction {
         ROAD_UP => 180.0,
@@ -468,30 +559,80 @@ fn direction_assist_is_over(direction: u8, theta: f32, coordinate: f32) -> bool 
 
 /// The turn of a car that is already turning (`ManageTrafficCarDirection_448CE0`).
 ///
-/// The engine leaves the steering wheel as it is when the target of the
-/// turn is "straight on"; the rebuild drives straight, so that the car
-/// does not turn in circles.
-fn turn_for_target(state: &mut TrafficState) -> i32 {
-    match (state.direction, state.target_direction) {
-        (ROAD_UP, ROAD_UP)
-        | (ROAD_DOWN, ROAD_DOWN)
-        | (ROAD_RIGHT, ROAD_RIGHT)
-        | (ROAD_LEFT, ROAD_LEFT) => {
-            // The car has reached the direction it drives to.
-            state.turning = false;
-            state.turn_left = false;
-            state.turn_right = false;
-            state.maneuver_active = 0;
-            0
+/// The engine ends the turn when the cardinal direction of the heading of
+/// the car is the direction it drives to (`mTargetDirection`), so the car
+/// can be up to 45 degrees off when the turn ends.  The rebuild ends the
+/// turn when the car is in the middle of the lane it drives to: the turn
+/// of the physics needs more room than the turn of the engine, so the car
+/// has to finish it before it leaves the junction.
+fn turn_for_target(state: &mut TrafficState, physics: &CarPhysics) -> i32 {
+    let target_angle = angle_of_direction(state.target_direction);
+    let delta = angle_delta(physics.theta, target_angle);
+    if delta.abs() <= AI_TURN_END_ANGLE {
+        // The car points roughly in the direction it drives to: it steers
+        // into the middle of the lane it drives to.
+        let Some(lane) = state.target_lane else {
+            // The engine ends the turn when the cardinal direction of the
+            // heading is the direction the car drives to.
+            end_turn(state);
+            return 0;
+        };
+        let coordinate = lane_coordinate(state.target_direction, physics);
+        let turn = lane_turn_to(state.target_direction, coordinate, lane);
+        if turn == 0 {
+            // The car is in the middle of the lane: the turn is over.
+            end_turn(state);
         }
-        // North to east and south to west are clockwise.
-        (ROAD_UP, ROAD_RIGHT) | (ROAD_DOWN, ROAD_LEFT) => -1,
-        // East to north and west to south are anticlockwise.
-        (ROAD_RIGHT, ROAD_UP) | (ROAD_LEFT, ROAD_DOWN) => 1,
-        // North to west and south to east are anticlockwise.
-        (ROAD_UP, ROAD_LEFT) | (ROAD_DOWN, ROAD_RIGHT) => 1,
-        // East to south and west to north are clockwise.
-        (ROAD_RIGHT, ROAD_DOWN) | (ROAD_LEFT, ROAD_UP) => -1,
+        return turn;
+    }
+    // The heading has to grow towards the target: a growing angle is a
+    // turn to the left (`TurnAntiClockwise`).
+    if delta > 0.0 {
+        1
+    } else {
+        -1
+    }
+}
+
+/// The turn of a car is over.
+fn end_turn(state: &mut TrafficState) {
+    state.turning = false;
+    state.turn_left = false;
+    state.turn_right = false;
+    state.maneuver_active = 0;
+    state.target_lane = None;
+}
+
+/// The lane the car drives to when it turns.
+///
+/// The lane is the tile of the block that asks for the turn: the lane to
+/// the east is the row of the tile, the lane to the north its column.
+fn lane_of_turn(x: i32, y: i32, target: u8) -> f32 {
+    match target {
+        ROAD_UP | ROAD_DOWN => x as f32 + 0.5,
+        _ => y as f32 + 0.5,
+    }
+}
+
+/// The steering that puts the car in the middle of a lane.
+///
+/// The lane is a line across the road: the coordinate of the car has to
+/// grow to the coordinate of the lane.  The coordinate grows to the right of
+/// the driver for a car that drives north or east, so a car that has to go
+/// to the right steers to the right.
+fn lane_turn_to(direction: u8, coordinate: f32, lane: f32) -> i32 {
+    let error = coordinate - lane;
+    if error.abs() <= (AI_LANE_MAX - AI_LANE_MIN) / 2.0 {
+        // The car is in the middle of the lane.
+        return 0;
+    }
+    match (direction, error > 0.0) {
+        // The coordinate has to shrink: steer to the left.
+        (ROAD_UP | ROAD_RIGHT, true) => 1,
+        // The coordinate has to grow: steer to the right.
+        (ROAD_UP | ROAD_RIGHT, false) => -1,
+        (ROAD_DOWN | ROAD_LEFT, true) => -1,
+        (ROAD_DOWN | ROAD_LEFT, false) => 1,
         _ => 0,
     }
 }
@@ -500,12 +641,17 @@ fn turn_for_target(state: &mut TrafficState) -> i32 {
 ///
 /// The arrow assist keeps the car in its lane, the road direction follows
 /// the arrow of the road in front of the car.
+///
+/// The result is `None` when the engine leaves the steering wheel as it is:
+/// the steering of a traffic car is a field of the physics that keeps its
+/// value until the AI turns the wheel again.
 fn manage_traffic_car_direction(
     state: &mut TrafficState,
     physics: &CarPhysics,
     z: f32,
     map: &GmpMap,
-) -> i32 {
+    half_h: f32,
+) -> Option<i32> {
     state.direction_assist = true;
     let x = physics.x.floor() as i32;
     let y = physics.y.floor() as i32;
@@ -523,46 +669,264 @@ fn manage_traffic_car_direction(
         None => state.arrow_ahead,
     };
 
+    if state.turning {
+        // The car is in the middle of a turn: it keeps turning towards the
+        // direction it drives to.
+        //
+        // The engine does this in the arrow assist of
+        // `ManageTrafficCarDirection_448CE0`; the rebuild does it even
+        // when the block under the car has no arrow, because the turn of
+        // the physics lasts longer than the turn of the engine and the car
+        // is over the junction while it turns.
+        return Some(turn_for_target(state, physics));
+    }
     if state.arrow_ahead {
-        // The arrow assist.
-        if state.turning {
-            return turn_for_target(state);
-        }
-        let coordinate = lane_coordinate(state.direction, physics);
-        let correction = lane_correction(state.direction, physics.theta, coordinate);
-        if direction_assist_is_over(state.direction, physics.theta, coordinate) {
-            // The car points exactly along the road and it is in the
-            // middle of its lane: the direction assist is over.
-            state.direction_assist = false;
-        }
-        return correction;
+        // The arrow assist: the lane keeping of the engine, the car is
+        // kept in the middle of the tile it drives through.
+        //
+        // The engine clears its direction assist (`bFlag10`) here when the
+        // car points exactly along the road and it is in the middle of its
+        // lane; the rebuild keeps the assist, so the car drives at the
+        // slow speed of the engine (0.06 tiles per tick) and stays in its
+        // lane (see [`direction_assist_is_over`]).
+        return Some(lane_correction(
+            state.direction,
+            physics.theta,
+            lane_coordinate(state.direction, physics),
+        ));
     }
 
     // `FollowRoadDirection_44A1F0`: the arrow of the road in front of the
     // car says where the car drives to.
-    state.direction_assist = false;
-    let ahead = probe_point(physics, AI_PROBE_NEAR / 2.0);
-    let road = block_at_point(map, ahead.0, ahead.1, z)
+    follow_road_direction(state, physics, z, map, half_h)
+}
+
+/// `CarAI::FollowRoadDirection_44A1F0`.
+///
+/// The road in front of the car says where the car drives to.  The probe of
+/// the engine is half the height of the sprite of the car in front of it
+/// (`CarAI.cpp:1178`), so the rebuild probes `half_h` tiles ahead.
+fn follow_road_direction(
+    state: &mut TrafficState,
+    physics: &CarPhysics,
+    z: f32,
+    map: &GmpMap,
+    half_h: f32,
+) -> Option<i32> {
+    let (probe_x, probe_y) = probe_point(physics, half_h);
+    let road = block_at_point(map, probe_x, probe_y, z)
         .and_then(|block| arrow_direction_of_block(block.arrows, true));
+    if road.is_some() && state.seeking_road {
+        // The car found the road again (`CarAI.cpp:1657`): the flags
+        // `0xC0` (`bReversing` and `bTurning`) are cleared.
+        state.seeking_road = false;
+        state.reversing = false;
+        state.turning = false;
+        state.target_lane = None;
+    }
+    // `mBf24.bFlag10 = false` (`CarAI.cpp:1667`): the car is not in the
+    // direction assist any more, so it may drive at the speed it wants.
+    state.direction_assist = false;
     match road {
-        Some(direction) if direction == state.direction => lane_correction(
-            state.direction,
-            physics.theta,
-            lane_coordinate(state.direction, physics),
-        ),
-        Some(direction) => {
-            // The road turns: drive towards the new direction.
-            let delta = angle_delta(physics.theta, angle_of_direction(direction));
-            if delta.abs() < AI_TURN_ANGLE {
-                0
-            } else if delta > 0.0 {
-                1
+        Some(ROAD_UP) => follow_road_up(state, physics),
+        Some(ROAD_DOWN) => follow_road_down(state, physics),
+        Some(ROAD_RIGHT) => follow_road_right(state, physics),
+        Some(ROAD_LEFT) => follow_road_left(state, physics),
+        _ => seek_road(state, physics, z, map, half_h),
+    }
+}
+
+/// `FollowRoadDirection_44A1F0`: the road ahead goes north.
+///
+/// The case of the north (`CarAI.cpp:1671`): a car that drives north keeps
+/// to the middle of its lane, a car that drives in another direction turns
+/// towards the north.
+fn follow_road_up(state: &TrafficState, physics: &CarPhysics) -> Option<i32> {
+    match state.direction {
+        ROAD_UP => {
+            // The lane keeping: the car is kept in the middle of the tile
+            // it drives through (`CarAI.cpp:1676`).
+            let lane_dx = physics.x - physics.x.floor();
+            if lane_dx <= AI_LANE_MIN {
+                // The car is left of the middle of its lane: it steers to
+                // the right (`TurnClockwise`).
+                Some(-1)
+            } else if lane_dx >= AI_LANE_MAX {
+                // The car is right of the middle: it steers to the left
+                // (`TurnAntiClockwise`).
+                Some(1)
             } else {
-                -1
+                None
             }
         }
-        None => 0,
+        ROAD_DOWN => Some(-1),
+        ROAD_RIGHT => {
+            if state.turning && state.target_direction == ROAD_UP {
+                Some(1)
+            } else if physics.theta > AI_TURN_ANGLE {
+                if state.reversing {
+                    Some(-1)
+                } else {
+                    Some(1)
+                }
+            } else if state.reversing {
+                Some(1)
+            } else {
+                Some(-1)
+            }
+        }
+        ROAD_LEFT => Some(-1),
+        _ => None,
     }
+}
+
+/// `FollowRoadDirection_44A1F0`: the road ahead goes south.
+fn follow_road_down(state: &TrafficState, physics: &CarPhysics) -> Option<i32> {
+    match state.direction {
+        ROAD_LEFT => {
+            if physics.theta > 270.0 {
+                if state.reversing {
+                    Some(-1)
+                } else {
+                    Some(1)
+                }
+            } else if state.reversing {
+                Some(1)
+            } else {
+                Some(-1)
+            }
+        }
+        ROAD_RIGHT => Some(-1),
+        ROAD_DOWN => Some(0),
+        ROAD_UP => {
+            if state.turning && state.target_direction == ROAD_LEFT {
+                Some(1)
+            } else {
+                Some(-1)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `FollowRoadDirection_44A1F0`: the road ahead goes east.
+fn follow_road_right(state: &TrafficState, physics: &CarPhysics) -> Option<i32> {
+    match state.direction {
+        ROAD_UP => {
+            if state.reversing {
+                Some(1)
+            } else {
+                None
+            }
+        }
+        ROAD_DOWN => {
+            if physics.theta > 270.0 {
+                Some(-1)
+            } else {
+                Some(1)
+            }
+        }
+        ROAD_RIGHT => {
+            // The lane keeping along the y axis (`CarAI.cpp:1831`).
+            let lane_dy = physics.y - physics.y.floor();
+            if lane_dy <= AI_LANE_MIN {
+                Some(-1)
+            } else if lane_dy >= AI_LANE_MAX {
+                Some(1)
+            } else {
+                Some(0)
+            }
+        }
+        ROAD_LEFT => {
+            if state.turning && state.target_direction == ROAD_DOWN {
+                Some(1)
+            } else {
+                Some(-1)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `FollowRoadDirection_44A1F0`: the road ahead goes west.
+fn follow_road_left(state: &TrafficState, physics: &CarPhysics) -> Option<i32> {
+    match state.direction {
+        ROAD_UP => {
+            if physics.theta > 180.0 {
+                Some(1)
+            } else {
+                Some(-1)
+            }
+        }
+        ROAD_DOWN => {
+            if state.turning && state.target_direction == ROAD_LEFT {
+                Some(-1)
+            } else {
+                Some(1)
+            }
+        }
+        ROAD_RIGHT => {
+            if state.turning && state.target_direction == ROAD_UP {
+                Some(1)
+            } else {
+                Some(-1)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `FollowRoadDirection_44A1F0`: the car looks for the road.
+///
+/// The road in front of the car has no arrow: the car looks around itself
+/// for a road that has one (`CarAI.cpp:1940`).  The engine looks at the
+/// four blocks around its probe - straight ahead, to the left, to the right
+/// and behind it - and keeps the first one that carries an arrow.
+fn seek_road(
+    state: &mut TrafficState,
+    physics: &CarPhysics,
+    z: f32,
+    map: &GmpMap,
+    half_h: f32,
+) -> Option<i32> {
+    if state.seeking_road {
+        // The car looks already for the road: it keeps the direction it
+        // found.  Only the car that has to reverse drives straight on.
+        if state.seek_road_turn == AI_SEEK_BACK {
+            return Some(0);
+        }
+        return None;
+    }
+    state.seeking_road = true;
+    let (probe_x, probe_y) = probe_point(physics, half_h);
+    let theta = physics.theta.to_radians();
+    let (sin, cos) = theta.sin_cos();
+    // The four directions of the engine: ahead, left, right and behind the
+    // car (`Ang16::PolarToCartesian_41FC20` with the angle of the car, the
+    // angle plus 90 degrees, the angle minus 90 degrees and the angle plus
+    // 180 degrees).  The engine looks one tile away from the probe of the
+    // car (`gF16fOne`, `CarAI.cpp:1955`).
+    let places = [
+        (AI_SEEK_AHEAD, probe_x + sin, probe_y + cos),
+        (AI_SEEK_LEFT, probe_x + cos, probe_y - sin),
+        (AI_SEEK_RIGHT, probe_x - cos, probe_y + sin),
+        (AI_SEEK_BACK, probe_x - sin, probe_y - cos),
+    ];
+    for (turn, x, y) in places {
+        let block = block_at_point(map, x, y, z);
+        let Some(block) = block else {
+            continue;
+        };
+        if arrow_direction_of_block(block.arrows, true).is_none() {
+            continue;
+        }
+        // The flags `0xC0` (`bReversing` and `bTurning`) are cleared.
+        state.seek_road_turn = turn;
+        state.reversing = false;
+        state.turning = false;
+        return None;
+    }
+    None
 }
 
 /// `CarAI::ScanAheadForObstacles_452060`.
@@ -570,6 +934,12 @@ fn manage_traffic_car_direction(
 /// The car looks 1.75 tiles ahead and, when nothing is there, one tile
 /// ahead.  A car in the way stops the traffic; a pedestrian stops it too,
 /// but only when the car is not turning.
+///
+/// The engine moves the sprite of the car to the probe point and asks the
+/// sprite grid for the sprites that collide with it
+/// (`FindCollidingSpritePreferType`), so the rebuild compares the rotated
+/// box of the car at the probe point with the rotated boxes of the
+/// obstacles.  A car in the next lane is no obstacle.
 fn scan_ahead_for_obstacles(
     state: &TrafficState,
     physics: &CarPhysics,
@@ -579,8 +949,28 @@ fn scan_ahead_for_obstacles(
     obstacles: &[Obstacle],
     index: usize,
 ) -> bool {
-    for reach in [AI_PROBE_FAR, AI_PROBE_NEAR] {
-        let (px, py) = probe_point(physics, reach);
+    // The probes of the engine: 1.75 tiles ahead, and one tile ahead when
+    // nothing is there.  A car that turns looks in the direction of its
+    // turn (`CarAI.cpp:4419`).
+    let mut reaches = Vec::new();
+    if state.turning {
+        let angle = physics.theta + 32.0 * state.turn_direction as f32;
+        let radians = angle.to_radians();
+        let (sin, cos) = radians.sin_cos();
+        reaches.push((physics.x + sin, physics.y + cos));
+    } else {
+        reaches.push(probe_point(physics, AI_PROBE_FAR));
+        reaches.push(probe_point(physics, AI_PROBE_NEAR));
+    }
+    for (px, py) in reaches {
+        let probe = CarBox {
+            x: px,
+            y: py,
+            angle: physics.theta,
+            z,
+            half_w,
+            half_h,
+        };
         let hit = obstacles.iter().any(|obstacle| {
             if obstacle.car_index == Some(index) {
                 // The car does not find itself.
@@ -590,10 +980,18 @@ fn scan_ahead_for_obstacles(
                 // The engine does not react to a pedestrian while it turns.
                 return false;
             }
-            (px - obstacle.x).abs() < half_w + obstacle.half_w
-                && (py - obstacle.y).abs() < half_h + obstacle.half_h
-                && z >= obstacle.z - 1.0
-                && z < obstacle.z + 1.0
+            if z < obstacle.z - 1.0 || z >= obstacle.z + 1.0 {
+                return false;
+            }
+            let other = CarBox {
+                x: obstacle.x,
+                y: obstacle.y,
+                angle: obstacle.angle,
+                z: obstacle.z,
+                half_w: obstacle.half_w,
+                half_h: obstacle.half_h,
+            };
+            boxes_overlap(&probe, &other)
         });
         if hit {
             return true;
@@ -607,6 +1005,19 @@ fn scan_ahead_for_obstacles(
 /// The car drives at the speed it wants, but a car that turns, changes its
 /// lane or is not exactly in the middle of its lane is limited to 0.06
 /// tiles per tick.
+///
+/// **The rebuild does not coast.**  The engine coasts the car when it is
+/// faster than it wants to be (`CarAI.cpp:4651` and `:4685`), but the coast
+/// of the engine takes the force of the tyres away from the physics
+/// (`CarPhysics::ApplyDriveForce_5615D0`: `mIsCoasting` sets the force of
+/// the wheel to zero), so a car that coasts cannot steer: it keeps its
+/// speed and its direction and slides out of its lane in every turn.
+///
+/// The rebuild releases the accelerator instead and lets the drag of the car
+/// (`CarPhysics::StabilizeVelocityAtSpeed_562910`) slow it down.  The car
+/// keeps the grip of its tyres, so it can follow the lane of the road and
+/// turn into the lane it drives to.  The physics itself is not changed, so
+/// the car of the player coasts like it does in the engine.
 fn speed_control(state: &TrafficState, speed: f32) -> TrafficInputs {
     let restricted =
         state.turning || state.direction_assist || state.target_from_arrows || state.changing_lane;
@@ -617,10 +1028,7 @@ fn speed_control(state: &TrafficState, speed: f32) -> TrafficInputs {
                 ..TrafficInputs::none()
             };
         }
-        return TrafficInputs {
-            coasting: true,
-            ..TrafficInputs::none()
-        };
+        return TrafficInputs::none();
     }
     let target = AI_SLOW_SPEED.min(state.max_speed);
     if speed < target {
@@ -639,12 +1047,6 @@ fn speed_control(state: &TrafficState, speed: f32) -> TrafficInputs {
     if speed > AI_BRAKE_SPEED {
         return TrafficInputs {
             foot_brake: true,
-            ..TrafficInputs::none()
-        };
-    }
-    if speed > target {
-        return TrafficInputs {
-            coasting: true,
             ..TrafficInputs::none()
         };
     }
@@ -751,10 +1153,15 @@ fn plan_turn_at_next_junction(state: &mut TrafficState, finder: &RouteFinder) {
         ROAD_DOWN => ROAD_LEFT,
         _ => ROAD_UP,
     };
+    // The engine's `SetTurnLeft` is the flag of a turn to the *right* of
+    // the driver: `PlanTurnAtNextJunction_447710` sets it for a car that
+    // drives north and turns east (`CarAI.cpp:186`), and
+    // `TrySetTargetDirectionFromArrows_447D40` reads the arrow on the
+    // right hand of the driver for it (`CarAI.cpp:425`).
     if next_direction == right {
-        state.turn_right = true;
-    } else {
         state.turn_left = true;
+    } else {
+        state.turn_right = true;
     }
 }
 
@@ -789,12 +1196,65 @@ pub(in crate::renderer) fn traffic_inputs(
     advance_route(state, &finder, physics);
     plan_turn_at_next_junction(state, &finder);
 
-    // 3. The obstacles in the way (`ScanAheadForObstacles_452060`).  The
+    // 3. The steering of a car that looks for the road
+    //    (`CarAI::UpdateDrivingAI_452DF0`).  The engine does this before
+    //    the speed control, so the road has the last word and a car that
+    //    looks for the road behind it reverses instead of driving.
+    let mut turn = None;
+    let mut reversing = false;
+    if state.seeking_road {
+        state.off_road_timer += 1;
+        if state.off_road_timer > AI_OFF_ROAD_TICKS {
+            // The engine gives the car up (`mCar->mAbandoned`).
+            state.abandoned = true;
+        }
+        // A car that reverses looks for the road behind it
+        // (`CarAI.cpp:4932`).
+        if state.reversing {
+            state.seek_road_turn = AI_SEEK_BACK;
+        }
+        turn = match state.seek_road_turn {
+            AI_SEEK_AHEAD => {
+                // The flags `0x20C0` are cleared (`CarAI.cpp:4940`).
+                state.turning = false;
+                Some(0)
+            }
+            AI_SEEK_LEFT => {
+                // The flags `0x2040` are cleared (`CarAI.cpp:4945`).
+                state.reversing = false;
+                state.turning = true;
+                Some(1)
+            }
+            AI_SEEK_RIGHT => {
+                state.reversing = false;
+                state.turning = true;
+                Some(-1)
+            }
+            _ => {
+                // The road is behind the car: the engine backs away
+                // (`mBf24.bReversing`, `CarAI.cpp:4957`).
+                state.reversing = true;
+                state.turning = false;
+                reversing = true;
+                None
+            }
+        };
+    }
+
+    // 4. The obstacles in the way (`ScanAheadForObstacles_452060`).  The
     //    speed control of the engine is at the end of that function, so it
     //    uses the flags of the last tick.
     let blocked = scan_ahead_for_obstacles(state, physics, z, half_w, half_h, obstacles, index);
     let speed = physics.speed();
-    let mut input = if blocked {
+    let mut input = if reversing {
+        // The engine stops the speed control for a car that reverses
+        // (`sCurrCarAIDoSpeedControl = 0`, `CarAI.cpp:4514`) and calls
+        // `ReverseOrNeutral_453C00`, which presses the reverse pedal.
+        TrafficInputs {
+            backward_gas: true,
+            ..TrafficInputs::none()
+        }
+    } else if blocked {
         // The engine stops the speed control while it brakes for an
         // obstacle (`sCurrCarAIPedalsFree`).
         TrafficInputs {
@@ -806,11 +1266,17 @@ pub(in crate::renderer) fn traffic_inputs(
         speed_control(state, speed)
     };
 
-    // 4. The arrows of the road (`CheckRoadAhead_448770`).
+    // 5. The arrows of the road (`CheckRoadAhead_448770`).
     check_road_ahead(state, physics, z, map, rng);
 
-    // 5. The steering (`ManageTrafficCarDirection_448CE0`).
-    input.turn_direction = manage_traffic_car_direction(state, physics, z, map);
+    // 6. The steering (`ManageTrafficCarDirection_448CE0`).
+    if let Some(steering) = manage_traffic_car_direction(state, physics, z, map, half_h) {
+        turn = Some(steering);
+    }
+    if let Some(steering) = turn {
+        state.turn_direction = steering;
+    }
+    input.turn_direction = state.turn_direction;
     input
 }
 
@@ -889,6 +1355,7 @@ mod tests {
             half_h: 0.5,
             is_car: true,
             car_index: None,
+            angle: 0.0,
         };
         let input = traffic_inputs(
             &mut state,
@@ -915,6 +1382,95 @@ mod tests {
         assert_eq!(angle_face(180.0), ROAD_UP);
         assert_eq!(angle_face(270.0), ROAD_LEFT);
         assert_eq!(angle_face(350.0), ROAD_DOWN);
+    }
+
+    /// The car turns into the lane it drives to.
+    ///
+    /// The test drives a car over the junction of `wil` at x 13 and 14: the
+    /// car drives north in the lane x = 14.5 and the arrow of the junction
+    /// asks for the east, so the car has to turn east and to end up in the
+    /// lane y = 6.5 of the road to the east.
+    ///
+    /// The turn of the physics of the rebuild is wider than the turn of the
+    /// engine, so the car starts its turn before the corner and cuts it:
+    /// it drives over the pavement of the corner for a few ticks.  The
+    /// test asks for a car that ends in its lane and that drives on the
+    /// road after the turn.
+    #[test]
+    fn the_car_turns_into_the_lane_it_drives_to() {
+        let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
+        let map = crate::map::parse_gmp(&data).expect("wil.gmp");
+        let graph = crate::map::parse_route_graph(&data).expect("RGEN");
+        let gci = std::fs::read(crate::test_data::data_file("nyc.gci")).expect("nyc.gci");
+        let mut models = crate::cars::parse_gci(&gci).expect("nyc.gci");
+        crate::cars::convert_mass(&mut models);
+        let sty_data = std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty");
+        let sty = crate::sty::StyFile::parse(&sty_data).expect("wil.sty");
+        let car_infos = sty.car_info().expect("the CARI section");
+        let mut off_road = 0;
+        let mut ticks = 0;
+        let mut turns = 0;
+        for model in models.iter() {
+            let Some(info) = car_infos.iter().find(|c| c.model == model.model) else {
+                continue;
+            };
+            let half_w = info.w as f32 / 128.0;
+            let half_h = info.h as f32 / 128.0;
+            let mut physics = crate::cars::car_physics(model, info, false);
+            let mut state = TrafficState::new(ROAD_UP, 0.3, 0.0);
+            physics.place(14.5, 12.0, 180.0);
+            let mut rng = PedRng(1);
+            for _ in 0..200 {
+                let input = traffic_inputs(
+                    &mut state,
+                    &mut physics,
+                    2.0,
+                    &map,
+                    &graph,
+                    &[],
+                    &mut rng,
+                    (0.0, 0.0, 30.0, 30.0),
+                    half_w,
+                    half_h,
+                    0,
+                );
+                physics.forward_gas = input.forward_gas;
+                physics.foot_brake = input.foot_brake;
+                physics.backward_gas = false;
+                physics.coasting = input.coasting;
+                physics.hand_brake = input.hand_brake;
+                physics.turn_direction = input.turn_direction;
+                physics.step();
+                ticks += 1;
+                // The block under the car: the road it drives on.
+                let bx = physics.x.floor() as i32;
+                let by = physics.y.floor() as i32;
+                let on_road = map
+                    .block_at(bx, by, 1)
+                    .is_some_and(|b| b.block_type() == crate::map::BlockType::Road);
+                if !on_road {
+                    off_road += 1;
+                }
+            }
+            if state.direction == ROAD_RIGHT {
+                turns += 1;
+                // The lane to the east is the row 6 of the map: the middle
+                // of the lane is at y = 6.5.
+                assert!(
+                    (physics.y - 6.5).abs() < 0.5,
+                    "the model {} ends at y {:.2}, the lane is at 6.5",
+                    model.model,
+                    physics.y
+                );
+            }
+        }
+        assert!(turns > 20, "most of the cars turn: {turns}");
+        // The cars cut the corner of the junction, but they do not drive
+        // on the pavement for long.
+        assert!(
+            off_road * 20 < ticks,
+            "the cars stay on the road: {off_road} of {ticks} car ticks are off the road"
+        );
     }
 
     /// The arrows of the road in front of the car say where it drives to
@@ -982,6 +1538,9 @@ mod tests {
     /// changes its lane), `0x0400` (the direction assist) or `0x4000` (the
     /// arrows of the road ask for a turn) is set, the car is limited to the
     /// slow speed of 0.06 tiles per tick.
+    ///
+    /// The rebuild does not coast (see [`speed_control`]): it releases the
+    /// accelerator, so the car keeps the grip of its tyres.
     #[test]
     fn the_speed_control_follows_the_flags_of_the_engine() {
         // A car that drives on: it accelerates until it has its speed.
@@ -990,18 +1549,20 @@ mod tests {
         assert!(input.forward_gas, "the car accelerates");
         assert!(!input.coasting, "the car does not coast");
 
-        // A car that has its speed coasts.
+        // A car that has its speed lets the accelerator go.
         let input = speed_control(&state, 0.2);
         assert!(!input.forward_gas, "the car does not accelerate");
-        assert!(input.coasting, "the car coasts");
+        assert!(!input.coasting, "the car does not coast");
+        assert!(!input.foot_brake, "the car does not brake");
 
         // A car with the direction assist is slow.
         state.direction_assist = true;
         let input = speed_control(&state, 0.05);
         assert!(input.forward_gas, "the slow car accelerates");
-        // Above the slow speed and below 0.09 the car coasts.
+        // Above the slow speed and below 0.09 the car slows down.
         let input = speed_control(&state, 0.07);
-        assert!(input.coasting, "the slow car coasts");
+        assert!(!input.forward_gas, "the slow car does not accelerate");
+        assert!(!input.coasting, "the slow car does not coast");
         assert!(!input.foot_brake, "the slow car does not brake");
         // Above 0.09 it brakes, above 0.1 it brakes with the handbrake.
         let input = speed_control(&state, 0.095);

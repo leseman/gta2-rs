@@ -87,6 +87,7 @@ impl MapRenderer {
                 half_h: car.half_h,
                 is_car: true,
                 car_index: Some(index),
+                angle: car.rotation,
             })
             .chain(self.peds.iter().map(|ped| Obstacle {
                 x: ped.x,
@@ -96,6 +97,7 @@ impl MapRenderer {
                 half_h: PED_HALF_SIZE,
                 is_car: false,
                 car_index: None,
+                angle: 0.0,
             }))
             .collect();
 
@@ -172,13 +174,21 @@ impl MapRenderer {
                 index,
             );
 
-            // 2. The inputs go into the physics.  The traffic AI writes
+            // 2. A car that looked for the road for too long is given up
+            //    (`Car::mAbandoned`).
+            if traffic.abandoned {
+                parked_cars[index].traffic = Some(traffic);
+                gone.push(index);
+                continue;
+            }
+
+            // 3. The inputs go into the physics.  The traffic AI writes
             //    the fields of the physics itself and does not use the
             //    input path of the player
             //    (`CarPhysics::HandleUserInputs_55A860`).
             apply_inputs(&mut physics, input);
 
-            // 3. The step of the simulation.
+            // 4. The step of the simulation.
             let old = CarBox {
                 x: physics.x,
                 y: physics.y,
@@ -197,7 +207,7 @@ impl MapRenderer {
                 half_h,
             };
 
-            // 4. The collision with the map and with the other cars.
+            // 5. The collision with the map and with the other cars.
             if car_collision_blocks(parked_cars, map, index, old, new) {
                 // The car stops where it was
                 // (`CarPhysics::ProcessCollisionAndClampVelocity_55F280`).
@@ -207,7 +217,7 @@ impl MapRenderer {
                 physics.ang_vel = 0.0;
             }
 
-            // 5. The car follows the ground of the map.
+            // 6. The car follows the ground of the map.
             let mut height = z;
             if let Some(ground) = map.ground_z(physics.x, physics.y) {
                 if (ground - z).abs() <= CAR_MAX_STEP {
@@ -215,7 +225,7 @@ impl MapRenderer {
                 }
             }
 
-            // 6. The sprite of the car is taken from the physics
+            // 7. The sprite of the car is taken from the physics
             //    (`CarPhysics::UpdateCarAndTrailerSpriteFromPhysics_5636C0`).
             traffic.speed = physics.speed();
             let car = &mut parked_cars[index];
@@ -244,7 +254,7 @@ impl MapRenderer {
 fn apply_inputs(physics: &mut CarPhysics, input: TrafficInputs) {
     physics.forward_gas = input.forward_gas;
     physics.foot_brake = input.foot_brake;
-    physics.backward_gas = false;
+    physics.backward_gas = input.backward_gas;
     physics.coasting = input.coasting;
     physics.hand_brake = input.hand_brake;
     physics.turn_direction = input.turn_direction;

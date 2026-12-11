@@ -43,6 +43,7 @@ pub(in crate::renderer) use eframe::egui;
 pub(in crate::renderer) use std::collections::HashMap;
 pub(in crate::renderer) use std::sync::Arc;
 
+mod camera;
 mod car;
 mod combat;
 mod hud;
@@ -53,6 +54,7 @@ mod player;
 mod powerups;
 mod traffic;
 
+pub use self::camera::MapCamera;
 use self::combat::{Bullet, Explosion, ThrownObject, WeaponIcon};
 use self::lighting::LightGrid;
 pub use self::mesh::TileTextureCache;
@@ -63,7 +65,7 @@ pub use self::peds::DummyLook;
 use self::peds::{
     camera_view_bounds, cars_block_move_index, Ped, PedRng, PedSpriteSet, PED_HALF_SIZE,
 };
-use self::player::{fall_step, ENGINE_DEFAULT_ZOOM, ENGINE_STREET_CAM_Z, GAME_TICK};
+use self::player::{fall_step, GAME_TICK};
 pub use self::player::{FallState, Player, PlayerSprites, MAX_SCORE};
 use self::powerups::POWERUP_DURATION;
 pub use self::powerups::{PowerUp, PowerUps};
@@ -101,41 +103,6 @@ use self::traffic::{ParkedCarSprite, TrafficModels, CAR_MAX_HEALTH};
 /// front of the moving ped.
 #[allow(dead_code)]
 pub(in crate::renderer) fn angle_convention() {}
-
-/// Camera for map viewing, in world-space cell coordinates.
-#[derive(Debug, Clone, Copy)]
-pub struct MapCamera {
-    /// World cell x at the centre of the screen.
-    pub center_x: f32,
-    /// World cell y at the centre of the screen.
-    pub center_y: f32,
-    /// Zoom factor (`Camera::field_98_cur_pos.field_C_zoom`).
-    ///
-    /// The engine's default is `kDefaultZoom_6766D4` (0.887451).
-    pub zoom: f32,
-    /// Camera height (cam_z, `Camera::field_98_cur_pos.field_8_z`).
-    ///
-    /// The engine follows the ped from `Max(ped_z - 2, 1)`, so a ped on the
-    /// street is seen from z = 1.
-    pub depth: f32,
-}
-
-impl Default for MapCamera {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl MapCamera {
-    pub fn new() -> Self {
-        Self {
-            center_x: 128.0,
-            center_y: 128.0,
-            zoom: ENGINE_DEFAULT_ZOOM,
-            depth: ENGINE_STREET_CAM_Z,
-        }
-    }
-}
 
 /// Movement intent for the player, filled from the Manager-configured
 /// controls (`[control] "0".."3"`: forward, backward, strafe left, strafe
@@ -1179,12 +1146,13 @@ impl MapRenderer {
             self.camera.zoom = (self.camera.zoom + 0.05).min(4.0);
         }
 
-        // Camera height with PageUp/PageDown.
+        // Camera height with PageUp/PageDown (`Camera::IncreaseElevation_4357F0`
+        // and `Camera::DecreaseElevation_435810`).
         if input.key_pressed(egui::Key::PageUp) {
-            self.camera.depth = (self.camera.depth + 0.5).min(14.0);
+            self.camera.increase_elevation();
         }
         if input.key_pressed(egui::Key::PageDown) {
-            self.camera.depth = (self.camera.depth - 0.5).max(0.5);
+            self.camera.decrease_elevation();
         }
     }
 }

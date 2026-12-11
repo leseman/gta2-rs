@@ -1,0 +1,395 @@
+//! The camera of the game (`Camera`).
+//!
+//! The camera follows the ped or the car of the player.  Its height and its
+//! place depend on the speed of the car
+//! (`Camera::UpdateFollowCarCamera_4364A0` and
+//! `Camera::ApplyCarVelocityCameraOffset_436200`): a car that drives fast is
+//! seen from further away, and the camera moves in front of it, so that the
+//! player sees the road ahead.  This is the "the quicker you drive, the
+//! further away the camera places itself" of the original game.
+//!
+//! The engine's camera eases towards its target (`Camera::Update_435FF0`
+//! with `SmoothApproach_4F7540` and `SmoothApproachClamped_4F75D0`); the
+//! rebuild eases the height of the camera and the lead in front of the car,
+//! but it puts the camera straight onto the car, so the car of the player
+//! does not lag behind the view.
+
+/// The engine's default camera zoom (`kDefaultZoom`, 0x38CC / 16384).
+pub(in crate::renderer) const ENGINE_DEFAULT_ZOOM: f32 = 0x38CC as f32 / 16384.0;
+
+/// The camera height above a subject on the street.
+///
+/// `Camera::UpdateFollowPedCamera_436540` and
+/// `Camera::UpdateFollowCarCamera_4364A0` put the camera at
+/// `Max(subject_z - 2, 1)`; a subject on the street stands at z = 2, so the
+/// camera is at z = 1.
+pub(in crate::renderer) const ENGINE_STREET_CAM_Z: f32 = 1.0;
+
+/// The speed of a car above which the camera moves away (`kFpOneAndHalf`).
+pub(in crate::renderer) const CAMERA_SPEED_LIMIT: f32 = 1.5;
+
+/// The factor between the speed of the car and the speed of the camera
+/// (`kFpSixteen`).
+pub(in crate::renderer) const CAMERA_SPEED_SCALE: f32 = 16.0;
+
+/// The distance in front of the car where the camera goes when the car
+/// drives straight (`Fix16(180)`).
+pub(in crate::renderer) const CAMERA_OFFSET: f32 = 180.0;
+
+/// The distance in front of the car where the camera goes when the car
+/// drives diagonally (`Fix16(240)`).
+pub(in crate::renderer) const CAMERA_OFFSET_DIAGONAL: f32 = 240.0;
+
+/// The screen scale of the engine (`Camera::mScreenScale.y` = 640 * zoom).
+///
+/// The engine's offset is a number of pixels, so it is divided by the
+/// screen scale to become a number of tiles.
+pub(in crate::renderer) const CAMERA_SCREEN_SCALE: f32 = 640.0;
+
+/// The highest height of the camera (`kMaxCamZ`).
+pub(in crate::renderer) const CAMERA_MAX_Z: f32 = 14.0;
+
+/// The highest manual height of the camera (`kMaxTgtElevation`).
+pub(in crate::renderer) const CAMERA_MAX_ELEVATION: f32 = 20.0;
+
+/// The step of the manual height of the camera (`kFpHalf`).
+pub(in crate::renderer) const CAMERA_ELEVATION_STEP: f32 = 0.5;
+
+/// The growth of the speed of the camera per tick (`kFpOne64th`).
+const CAMERA_APPROACH_STEP: f32 = 1.0 / 64.0;
+
+/// The growth of the speed of the height of the camera per tick
+/// (`kFpOne128th`).
+const CAMERA_DEPTH_STEP: f32 = 1.0 / 128.0;
+
+/// The highest speed of the height of the camera (`kFpFiveEighths`).
+const CAMERA_DEPTH_MAX_SPEED: f32 = 5.0 / 8.0;
+
+/// The fall of the height of the camera per tick (`kFpOne640th`).
+const CAMERA_DEPTH_FALL: f32 = 1.0 / 640.0;
+
+/// The fastest fall of the height of the camera (`kFpFiveSixtyFourths`).
+const CAMERA_DEPTH_MAX_FALL: f32 = 5.0 / 64.0;
+
+/// The share of the height of the camera that its speed may be
+/// (`kFpThreeSixteenths`).
+const CAMERA_SPEED_SHARE: f32 = 3.0 / 16.0;
+
+/// Camera for map viewing, in world-space cell coordinates.
+#[derive(Debug, Clone, Copy)]
+pub struct MapCamera {
+    /// World cell x at the centre of the screen.
+    pub center_x: f32,
+    /// World cell y at the centre of the screen.
+    pub center_y: f32,
+    /// Zoom factor (`Camera::mCurPos.mZoom`).
+    ///
+    /// The engine's default is `kDefaultZoom_6766D4` (0.887451).
+    pub zoom: f32,
+    /// Camera height (cam_z, `Camera::mCurPos.mZ`).
+    ///
+    /// The engine follows the ped from `Max(ped_z - 2, 1)`, so a ped on the
+    /// street is seen from z = 1.
+    pub depth: f32,
+    /// The manual height of the camera (`Camera::mTargetElevation`).
+    ///
+    /// It is added to the height the camera takes from the subject, like
+    /// the engine does in `Camera::SetPendingTarget_41E3D0`.
+    pub elevation: f32,
+    /// The lead of the camera in front of the car.
+    ///
+    /// The engine's camera eases towards the place of the car; the rebuild
+    /// eases this lead, so the car itself stays in the middle of the view.
+    lead: (f32, f32),
+    /// The speed of the lead (`Camera::mCamVelocity.mX`/`mY`).
+    lead_velocity: (f32, f32),
+    /// The speed of the height of the camera (`Camera::mCamVelocity.mZ`).
+    depth_velocity: f32,
+}
+
+impl Default for MapCamera {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MapCamera {
+    pub fn new() -> Self {
+        Self {
+            center_x: 128.0,
+            center_y: 128.0,
+            zoom: ENGINE_DEFAULT_ZOOM,
+            depth: ENGINE_STREET_CAM_Z,
+            elevation: 0.0,
+            lead: (0.0, 0.0),
+            lead_velocity: (0.0, 0.0),
+            depth_velocity: 0.0,
+        }
+    }
+
+    /// The camera follows a subject that stands on the ground
+    /// (`Camera::UpdateFollowPedCamera_436540`).
+    pub fn follow_subject(&mut self, x: f32, y: f32, z: f32) {
+        self.center_x = x;
+        self.center_y = y;
+        self.lead = (0.0, 0.0);
+        self.lead_velocity = (0.0, 0.0);
+        let target = self.elevation + (z - 2.0).max(ENGINE_STREET_CAM_Z);
+        self.depth = target.min(CAMERA_MAX_Z);
+        self.depth_velocity = 0.0;
+    }
+
+    /// The camera follows a car (`Camera::UpdateFollowCarCamera_4364A0`).
+    ///
+    /// A car that drives fast is seen from further away and the camera
+    /// moves in front of it (`Camera::ApplyCarVelocityCameraOffset_436200`).
+    pub fn follow_car(&mut self, x: f32, y: f32, z: f32, velocity: (f32, f32)) {
+        let (lead_x, lead_y, target_depth) = car_velocity_camera_offset(velocity, z, self.zoom);
+        // The lead eases towards its target (`SmoothApproach_4F7540`), so
+        // the camera does not jump when the car gets faster.
+        let max_speed = (self.depth * CAMERA_SPEED_SHARE).max(CAMERA_APPROACH_STEP);
+        self.lead.0 = smooth_approach(
+            self.lead.0,
+            lead_x,
+            &mut self.lead_velocity.0,
+            CAMERA_APPROACH_STEP,
+            max_speed,
+        );
+        self.lead.1 = smooth_approach(
+            self.lead.1,
+            lead_y,
+            &mut self.lead_velocity.1,
+            CAMERA_APPROACH_STEP,
+            max_speed,
+        );
+        self.center_x = x + self.lead.0;
+        self.center_y = y + self.lead.1;
+        // The height of the camera eases towards the height of the car
+        // (`SmoothApproachClamped_4F75D0`).
+        let target = (self.elevation + target_depth).min(CAMERA_MAX_Z);
+        self.depth = smooth_approach_clamped(
+            self.depth,
+            target,
+            &mut self.depth_velocity,
+            CAMERA_DEPTH_STEP,
+            CAMERA_DEPTH_MAX_SPEED,
+            CAMERA_DEPTH_FALL,
+            CAMERA_DEPTH_MAX_FALL,
+        );
+    }
+
+    /// The camera is higher (`Camera::IncreaseElevation_4357F0`).
+    pub fn increase_elevation(&mut self) {
+        if self.elevation < CAMERA_MAX_ELEVATION {
+            self.elevation += CAMERA_ELEVATION_STEP;
+        }
+    }
+
+    /// The camera is lower (`Camera::DecreaseElevation_435810`).
+    pub fn decrease_elevation(&mut self) {
+        if self.elevation > 0.0 {
+            self.elevation -= CAMERA_ELEVATION_STEP;
+        }
+    }
+}
+
+/// `Camera::ApplyCarVelocityCameraOffset_436200`.
+///
+/// The camera of a fast car is higher (`*pOutZ += speed`) and in front of
+/// the car, along its velocity.  The result is the lead of the camera in
+/// front of the car (in tiles) and the height of the camera.
+///
+/// The speed of the engine is the speed of the car times sixteen
+/// (`kFpSixteen`), and the camera moves away from the car above the speed
+/// of 1.5 (`kFpOneAndHalf`).
+fn car_velocity_camera_offset(velocity: (f32, f32), car_z: f32, zoom: f32) -> (f32, f32, f32) {
+    let base = (car_z - 2.0).max(ENGINE_STREET_CAM_Z);
+    let speed = (velocity.0 * velocity.0 + velocity.1 * velocity.1).sqrt() * CAMERA_SPEED_SCALE;
+    if speed <= CAMERA_SPEED_LIMIT {
+        return (0.0, 0.0, base);
+    }
+    let depth = base + speed;
+    // The angle of the velocity (`Fix16_Point::GetAngle_40ACD0`): 0 is
+    // south, the angle grows counter-clockwise.
+    let angle = velocity.0.atan2(velocity.1).to_degrees().rem_euclid(360.0);
+    // A car that drives diagonally needs more room in front of it.
+    let diagonal = (angle > 45.0 && angle < 135.0) || (angle > 225.0 && angle < 315.0);
+    let dist = if diagonal {
+        CAMERA_OFFSET_DIAGONAL
+    } else {
+        CAMERA_OFFSET
+    };
+    // The distance is a number of pixels of the engine's screen; the
+    // screen scale of the engine is 640 * zoom.
+    let radius = dist * (8.0 - car_z + depth) / (CAMERA_SCREEN_SCALE * zoom);
+    let (sin, cos) = angle.to_radians().sin_cos();
+    (radius * sin, radius * cos, depth)
+}
+
+/// `SmoothApproach_4F7540`: the camera moves towards its target.
+///
+/// The speed of the camera grows by `step` every tick, up to `max_speed`,
+/// and the camera stops on the target when it is closer than its speed.
+fn smooth_approach(
+    current: f32,
+    target: f32,
+    velocity: &mut f32,
+    step: f32,
+    max_speed: f32,
+) -> f32 {
+    let delta = target - current;
+    if delta > 0.0 {
+        if *velocity >= 0.0 {
+            if *velocity + step <= delta {
+                *velocity += step;
+                if *velocity > max_speed {
+                    *velocity = max_speed;
+                }
+            } else {
+                *velocity = delta;
+            }
+        } else {
+            *velocity = 0.0;
+        }
+    } else if delta < 0.0 {
+        if *velocity <= 0.0 {
+            if *velocity - step >= delta {
+                *velocity -= step;
+                if *velocity < -max_speed {
+                    *velocity = -max_speed;
+                }
+            } else {
+                *velocity = delta;
+            }
+        } else {
+            *velocity = 0.0;
+        }
+    } else {
+        *velocity = 0.0;
+    }
+    current + *velocity
+}
+
+/// `SmoothApproachClamped_4F75D0`: the height of the camera moves towards
+/// its target.
+///
+/// The height may rise quickly (up to `max_speed` per tick) but it falls
+/// slowly, and never faster than `max_fall`.
+fn smooth_approach_clamped(
+    current: f32,
+    target: f32,
+    velocity: &mut f32,
+    step: f32,
+    max_speed: f32,
+    fall: f32,
+    max_fall: f32,
+) -> f32 {
+    let delta = target - current;
+    if delta > 0.0 {
+        if *velocity >= 0.0 {
+            if *velocity + step <= delta {
+                *velocity += step;
+                if *velocity > max_speed {
+                    *velocity = max_speed;
+                }
+            } else {
+                *velocity = delta;
+            }
+        } else {
+            *velocity = 0.0;
+        }
+    } else if delta >= 0.0 || *velocity > 0.0 {
+        *velocity = 0.0;
+    } else if *velocity - fall >= delta {
+        *velocity -= fall;
+        if *velocity < -max_fall {
+            *velocity = -max_fall;
+        }
+    } else {
+        *velocity = delta;
+    }
+    current + *velocity
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The camera of a car that stands still is the street camera.
+    #[test]
+    fn the_camera_of_a_still_car_is_the_street_camera() {
+        let mut camera = MapCamera::new();
+        camera.follow_car(10.0, 20.0, 2.0, (0.0, 0.0));
+        assert_eq!(camera.center_x, 10.0);
+        assert_eq!(camera.center_y, 20.0);
+        assert_eq!(camera.depth, ENGINE_STREET_CAM_Z);
+    }
+
+    /// A car that drives fast is seen from further away
+    /// (`Camera::ApplyCarVelocityCameraOffset_436200`).
+    #[test]
+    fn a_fast_car_is_seen_from_further_away() {
+        let mut camera = MapCamera::new();
+        // The car drives east with 0.24 tiles per tick.
+        camera.follow_car(10.0, 20.0, 2.0, (0.24, 0.0));
+        // The speed of the engine is the speed of the car times sixteen.
+        let target = ENGINE_STREET_CAM_Z + 0.24 * CAMERA_SPEED_SCALE;
+        assert!(
+            camera.depth > ENGINE_STREET_CAM_Z,
+            "the camera is higher: {}",
+            camera.depth
+        );
+        assert!(
+            camera.depth <= target,
+            "the camera does not jump over its target: {} <= {}",
+            camera.depth,
+            target
+        );
+        // The camera moves in front of the car, along its velocity.
+        assert!(
+            camera.center_x > 10.0,
+            "the camera is in front of the car: {}",
+            camera.center_x
+        );
+        assert_eq!(camera.center_y, 20.0, "the camera stays on the road");
+    }
+
+    /// A car that drives slowly does not move the camera.
+    #[test]
+    fn a_slow_car_does_not_move_the_camera() {
+        let mut camera = MapCamera::new();
+        // The limit of the engine is 1.5, so 0.09 tiles per tick is slow.
+        camera.follow_car(10.0, 20.0, 2.0, (0.09, 0.0));
+        assert_eq!(camera.depth, ENGINE_STREET_CAM_Z);
+        assert_eq!(camera.center_x, 10.0);
+        assert_eq!(camera.center_y, 20.0);
+    }
+
+    /// The camera eases towards its target instead of jumping.
+    #[test]
+    fn the_camera_eases_towards_its_target() {
+        let mut camera = MapCamera::new();
+        camera.follow_car(10.0, 20.0, 2.0, (0.24, 0.0));
+        let first = camera.depth;
+        assert!(first > ENGINE_STREET_CAM_Z);
+        camera.follow_car(10.0, 20.0, 2.0, (0.24, 0.0));
+        assert!(
+            camera.depth > first,
+            "the camera comes closer to its target: {} -> {}",
+            first,
+            camera.depth
+        );
+    }
+
+    /// The manual height of the camera (`Camera::IncreaseElevation_4357F0`).
+    #[test]
+    fn the_camera_can_be_lifted_and_lowered() {
+        let mut camera = MapCamera::new();
+        camera.increase_elevation();
+        assert_eq!(camera.elevation, CAMERA_ELEVATION_STEP);
+        camera.follow_subject(10.0, 20.0, 2.0);
+        assert_eq!(camera.depth, ENGINE_STREET_CAM_Z + CAMERA_ELEVATION_STEP);
+        camera.decrease_elevation();
+        assert_eq!(camera.elevation, 0.0);
+    }
+}

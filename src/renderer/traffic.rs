@@ -113,6 +113,19 @@ pub(super) struct TrafficState {
     /// arrows of the road in front of the car set it
     /// (`TrySetTargetDirectionFromArrows_447D40`).
     pub(super) target_direction: u8,
+    /// The lane the car drives to when it turns.
+    ///
+    /// The coordinate of the lane across the road: the x coordinate of the
+    /// lane for a car that drives north or south, its y coordinate for a car
+    /// that drives east or west.  The lane is the tile of the block that
+    /// asks for the turn.
+    ///
+    /// The engine does not know the lane: it ends the turn when the
+    /// cardinal direction of the heading of the car is the direction it
+    /// drives to, so the car can be up to 45 degrees off and a whole tile
+    /// away from the lane it drives to.  The rebuild keeps the lane, so that
+    /// the car steers into it while it turns.
+    pub(super) target_lane: Option<f32>,
     /// `CarAI::mFlags` bit 7 (`bTurning`): the car is in a turn.
     pub(super) turning: bool,
     /// `CarAI::mFlags` bit 6 (`bReversing`): the car backs away from an
@@ -138,6 +151,34 @@ pub(super) struct TrafficState {
     /// The engine sets it to 20 when the arrows ask for a turn and never
     /// counts it down.
     pub(super) maneuver_active: u8,
+    /// `CarAI::mSeekingRoad`: the car looks for the road.
+    ///
+    /// The engine sets the flag when the road in front of the car has no
+    /// arrow (`FollowRoadDirection_44A1F0`, the `default:` case) and clears
+    /// it when the car is on an arrowed road again.  A car that looks for
+    /// the road for 200 ticks is abandoned (`CarAI::UpdateDrivingAI_452DF0`).
+    pub(super) seeking_road: bool,
+    /// `CarAI::mSeekRoadTurn`: where the car looks for the road.
+    ///
+    /// 0 = straight ahead, 1 = to the left, 2 = to the right, 3 = behind
+    /// the car.  The engine looks at the four blocks around the probe of the
+    /// car and keeps the first one that carries an arrow.
+    pub(super) seek_road_turn: u8,
+    /// `CarAI::mOffRoadTimer`: how long the car looks for the road.
+    ///
+    /// The engine gives the car up after 200 ticks.
+    pub(super) off_road_timer: u32,
+    /// `CarPhysics::mTurnDirection`: the steering wheel of the car.
+    ///
+    /// -1 = clockwise, 0 = straight, 1 = anticlockwise.  The engine only
+    /// writes the field when it turns the wheel, so the car keeps its
+    /// steering when the AI leaves the wheel alone.
+    pub(super) turn_direction: i32,
+    /// `Car::mAbandoned`: the car is given up.
+    ///
+    /// The engine abandons a car that looks for the road for 200 ticks; the
+    /// rebuild removes the car from the world.
+    pub(super) abandoned: bool,
     /// `Car::mBfA6.bTurnLeft`: the turn the car plans at the next
     /// junction.
     pub(super) turn_left: bool,
@@ -168,6 +209,7 @@ impl TrafficState {
             ai_control: true,
             engine_started: true,
             target_direction: 0,
+            target_lane: None,
             turning: false,
             reversing: false,
             arrow_ahead: false,
@@ -175,6 +217,11 @@ impl TrafficState {
             target_from_arrows: false,
             changing_lane: false,
             maneuver_active: 0,
+            seeking_road: false,
+            seek_road_turn: 0,
+            off_road_timer: 0,
+            turn_direction: 0,
+            abandoned: false,
             turn_left: false,
             turn_right: false,
             route: Vec::new(),
