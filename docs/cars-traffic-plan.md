@@ -24,16 +24,21 @@ Traffic is a **partial implementation**, not an engine-faithful one:
   engine is ported to `src/cars/physics.rs`, the per-model handling of
   `nyc.gci` and the footprint of the `CARI` section drive it, and the player
   drives a parked car with it (`src/renderer/car.rs`).
-- The **traffic** still drives kinematically: the cars follow the arrow of
-  their block, but they have no physics, no route finder and no scheduled,
-  rendered or controllable driver peds.  Traffic spawning attaches a lightweight
-  `DriverPed` record; it is not a full in-car `Ped`.
+- The **traffic drives with the same physics** (Phase 4): the traffic cars get
+  a `CarPhysics` of their model, the port of the engine's `CarAI`
+  (`src/renderer/traffic/ai.rs`) writes their pedals and their steering wheel,
+  and the traffic keeps to its lane, follows the arrows of the road, brakes
+  for the cars and the pedestrians in its way and plans its turns with the
+  junction graph of the map (`src/renderer/traffic/route.rs`).
+- The traffic still has no scheduled, rendered or controllable driver peds.
+  Traffic spawning attaches a lightweight `DriverPed` record; it is not a full
+  in-car `Ped`.
 - Real driver peds, traffic lights, wrecks/damaged-car deltas, trailers,
-  proper AI, and engine audio are missing.
+  the chase AI and engine audio are missing.
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 555 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 569 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -45,7 +50,9 @@ file grows too large:
 | `src/renderer/traffic.rs` | the types (`ParkedCarSprite`, `TrafficState`, `TrafficModels`), the damage of the cars, the removal of a car and the tick that runs the whole traffic system |
 | `src/renderer/traffic/arrows.rs` | the road arrows of the map blocks, the `road_direction` values and the lanes of a road |
 | `src/renderer/traffic/spawn.rs` | the spawner: the density of the traffic, the edges of the view, the lanes, the car models and the speed bands |
-| `src/renderer/traffic/drive.rs` | the driving: the arrow of the road, the speed, the collisions and the cars that leave the view |
+| `src/renderer/traffic/drive.rs` | the driving: the physics of the traffic car, the collision with the map and with the other cars and the cars that leave the view |
+| `src/renderer/traffic/ai.rs` | the AI of the traffic: the arrows of the road, the lane keeping, the obstacles in the way and the speed control |
+| `src/renderer/traffic/route.rs` | the junction graph of the map (`RGEN`) and the route search of `RouteFinder` |
 
 The phases below add their files to the same place:
 
@@ -56,8 +63,8 @@ The phases below add their files to the same place:
 | 3 | `src/cars/physics.rs` | the `CarPhysics` component: the acceleration, the drag, the steering, the gears and the collision sweep |
 | 3 | `src/cars/player.rs` | the controls of the player behind the wheel |
 | 3 | `src/renderer/car.rs` | the car of the player: the physics on the logic tick, the collision with the map and with the other cars, the camera |
-| 4 | `src/renderer/traffic/ai.rs` | the route finder of the AI: the junctions, the red arrows and the lane keeping |
-| 4 | `src/renderer/traffic/route.rs` | the junction graph and the route search of `RouteFinder` |
+| 4 | `src/renderer/traffic/ai.rs` | the AI of the traffic: the arrows of the road, the lane keeping, the obstacles in the way and the speed control |
+| 4 | `src/renderer/traffic/route.rs` | the junction graph (`RGEN` chunk of the map) and the route search of `RouteFinder` |
 | 5 | `src/cars/damage.rs` | the damage of the cars, the wrecks, the `DELS`/`DELX` deltas and the blast damage |
 | 6 | `src/renderer/traffic/lights.rs` | the traffic lights and their phases |
 
@@ -65,7 +72,7 @@ The phases below add their files to the same place:
 
 | Area | Status | Evidence | Gap |
 |---|---|---|---|
-| Road blocks + arrows | Implemented | `map.rs:661-700`, `traffic/arrows.rs` | The red arrows are parsed but not used yet (Phase 4). |
+| Road blocks + arrows | Implemented | `map.rs:661-700`, `traffic/arrows.rs` | The red arrows are read by the AI of the traffic (`TrySetTargetDirectionFromArrows_447D40`), but the traffic lights that use them are missing. |
 | Zone car density/ratios | Partial | `map.rs`, `traffic/spawn.rs` | `police_car_ratio`, `gang_car_ratio`, `good`, `bad`, `average`, `police` and `gang` model selection are wired; the gang list fills only when gangs exist, and `wanted_level` can scale the density. |
 | `CARI` data | Implemented (read) | `sty.rs`, `src/cars.rs` | The `CARI` fields `passengers`, `wreck`, wheel/window offsets, `info_flags_2`, `doors`, remaps and flags are read; which are *used* by the game is per feature. |
 | Script parked cars | Partial | `scr.rs`, `renderer.rs` | The scripted trailer field `mTrailerId` at offset `0x1E` is parsed; cab+trailer spawning is missing. |
@@ -74,7 +81,7 @@ The phases below add their files to the same place:
 | Enter/exit | Partial | `renderer.rs:479-561` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; exit is approximate; traffic cars are enterable despite drivers being absent. |
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; full `mRecycledCars`/`mProtoRecycledCars` accounting and the remaining original `SpawnTrafficCarFacing` / police fallbacks are not. |
-| Traffic AI | Partial | `traffic/drive.rs` | Kinematic approximation; no physics, junction logic, red-arrow avoidance, lights, or chase states. |
+| Traffic AI | Partial | `traffic/ai.rs`, `traffic/route.rs`, `traffic/drive.rs` | The port of `CarAI` drives the traffic with the physics of the car: the arrows of the road, the lane keeping, the obstacles in the way, the speed control and the turns at the junctions are in; the chase state machine, the traffic lights, the lane change (`DetectCarAhead_44D1D0`), the roadblock objects and the ped reactions are not. |
 | Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `renderer/car.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step) and the player drives a parked car with it; the map collision is a corner check, not the engine's sweep, and the slopes, the air state, the trailers, the doors and the engine sound are missing. |
 | Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs`, `docs/game-re.md:1680-1706` | Health `100` is invented; the original damage scale (0..32000) and its thresholds are known but not used; no burning wreck, blast radius, collision damage, fire, or damaged-car deltas. |
 | Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. `PedKind::CarThief` exists but its objective is not implemented. |
@@ -338,7 +345,7 @@ The original sources of the phase:
    `dummy_driver_4`, `in_car_10`, `ped2_driving_10`, health 100, target door 0),
    `Car::AddGangDriver_440630` (`PedManager::SpawnGangDriver_470BA0`),
    `Car::SetDriver_43A9A0`, `CarAI::mMaxSpeed`; ordinary traffic uses the same
-   `CarPhysics`, not the current kinematic `move_traffic`.
+   `CarPhysics` (Phase 4).
 8. **Trailers.** `SCR_CAR_DATA_DEC::mTrailerId`,
    `CarManager::SpawnCabAndTrailer` (`Source/Car.cpp:1552`),
    `SpawnCabAndTrailerHelper` (`Source/Car.cpp:1516`),
@@ -349,82 +356,98 @@ The original sources of the phase:
    `num_doors`, trailer rendering and the combined mass/inertia; no silently
    invented hitching.
 
-### Phase 4 — Traffic AI
+### Phase 4 — Traffic AI **[core done]**
 
 Original sources checked: reG2 `Source/CarAI.cpp` and `Source/RouteFinder.cpp`.
 The AI is **not** a kinematic follower: it is a physics driver that reads the
-map, probes ahead and produces the same inputs the player produces.
+map, probes ahead and writes the pedals and the steering wheel of the car.
+It does **not** use the input path of the player
+(`Car::HandleUserInput_4418D0` / `CarPhysics::HandleUserInputs_55A860`),
+because that path turns the brake into the reverse gear and the accelerator
+into the brake of a car that drives backwards; the engine's traffic AI
+writes the fields of the physics itself.
 
-1. **The service chain.** `Car::PoolUpdate_443170` calls
-   `CarAI::AI_Service_453BB0` for every car that has physics, an AI and a
-   driver that is not the player.  `AI_Service` reads the car's rotation into
-   `mAngle`, turns it into a compass direction with `Ang16::GetAngleFace` and
-   calls `UpdateDriving_453470`, which brakes when the AI is halted
-   (`Car::SetAIHalted` / `ClearAIHalted` / `IsAIHalted`, `Car::DoBrake_43A950`
-   and `Car::DoBrakeAndHandbrake_43A970`) and otherwise calls
-   `UpdateDrivingAI_452DF0`.
-2. **What the driving step does.** `UpdateDrivingAI` reads the block under the
-   car (`Map_0x370::GetArrowDirectionFromBlock_4E5FC0`), notes whether it is on
-   a gradient slope, calls `ScanAheadForObstacles_452060` and
-   `ManageCollisions_452A20`, optionally `UpdateStateMachine_44E560`, and
-   finally `ManageTrafficCarDirection_448CE0`.  The result is a set of inputs
-   (gas, brake, left, right, handbrake) that go into
-   `CarPhysics::HandleUserInputs_55A860` through
-   `Car::HandleUserInput_4418D0`.
-3. **Arrows and red arrows.** `ManageTrafficCarDirection` reads the green and
-   the red arrow of the block in the direction of travel: green
-   `green_up_4` / `green_down_8` / `green_right_2` / `green_left_1`, red
-   `red_up_40` / `red_down_80` / `red_right_20` / `red_left_10`.  It probes
-   half a car length ahead (`Ang16::PolarToCartesian_41FC20`), then steers
-   with `TrySetTargetDirectionFromArrows_447D40` and
-   `GoToBlock_447CA0`; `PlanTurnAtNextJunction_447710` and
-   `DoShortcutsUsingJunctions_447970` handle the junctions, and
-   `ChooseRandomTurn_4537D0` / `IsClockwiseTurning_448270` decide the turn.
-   `Car::CountConsecutiveArrowBlocks_4410D0` counts the arrow run ahead of the
-   car, and `CarAI::UpdateSpeedTowardTarget_4539D0` /
-   `RaiseSpeedTo_453990` set the speed.
-4. **Lane keeping.** `FollowRoadDirection_44A1F0` steers towards the middle of
-   the road (the lane centre is the 0.4..0.6 part of the tile, with +-10 and
-   +-4 degree thresholds); `AlignToLaneCenter_44AF00` moves between the lanes
-   and uses the arrow run length (`mArrowEnd`) to know when the change is
-   finished.
-5. **Obstacles.** `ScanAheadForObstacles_452060` moves the car's sprite
-   forward (probe height 1.0, 1.75 while turning) and asks
-   `gSpriteGrid_1->FindCollidingSpritePreferType` what is in the way;
-   `ReactToNearbyCar_451980`, `ReactToNearbyObject_451FA0` (roadblock_21 and
-   pedestrian_crossing_marker_122 -> brake and handbrake) and
-   `ReactToNearbyPed_451FF0` (brake, and `Car::TryHonkHorn_4416D0`) react to
-   it.  `DetectCarAhead_44D1D0`, `CheckRoadAhead_448770` and
-   `BrakeForBlockedRoadAhead_4482C0` cover the road ahead.
-6. **The route finder.** `RouteFinder` (`Source/RouteFinder.cpp`) is a
-   separate system: `Load_RGEN_588B30` reads the junction graph
-   (`mJunctions`, `mHorzSegments`, `mVertSegments`), the helpers
-   `FindHorzSegmentJunction_588E60` and `FindVertSegmentJunction_588F30` and
-   `FindSegmentJunction_589000` build the segments, `HasBlockDesiredArrow_588CA0`
-   and `HasBlockArrowInRoadDirection_588DE0` filter them by the arrow type, and
-   the search (`InitSearch_589480`, `InitSearchWithDirection_5895C0`,
-   `ExpandNode_5899C0`, `SearchToDest_589E20`, `SearchUntilOffScreen_589E70`,
-   `StartRoute_58A190`, `DoStartRoute_58A0D0`, `FindOffScreenRoute_58A130`)
-   produces the junction list that `CarAI` walks (`mRouteIdx`, `mRoutePos`).
-   The rebuild needs this as `src/renderer/traffic/route.rs`.
-   **The `.rgen` file is not part of an official GTA2 installation**, so the
-   junction graph cannot be read: it is **built by the rebuild from the GMP
-   map** - the road blocks, their green and red arrows and the navigation
-   zones of the map (`zone_info`) - and marked as a rebuild extension.  The
-   graph of the engine consists of the horizontal and the vertical segments
-   between the junctions, so the rebuild's segments are the runs of road
-   blocks that carry the same arrow, and its junctions are the places where
-   two such runs meet.
-7. **Police and gang chase.** `UpdateStateMachine_44E560` is the chase state
+**What the rebuild does now** (`src/renderer/traffic/ai.rs`,
+`src/renderer/traffic/route.rs`, `src/renderer/traffic/drive.rs`):
+
+- Every traffic car gets a `CarPhysics` of its model
+  (`CarPhysics::new(&handling, info, false)`, the player-driven flag is off,
+  so the steering of the AI does not get weaker with the speed,
+  `CarPhysics::UpdateSteeringAngle_562560`).  The AI writes the fields of the
+  physics itself (`mIsForwardGasOn`, `mIsFootBrakeOn`, `mIsCoasting`,
+  `mIsHandBrakeOn`, `mTurnDirection`), because the traffic AI of the engine
+  never uses the input path of the player
+  (`Car::HandleUserInput_4418D0` / `CarPhysics::HandleUserInputs_55A860`).
+- The chain of the engine is ported: `Ang16::GetAngleFace` gives the
+  cardinal direction of the heading, `ScanAheadForObstacles_452060` looks for
+  the obstacles 1.75 and one tile ahead, `CheckRoadAhead_448770` reads the
+  arrows of the blocks 0.8 (0.4 while the car turns clockwise, 0.2 while it
+  drives slowly) and three tiles ahead, `ManageTrafficCarDirection_448CE0`
+  keeps the car in its lane (the lane centre is the 0.4..0.6 part of the tile,
+  the outer gate is +-10 degrees for the north and +-8 degrees for the other
+  directions, the inner dead zone is +-4 degrees) and the speed control at the
+  end of `ScanAheadForObstacles` uses the wanted speed of the car
+  (`mMaxSpeed`) or the slow speed of 0.06 while the direction assist
+  (`bFlag10`), the turn (`bTurning`), the lane change (`bChangingLane`) or
+  the arrows (`bTargetSetFromArrows`) are at work - the flags `0x80`,
+  `0x0100`, `0x0400` and `0x4000` of the engine.  Above 0.09 tiles per tick
+  the car brakes, above 0.1 it brakes with the handbrake.
+- The junction graph of the map is the **`RGEN` chunk of the `.gmp` file**:
+  every shipped map has it (0x4426 bytes: 545 junctions, 545 horizontal and
+  545 vertical segments and three counts), the engine reads it while it loads
+  the map (`Map_0x370::load_rgen_4E94A0` -> `RouteFinder::Load_RGEN_588B30`)
+  and there is **no separate `.rgen` file** in an official installation.
+  `src/map.rs::parse_route_graph` reads it and `src/renderer/traffic/route.rs`
+  ports the search of `RouteFinder` (`InitSearch_589480`,
+  `InitSearchWithDirection_5895C0`, `ExpandNode_5899C0`,
+  `ExpandNodeUnlessOffScreen_589BB0`, `SearchToDest_589E20`,
+  `SearchUntilOffScreen_589E70`, `StoreRoute_589EB0`,
+  `StoreRouteReversed_589F70`, `FindOffScreenRoute_58A130`) with its quirks
+  (the cost is the cost of the parent plus the length of the link plus the
+  distance to the destination, a junction is marked as visited when it enters
+  the open list, the neighbours are tried in the order north, south, west,
+  east).
+- The turn at the next junction is planned with the route
+  (`CarAI::PlanTurnAtNextJunction_447710`); the engine uses the route only for
+  the cars that follow one (the police), the rebuild uses it for the ordinary
+  traffic as well and keeps `ChooseRandomTurn_4537D0` as the fallback.  This
+  is a **rebuild extension**.
+- The cars that no player can see any more are recycled
+  (`Car::DespawnSoon_421490`) and the collision with the map and with the
+  other cars stops them (`CarPhysics::ProcessCollisionAndClampVelocity_55F280`).
+
+**What is still missing** (the rest of the phase):
+
+1. **The lane change.** `DetectCarAhead_44D1D0` looks for a car in the lane
+   of the traffic car and `AlignToLaneCenter_44AF00` moves it to the next
+   lane; the arrow run length (`Car::CountConsecutiveArrowBlocks_4410D0`,
+   `mArrowEnd`) says when the change is finished.  The rebuild keeps its
+   lane and does not change it.
+2. **The objects of the map.** `ReactToNearbyObject_451FA0` brakes with the
+   handbrake for a `roadblock_21` and for a
+   `pedestrian_crossing_marker_122`; the rebuild only knows the cars and the
+   pedestrians.
+3. **The distances of `ReactToNearbyCar_451980`.** The engine coasts for a
+   car that is between one and two tiles away, honks
+   (`Car::TryHonkHorn_4416D0`) and only brakes for the car that is close;
+   the rebuild brakes for every car in its probe box.
+4. **Police and gang chase.** `UpdateStateMachine_44E560` is the chase state
    machine (`follow_behind_0`, `follow_behind_2`, `move_left_3`, ...), with
    `UpdateChase_44E0C0`; the police level comes from the wanted level of the
    target ped (`cop_level_enum`), the speed limit from the number of pursuers
    and `MakeAgressiveSirensAndLights_4476F0` switches the sirens on.  The
    chase state machine disables the ordinary traffic steering
    (`sCurrCarAIAllowTrafficSteering`), so the two systems do not fight.
-8. **Peds.** The rebuild's peds must react to the moving cars instead of only
+5. **Peds.** The rebuild's peds must react to the moving cars instead of only
    blocking them, as the original peds do (`Ped` threat reactions).
-9. **One heading.** Replace the current `direction`/`rotation` split with the
+6. **The collision sweep.** `ManageCollisions_452A20` and
+   `CarPhysics::ProcessCollisionAndClampVelocity_55F280` sweep the box of
+   the car against the sprites; the rebuild checks the corners of the car.
+7. **The slopes and the air state.** `UpdateZFromSlope` and
+   `HandleGravityOnSlope` put the car on the slope and let it fall; the
+   rebuild keeps the height of the car and follows the ground only when the
+   step is small.
+8. **One heading.** Replace the current `direction`/`rotation` split with the
    single `mAngle` of the original.
 
 ### Phase 5 — Damage, occupants and visuals
@@ -576,13 +599,17 @@ Original sources checked: reG2 `Source/sound_obj.cpp`, `Source/sampManager.cpp`,
 The questions that were on the list for a Ghidra/REA agent are answered by the
 decompiled sources; what is left is:
 
-1. The `.rgen` junction file of the city (`RouteFinder::Load_RGEN_588B30`) is
-   **not part of an official GTA2 installation**, so the junction graph cannot
-   be read.  **Decision:** the rebuild builds the graph itself from the GMP map
-   - the road blocks with their green and red arrows and the navigation zones
-   of the map - and marks it as a rebuild extension (Phase 4, item 6).  What
-   is still open is how close that graph can come to the graph of the engine,
-   which can only be measured against a city that has a `.rgen` file.
+1. The junction graph of the city is **not** a separate `.rgen` file: it is
+   the `RGEN` chunk of the `.gmp` file of the map.  Every shipped map has
+   the chunk (0x4426 bytes) and the engine reads it while it loads the map
+   (`Map_0x370::load_rgen_4E94A0` -> `RouteFinder::Load_RGEN_588B30`).
+   **Decision:** the rebuild reads the chunk
+   (`src/map.rs::parse_route_graph`) and ports the search of `RouteFinder`
+   (`src/renderer/traffic/route.rs`).  The three counts of the chunk are the
+   number of the junctions (`wil.gmp`: 312), of the horizontal segments
+   (366) and of the vertical segments (365); the engine walks the fixed array
+   of 545 junctions and stops at the first one whose bounds are empty, and
+   the count and the empty junction agree in every map of the game.
 2. The exact sample numbers and the names of the car sounds in the shipped
    audio banks have to be read out of the `.raw`/`.sdt` files of `data/`.
 3. The wreck models are in the style file and are decoded by the STY viewer

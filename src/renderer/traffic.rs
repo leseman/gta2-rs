@@ -17,11 +17,14 @@
 //! * `traffic/drive.rs` - the driving: the arrow of the road, the speed,
 //!   the collisions and the cars that leave the view.
 
+pub(in crate::renderer) mod ai;
 pub(in crate::renderer) mod arrows;
 pub(in crate::renderer) mod drive;
+pub(in crate::renderer) mod route;
 pub(in crate::renderer) mod spawn;
 
 use super::*;
+use arrows::angle_of_direction;
 
 /// The most traffic cars on screen at once.
 ///
@@ -78,8 +81,8 @@ pub(super) struct TrafficState {
     /// The engine's `road_direction` the car drives in: 1 = up (north),
     /// 2 = down (south), 3 = right (east), 4 = left (west).
     ///
-    /// The green arrows of the road blocks say which directions are allowed;
-    /// the car picks the one of the block it is on.
+    /// It is the cardinal direction of the heading of the car
+    /// (`CarAI::mCurrDirection`, `Ang16::GetAngleFace`).
     pub(super) direction: u8,
     /// The angle the car wants to point at (degrees, the §24 convention).
     ///
@@ -104,6 +107,81 @@ pub(super) struct TrafficState {
     pub(super) ai_control: bool,
     /// `StartEngine_426E00`: the engine of the car is running.
     pub(super) engine_started: bool,
+    /// `CarAI::mTargetDirection`: the direction the car drives to.
+    ///
+    /// 0 = straight on, 1 = north, 2 = south, 3 = east, 4 = west.  The
+    /// arrows of the road in front of the car set it
+    /// (`TrySetTargetDirectionFromArrows_447D40`).
+    pub(super) target_direction: u8,
+    /// `CarAI::mFlags` bit 7 (`bTurning`): the car is in a turn.
+    pub(super) turning: bool,
+    /// `CarAI::mFlags` bit 6 (`bReversing`): the car backs away from an
+    /// obstacle.
+    pub(super) reversing: bool,
+    /// `CarAI::mFlags` bit 4 (`bFlag4`): the block under the car carries
+    /// the arrow of the way the car drives.
+    pub(super) arrow_ahead: bool,
+    /// `CarAI::mFlags` bit 10 (`bFlag10`): the direction assist of the car
+    /// is at work.  While it is, the car drives slowly
+    /// (`ScanAheadForObstacles_452060`).
+    pub(super) direction_assist: bool,
+    /// `CarAI::mFlags` bit 14 (`bTargetSetFromArrows`): the arrows of the
+    /// road three tiles ahead ask for a turn.
+    pub(super) target_from_arrows: bool,
+    /// `CarAI::mFlags` bit 8 (`bChangingLane`): the car changes its lane.
+    ///
+    /// The engine's lane change (`DetectCarAhead_44D1D0`) is not part of
+    /// the rebuild yet; the flag is here for the speed control.
+    pub(super) changing_lane: bool,
+    /// `CarAI::mManeuverActive`: the car is in a manoeuvre of the arrows.
+    ///
+    /// The engine sets it to 20 when the arrows ask for a turn and never
+    /// counts it down.
+    pub(super) maneuver_active: u8,
+    /// `Car::mBfA6.bTurnLeft`: the turn the car plans at the next
+    /// junction.
+    pub(super) turn_left: bool,
+    /// `Car::mBfA6.bTurnRight`: the turn the car plans at the next
+    /// junction.
+    pub(super) turn_right: bool,
+    /// The junctions of the route the car drives (`CarAI::mRouteIdx`).
+    ///
+    /// The route comes from the junction graph of the map
+    /// (`traffic/route.rs`); the engine reads it from the `RGEN` chunk of
+    /// the map file (`RouteFinder::Load_RGEN_588B30`).
+    pub(super) route: Vec<u16>,
+    /// The index of the route (-1 = no route) (`CarAI::mRouteIdx`).
+    pub(super) route_idx: i32,
+    /// The position in the route (`CarAI::mRoutePos`).
+    pub(super) route_pos: usize,
+}
+
+impl TrafficState {
+    /// The state of a traffic car that drives in a direction.
+    pub(super) fn new(direction: u8, max_speed: f32, lane_offset: f32) -> Self {
+        TrafficState {
+            direction,
+            target_angle: angle_of_direction(direction),
+            speed: 0.0,
+            max_speed,
+            lane_offset,
+            ai_control: true,
+            engine_started: true,
+            target_direction: 0,
+            turning: false,
+            reversing: false,
+            arrow_ahead: false,
+            direction_assist: false,
+            target_from_arrows: false,
+            changing_lane: false,
+            maneuver_active: 0,
+            turn_left: false,
+            turn_right: false,
+            route: Vec::new(),
+            route_idx: -1,
+            route_pos: 0,
+        }
+    }
 }
 
 /// A dummy driver inside a traffic car (`PedManager::CreateDummyDriver`).
@@ -204,6 +282,61 @@ impl ParkedCarSprite {
 /// the numbers are not in the notes, so the rebuild picks its own: the
 /// health is the same scale as the health of a pedestrian.
 pub(super) const CAR_MAX_HEALTH: u32 = 100;
+
+/// A map with a road at the level 0 for the given tiles and arrows.
+///
+/// The tests of the traffic and of the route finder need a map with a road
+/// whose arrows they know; every other tile of the map is empty.
+#[cfg(test)]
+pub(in crate::renderer) fn test_road_map(roads: &[(i32, i32, u8)]) -> GmpMap {
+    let mut blocks = vec![crate::map::BlockInfo {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+        lid: 0,
+        arrows: 0,
+        slope_type: 1, // a road
+    }];
+    let mut columns = vec![None; 256 * 256];
+    for y in 0..256i32 {
+        for x in 0..256i32 {
+            let id = roads
+                .iter()
+                .find(|(rx, ry, _)| *rx == x && *ry == y)
+                .map(|(_, _, arrows)| {
+                    let id = blocks.len() as u16;
+                    blocks.push(crate::map::BlockInfo {
+                        left: 0,
+                        right: 0,
+                        top: 0,
+                        bottom: 0,
+                        lid: 0,
+                        arrows: *arrows,
+                        slope_type: 1,
+                    });
+                    id
+                })
+                .unwrap_or(0);
+            columns[y as usize * 256 + x as usize] = Some(crate::map::Column {
+                height: 1,
+                offset: 0,
+                block_ids: vec![id],
+            });
+        }
+    }
+    GmpMap {
+        base: vec![[0u16; 256]; 256],
+        columns,
+        blocks,
+        lights: Vec::new(),
+        tile_animations: Vec::new(),
+        map_objects: Vec::new(),
+        zones: Vec::new(),
+        zone_info_indices: vec![0; 256 * 256],
+        zone_infos: Vec::new(),
+    }
+}
 
 impl MapRenderer {
     /// Damage the car: a car without health explodes.

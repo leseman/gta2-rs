@@ -95,26 +95,42 @@ pub(in crate::renderer) fn block_matches_arrow(arrows: u8, dir: u8) -> bool {
     bit != 0 && green_arrows(arrows) == bit
 }
 
-/// The road direction of a block (`GetArrowDirectionFromBlock_4E5FC0`).
+/// Does the block carry the arrow of a direction?
+///
+/// `RouteFinder::HasBlockDesiredArrow_588CA0` with the arrow type
+/// `green_or_red_3`: the green bit and the red bit of the direction count
+/// together.
+fn has_arrow(arrows: u8, allow_red: bool, green: u8, red: u8) -> bool {
+    arrows & green != 0 || (allow_red && arrows & red != 0)
+}
+
+/// The road direction of a block (`Map_0x370::GetArrowDirectionFromBlock_4E5FC0`).
 ///
 /// The engine looks at the arrows in the order right, down, left, up and
-/// takes the first one it finds.  It counts the red arrows as well, the
-/// rebuild only looks at the green ones: a red arrow is the way a car must
-/// *not* drive, and only 616 of the 16 460 road blocks of `wil.gmp` carry
-/// one.  The red arrows are handled together with the rest of the traffic
-/// AI (Phase 4 of `docs/cars-traffic-plan.md`).
-pub(in crate::renderer) fn arrow_direction_of(arrows: u8) -> Option<u8> {
-    if arrows & BLOCK_ARROW_RIGHT != 0 {
+/// takes the first one it finds.
+///
+/// With `allow_red` the red arrows count as well.  The traffic AI reads
+/// them (`FollowRoadDirection_44A1F0` calls the engine's function with
+/// `bDontFlip = true`), the spawner does not: a red arrow is the way a car
+/// must *not* drive, and only 616 of the 16 460 road blocks of `wil.gmp`
+/// carry one.
+pub(in crate::renderer) fn arrow_direction_of_block(arrows: u8, allow_red: bool) -> Option<u8> {
+    if has_arrow(arrows, allow_red, BLOCK_ARROW_RIGHT, BLOCK_ARROW_RED_RIGHT) {
         Some(ROAD_RIGHT)
-    } else if arrows & BLOCK_ARROW_DOWN != 0 {
+    } else if has_arrow(arrows, allow_red, BLOCK_ARROW_DOWN, BLOCK_ARROW_RED_DOWN) {
         Some(ROAD_DOWN)
-    } else if arrows & BLOCK_ARROW_LEFT != 0 {
+    } else if has_arrow(arrows, allow_red, BLOCK_ARROW_LEFT, BLOCK_ARROW_RED_LEFT) {
         Some(ROAD_LEFT)
-    } else if arrows & BLOCK_ARROW_UP != 0 {
+    } else if has_arrow(arrows, allow_red, BLOCK_ARROW_UP, BLOCK_ARROW_RED_UP) {
         Some(ROAD_UP)
     } else {
         None
     }
+}
+
+/// The road direction of a block, from its green arrows only.
+pub(in crate::renderer) fn arrow_direction_of(arrows: u8) -> Option<u8> {
+    arrow_direction_of_block(arrows, false)
 }
 
 /// The angle of a `road_direction` (degrees, the §24 convention).

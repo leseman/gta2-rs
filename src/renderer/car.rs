@@ -51,6 +51,53 @@ impl MapRenderer {
         Some(car_physics(handling, &info, player_driven))
     }
 
+    /// The physics of a traffic car.
+    ///
+    /// The traffic drives with the physics of its model, but the player
+    /// does not drive it: the steering of the AI does not get weaker with
+    /// the speed (`CarPhysics::UpdateSteeringAngle_562560`).
+    ///
+    /// The game always has the handling of the car models (`.gci`) and
+    /// their footprint (`CARI`); when one of them is missing the rebuild
+    /// falls back to the handling of a standard car of the game
+    /// (`nyc.gci`, model 13), so that the traffic still drives.
+    pub(in crate::renderer) fn new_traffic_physics(
+        &self,
+        model: u16,
+        half_w: f32,
+        half_h: f32,
+    ) -> CarPhysics {
+        if let Some(physics) = self.new_car_physics(model, false) {
+            return physics;
+        }
+        let handling = crate::cars::ModelPhysics {
+            model: model as u8,
+            mass: 14.5,
+            front_drive_bias: 0.75,
+            front_mass_bias: 0.5,
+            brake_friction: 1.75,
+            turn_in: 0.145,
+            turn_ratio: 0.45,
+            rear_end_stability: 1.25,
+            handbrake_slide_value: 0.18,
+            thrust: 0.14,
+            max_speed: 0.24,
+            anti_strength: 1.0,
+            sked_threshold: 0.085,
+            gear1_multiplier: 0.55,
+            gear2_multiplier: 1.0,
+            gear3_multiplier: 0.68,
+            gear2_speed: 2.0,
+            gear3_speed: 1.0,
+            ..Default::default()
+        };
+        // The footprint of the car in pixels (`CARI`).
+        let w = (half_w * 128.0).round().clamp(1.0, 255.0) as u8;
+        let h = (half_h * 128.0).round().clamp(1.0, 255.0) as u8;
+        let info = crate::cars::physics::CarInfo::calculate(&handling, w, h, 20, -14);
+        CarPhysics::new(&handling, info, false)
+    }
+
     /// The car stands still when nobody drives it.
     ///
     /// The engine keeps the state of a car without a driver - it still
@@ -133,7 +180,7 @@ impl MapRenderer {
             half_w,
             half_h,
         };
-        if self.car_is_blocked(map, index, old, new) {
+        if car_collision_blocks(&self.parked_cars, map, index, old, new) {
             // The car stops where it was (`CarPhysics::
             // ProcessCollisionAndClampVelocity_55F280`).
             physics.x = old.x;
@@ -176,53 +223,78 @@ impl MapRenderer {
     /// it.  The corners of the collision shape of the car are checked
     /// against the walls of the map, and the box of the car against the
     /// boxes of the other cars.
-    fn car_is_blocked(&self, map: &GmpMap, index: usize, old: CarBox, new: CarBox) -> bool {
-        // The four corners of the car, in the frame of the car.
-        for corner in old.corners() {
-            let from = old.corner(corner);
-            let to = new.corner(corner);
-            if map.wall_blocks_move(from.0, from.1, to.0, to.1, old.z) {
-                return true;
-            }
-        }
-        // The other cars: the box of the car against the box of the other
-        // car.  The engine uses the rotated shapes of the sprites; the
-        // rebuild uses the boxes of the `CARI` footprint.
-        for (i, other) in self.parked_cars.iter().enumerate() {
-            if i == index {
-                continue;
-            }
-            if other.z > old.z + 1.0 || old.z > other.z + 1.0 {
-                continue;
-            }
-            let overlaps = |x: f32, y: f32| {
-                (x - other.x).abs() < old.half_w + other.half_w
-                    && (y - other.y).abs() < old.half_h + other.half_h
-            };
-            // The car is only stopped when it drives into the other car.
-            if !overlaps(old.x, old.y) && overlaps(new.x, new.y) {
-                return true;
-            }
-        }
-        false
+    ///
+    /// The traffic uses the same check (`CarPhysics::
+    /// ProcessCollisionAndClampVelocity_55F280`), so it lives here and not
+    /// in the module of the player's car.
+    pub(in crate::renderer) fn car_collision_blocks(
+        &self,
+        map: &GmpMap,
+        index: usize,
+        old: CarBox,
+        new: CarBox,
+    ) -> bool {
+        car_collision_blocks(&self.parked_cars, map, index, old, new)
     }
+}
+
+/// Is the car blocked by a wall or by another car?
+///
+/// The traffic uses the same check as the car of the player, so the check
+/// is a free function: the traffic moves the cars one after the other and
+/// needs the cars of the world while it changes them.
+pub(in crate::renderer) fn car_collision_blocks(
+    cars: &[ParkedCarSprite],
+    map: &GmpMap,
+    index: usize,
+    old: CarBox,
+    new: CarBox,
+) -> bool {
+    // The four corners of the car, in the frame of the car.
+    for corner in old.corners() {
+        let from = old.corner(corner);
+        let to = new.corner(corner);
+        if map.wall_blocks_move(from.0, from.1, to.0, to.1, old.z) {
+            return true;
+        }
+    }
+    // The other cars: the box of the car against the box of the other
+    // car.  The engine uses the rotated shapes of the sprites; the
+    // rebuild uses the boxes of the `CARI` footprint.
+    for (i, other) in cars.iter().enumerate() {
+        if i == index {
+            continue;
+        }
+        if other.z > old.z + 1.0 || old.z > other.z + 1.0 {
+            continue;
+        }
+        let overlaps = |x: f32, y: f32| {
+            (x - other.x).abs() < old.half_w + other.half_w
+                && (y - other.y).abs() < old.half_h + other.half_h
+        };
+        // The car is only stopped when it drives into the other car.
+        if !overlaps(old.x, old.y) && overlaps(new.x, new.y) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The place and the shape of a car, for the collision checks.
 #[derive(Debug, Clone, Copy)]
-struct CarBox {
+pub(in crate::renderer) struct CarBox {
     /// The centre of the car.
-    x: f32,
+    pub(in crate::renderer) x: f32,
     /// The centre of the car.
-    y: f32,
+    pub(in crate::renderer) y: f32,
     /// The heading of the car in degrees.
-    angle: f32,
+    pub(in crate::renderer) angle: f32,
     /// The height of the car.
-    z: f32,
+    pub(in crate::renderer) z: f32,
     /// Half the width of the car.
-    half_w: f32,
+    pub(in crate::renderer) half_w: f32,
     /// Half the length of the car.
-    half_h: f32,
+    pub(in crate::renderer) half_h: f32,
 }
 
 impl CarBox {

@@ -1410,6 +1410,240 @@ fn parse_map_objects(data: &[u8]) -> Vec<MapObject> {
     objects
 }
 
+/// A link of a junction (`RouteFinder::Link`).
+///
+/// The link is a packed `u16`: bit 15 says whether the link is open, the
+/// bits 14..9 hold the length of the link and the bits 8..0 the index of
+/// the junction the link leads to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RouteLink {
+    /// The index of the junction the link leads to.
+    pub target: u16,
+    /// The length of the link, in map tiles.
+    pub length: u8,
+    /// Is the link open?
+    pub enabled: bool,
+}
+
+impl RouteLink {
+    /// Read a link from its packed representation.
+    fn from_packed(packed: u16) -> Self {
+        RouteLink {
+            target: packed & 0x1ff,
+            length: ((packed >> 9) & 0x3f) as u8,
+            enabled: (packed >> 15) & 1 == 1,
+        }
+    }
+}
+
+/// A junction of the road network (`RouteFinder::Junction`).
+///
+/// A junction is a rectangle of the map with a link to its neighbour in
+/// every direction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RouteJunction {
+    /// The link to the north.
+    pub north: RouteLink,
+    /// The link to the south.
+    pub south: RouteLink,
+    /// The link to the east.
+    pub east: RouteLink,
+    /// The link to the west.
+    pub west: RouteLink,
+    /// The type of the junction (`mType`).
+    ///
+    /// The engine does not name the types; it only uses them to filter the
+    /// junctions of a search (`IsUsableWithArrowType_588580`).
+    pub junction_type: i32,
+    /// The left edge of the junction.
+    pub min_x: u8,
+    /// The top edge of the junction.
+    pub min_y: u8,
+    /// The right edge of the junction.
+    pub max_x: u8,
+    /// The bottom edge of the junction.
+    pub max_y: u8,
+}
+
+impl RouteJunction {
+    /// Does the junction cover the point?
+    ///
+    /// `RouteFinder::Junction::ContainsPoint`: the bounds are inclusive.
+    pub fn contains_point(&self, x: u8, y: u8) -> bool {
+        x >= self.min_x && x <= self.max_x && y >= self.min_y && y <= self.max_y
+    }
+
+    /// `RouteFinder::Junction::IsUsableWithArrowType_588580`.
+    ///
+    /// The arrow type is `gmp_arrow_type`: 1 = green, 2 = red, 3 = green or
+    /// red.  A junction of the type 1 is not usable with the red arrows and
+    /// a junction of the type 2 is not usable with the green arrows.
+    pub fn is_usable_with_arrow_type(&self, arrow_type: u8) -> bool {
+        match arrow_type {
+            2 => self.junction_type != 1,
+            1 => self.junction_type != 2,
+            3 => true,
+            _ => false,
+        }
+    }
+}
+
+/// A segment of the road network (`RouteFinder::JunctionSegment`).
+///
+/// A segment is the rectangle between two junctions: the horizontal
+/// segments run from west to east, the vertical ones from north to south.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RouteSegment {
+    /// The junction at the start of the segment.
+    pub junction1: u16,
+    /// The junction at the end of the segment.
+    pub junction2: u16,
+    /// The left edge of the segment.
+    pub min_x: u8,
+    /// The top edge of the segment.
+    pub min_y: u8,
+    /// The right edge of the segment.
+    pub max_x: u8,
+    /// The bottom edge of the segment.
+    pub max_y: u8,
+}
+
+impl RouteSegment {
+    /// Does the segment cover the point?
+    pub fn contains_point(&self, x: u8, y: u8) -> bool {
+        x >= self.min_x && x <= self.max_x && y >= self.min_y && y <= self.max_y
+    }
+}
+
+/// The junction graph of the road network (the GMP `RGEN` chunk).
+///
+/// The engine's `RouteFinder::Load_RGEN_588B30` reads the graph from the
+/// `RGEN` chunk of the map file.  The chunk has a fixed payload of 0x4426
+/// bytes: 545 junctions, 545 horizontal segments, 545 vertical segments
+/// and three counts.
+///
+/// The three counts are the number of the junctions (`mUnused4`), the
+/// number of the horizontal segments (`mHorzSegmentCount`) and the number
+/// of the vertical segments (`mVertSegmentCount`).  The engine never reads
+/// the first one - it walks the fixed arrays of 545 entries and stops at
+/// the junction whose bounds are empty - but it holds the number of the
+/// junctions in every map of the game.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RouteGraph {
+    /// The junctions of the graph.
+    ///
+    /// The junction 0 is the empty one the engine uses as the "no
+    /// junction" answer.
+    pub junctions: Vec<RouteJunction>,
+    /// The horizontal segments of the graph.
+    pub horz_segments: Vec<RouteSegment>,
+    /// The vertical segments of the graph.
+    pub vert_segments: Vec<RouteSegment>,
+}
+
+/// The size of a junction record of the `RGEN` chunk.
+const RGEN_JUNCTION_SIZE: usize = 16;
+
+/// The size of a segment record of the `RGEN` chunk.
+const RGEN_SEGMENT_SIZE: usize = 8;
+
+/// The number of junctions the `RGEN` chunk can hold.
+const RGEN_JUNCTION_CAPACITY: usize = 545;
+
+/// The size of the payload of the `RGEN` chunk.
+const RGEN_PAYLOAD_SIZE: usize = 0x4426;
+
+/// Parse the GMP `RGEN` chunk into the junction graph of the road network.
+///
+/// The chunk is the junction graph of the map: the engine reads it with
+/// `RouteFinder::Load_RGEN_588B30`, which reads the three arrays and the
+/// three counts with fixed sizes.  Every shipped map has the chunk; a map
+/// without it has no road network for the route finder.
+pub fn parse_route_graph(data: &[u8]) -> Option<RouteGraph> {
+    let chunk = find_chunk_data(data, b"RGEN")?;
+    if chunk.len() < RGEN_PAYLOAD_SIZE {
+        return None;
+    }
+    // The junctions: 545 records of 16 bytes.
+    let mut junctions = Vec::with_capacity(RGEN_JUNCTION_CAPACITY);
+    for index in 0..RGEN_JUNCTION_CAPACITY {
+        let offset = index * RGEN_JUNCTION_SIZE;
+        let north = u16::from_le_bytes([chunk[offset], chunk[offset + 1]]);
+        let south = u16::from_le_bytes([chunk[offset + 2], chunk[offset + 3]]);
+        let east = u16::from_le_bytes([chunk[offset + 4], chunk[offset + 5]]);
+        let west = u16::from_le_bytes([chunk[offset + 6], chunk[offset + 7]]);
+        let junction_type = i32::from_le_bytes([
+            chunk[offset + 8],
+            chunk[offset + 9],
+            chunk[offset + 10],
+            chunk[offset + 11],
+        ]);
+        junctions.push(RouteJunction {
+            north: RouteLink::from_packed(north),
+            south: RouteLink::from_packed(south),
+            east: RouteLink::from_packed(east),
+            west: RouteLink::from_packed(west),
+            junction_type,
+            min_x: chunk[offset + 12],
+            min_y: chunk[offset + 13],
+            max_x: chunk[offset + 14],
+            max_y: chunk[offset + 15],
+        });
+    }
+    // The horizontal segments: 545 records of 8 bytes after the junctions.
+    let horz_offset = RGEN_JUNCTION_CAPACITY * RGEN_JUNCTION_SIZE;
+    let vert_offset = horz_offset + RGEN_JUNCTION_CAPACITY * RGEN_SEGMENT_SIZE;
+    let mut horz_segments = Vec::with_capacity(RGEN_JUNCTION_CAPACITY);
+    let mut vert_segments = Vec::with_capacity(RGEN_JUNCTION_CAPACITY);
+    for index in 0..RGEN_JUNCTION_CAPACITY {
+        let offset = horz_offset + index * RGEN_SEGMENT_SIZE;
+        horz_segments.push(RouteSegment {
+            junction1: u16::from_le_bytes([chunk[offset], chunk[offset + 1]]),
+            junction2: u16::from_le_bytes([chunk[offset + 2], chunk[offset + 3]]),
+            min_x: chunk[offset + 4],
+            min_y: chunk[offset + 5],
+            max_x: chunk[offset + 6],
+            max_y: chunk[offset + 7],
+        });
+        let offset = vert_offset + index * RGEN_SEGMENT_SIZE;
+        vert_segments.push(RouteSegment {
+            junction1: u16::from_le_bytes([chunk[offset], chunk[offset + 1]]),
+            junction2: u16::from_le_bytes([chunk[offset + 2], chunk[offset + 3]]),
+            min_x: chunk[offset + 4],
+            min_y: chunk[offset + 5],
+            max_x: chunk[offset + 6],
+            max_y: chunk[offset + 7],
+        });
+    }
+    // The counts: the junctions, the horizontal and the vertical segments.
+    // The engine reads the first one into an unused field; it is the number
+    // of the junctions of the map.
+    let junction_count = u16::from_le_bytes([chunk[0x4420], chunk[0x4421]]) as usize;
+    let horz_count = u16::from_le_bytes([chunk[0x4422], chunk[0x4423]]) as usize;
+    let vert_count = u16::from_le_bytes([chunk[0x4424], chunk[0x4425]]) as usize;
+    // The engine walks the fixed array of the junctions and stops at the
+    // first one whose bounds are empty (`RouteFinder::ShowJunctionIds`).
+    // The count and the empty junction agree in every map of the game.
+    // The junction 0 is the empty one the engine uses as the answer "there
+    // is no junction", so the walk starts at the junction 1.
+    let terminator = junctions
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, junction)| junction.min_x == 0 && junction.min_y == 0)
+        .map(|(index, _)| index)
+        .unwrap_or(RGEN_JUNCTION_CAPACITY);
+    let junction_count = junction_count.min(terminator).max(1);
+    junctions.truncate(junction_count);
+    horz_segments.truncate(horz_count.min(RGEN_JUNCTION_CAPACITY));
+    vert_segments.truncate(vert_count.min(RGEN_JUNCTION_CAPACITY));
+    Some(RouteGraph {
+        junctions,
+        horz_segments,
+        vert_segments,
+    })
+}
+
 /// Parse the GMP `ANIM` chunk into tile animations.
 ///
 /// The chunk is a list of variable length records
@@ -2622,6 +2856,44 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name}: the zone {zone_name}"));
             assert_eq!((zone.x, zone.y), (x, y), "{name}: the place of {zone_name}");
             assert_eq!((zone.w, zone.h), (w, h), "{name}: the size of {zone_name}");
+        }
+    }
+
+    /// The junction graph of the road network comes from the `RGEN` chunk
+    /// of the map file.
+    ///
+    /// The engine reads the chunk while it loads the map
+    /// (`Map_0x370::load_rgen_4E94A0` -> `RouteFinder::Load_RGEN_588B30`);
+    /// there is no separate `.rgen` file in an install of the game.
+    #[test]
+    fn the_junction_graph_comes_from_the_map_file() {
+        let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
+        let graph = parse_route_graph(&data).expect("wil.gmp has a junction graph");
+        assert_eq!(graph.junctions.len(), 312, "wil.gmp junctions");
+        assert_eq!(
+            graph.horz_segments.len(),
+            366,
+            "wil.gmp horizontal segments"
+        );
+        assert_eq!(graph.vert_segments.len(), 365, "wil.gmp vertical segments");
+
+        // The first junction of the map is the empty one the engine uses as
+        // the answer "there is no junction".
+        let empty = &graph.junctions[0];
+        assert_eq!((empty.min_x, empty.min_y), (0, 0));
+        assert_eq!(empty.north.target, 0);
+        assert_eq!(empty.south.target, 0);
+
+        // Every link of a junction leads to a junction of the graph.
+        for junction in graph.junctions.iter().skip(1) {
+            for link in [junction.north, junction.south, junction.east, junction.west] {
+                if link.enabled {
+                    assert!(
+                        (link.target as usize) < graph.junctions.len(),
+                        "the link leads to a junction of the graph"
+                    );
+                }
+            }
         }
     }
 

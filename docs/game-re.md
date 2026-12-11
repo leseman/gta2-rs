@@ -3259,8 +3259,14 @@ that has physics, an AI and a driver that is not the player:
   `CarAI::GoToBlock_447CA0` (`PlanTurnAtNextJunction_447710`,
   `DoShortcutsUsingJunctions_447970`, `ChooseRandomTurn_4537D0`);
 * the result is a set of inputs (gas, brake, left, right, handbrake) that
-  go into `CarPhysics::HandleUserInputs_55A860` through
-  `Car::HandleUserInput_4418D0`.
+  the AI writes into the physics of the car (`mIsForwardGasOn`,
+  `mIsFootBrakeOn`, `mIsCoasting`, `mIsHandBrakeOn`, `mTurnDirection`).
+  The traffic AI does **not** use the input path of the player:
+  `Car::HandleUserInput_4418D0` -> `CarPhysics::HandleUserInputs_55A860` is
+  only called for the car of the player (`Player.cpp`) and for the cars of
+  the scripts (`Car.cpp:2336`), because `HandleUserInputs` turns the brake
+  into the reverse gear and the accelerator into the brake of a car that
+  drives backwards.
 
 The lane keeping is explicit: `CarAI::FollowRoadDirection_44A1F0` steers
 towards the middle of the road - the lane centre is the 0.4..0.6 part of
@@ -3271,12 +3277,26 @@ blocks lie ahead of the car in the direction of travel, to know when a lane
 change is finished.
 
 The obstacles are found by probing: `ScanAheadForObstacles_452060` moves
-the car's sprite forward (one tile ahead, 1.75 tiles while turning) and
-asks `gSpriteGrid_1->FindCollidingSpritePreferType` what is in the way.
-`CarAI::ReactToNearbyCar_451980`, `ReactToNearbyObject_451FA0` (roadblock
-21 and pedestrian crossing marker 122) and `ReactToNearbyPed_451FF0`
-react to it: the car brakes, uses the handbrake and honks
-(`Car::TryHonkHorn_4416D0`).
+the car's sprite forward (1.75 tiles ahead, and one tile ahead when nothing
+is there; while the car turns it probes one tile in the direction of the
+turn) and asks `gSpriteGrid_1->FindCollidingSpritePreferType` what is in the
+way.  `CarAI::ReactToNearbyCar_451980`, `ReactToNearbyObject_451FA0`
+(roadblock 21 and pedestrian crossing marker 122) and
+`ReactToNearbyPed_451FF0` react to it: the car brakes, uses the handbrake
+above a speed of 0.4 and honks (`Car::TryHonkHorn_4416D0`).
+
+The speed control is at the end of `ScanAheadForObstacles_452060`: the car
+accelerates below the speed it wants (`mMaxSpeed`, the band of
+`GetRandomTrafficSpeed_583750`, 0.03 to 0.4 tiles per tick) and coasts
+above it.  While one of the flags `0x80` (the car turns), `0x0100` (the car
+changes its lane), `0x0400` (`bFlag10`, the direction assist) or `0x4000`
+(`bTargetSetFromArrows`, the arrows of the road ask for a turn) is set, the
+car is limited to the slow speed of 0.06 tiles per tick: it brakes with the
+handbrake above 0.1, with the brake above 0.09 and coasts above the slow
+speed.  `bFlag10` is set at the start of every
+`ManageTrafficCarDirection_448CE0` and cleared only when the car points
+exactly along the road and it is in the middle of its lane, so a car that
+drives straight down an arrowed road is slow.
 
 The routes between the junctions come from a separate system,
 `RouteFinder` (`Source/RouteFinder.cpp`): `Load_RGEN_588B30` reads the
@@ -3287,6 +3307,19 @@ segments, `HasBlockDesiredArrow_588CA0` and
 the search (`InitSearch_589480`, `ExpandNode_5899C0`,
 `SearchToDest_589E20`, `StartRoute_58A190`) gives the list of junctions
 that `CarAI` walks (`mRouteIdx`, `mRoutePos`).
+
+The junction graph is **not** a separate file of the city: it is the `RGEN`
+chunk of the `.gmp` file of the map.  `Map_0x370::load_rgen_4E94A0` reads
+the chunk while it loads the map and hands it to
+`RouteFinder::Load_RGEN_588B30`, which reads three arrays and three counts
+out of it: 545 junctions of 16 bytes (0x2210), 545 horizontal and 545
+vertical segments of 8 bytes (0x1108 each) and the three counts at 0x4420
+(the junctions), 0x4422 (the horizontal segments) and 0x4424 (the vertical
+segments).  The payload of the chunk is 0x4426 bytes and **every** map of
+the game has it - there is no `.rgen` file in an official installation.
+The walk over the junctions ends at the first one whose bounds are empty,
+and the count of the chunk agrees with it (`wil.gmp`: 312 junctions, 366
+horizontal and 365 vertical segments).
 
 `CarAI::UpdateStateMachine_44E560` is the police / gang chase state
 machine (follow behind, move left, alongside, ...) - it only runs for cars
@@ -3401,10 +3434,28 @@ of the rest):
   band of its top speed; per-model `mMaxSpeed`, `mThrust`, gear and handling
   values are read from `nyc.gci` (`ModelPhysics`), but only `mMaxSpeed`
   currently influences the traffic speed band;
-* the cars read the arrow of their block, turn towards it, drive along
-  their heading, brake for the cars and the pedestrians in their way and
-  are taken off the road when they are too far away from the player
+* the traffic drives with the **physics of the car** and not with a
+  kinematic movement: the AI writes the pedals and the steering wheel of
+  the car (`src/renderer/traffic/ai.rs`), the physics of the car moves it
+  (`src/cars/physics.rs`), the collision with the map and with the other
+  cars stops it and the car that no player can see any more is recycled
   (`src/renderer/traffic/drive.rs`);
+* the AI is a port of the engine's `CarAI`: the cardinal direction of the
+  heading (`Ang16::GetAngleFace`), the arrows of the road in front of the
+  car (`CheckRoadAhead_448770`, `TrySetTargetDirectionFromArrows_447D40`),
+  the lane keeping (`ManageTrafficCarDirection_448CE0`, the lane centre is
+  the 0.4..0.6 part of the tile), the obstacles in the way
+  (`ScanAheadForObstacles_452060`, 1.75 and one tile ahead) and the speed
+  control at the end of it (the flags `0x80`, `0x0100`, `0x0400` and
+  `0x4000` limit the car to 0.06 tiles per tick);
+* the route finder is a port of the engine's `RouteFinder`: the junction
+  graph comes from the `RGEN` chunk of the map file
+  (`src/map.rs::parse_route_graph`), the search keeps the quirks of the
+  engine (the cost is the cost of the parent plus the length of the link
+  plus the distance to the destination, a junction is marked as visited
+  when it enters the open list, the neighbours are tried in the order north,
+  south, west, east) and the route of a car is stored in the order of the
+  drive (`src/renderer/traffic/route.rs`);
 * the traffic has its own random number stream, so that it does not change
   the behaviour of the pedestrians;
 * the **physics of a car is ported** (`src/cars/physics.rs`): the state of
@@ -3416,12 +3467,14 @@ of the rest):
   section (`CarInfo_2C::CalculateCarInfo_4542A0`), and the player drives a
   parked car with it (`src/cars/player.rs`, `src/renderer/car.rs`).
 
-What is still missing: the traffic does not use the physics yet (it is still
-kinematic), real driver peds, the route finder of the AI (the junctions, the
-red arrows and full lane keeping), police and gang cars, traffic lights and
-engine sound.  The collision of the car with the map is a check of the
-corners of the car, not the sweep of the engine, and the slopes, the air
-state and the trailers are missing.
+What is still missing: real driver peds, the lane change of the engine
+(`DetectCarAhead_44D1D0`, `AlignToLaneCenter_44AF00`), the distance bands
+and the heading tests of `ReactToNearbyCar_451980`, the objects of the map
+(the roadblocks and the pedestrian crossing markers), the police and gang
+cars (the chase state machine `UpdateStateMachine_44E560`), the traffic
+lights and the engine sound.  The collision of the car with the map is a
+check of the corners of the car, not the sweep of the engine, and the
+slopes, the air state and the trailers are missing.
 
 The plan for all of this is in `docs/cars-traffic-plan.md`; the phases 3
 to 7 of that plan are written against the functions of the decompiled
@@ -3437,10 +3490,10 @@ of the plan:
 
 Two facts about the game data shape the rest of the plan:
 
-* the `.rgen` junction file of the city is **not part of an official GTA2
-  installation**, so the junction graph of the `RouteFinder` cannot be
-  read; the rebuild builds it from the GMP map (the road blocks, their
-  arrows and the navigation zones) and marks it as a rebuild extension;
+* the junction graph of the `RouteFinder` is the **`RGEN` chunk of the
+  `.gmp` file of the map**, not a separate file: the engine reads it while
+  it loads the map (`Map_0x370::load_rgen_4E94A0` ->
+  `RouteFinder::Load_RGEN_588B30`) and every shipped map has it (§37.3);
 * the wreck models and the damage deltas of the cars live in the **style
   file** (`CARI.wreck`, the `DELX`/`DELS` chunks); both are already decoded
   by the STY viewer project, which is the reference for them.

@@ -177,7 +177,7 @@ fn angle_of(vector: (f32, f32)) -> f32 {
 ///
 /// The engine's `Ang16` subtraction normalises the difference to 0..1440,
 /// so a difference of -30 degrees is 1410 there.
-fn angle_delta(from: f32, to: f32) -> f32 {
+pub fn angle_delta(from: f32, to: f32) -> f32 {
     let mut delta = (to - from).rem_euclid(360.0);
     if delta > 180.0 {
         delta -= 360.0;

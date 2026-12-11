@@ -464,6 +464,7 @@ fn test_renderer() -> MapRenderer {
         traffic_counter: 0,
         traffic_models: TrafficModels::default(),
         model_physics: crate::cars::CarInfoTable::default(),
+        route_graph: crate::map::RouteGraph::default(),
         wanted_level: 0,
         spawn_block: 0,
         traffic_rng: PedRng(0x7F4A_7C15),
@@ -2291,15 +2292,8 @@ fn the_destroyed_traffic_cars_are_not_restored() {
     let mut renderer = test_renderer();
     renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), None);
     let mut car = test_car(40.0, 40.0, 0.45, 0.45);
-    car.traffic = Some(super::traffic::TrafficState {
-        direction: 0,
-        target_angle: 0.0,
-        speed: 1.0,
-        max_speed: 2.0,
-        lane_offset: 0.0,
-        ai_control: true,
-        engine_started: true,
-    });
+    car.traffic = Some(super::traffic::TrafficState::new(ROAD_DOWN, 2.0, 0.0));
+    car.traffic.as_mut().expect("the traffic state").speed = 1.0;
     renderer.parked_cars.push(car);
 
     renderer.damage_car(0, CAR_MAX_HEALTH);
@@ -3157,6 +3151,7 @@ fn bare_renderer() -> MapRenderer {
         traffic_counter: 0,
         traffic_models: TrafficModels::default(),
         model_physics: crate::cars::CarInfoTable::default(),
+        route_graph: crate::map::RouteGraph::default(),
         wanted_level: 0,
         spawn_block: 0,
         traffic_rng: PedRng(0x7F4A_7C15),
@@ -6507,15 +6502,7 @@ fn traffic_car(x: f32, y: f32, half_w: f32, half_h: f32, direction: u8) -> Parke
         _ => 0.0,
     };
     car.rotation = angle;
-    car.traffic = Some(super::traffic::TrafficState {
-        direction,
-        target_angle: angle,
-        speed: 0.2,
-        max_speed: 0.2,
-        lane_offset: 0.0,
-        ai_control: true,
-        engine_started: true,
-    });
+    car.traffic = Some(super::traffic::TrafficState::new(direction, 0.2, 0.0));
     car
 }
 
@@ -6639,6 +6626,122 @@ fn the_traffic_never_grows_over_the_cap() {
         "the spawner refuses to add a 17th car"
     );
     assert_eq!(renderer.traffic_car_count(), MAX_TRAFFIC_CARS);
+}
+
+/// The traffic car drives with the physics of its model.
+///
+/// The engine's traffic AI writes the pedals and the steering wheel of the
+/// car and the physics of the car (`CarPhysics`) moves it.
+#[test]
+fn the_traffic_car_drives_with_the_physics() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer
+        .parked_cars
+        .push(traffic_car(108.5, 121.5, 0.45, 0.45, ROAD_LEFT));
+
+    renderer.tick_traffic(&map);
+    // The engine of the car needs a few ticks before it moves (the gas
+    // pedal of the physics grows step by step).
+    for _ in 0..10 {
+        renderer.tick_traffic(&map);
+    }
+    let speed = renderer.parked_cars[0]
+        .traffic
+        .as_ref()
+        .expect("the traffic state")
+        .speed;
+    assert!(speed > 0.0, "the car drives: the speed is {speed}");
+
+    // The car drives on: the AI keeps it at the speed of the road and the
+    // car does not stop.
+    for _ in 0..30 {
+        renderer.tick_traffic(&map);
+        let speed = renderer.parked_cars[0]
+            .traffic
+            .as_ref()
+            .expect("the traffic state")
+            .speed;
+        assert!(speed > 0.0, "the car keeps driving: the speed is {speed}");
+        assert!(
+            speed <= 0.2 + 0.001,
+            "the car does not drive faster than its own speed: {speed}"
+        );
+    }
+    assert!(
+        last_speed(&renderer) > 0.01,
+        "the car has a speed of its own"
+    );
+    assert!(
+        renderer.parked_cars[0].x < 108.5,
+        "the car drives west: {}",
+        renderer.parked_cars[0].x
+    );
+}
+
+/// The speed of the first traffic car.
+fn last_speed(renderer: &MapRenderer) -> f32 {
+    renderer.parked_cars[0]
+        .traffic
+        .as_ref()
+        .expect("the traffic state")
+        .speed
+}
+
+/// The traffic car brakes for the car in front of it.
+///
+/// The engine's `ScanAheadForObstacles_452060` looks 1.75 and one tile
+/// ahead and the car brakes when it finds a car there.
+#[test]
+fn the_traffic_car_brakes_for_the_car_in_front() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    // The car in front is one tile ahead of the other one.
+    renderer
+        .parked_cars
+        .push(traffic_car(107.0, 121.5, 0.45, 0.45, ROAD_LEFT));
+    renderer
+        .parked_cars
+        .push(traffic_car(108.5, 121.5, 0.45, 0.45, ROAD_LEFT));
+
+    // The first car drives away and the second one brakes for it.
+    for _ in 0..10 {
+        renderer.tick_traffic(&map);
+    }
+    let speed = renderer.parked_cars[1]
+        .traffic
+        .as_ref()
+        .expect("the traffic state")
+        .speed;
+    assert!(speed < 0.02, "the car in the back is slow: {speed}");
+}
+
+/// The traffic car turns where the road asks for it.
+///
+/// The arrows of the block in front of the car say where it drives to
+/// (`CarAI::TrySetTargetDirectionFromArrows_447D40`).
+#[test]
+fn the_traffic_car_turns_where_the_road_asks_for_it() {
+    // A road to the north that asks for the right at the tile (100, 118).
+    let roads: Vec<(i32, i32, u8)> = (110..125)
+        .map(|y| (100, y, BLOCK_ARROW_UP))
+        .chain(std::iter::once((100, 118, BLOCK_ARROW_RIGHT)))
+        .collect();
+    let map = traffic_map(&roads);
+    let mut renderer = traffic_renderer();
+    renderer
+        .parked_cars
+        .push(traffic_car(100.5, 120.5, 0.45, 0.45, ROAD_UP));
+
+    let initial = renderer.parked_cars[0].rotation;
+    for _ in 0..30 {
+        renderer.tick_traffic(&map);
+    }
+    let rotation = renderer.parked_cars[0].rotation;
+    assert!(
+        rotation < initial - 1.0,
+        "the car turns to the right: {initial} -> {rotation}"
+    );
 }
 
 /// The traffic spawns on all four edges of the view.

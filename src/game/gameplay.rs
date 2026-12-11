@@ -211,6 +211,13 @@ pub(super) fn load_map(
         renderer.set_model_physics(physics);
     }
     renderer.set_lighting(&gmp_map.lights, ambient, shading_level, lighting);
+    // The junction graph of the road network (`RGEN` chunk of the map).
+    // The engine reads it while it loads the map
+    // (`Map_0x370::load_rgen_4E94A0` -> `RouteFinder::Load_RGEN_588B30`)
+    // and the traffic AI plans its turns at the junctions with it.
+    if let Some(graph) = crate::map::parse_route_graph(&gmp_data) {
+        renderer.set_route_graph(graph);
+    }
     // The map's tile animations (`ANIM` chunk): the engine registers them
     // with its `TileAnimManager` when the map is loaded.
     renderer.set_tile_animations(&gmp_map.tile_animations);

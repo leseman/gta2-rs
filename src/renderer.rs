@@ -305,6 +305,13 @@ pub struct MapRenderer {
     /// The per-model handling read from the city's `.gci` file
     /// (`nyc.gci`, `ModelPhysics`).
     pub(in crate::renderer) model_physics: crate::cars::CarInfoTable,
+    /// The junction graph of the road network (the `RGEN` chunk of the
+    /// map).
+    ///
+    /// The engine's `RouteFinder` reads it while it loads the map
+    /// (`RouteFinder::Load_RGEN_588B30`); the traffic AI uses it to plan
+    /// the turns at the junctions.
+    pub(in crate::renderer) route_graph: crate::map::RouteGraph,
     /// The wanted level of the player (0..=6); it scales the traffic
     /// density down when the police are after the player.
     pub(in crate::renderer) wanted_level: u8,
@@ -393,6 +400,7 @@ impl MapRenderer {
             traffic_counter: 0,
             traffic_models,
             model_physics: crate::cars::CarInfoTable::default(),
+            route_graph: crate::map::RouteGraph::default(),
             wanted_level: 0,
             spawn_block: 0,
             traffic_rng: PedRng(0x7F4A_7C15),
@@ -411,6 +419,16 @@ impl MapRenderer {
     /// file.
     pub fn set_model_physics(&mut self, physics: Vec<crate::cars::ModelPhysics>) {
         self.model_physics = crate::cars::CarInfoTable::new(physics);
+    }
+
+    /// Set the junction graph of the road network.
+    ///
+    /// The graph is the `RGEN` chunk of the map file: the engine reads it
+    /// while it loads the map (`Map_0x370::load_rgen_4E94A0` ->
+    /// `RouteFinder::Load_RGEN_588B30`) and the traffic AI uses it to plan
+    /// the turns at the junctions (`CarAI::PlanTurnAtNextJunction_447710`).
+    pub fn set_route_graph(&mut self, graph: crate::map::RouteGraph) {
+        self.route_graph = graph;
     }
 
     /// Set the wanted level of the player (0..=6): how hard the police are

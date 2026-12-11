@@ -741,6 +741,13 @@ impl MapRenderer {
         };
 
         let angle = angle_of_direction(arrow_direction);
+        let half_w = car_info.as_ref().map(|c| c.w as f32 / 128.0).unwrap_or(0.4);
+        let half_h = car_info.as_ref().map(|c| c.h as f32 / 128.0).unwrap_or(0.4);
+        // The traffic drives with the physics of its model, but the player
+        // does not drive it: the steering of the AI does not get weaker
+        // with the speed (`CarPhysics::UpdateSteeringAngle_562560`).
+        let mut physics = self.new_traffic_physics(model as u16, half_w, half_h);
+        physics.place(spawn_x, spawn_y, angle);
         self.parked_cars.push(ParkedCarSprite {
             model: model as u16,
             x: spawn_x,
@@ -748,25 +755,16 @@ impl MapRenderer {
             z,
             rotation: angle,
             remap: remap_choice.unwrap_or(0),
-            half_w: car_info.as_ref().map(|c| c.w as f32 / 128.0).unwrap_or(0.4),
-            half_h: car_info.as_ref().map(|c| c.h as f32 / 128.0).unwrap_or(0.4),
+            half_w,
+            half_h,
             enterable: true,
             sprite,
             texture: None,
-            traffic: Some(TrafficState {
-                direction: arrow_direction,
-                target_angle: angle,
-                speed,
-                max_speed: speed,
-                lane_offset,
-                ai_control: true,
-                engine_started: true,
-            }),
+            traffic: Some(TrafficState::new(arrow_direction, speed, lane_offset)),
             // `SpawnDriverPed` + `InitCarAIControl` + `StartEngine`.
             driver: Some(DriverPed::dummy_driver()),
             health: CAR_MAX_HEALTH,
-            // The traffic drives with the physics of the model from Phase 4.
-            physics: None,
+            physics: Some(physics),
         });
         true
     }
