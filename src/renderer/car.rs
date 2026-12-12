@@ -25,7 +25,7 @@ use crate::sty::door_info;
 /// `car_model_enum::MEDICAR`.
 pub(in crate::renderer) const MEDICAR: u16 = 34;
 
-/// `Car::CanBeEnteredByPed_445280`, simplified.
+/// `Car::CanBeEnteredByPed_445280`, simplified; `Car::IsEnterable_445360` checks.
 ///
 /// The emergency-driver check: a car whose driver reacts as an emergency
 /// driver (`mThreatReaction == react_as_emergency_1`) cannot be entered
@@ -36,6 +36,19 @@ pub(in crate::renderer) const MEDICAR: u16 = 34;
 /// the rebuild has no `mDoorLock`, so no car is locked.  The caller
 /// checks `Car::IsEnterable` (trailer, `mIsMaxDamage`, air, ...).
 pub(in crate::renderer) fn can_be_entered_by_ped(car: &ParkedCarSprite) -> bool {
+    // `Car::IsEnterable_445360` additions, checked before `mDoorLock`.
+    // `mIsMaxDamage`: a car with no health left cannot be entered.
+    if car.health == 0 {
+        return false;
+    }
+    // `Car::IsCarInAir_421930`: a car in the air cannot be entered.
+    if car
+        .physics
+        .as_ref()
+        .is_some_and(|physics| physics.surface == CarSurfaceType::Air)
+    {
+        return false;
+    }
     if let Some(driver) = &car.driver {
         if !is_medi_car(car.model)
             && driver.threat_reaction == crate::renderer::traffic::REACT_AS_EMERGENCY_1

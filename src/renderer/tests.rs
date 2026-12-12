@@ -8360,3 +8360,23 @@ fn can_be_entered_by_ped_emergency_driver_and_medi_car() {
     car.model = super::car::MEDICAR;
     assert!(super::car::can_be_entered_by_ped(&car));
 }
+
+/// `Car::IsEnterable_445360` `mIsMaxDamage`, `Car::IsCarInAir`.
+#[test]
+fn cannot_enter_a_wrecked_car_or_a_car_in_the_air() {
+    use crate::renderer::traffic::DriverPed;
+
+    let mut car = test_car(0.0, 0.0, 0.4, 0.4);
+    car.driver = Some(DriverPed::dummy_driver());
+    assert!(super::car::can_be_entered_by_ped(&car));
+    // `mIsMaxDamage`.
+    car.health = 0;
+    assert!(!super::car::can_be_entered_by_ped(&car));
+    // `mIsCarInAir`.
+    let mut car = test_car(0.0, 0.0, 0.4, 0.4);
+    car.driver = Some(DriverPed::dummy_driver());
+    let mut physics = test_car_physics();
+    physics.surface = crate::cars::slope::CarSurfaceType::Air;
+    car.physics = Some(physics);
+    assert!(!super::car::can_be_entered_by_ped(&car));
+}
