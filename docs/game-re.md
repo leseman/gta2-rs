@@ -4136,33 +4136,46 @@ the collision sees them (`GmpMap::effective_block`, the port of
 traffic, after the height of the car was updated
 (`renderer::car::update_z_after_move`).
 
-**The car under the map.**  The engine only looks at the **wall bits** of
+**The car under a deck.**  The engine only looks at the **wall bits** of
 the faces, so a car can drive into a block without walls - and then it is
-*under the map*: `CarPhysics::UpdateZPhysics_55AD90` keeps the height of
+*under the deck*: `CarPhysics::UpdateZPhysics_55AD90` keeps the height of
 the car when the ground above it is more than `kFP16Half` (half a tile)
 higher (`zpos >= mCp3 + kFP16Half` does not lift the car), so the car
 drives on under the deck.
 
-The user found this on the railway of `ste`: the tracks at (120,136) are a
-tile of their own (the level 2, the top at z=3.0) and the railway runs on
-the deck above them (the level 3, the top at z=4.0, the flat bit 0x1000
-but no wall bit), so nothing stopped the car from driving south into the
-railway - it ended up at y=138.75 with z=3.0 under the map.
+The engine does **not** know whether the block under the car has a **lid
+tile**: the tile is only drawn, the collision of the car only looks at the
+wall bits (`IsTileBlockedForSprite_4E1E00` with the mask 1024) and the
+height of the car follows the ground (`FindGroundZForCoord` ignores the
+lid tile as well).  A road that runs under another road is therefore a
+road the car drives on.
 
-The rebuild stops the car instead (a deliberate deviation): the car has to
-have a **floor** under its wheels - the block it stands on
-(`GmpMap::block_under_level`) has to have a lid tile, otherwise nothing is
-drawn under the car (`renderer::car_collision::car_without_floor`,
-`renderer::car::car_under_map`).  The check runs after
-`update_z_after_move`, so the car still climbs a ramp (the engine follows
-the ground when it is less than half a tile above the car), and a car in
-the air is never under the map.
+The user found this on the bonus stage `ste`: at (115,217) and at
+(130,240) a road of the level 1 (the top at z=2.0) runs under a road of
+the level 2 (the top at z=3.0).  The block under the car has no lid tile
+there - the road above it is drawn over it - and the rebuild stopped the
+car with its rule of the **floor** (`renderer::car_collision::car_without_floor`,
+`renderer::car::car_under_map`).  The rule is not in the engine and is
+gone: the car drives under the over-road.
 
-The rule of the floor is also what lets the car drive **under the
-footbridge** of `ste` at (118,186): the road there is at the level 1 (the
-top at z=2.0) and the deck of the bridge at the level 2 (the top at z=3.0),
-so the road under the bridge has its floor and the car fits below the
-deck.
+The same is true of the tunnel under the road of the row y=242..243: the
+field of the level 0 (the top at z=1.0) runs under the road of the level 1
+and the block at (129,242) has no lid tile, so the car drove on in the
+tunnel.
+
+The same is true of the railway at (120,136): the tracks are a tile of
+their own (the level 2, the top at z=3.0) and the railway runs on the
+deck above them (the level 3, the top at z=4.0, the flat bit 0x1000 but
+no wall bit), so the car drives south into the railway, down the ramp at
+(120,140) into the tunnel (the level 1, the top at z=2.0) and out at
+z=1.0.  The rebuild had stopped the car at y=137.5 with the rule of the
+floor; the engine drives it through the tunnel.
+
+**The rebuild** (`src/renderer/car.rs::drive_player_car`,
+`src/renderer/traffic/drive.rs::move_traffic`): the car is stopped by the
+collision with the walls of the map and with the other cars only.  The
+height of the car is updated first (`update_z_after_move`), so the walls
+are the walls of the level the car is in after the move.
 
 ### 37.14 The emergency radio
 
@@ -4221,7 +4234,7 @@ player takes out of an emergency vehicle is the crew of that vehicle - a
 cop out of the police car, a fireman out of the fire truck and a paramedic
 out of the ambulance.
 
-### 37.16 The four glitches of the bonus stage `ste`
+### 37.16 The glitches of the bonus stage `ste`
 
 The user tested the bonus stage `ste` and found four places where the car
 of the player (and the traffic cars) did not behave like in the game:
@@ -4235,7 +4248,12 @@ of the player (and the traffic cars) did not behave like in the game:
    bridge is one level higher and the car fits below it; the traffic cars
    were stuck there as well.
 
-All four had the same two causes.
+After the first round the user found two more places, both of them a road
+that runs under another road: the car could not drive south under the
+over-road at (115,217) and it could not drive to (130,242).  The cause was
+the rule of the floor (§37.13), which is not in the engine.
+
+All the glitches had the same two causes.
 
 **The corner check was not the shape of the car.**  The rebuild moved the
 four corners of the car from their old place to their new place and asked
@@ -4256,20 +4274,24 @@ comes down from the high ramp in the air is therefore tested against the
 walls of the level it falls into - the wall of the building at (122,158)
 stops it.
 
-The rule of the floor (§37.13) replaces the old rule of the "solid
-ceiling", which was too coarse: it stopped the car under the footbridge
-at (118,186) - the deck of the bridge is one level above the road, and the
-road has its floor - and it let the car into the building at (122,158),
-where the ground of the level 1 and of the level 2 is air (the building is
-a hall).  The floor rule stops the car at the end of the train tracks at
-(120,138) - there is no block with a lid under the railway - and lets it
-drive under the footbridge.
+The rule of the "solid ceiling" was replaced by the rule of the floor: the
+car had to have a **floor** under its wheels - the block it stands on had
+to have a lid tile.  That rule was too coarse in the other direction: it
+stopped the car under the **over-roads** of the stage, where a road of the
+level 1 runs under a road of the level 2 (at (115,217) and at (130,240)).
+The engine has no such rule (§37.13): the tile is only drawn, the
+collision only looks at the wall bits and the height of the car follows
+the ground.  The rule of the floor is gone; the car drives under the
+over-road and through the tunnel under the railway.
 
 The regressions of the four places are in `src/renderer/slope_tests.rs`:
 `the_car_drives_down_the_ramp_at_117_129`,
 `the_car_does_not_drive_through_the_building_wall`,
 `the_car_drives_under_the_footbridge`,
-`the_car_does_not_drive_under_the_train_tracks` and
+`the_car_drives_through_the_tunnel_under_the_railway`,
+`the_car_drives_under_the_over_road_at_115_217`,
+`the_car_drives_under_the_over_road_at_130_240`,
+`the_car_drives_in_the_tunnel_under_the_road_at_130_242` and
 `the_car_does_not_get_partly_inside_a_wall` (the nose of the car stops at
 the line of the wall, it does not cross it).
 

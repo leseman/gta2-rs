@@ -14,8 +14,8 @@ use super::arrows::*;
 use super::*;
 use crate::cars::CarPhysics;
 use crate::renderer::car::{
-    arrow_steer_ang_vel, car_collision_blocks, car_under_map,
-    process_ground_collision_and_surface_type, update_z_after_move, CarBox,
+    arrow_steer_ang_vel, car_collision_blocks, process_ground_collision_and_surface_type,
+    update_z_after_move, CarBox,
 };
 
 /// How far a traffic car may be from the player before it is gone.
@@ -239,18 +239,6 @@ impl MapRenderer {
             if car_collision_blocks(parked_cars, map, index, old, new) {
                 // The car stops where it was
                 // (`CarPhysics::ProcessCollisionAndClampVelocity_55F280`).
-                physics.x = old.x;
-                physics.y = old.y;
-                physics.z = old.z;
-                physics.linvel = (0.0, 0.0);
-                physics.ang_vel = 0.0;
-            } else if car_under_map(map, &physics) {
-                // 6a. The car must not drive under the map: the engine
-                //     leaves a car at its height when the ground above it
-                //     is too high, so the car drives under the map (the end
-                //     of the train tracks of the bonus stage `ste`).  The
-                //     rebuild stops the car instead (a deliberate
-                //     deviation).
                 physics.x = old.x;
                 physics.y = old.y;
                 physics.z = old.z;

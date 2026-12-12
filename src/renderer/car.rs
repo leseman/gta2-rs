@@ -20,7 +20,7 @@ use crate::cars::slope::{
     CarSurface, CarSurfaceType, ZQuery, FALL_SPEED_LIMIT, K_FP_ONE, K_MAX_Z, ONE_64TH,
 };
 use crate::cars::CarPhysics;
-use crate::renderer::car_collision::{car_wall_blocks, car_without_floor};
+use crate::renderer::car_collision::car_wall_blocks;
 use crate::renderer::peds::{emergency_occupant, ped_ground};
 use crate::sty::door_info;
 
@@ -667,17 +667,6 @@ impl MapRenderer {
             physics.z = old.z;
             physics.linvel = (0.0, 0.0);
             physics.ang_vel = 0.0;
-        } else if car_under_map(map, &physics) {
-            // The car must not drive under the map: the engine leaves a car
-            // at its height when the ground above it is too high, so the
-            // car drives under the map (the end of the train tracks of the
-            // bonus stage `ste`).  The rebuild stops the car instead (a
-            // deliberate deviation).
-            physics.x = old.x;
-            physics.y = old.y;
-            physics.z = old.z;
-            physics.linvel = (0.0, 0.0);
-            physics.ang_vel = 0.0;
         }
         let height = physics.z;
 
@@ -725,24 +714,6 @@ impl MapRenderer {
     ) -> bool {
         car_collision_blocks(&self.parked_cars, map, index, old, new)
     }
-}
-
-/// Would the car drive under the map?
-///
-/// The engine drives a car under a deck: the height of the car follows
-/// the ground below it (`CarPhysics::UpdateZPhysics_55AD90`), so a car
-/// drives under the footbridge of the bonus stage `ste`.  A car that
-/// drives over a place without a floor - the end of the train tracks -
-/// would drive under the map; the rebuild stops the car there (a
-/// deliberate deviation, see the notes).
-///
-/// A car that is in the air (falling) is never under the map.
-pub(in crate::renderer) fn car_under_map(map: &GmpMap, physics: &CarPhysics) -> bool {
-    let surface = query_car_surface(map, physics.x, physics.y, physics.z);
-    if surface.kind == CarSurfaceType::Air {
-        return false;
-    }
-    car_without_floor(map, physics.x, physics.y, physics.z)
 }
 
 /// `CarPhysics::ApplyArrowSteerAssist_5626F0`.

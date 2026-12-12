@@ -175,19 +175,22 @@ fn the_ped_drowns_in_the_sea() {
     );
 }
 
-/// The car does not drive under the map through the train tracks.
+/// The car drives through the tunnel under the railway.
 ///
 /// The tracks at (120, 136) are a tile of their own (the level 2, the top
 /// at z=3.0) and the railway runs on the deck above them (the level 3, the
 /// top at z=4.0).  The deck has no wall bits, so the walls of the map do
 /// not stop the car - the engine drives it under the deck
 /// (`CarPhysics::UpdateZPhysics_55AD90` leaves the car at its height when
-/// the ground above it is too high).  The rebuild stops the car instead (a
-/// deliberate deviation): the tracks end at y = 138 and the block below
-/// the railway has no lid there, so there is no floor under the wheels of
-/// the car.
+/// the ground above it is too high).
+///
+/// The road goes on under the railway: the ramp at (120,140) leads down to
+/// the tunnel (the level 1, the top at z=2.0) and the ground falls to
+/// z=1.0 at (120,146).  The engine does not know whether a block has a lid
+/// tile - the tile is only drawn - so the car drives on where the map
+/// draws nothing.
 #[test]
-fn the_car_does_not_drive_under_the_train_tracks() {
+fn the_car_drives_through_the_tunnel_under_the_railway() {
     let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
         return; // The game data is not there.
     };
@@ -197,14 +200,104 @@ fn the_car_does_not_drive_under_the_train_tracks() {
     let z = ground(&map, x, y);
     assert!((z - 3.0).abs() < 0.01, "the tracks are at z=3: {z}");
     drive(&mut renderer, x, y, z, 0.0);
-    let (end_x, end_y, end_z) = drive_ticks(&mut renderer, &map, 120);
+    let (end_x, end_y, end_z) = drive_ticks(&mut renderer, &map, 60);
     assert!(
-        end_y < 138.0,
-        "the car must not drive under the railway: it ended at ({end_x}, {end_y})"
+        end_y > 140.0,
+        "the car must drive under the railway: it stopped at ({end_x}, {end_y})"
     );
     assert!(
-        (end_z - 3.0).abs() < 0.01,
-        "the car must stay on the tracks: it is at z={end_z}"
+        (end_z - 2.0).abs() < 0.01,
+        "the car must be in the tunnel under the railway: it is at z={end_z}"
+    );
+}
+
+/// The car drives under the road that runs over it at (115, 217).
+///
+/// The road of the level 1 (the top at z=2.0) runs from the north to the
+/// south and the road of the level 2 (the top at z=3.0) crosses it at
+/// y=217.  The tile of the level 2 has a flat top face (the tile 110, the
+/// bit 0x1000) but no wall bit, so it does not stop a car - the face mask
+/// of a car is 1024 (`block_face::wall`).
+///
+/// The engine leaves the car at its height when the ground above it is
+/// more than half a tile higher (`CarPhysics::UpdateZPhysics_55AD90`), so
+/// the car drives under the road that runs over it.  The engine does not
+/// know whether the block under the car has a lid tile - the tile is only
+/// drawn - so the road under the over-road does not stop the car either.
+#[test]
+fn the_car_drives_under_the_over_road_at_115_217() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    // The car drives south from the road under the over-road.
+    let x = 115.5;
+    let y = 214.5;
+    let z = ground(&map, x, y);
+    assert!((z - 2.0).abs() < 0.01, "the road is at z=2: {z}");
+    drive(&mut renderer, x, y, z, 0.0);
+    let (end_x, end_y, end_z) = drive_ticks(&mut renderer, &map, 120);
+    assert!(
+        end_y > 219.0,
+        "the car must drive under the over-road: it stopped at ({end_x}, {end_y})"
+    );
+    assert!(
+        (end_z - 2.0).abs() < 0.01,
+        "the car must stay on the road: it is at z={end_z}"
+    );
+}
+
+/// The car drives under the road that runs over it at (130, 240).
+///
+/// The road of the level 1 (the top at z=2.0) runs under the road of the
+/// level 2 (the top at z=3.0) at y=239..241.  The same rule as at
+/// (115,217): the engine leaves the car at its height and the tile of the
+/// over-road has no wall bit, so the car drives on to (130,242).
+#[test]
+fn the_car_drives_under_the_over_road_at_130_240() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    // The car drives south from the road under the over-road.
+    let x = 130.5;
+    let y = 237.5;
+    let z = ground(&map, x, y);
+    assert!((z - 2.0).abs() < 0.01, "the road is at z=2: {z}");
+    drive(&mut renderer, x, y, z, 0.0);
+    let (end_x, end_y, end_z) = drive_ticks(&mut renderer, &map, 60);
+    assert!(
+        end_y > 242.0,
+        "the car must drive under the over-road: it stopped at ({end_x}, {end_y})"
+    );
+    assert!(
+        (end_z - 2.0).abs() < 0.01,
+        "the car must stay on the road: it is at z={end_z}"
+    );
+}
+
+/// The car drives in the tunnel under the road at (130, 242).
+///
+/// The level 1 of the row y=242..243 is a road that runs over the field of
+/// the level 0 (the top at z=1.0), so the field is a tunnel.  The block at
+/// (129,242) has no lid tile - the road above it is drawn over it - and
+/// the engine does not know that: the car drives on.
+#[test]
+fn the_car_drives_in_the_tunnel_under_the_road_at_130_242() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    // The car drives east in the tunnel under the road.
+    let x = 128.5;
+    let y = 242.5;
+    let z = 1.0;
+    drive(&mut renderer, x, y, z, 90.0);
+    let (end_x, end_y, end_z) = drive_ticks(&mut renderer, &map, 90);
+    assert!(
+        end_x > 130.0,
+        "the car must drive in the tunnel under the road: it stopped at ({end_x}, {end_y})"
+    );
+    assert!(
+        (end_z - 1.0).abs() < 0.01,
+        "the car must stay in the tunnel: it is at z={end_z}"
     );
 }
 

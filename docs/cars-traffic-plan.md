@@ -49,8 +49,9 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The **collision of a car with the map is the engine's test** (Phase 3): the
   rotated collision shape of the car is tested against the faces of the
   blocks (`Map_0x370::IsTileBlockedForSprite_4E1E00`), the car is tested
-  after its height was updated, and it may not drive under the map (a
-  deliberate deviation: the car has to have a floor under its wheels).
+  after its height was updated.  The engine has no rule that the car needs
+  a floor under its wheels: the car drives under a deck (the over-roads of
+  the bonus stage `ste`) and through the tunnel under the railway.
 - The traffic still has no scheduled, rendered or controllable driver peds.
   Traffic spawning attaches a lightweight `DriverPed` record; it is not a full
   in-car `Ped`.
@@ -59,7 +60,7 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 621 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 624 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -105,7 +106,7 @@ The phases below add their files to the same place:
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; the two counters of the engine (`mRecycledCars`, `mProtoRecycledCars`), the five cases of `MakeTrafficForCurrCamera` and the fallback `SpawnTrafficCarFacing` are in; the police cars of the engine (`TryBeginRoadblock`, the police crews) are not. |
 | Traffic AI | Partial | `traffic/ai.rs`, `traffic/route.rs`, `traffic/drive.rs` | The port of `CarAI` drives the traffic with the physics of the car: the arrows of the road, the lane keeping, the obstacles in the way, the speed control and the turns at the junctions are in; the chase state machine, the traffic lights, the lane change (`DetectCarAhead_44D1D0`), the roadblock objects and the ped reactions are not. |
-| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `cars/slope.rs`, `renderer/car.rs`, `renderer/car_collision.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step), the slopes and the height of the car (`UpdateZPhysics`, `HandleGravityOnSlope`, `mSurfaceType`, `mAirZVel`, `mZVel`); the collision with the map is the engine's test of the collision shape of the car against the faces of the blocks (`IsTileBlockedForSprite_4E1E00`), the trailers and the engine sound are missing.  The car does not drive under the map (a deliberate deviation: the car has to have a floor under its wheels). |
+| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `cars/slope.rs`, `renderer/car.rs`, `renderer/car_collision.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step), the slopes and the height of the car (`UpdateZPhysics`, `HandleGravityOnSlope`, `mSurfaceType`, `mAirZVel`, `mZVel`); the collision with the map is the engine's test of the collision shape of the car against the faces of the blocks (`IsTileBlockedForSprite_4E1E00`), the trailers and the engine sound are missing.  The car drives under a deck and through a tunnel, as the engine does: the engine does not know whether the block under the car has a lid tile. |
 | Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs`, `docs/game-re.md:1680-1706` | Health `100` is invented; the original damage scale (0..32000) and its thresholds are known but not used; no burning wreck, blast radius, collision damage, fire, or damaged-car deltas. |
 | Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. The driver of a car that the player took is a real pedestrian that runs away (`PedManager::SpawnRunAwayGuy`); in an emergency vehicle it is the crew of that vehicle (a cop, a fireman or a paramedic, `PedKind::Emergency`). `PedKind::CarThief` exists but its objective is not implemented. |
 | Car radio | Partial | `game/audio.rs`, `cars/models.rs` | The radio of the car of the player is a station of the game; the emergency vehicles play the emergency channel 101 (`GTAudio\101A.wav`) and cannot change it (`IsPoliceOrServiceVehicle_57F090`, `ChooseRadioEmitterForVehicle_57E6C0`); the radio of the other cars is not modelled. |
@@ -204,7 +205,8 @@ The first ten defects were found by the review of the traffic; the ones with a
     `CarPhysics::UpdateZPhysics_55AD90` does not lift a car when the ground
     above it is more than half a tile higher.  On the railway of `ste` the
     car drove under the deck of the tracks.  The rebuild stops the car
-    instead (a deliberate deviation, see Phase 3).
+    instead (a deliberate deviation, see Phase 3).  **The deviation is
+    gone**: the rule of the engine is the only rule (see defect 18).
 
 14. **[fixed] The player drowns on low tiles.**
     The rebuild asked for the block the ped stands on; the engine asks for
@@ -252,6 +254,24 @@ The first ten defects were found by the review of the traffic; the ones with a
     (the block it stands on has to have a lid tile): the car drives under
     the footbridge and stops at the end of the train tracks at (120,138),
     where there is no floor.
+
+18. **[fixed] The rule of the "floor" was not in the engine.**
+    The engine does not know whether the block under the car has a **lid
+    tile**: the tile is only drawn, the collision of the car only looks at
+    the wall bits of the faces (`Map_0x370::IsTileBlockedForSprite_4E1E00`
+    with the mask 1024) and the height of the car follows the ground
+    (`CarPhysics::UpdateZPhysics_55AD90`).  The rule of the floor stopped
+    the car under the over-roads of the bonus stage `ste` - at (115,217)
+    and at (130,240) - where the road runs under another road: the block
+    under the car has no lid tile there, because the road above it is
+    drawn over it.  The user found both places: the car could not drive
+    south under the over-road.  The rule is gone; the car drives under the
+    over-road and through the tunnel under the railway, as the engine
+    does.  The regressions are `the_car_drives_under_the_over_road_at_115_217`,
+    `the_car_drives_under_the_over_road_at_130_240`,
+    `the_car_drives_in_the_tunnel_under_the_road_at_130_242` and
+    `the_car_drives_through_the_tunnel_under_the_railway` in
+    `src/renderer/slope_tests.rs`.
 
 ## Phased plan
 
@@ -417,18 +437,17 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
   (`CarPhysics::ApplyMovementStep_2895` -> `UpdateZPhysics_55AD90` ->
   `SweepTestMovementForCollision`): the walls are the walls of the level
   the car is in after the move.
-* The car must not end up **under the map**: the engine only looks at the
-  wall bits of the faces, so a car can drive into a block without walls and
-  stays under it (`CarPhysics::UpdateZPhysics_55AD90` does not lift a car
-  when the ground above it is more than half a tile higher) - the user found
-  this on the railway of `ste`, where the car drove under the deck of the
-  tracks.  The rebuild stops the car instead (a deliberate deviation): the
-  car has to have a **floor** under its wheels - the block it stands on
-  has to have a lid tile (`renderer::car_collision::car_without_floor`,
-  `renderer::car::car_under_map`).  The check runs after the height of the
-  car was updated (so a ramp still works) and skips a car that is in the
-  air; it lets the car drive under the footbridge of `ste` at (118,186)
-  and stops it at the end of the train tracks at (120,138).
+* The car drives **under a deck** and through a tunnel, as the engine does:
+  the engine only looks at the wall bits of the faces, so a car can drive
+  into a block without walls and stays under it
+  (`CarPhysics::UpdateZPhysics_55AD90` does not lift a car when the ground
+  above it is more than half a tile higher).  The engine does not know
+  whether the block under the car has a **lid tile** - the tile is only
+  drawn - so the road under the over-roads of the bonus stage `ste` (at
+  (115,217) and at (130,240)) and the tunnel under the railway (at
+  (120,138)) are roads the car drives on.  The rule of the floor that the
+  rebuild had (`renderer::car_collision::car_without_floor`,
+  `renderer::car::car_under_map`) is gone.
 * The slopes and the height of the car (`src/cars/slope.rs`, applied to the
   player's car in `renderer/car.rs::drive_player_car` and to the traffic in
   `renderer/traffic/drive.rs::move_traffic`, both after `CarPhysics::step`):

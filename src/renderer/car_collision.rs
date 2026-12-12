@@ -27,8 +27,7 @@
 //!   a partial block (the slope bits `0xD4..=0xF4`) is air.
 
 use crate::map::{
-    block_gradient, face_tile, face_wall, slope_gradient, BlockType, EffectiveBlock, GmpMap,
-    SlopeDirection,
+    block_gradient, face_wall, slope_gradient, BlockType, EffectiveBlock, GmpMap, SlopeDirection,
 };
 
 use super::car::CarBox;
@@ -79,26 +78,6 @@ pub(in crate::renderer) fn car_wall_blocks(
     // of the area around it (`Map_0x370::SpriteHitsBlockFacesInArea_4E1A30`).
     let in_air = !on_ground && !is_gradient_slope_at(map, tile_x, tile_y, tile_z);
     movement_region_blocked(map, &corners, tile_x, tile_y, tile_z, in_air)
-}
-
-/// Would the car drive under the map?
-///
-/// The engine lets a car drive under a deck: the height of the car
-/// follows the ground below it (`CarPhysics::UpdateZPhysics_55AD90`), so a
-/// car drives under the footbridge of the bonus stage `ste`.  A car that
-/// drives over a place without a floor - the end of the train tracks -
-/// would drive under the map; the rebuild stops the car there (a
-/// deliberate deviation, see the notes).
-///
-/// The floor of a car is the block it stands on: the block under its
-/// wheels has to have a lid, otherwise nothing is drawn under the car.
-pub(in crate::renderer) fn car_without_floor(map: &GmpMap, x: f32, y: f32, z: f32) -> bool {
-    let Some((_, block)) = map.block_under_level(x, y, z) else {
-        // No ground under the car: it is in the air.
-        return false;
-    };
-    // A block without a lid tile has no floor.
-    face_tile(block.lid) == 0
 }
 
 /// `Map_0x370::IsMovementRegionBlocked_4E4460` (map_0x370.cpp:2255).
