@@ -3649,12 +3649,12 @@ change of the engine
 and the heading tests of `ReactToNearbyCar_451980`, the objects of the map
 (the roadblocks and the pedestrian crossing markers), the police and gang
 cars (the chase state machine `UpdateStateMachine_44E560`), the traffic
-lights and the engine sound.  The collision of the car with the map is a
-check of the corners of the car, not the sweep of the engine, and the
-slopes, the air state and the trailers are missing.  The collision between
-the cars is one way: the car of the player stops the traffic, but the
+lights and the engine sound.  The collision of the car with the **map** is
+the test of the engine (§37.13): the collision shape of the car against the
+faces of the blocks.  The collision between the **cars** is one way and uses
+axis-aligned boxes: the car of the player stops the traffic, but the
 traffic drives through the car of the player, because the rebuild does not
-give the impulse to the other car.
+give the impulse to the other car.  The trailers are missing too.
 
 The plan for all of this is in `docs/cars-traffic-plan.md`; the phases 3
 to 7 of that plan are written against the functions of the decompiled
@@ -4046,9 +4046,43 @@ the car is in - and the face mask of the car is `gFaceCollisionMask` =
 1024 = `block_face::wall` (0x400).  The bits 0x1000 (`flat`) and 0x800
 (`bullet_wall`) do not stop a car.
 
-`IsTileBlockedForSprite_4E1E00` looks at the **destination** tile and at
-its **neighbours**, and it has three rules for the slopes that the rebuild
-did not know:
+**The shape of the car is a rectangle, the faces of the map are lines.**
+The corners of the collision shape of the sprite are rotated with its
+heading (`SpriteShape::UpdateRotatedBoundingBox_5A3550`, sprite.cpp:2500;
+`Fix16_Point::RotateByAngle`: `x' = x cos + y sin`, `y' = -x sin + y cos`),
+and the shape is tested against the faces of the blocks:
+
+* a **horizontal** face (the north and the south face of a block) is a
+  horizontal line: `Sprite::CheckBBoxScanlineIntersection_5A0970`
+  (sprite.cpp:1740) asks the four edges of the shape for their
+  intersection with it (`ComputeScanlineIntersectionY`, sprite.cpp:436);
+* a **vertical** face (the west and the east face of a block) is a vertical
+  line: `Sprite::HitTestVerticalLine_5A0EF0` (sprite.cpp:1838) does the
+  same (`ComputeScanlineIntersectionX`, sprite.cpp:472).
+
+So a car that drives along a wall hits it with its **side** and not only
+with its four corners - this is what the rebuild was missing.
+
+**The region of the car.**  The bounding box of the rotated shape is the
+region of the car (`SpriteShape::SetCurrentRect_5A4D90`, sprite.cpp:2628 ->
+`Fix16_Rect::DoSetCurrentRect`, Fix16_Rect.cpp:19: the bounds of the shape
+rounded down into the globals `gSpriteGrid_left`, `gSpriteGrid_right`,
+`gSpriteGrid_top` and `gSpriteGrid_bottom`).
+`Map_0x370::IsMovementRegionBlocked_4E4460` (map_0x370.cpp:2255) asks
+`IsTileBlockedForSprite_4E1E00` about
+
+* the tile the car is in, with the region `tile_x - 1 .. tile_x + 1` (the
+  width) or `tile_y - 1 .. tile_y + 1` (the length), when the car is wide
+  or long;
+* the tile at the edge of the region (the east, the west, the south or the
+  north edge), with the level of that edge - the level the neighbour of the
+  top step of a slope is looked up (`sEastTileZ`, `sWestTileZ`,
+  `sSouthTileZ`, `sNorthTileZ`, the statics of map_0x370.cpp);
+* the tile the car is in, with the whole region, when the car is small.
+
+`Map_0x370::IsTileBlockedForSprite_4E1E00` looks at the **destination**
+tile and at its **neighbours**, and it has three rules for the slopes that
+the rebuild did not know:
 
 * the face of the **top step** of a slope (the gradient level 0) on its
   **high side** is the face of the block **above** the slope - the face of
@@ -4058,10 +4092,30 @@ did not know:
 * the neighbour on the high side of a top step is looked up **one level
   higher** than the level of the car.
 
+The diagonal neighbours are the corners of the region: the north west,
+north east, south west and south east blocks are only asked when both of
+the region conditions hold (`sWestTileZ <= sNorthTileZ` and the like), and
+they are looked up at the higher of the two levels.
+
 `Map_0x370::GetEffectiveBlock_4DFE60` (map_0x370.cpp:794) answers the
 lookup: a **partial** block (the slope bits 0xD4..=0xF4) is air for the
 collision, a **tridiagonal** block (the slope bits 0xC4..=0xD0) is a
-**solid** block (all of its faces are walls).
+**solid** block (all of its faces are walls, the engine's `sBlockInfo2`).
+
+**A car in the air** is tested against every wall of the area around it:
+`Map_0x370::IsTileBlockedForSprite_4E1E00` asks
+`Map_0x370::SpriteHitsBlockFacesInArea_4E1A30` (map_0x370.cpp:1779) when
+the car is not on the ground (`Map_0x370::IsZOnGround_4E4DB0`,
+map_0x370.cpp:2771) and not on a gradient slope
+(`Map_0x370::IsGradientSlopeAt`, map_0x370.hpp:740).
+
+**The order of the tick.**  The engine moves the car and updates its
+height **before** it tests the collision:
+`CarPhysics::ApplyMovementStep_2895` (CarPhysics.cpp:2895) moves x and y
+and calls `UpdateZPhysics_55AD90`, and only then comes
+`CarPhysics::SweepTestMovementForCollision` (CarPhysics.cpp:1485).  The
+walls are therefore the walls of the level the car is in **after** the
+move, and the car is tested at its new place.
 
 The case of the bonus stage `ste` that the user found: the ramp at
 (179,243) is an east gradient of size 2 on the level 1 (the gradient level
@@ -4070,12 +4124,17 @@ wall bit, but the block **above** it (the level 2) has no wall on that
 face, so the engine lets the car descend the ramp - the rebuild stopped the
 car there.
 
-**The rebuild** (`src/map.rs`: `car_wall_blocks_move`,
-`car_wall_blocks_crossing`, `car_face_blocks`, `slope_rises_to`,
-`slope_is_top_step`; `src/renderer/car.rs`: `car_collision_blocks`): the
-faces of the crossed boundary are checked with the rules above, the level
-of the check is `floor(z)` of the car, and the neighbour on the high side
-of a top step is looked up one level higher.
+**The rebuild** (`src/renderer/car_collision.rs`): the port of
+`IsMovementRegionBlocked_4E4460`, `IsTileBlockedForSprite_4E1E00` and
+`SpriteHitsBlockFacesInArea_4E1A30`, with the rotated corners of the car
+(`renderer::car::CarBox::world_corners`) tested against the faces of the
+blocks (`hits_horizontal`, `hits_vertical`), the blocks of the map read as
+the collision sees them (`GmpMap::effective_block`, the port of
+`GetEffectiveBlock_4DFE60`) and the gradient of a block
+(`map::block_gradient`).  The module is called from
+`renderer::car::car_collision_blocks` for the car of the player and for the
+traffic, after the height of the car was updated
+(`renderer::car::update_z_after_move`).
 
 **The car under the map.**  The engine only looks at the **wall bits** of
 the faces, so a car can drive into a block without walls - and then it is
@@ -4090,19 +4149,20 @@ the deck above them (the level 3, the top at z=4.0, the flat bit 0x1000
 but no wall bit), so nothing stopped the car from driving south into the
 railway - it ended up at y=138.75 with z=3.0 under the map.
 
-The rebuild stops the car instead (a deliberate deviation):
-`GmpMap::solid_ceiling` (the height of the solid ground of a block: a
-flat block fills its level, a gradient slope is filled below its lid, a
-tridiagonal block is solid, a partial block and air are not) and
-`GmpMap::car_inside_solid_ground` (the solid ground reaches more than
-`MAX_STEP_UP` = half a tile above the feet of the car).  The check runs
-after `update_z_after_move`, so the car still climbs a ramp (the engine
-follows the ground when it is less than half a tile above the car), and
-the corners of the car are checked as well, so the nose of the car does
-not go under a deck.  `renderer::car::car_inside_map` is called for the
-car of the player (`drive_player_car`) and for the traffic
-(`renderer::traffic::drive::move_traffic`); a car that would end up inside
-the map keeps its place and loses its speed.
+The rebuild stops the car instead (a deliberate deviation): the car has to
+have a **floor** under its wheels - the block it stands on
+(`GmpMap::block_under_level`) has to have a lid tile, otherwise nothing is
+drawn under the car (`renderer::car_collision::car_without_floor`,
+`renderer::car::car_under_map`).  The check runs after
+`update_z_after_move`, so the car still climbs a ramp (the engine follows
+the ground when it is less than half a tile above the car), and a car in
+the air is never under the map.
+
+The rule of the floor is also what lets the car drive **under the
+footbridge** of `ste` at (118,186): the road there is at the level 1 (the
+top at z=2.0) and the deck of the bridge at the level 2 (the top at z=3.0),
+so the road under the bridge has its floor and the car fits below the
+deck.
 
 ### 37.14 The emergency radio
 
@@ -4160,6 +4220,56 @@ The remaps are `blue_police` 0, `army` 4, `zaibatsu` 8, `fireman` 14 and
 player takes out of an emergency vehicle is the crew of that vehicle - a
 cop out of the police car, a fireman out of the fire truck and a paramedic
 out of the ambulance.
+
+### 37.16 The four glitches of the bonus stage `ste`
+
+The user tested the bonus stage `ste` and found four places where the car
+of the player (and the traffic cars) did not behave like in the game:
+
+1. the car **struggled on the ramp** at (117,129) - it could not get down
+   the ramp to the west;
+2. the car **jumped off the high ramp** at (121,150), went through the
+   **wall of the building** at (122,158) and ended up **under the map**;
+3. the cars could get **partly inside a wall** - and under the map with it;
+4. the car got **stuck under the pedestrian bridge** at (118,186) - the
+   bridge is one level higher and the car fits below it; the traffic cars
+   were stuck there as well.
+
+All four had the same two causes.
+
+**The corner check was not the shape of the car.**  The rebuild moved the
+four corners of the car from their old place to their new place and asked
+the map whether the line between them crossed a wall.  The engine tests
+the **whole** collision shape of the car against the faces of the map
+(§37.13), so a car that drives along a wall hits it with its side and a
+car that drives into a wall stops **before** it is inside it.  The rebuild
+now ports the engine's test: the rotated rectangle of the car is tested
+against the horizontal and the vertical faces of the blocks
+(`renderer::car_collision`).
+
+**The order of the tick was wrong.**  The rebuild tested the collision
+with the height the car had **before** the move and updated the height
+afterwards.  The engine moves the car, updates its height
+(`UpdateZPhysics_55AD90`) and only then tests the collision, so the car is
+tested against the walls of the level it is in after the move.  A car that
+comes down from the high ramp in the air is therefore tested against the
+walls of the level it falls into - the wall of the building at (122,158)
+stops it.
+
+The rule of the floor (§37.13) replaces the old rule of the "solid
+ceiling", which was too coarse: it stopped the car under the footbridge
+at (118,186) - the deck of the bridge is one level above the road, and the
+road has its floor - and it let the car into the building at (122,158),
+where the ground of the level 1 and of the level 2 is air (the building is
+a hall).  The floor rule stops the car at the end of the train tracks at
+(120,138) - there is no block with a lid under the railway - and lets it
+drive under the footbridge.
+
+The regressions of the four places are in `src/renderer/slope_tests.rs`:
+`the_car_drives_down_the_ramp_at_117_129`,
+`the_car_does_not_drive_through_the_building_wall`,
+`the_car_drives_under_the_footbridge` and
+`the_car_does_not_drive_under_the_train_tracks`.
 
 ## 38. The credits roll **[implemented in gta2-rs]**
 

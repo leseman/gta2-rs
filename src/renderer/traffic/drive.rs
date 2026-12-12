@@ -14,7 +14,7 @@ use super::arrows::*;
 use super::*;
 use crate::cars::CarPhysics;
 use crate::renderer::car::{
-    arrow_steer_ang_vel, car_collision_blocks, car_inside_map,
+    arrow_steer_ang_vel, car_collision_blocks, car_under_map,
     process_ground_collision_and_surface_type, update_z_after_move, CarBox,
 };
 
@@ -218,39 +218,42 @@ impl MapRenderer {
             physics.step_with_arrow_steer_assist(|physics| {
                 arrow_steer_ang_vel(map, physics, car_height_px, true)
             });
+
+            // 5. The height of the car follows the slopes of the map; in
+            //    the air the car falls; on a slope the car slides downhill
+            //    (`UpdateZPhysics`, `HandleGravityOnSlope`).  The engine
+            //    updates the height before it tests the collision, so the
+            //    walls are the walls of the level the car is in after the
+            //    move.
+            update_z_after_move(map, &mut physics);
             let new = CarBox {
                 x: physics.x,
                 y: physics.y,
                 angle: physics.theta,
-                z,
+                z: physics.z,
                 half_w,
                 half_h,
             };
 
-            // 5. The collision with the map and with the other cars.
+            // 6. The collision with the map and with the other cars.
             if car_collision_blocks(parked_cars, map, index, old, new) {
                 // The car stops where it was
                 // (`CarPhysics::ProcessCollisionAndClampVelocity_55F280`).
                 physics.x = old.x;
                 physics.y = old.y;
+                physics.z = old.z;
                 physics.linvel = (0.0, 0.0);
                 physics.ang_vel = 0.0;
-            }
-
-            // 6. The height of the car follows the slopes of the map; in
-            //    the air the car falls; on a slope the car slides downhill
-            //    (`UpdateZPhysics`, `HandleGravityOnSlope`).
-            update_z_after_move(map, &mut physics);
-
-            // 6a. The car must not end up inside the map: the engine
-            //     leaves a car at its height when the ground above it is
-            //     too high, so the car drives under the map (the railway
-            //     of the bonus stage `ste`).  The rebuild stops the car
-            //     instead (a deliberate deviation).
-            if car_inside_map(map, &physics, half_w, half_h) {
+            } else if car_under_map(map, &physics) {
+                // 6a. The car must not drive under the map: the engine
+                //     leaves a car at its height when the ground above it
+                //     is too high, so the car drives under the map (the end
+                //     of the train tracks of the bonus stage `ste`).  The
+                //     rebuild stops the car instead (a deliberate
+                //     deviation).
                 physics.x = old.x;
                 physics.y = old.y;
-                physics.z = z;
+                physics.z = old.z;
                 physics.linvel = (0.0, 0.0);
                 physics.ang_vel = 0.0;
             }

@@ -9,8 +9,9 @@
 //! is a sweep of the collision shape of the sprite
 //! (`Sprite::CheckSpriteMovementRegion_5A2500`,
 //! `SpriteGrid::CheckRectForCollisions_477F60`).  The rebuild checks the
-//! corners of the car against the walls of the map and against the other
-//! cars, and stops the car when it is blocked.
+//! collision shape of the car against the walls of the map
+//! (`renderer::car_collision`) and against the other cars, and stops the
+//! car when it is blocked.
 
 use super::*;
 use crate::cars::doors::door_world_position;
@@ -19,6 +20,7 @@ use crate::cars::slope::{
     CarSurface, CarSurfaceType, ZQuery, FALL_SPEED_LIMIT, K_FP_ONE, K_MAX_Z, ONE_64TH,
 };
 use crate::cars::CarPhysics;
+use crate::renderer::car_collision::{car_wall_blocks, car_without_floor};
 use crate::renderer::peds::{emergency_occupant, ped_ground};
 use crate::sty::door_info;
 
@@ -642,11 +644,18 @@ impl MapRenderer {
         physics.step();
 
         // The collision with the map and with the other cars.
+        //
+        // The engine moves the car and updates its height before it
+        // tests the collision (`CarPhysics::ApplyMovementStep_2895` ->
+        // `UpdateZPhysics_55AD90` -> `SweepTestMovementForCollision_55C3B0`),
+        // so the walls are the walls of the level the car is in **after**
+        // the move.
+        update_z_after_move(map, &mut physics);
         let new = CarBox {
             x: physics.x,
             y: physics.y,
             angle: physics.theta,
-            z,
+            z: physics.z,
             half_w,
             half_h,
         };
@@ -655,21 +664,18 @@ impl MapRenderer {
             // ProcessCollisionAndClampVelocity_55F280`).
             physics.x = old.x;
             physics.y = old.y;
+            physics.z = old.z;
             physics.linvel = (0.0, 0.0);
             physics.ang_vel = 0.0;
-        }
-        // The height of the car follows the slopes of the map; in the air
-        // the car falls; on a slope the car slides downhill
-        // (`UpdateZPhysics`, `HandleGravityOnSlope`).
-        update_z_after_move(map, &mut physics);
-        // The car must not end up inside the map: the engine leaves a car
-        // at its height when the ground above it is too high, so the car
-        // drives under the map (the railway of the bonus stage `ste`).
-        // The rebuild stops the car instead (a deliberate deviation).
-        if car_inside_map(map, &physics, half_w, half_h) {
+        } else if car_under_map(map, &physics) {
+            // The car must not drive under the map: the engine leaves a car
+            // at its height when the ground above it is too high, so the
+            // car drives under the map (the end of the train tracks of the
+            // bonus stage `ste`).  The rebuild stops the car instead (a
+            // deliberate deviation).
             physics.x = old.x;
             physics.y = old.y;
-            physics.z = z;
+            physics.z = old.z;
             physics.linvel = (0.0, 0.0);
             physics.ang_vel = 0.0;
         }
@@ -721,46 +727,22 @@ impl MapRenderer {
     }
 }
 
-/// Whether the car would be inside the map.
+/// Would the car drive under the map?
 ///
-/// The engine only looks at the wall bits of the faces of the level the car
-/// is in (`Map_0x370::IsTileBlockedForSprite_4E1E00`), so a car can drive
-/// into a block without walls - under the map.  The rebuild stops the car
-/// before that happens (a deliberate deviation, see the notes).
+/// The engine drives a car under a deck: the height of the car follows
+/// the ground below it (`CarPhysics::UpdateZPhysics_55AD90`), so a car
+/// drives under the footbridge of the bonus stage `ste`.  A car that
+/// drives over a place without a floor - the end of the train tracks -
+/// would drive under the map; the rebuild stops the car there (a
+/// deliberate deviation, see the notes).
 ///
-/// The corners of the car are checked as well: the nose of the car must
-/// not go under a deck (the railway of the bonus stage `ste`).
-///
-/// A car that is in the air (falling) is never inside the ground.
-pub(in crate::renderer) fn car_inside_map(
-    map: &GmpMap,
-    physics: &CarPhysics,
-    half_w: f32,
-    half_h: f32,
-) -> bool {
+/// A car that is in the air (falling) is never under the map.
+pub(in crate::renderer) fn car_under_map(map: &GmpMap, physics: &CarPhysics) -> bool {
     let surface = query_car_surface(map, physics.x, physics.y, physics.z);
     if surface.kind == CarSurfaceType::Air {
         return false;
     }
-    if map.car_inside_solid_ground(physics.x, physics.y, physics.z) {
-        return true;
-    }
-    // The corners of the collision shape of the car.
-    let car = CarBox {
-        x: physics.x,
-        y: physics.y,
-        angle: physics.theta,
-        z: physics.z,
-        half_w,
-        half_h,
-    };
-    for corner in car.corners() {
-        let (x, y) = car.corner(corner);
-        if map.car_inside_solid_ground(x, y, physics.z) {
-            return true;
-        }
-    }
-    false
+    car_without_floor(map, physics.x, physics.y, physics.z)
 }
 
 /// `CarPhysics::ApplyArrowSteerAssist_5626F0`.
@@ -868,6 +850,10 @@ pub(in crate::renderer) fn arrow_steer_ang_vel(
 /// The traffic uses the same check as the car of the player, so the check
 /// is a free function: the traffic moves the cars one after the other and
 /// needs the cars of the world while it changes them.
+///
+/// The walls of the map are tested against the collision shape of the car
+/// (`renderer::car_collision`: `Sprite::CheckSpriteMovementRegion_5A2500`),
+/// the other cars against the boxes of their footprints.
 pub(in crate::renderer) fn car_collision_blocks(
     cars: &[ParkedCarSprite],
     map: &GmpMap,
@@ -875,18 +861,11 @@ pub(in crate::renderer) fn car_collision_blocks(
     old: CarBox,
     new: CarBox,
 ) -> bool {
-    // The four corners of the car, in the frame of the car.
-    for corner in old.corners() {
-        let from = old.corner(corner);
-        let to = new.corner(corner);
-        // The cars use the rule of the sprite movement region of the
-        // engine (`Map_0x370::IsTileBlockedForSprite_4E1E00`), not the rule
-        // of the pedestrians: the face of the top step of a slope is the
-        // face of the block above the slope, so the car can drive down a
-        // ramp.
-        if map.car_wall_blocks_move(from.0, from.1, to.0, to.1, old.z) {
-            return true;
-        }
+    // The walls of the map: the collision shape of the car against the
+    // faces of the blocks (`Map_0x370::IsTileBlockedForSprite_4E1E00`).
+    // The engine tests the car at its new place and at its new height.
+    if car_wall_blocks(map, &new, new.z, is_z_on_ground(map, new.x, new.y, new.z)) {
+        return true;
     }
     // The other cars: the box of the car against the box of the other
     // car.  The engine uses the rotated shapes of the sprites
@@ -985,5 +964,15 @@ impl CarBox {
             self.x + corner.0 * cos + corner.1 * sin,
             self.y - corner.0 * sin + corner.1 * cos,
         )
+    }
+
+    /// The four corners of the collision shape of the car, in world
+    /// coordinates.
+    ///
+    /// The engine rotates the corners of the shape with the heading of the
+    /// sprite (`SpriteShape::UpdateRotatedBoundingBox_5A4D90`,
+    /// sprite.cpp:2500).
+    pub(in crate::renderer) fn world_corners(&self) -> [(f32, f32); 4] {
+        self.corners().map(|corner| self.corner(corner))
     }
 }

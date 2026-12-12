@@ -183,7 +183,9 @@ fn the_ped_drowns_in_the_sea() {
 /// not stop the car - the engine drives it under the deck
 /// (`CarPhysics::UpdateZPhysics_55AD90` leaves the car at its height when
 /// the ground above it is too high).  The rebuild stops the car instead (a
-/// deliberate deviation).
+/// deliberate deviation): the tracks end at y = 138 and the block below
+/// the railway has no lid there, so there is no floor under the wheels of
+/// the car.
 #[test]
 fn the_car_does_not_drive_under_the_train_tracks() {
     let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
@@ -197,12 +199,93 @@ fn the_car_does_not_drive_under_the_train_tracks() {
     drive(&mut renderer, x, y, z, 0.0);
     let (end_x, end_y, end_z) = drive_ticks(&mut renderer, &map, 120);
     assert!(
-        end_y < 137.0,
+        end_y < 138.0,
         "the car must not drive under the railway: it ended at ({end_x}, {end_y})"
     );
     assert!(
         (end_z - 3.0).abs() < 0.01,
         "the car must stay on the tracks: it is at z={end_z}"
+    );
+}
+
+/// The car drives under the footbridge at (118, 186).
+///
+/// The bridge is a deck one level above the road: the road is at the level
+/// 1 (the top at z=2.0) and the deck at the level 2 (the top at z=3.0).
+/// The car fits under it: the engine leaves the car at the height of the
+/// road when the ground above it is too high
+/// (`CarPhysics::UpdateZPhysics_55AD90`).
+#[test]
+fn the_car_drives_under_the_footbridge() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    let x = 118.5;
+    let y = 183.5;
+    let z = ground(&map, x, y);
+    assert!((z - 2.0).abs() < 0.01, "the road is at z=2: {z}");
+    drive(&mut renderer, x, y, z, 0.0);
+    let (end_x, end_y, end_z) = drive_ticks(&mut renderer, &map, 120);
+    assert!(
+        end_y > 187.0,
+        "the car must drive under the footbridge: it stopped at ({end_x}, {end_y})"
+    );
+    assert!(
+        (end_z - 2.0).abs() < 0.01,
+        "the car must stay on the road: it is at z={end_z}"
+    );
+}
+
+/// The car does not drive through the wall of the building at (122, 158).
+///
+/// The building is east of the ramp at (121, 158): its wall is the left
+/// face of the block at (122, 158).  The engine tests the collision shape
+/// of the car against the faces of the map
+/// (`Sprite::CheckSpriteMovementRegion_5A2500`), so the car stops at the
+/// wall - also when it comes down from the ramp in the air.
+#[test]
+fn the_car_does_not_drive_through_the_building_wall() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    // The car drives south from the top of the ramp at (121, 150).
+    let x = 121.5;
+    let y = 150.5;
+    let z = ground(&map, x, y);
+    drive(&mut renderer, x, y, z, 0.0);
+    let (end_x, end_y, end_z) = drive_ticks(&mut renderer, &map, 180);
+    assert!(
+        end_x < 122.0,
+        "the car must not drive through the wall: it ended at ({end_x}, {end_y})"
+    );
+    assert!(
+        end_z > 1.0,
+        "the car must not end up under the map: it is at z={end_z}"
+    );
+}
+
+/// The car drives down the ramp at (117, 129) to the west.
+///
+/// The ramp is a slope that rises to the east: the top step of the slope
+/// is at the level 2 and the block above it has the wall of the platform.
+/// The engine looks the neighbour of the top step of a slope up one level
+/// higher and asks the block **above** the slope for the face on the side
+/// the slope rises to (`Map_0x370::IsTileBlockedForSprite_4E1E00`), so the
+/// car can drive down the ramp.
+#[test]
+fn the_car_drives_down_the_ramp_at_117_129() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    // The car starts on the platform at the top of the ramp.
+    let x = 118.5;
+    let y = 129.5;
+    let z = ground(&map, x, y);
+    drive(&mut renderer, x, y, z, 270.0);
+    let (end_x, _, end_z) = drive_ticks(&mut renderer, &map, 120);
+    assert!(
+        end_x < 117.0,
+        "the car must get down the ramp: it stopped at x={end_x} (z={end_z})"
     );
 }
 

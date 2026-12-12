@@ -6433,7 +6433,7 @@ fn traffic_map(roads: &[(i32, i32, u8)]) -> GmpMap {
             right: 0,
             top: 0,
             bottom: 0,
-            lid: 0,
+            lid: 5,
             arrows,
             slope_type: 1, // a road
         });

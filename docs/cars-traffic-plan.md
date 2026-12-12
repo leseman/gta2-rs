@@ -46,6 +46,11 @@ Traffic is a **partial implementation**, not an engine-faithful one:
   out of them is their crew - a cop, a fireman or a paramedic
   (`Police::SpawnCrewInCar`, `Firefighters.cpp:171`,
   `AmbulanceService.cpp:318`).
+- The **collision of a car with the map is the engine's test** (Phase 3): the
+  rotated collision shape of the car is tested against the faces of the
+  blocks (`Map_0x370::IsTileBlockedForSprite_4E1E00`), the car is tested
+  after its height was updated, and it may not drive under the map (a
+  deliberate deviation: the car has to have a floor under its wheels).
 - The traffic still has no scheduled, rendered or controllable driver peds.
   Traffic spawning attaches a lightweight `DriverPed` record; it is not a full
   in-car `Ped`.
@@ -80,6 +85,7 @@ The phases below add their files to the same place:
 | 3 | `src/cars/player.rs` | the controls of the player behind the wheel |
 | 3 | `src/cars/doors.rs` | the doors of the cars: the offsets of the `CARI` section and the place of a door in the world |
 | 3 | `src/renderer/car.rs` | the car of the player: the physics on the logic tick, the collision with the map and with the other cars, the camera |
+| 3 | `src/renderer/car_collision.rs` | the collision of a car with the walls of the map: the region of the car, the faces of the blocks and the rules of the slopes |
 | 4 | `src/renderer/traffic/ai.rs` | the AI of the traffic: the arrows of the road, the lane keeping, the obstacles in the way and the speed control |
 | 4 | `src/renderer/traffic/route.rs` | the junction graph (`RGEN` chunk of the map) and the route search of `RouteFinder` |
 | 5 | `src/cars/damage.rs` | the damage of the cars, the wrecks, the `DELS`/`DELX` deltas and the blast damage |
@@ -94,12 +100,12 @@ The phases below add their files to the same place:
 | `CARI` data | Implemented (read) | `sty.rs`, `src/cars.rs`, `src/cars/doors.rs` | The `CARI` fields `passengers`, `wreck`, wheel/window offsets, `info_flags_2`, `doors`, remaps and flags are read; which are *used* by the game is per feature.  The bits of `info_flags` and `info_flags_2` have the names of the engine (`CarInfoFlag`, `CarInfoFlag2`), and the doors are used when the player gets in and out of a car. |
 | Script parked cars | Partial | `scr.rs`, `renderer.rs` | The scripted trailer field `mTrailerId` at offset `0x1E` is parsed; cab+trailer spawning is missing. |
 | Base sprite + remap rendering | Implemented | `mesh.rs:613-657`, `player.rs:1977-2023`, `sty.rs:508-514` | Dents/doors/lights from `DELS`/`DELX` are not drawn (`docs/game-re.md:2738-2740`). |
-| Car collision footprint | Implemented | `renderer.rs:407-430`, `peds.rs:501-518`, `docs/game-re.md:2819-2830` | Uses axis-aligned half-extents, not rotated boxes. |
+| Car collision footprint | Implemented | `renderer/car_collision.rs`, `renderer/car.rs`, `peds.rs`, `docs/game-re.md:2819-2830` | The cars use the rotated box of the `CARI` footprint against the faces of the map (`Map_0x370::IsTileBlockedForSprite_4E1E00`); the other cars are still compared with axis-aligned half-extents instead of rotated boxes. |
 | Enter/exit | Partial | `renderer.rs`, `cars/doors.rs`, `renderer/car.rs` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; the doors of the car are used for the exit (`Car::GetDoorWorldPosition_43b5a0`, `Ped::ExitCarStateMachine_46C250`), a car whose doors are all blocked cannot be entered (`Car::IsDoorAccessible_43AFE0`) and the player may not leave a car that drives (`Car::CanExitCar_43AF10`); `Car::CanBeEnteredByPed` (`can_be_entered_by_ped`, called from `toggle_car`): an emergency driver (`mThreatReaction` `react_as_emergency_1`) keeps the player out unless `Car::IsMediCar`; `Car::IsDoorLockedForPed` (`mDoorLock`) cannot refuse a car - no `mDoorLock` in the rebuild; `mIsMaxDamage` (`ParkedCarSprite::health == 0`, `Car::IsEnterable`), `mIsCarInAir` (`mSurfaceType == air_surface_6`, `Car::IsCarInAir`), `mIsTrailerInfo`, `mHasSpriteZoom`, `mIsDeactivated`, train checks; `mHasSpriteZoom`, `mIsDeactivated`, train checks not ported.  The player takes a car away from its driver (`hijack_car`): the AI of the car is gone, the car keeps its speed and the driver gets out of a door and runs away. |
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; the two counters of the engine (`mRecycledCars`, `mProtoRecycledCars`), the five cases of `MakeTrafficForCurrCamera` and the fallback `SpawnTrafficCarFacing` are in; the police cars of the engine (`TryBeginRoadblock`, the police crews) are not. |
 | Traffic AI | Partial | `traffic/ai.rs`, `traffic/route.rs`, `traffic/drive.rs` | The port of `CarAI` drives the traffic with the physics of the car: the arrows of the road, the lane keeping, the obstacles in the way, the speed control and the turns at the junctions are in; the chase state machine, the traffic lights, the lane change (`DetectCarAhead_44D1D0`), the roadblock objects and the ped reactions are not. |
-| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `cars/slope.rs`, `renderer/car.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step), the slopes and the height of the car (`UpdateZPhysics`, `HandleGravityOnSlope`, `mSurfaceType`, `mAirZVel`, `mZVel`); the map collision is a corner check, not the engine's sweep, and the trailers and the engine sound are missing.  The walls of the map are the ones of the engine for the cars (`IsTileBlockedForSprite_4E1E00`: the top step of a slope, the faces across the gradient, the neighbour one level higher) and the car does not drive under the map (a deliberate deviation). |
+| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `cars/slope.rs`, `renderer/car.rs`, `renderer/car_collision.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step), the slopes and the height of the car (`UpdateZPhysics`, `HandleGravityOnSlope`, `mSurfaceType`, `mAirZVel`, `mZVel`); the collision with the map is the engine's test of the collision shape of the car against the faces of the blocks (`IsTileBlockedForSprite_4E1E00`), the trailers and the engine sound are missing.  The car does not drive under the map (a deliberate deviation: the car has to have a floor under its wheels). |
 | Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs`, `docs/game-re.md:1680-1706` | Health `100` is invented; the original damage scale (0..32000) and its thresholds are known but not used; no burning wreck, blast radius, collision damage, fire, or damaged-car deltas. |
 | Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. The driver of a car that the player took is a real pedestrian that runs away (`PedManager::SpawnRunAwayGuy`); in an emergency vehicle it is the crew of that vehicle (a cop, a fireman or a paramedic, `PedKind::Emergency`). `PedKind::CarThief` exists but its objective is not implemented. |
 | Car radio | Partial | `game/audio.rs`, `cars/models.rs` | The radio of the car of the player is a station of the game; the emergency vehicles play the emergency channel 101 (`GTAudio\101A.wav`) and cannot change it (`IsPoliceOrServiceVehicle_57F090`, `ChooseRadioEmitterForVehicle_57E6C0`); the radio of the other cars is not modelled. |
@@ -208,6 +214,41 @@ The first ten defects were found by the review of the traffic; the ones with a
     player does not drown on the ramps into the sea of `ste` (the tiles
     (138,3), (165,3), (100,5) and (100,6)) and the static water of a style
     does not drown at all.
+
+15. **[fixed] The collision of the cars with the map was a corner check.**
+    The rebuild moved the four corners of the car and asked the map whether
+    the line between them crossed a wall.  The engine tests the **whole**
+    collision shape of the car against the faces of the map
+    (`Sprite::CheckSpriteMovementRegion_5A2500` ->
+    `Map_0x370::IsTileBlockedForSprite_4E1E00`), which are lines: a car
+    that drives along a wall hits it with its side, and a car that drives
+    into a wall stops before it is inside it.  The user found the cars
+    partly inside the walls of the bonus stage `ste`.  The engine's test is
+    ported now (`src/renderer/car_collision.rs`), with the region of the
+    car (`Fix16_Rect::DoSetCurrentRect`), the neighbours of the tile
+    (`sNorthTileZ`, `sSouthTileZ`, `sEastTileZ`, `sWestTileZ`), the
+    diagonal corners and the rules of the slopes.
+
+16. **[fixed] The collision was tested before the height of the car was
+    updated.**
+    The engine moves the car, updates its height (`UpdateZPhysics_55AD90`)
+    and only then tests the collision, so the car is tested against the
+    walls of the level it is in **after** the move
+    (`CarPhysics::ApplyMovementStep_2895` ->
+    `CarPhysics::SweepTestMovementForCollision`).  The rebuild tested the
+    walls with the old height and updated the height afterwards, so a car
+    that came down from the high ramp of `ste` in the air went through the
+    wall of the building at (122,158).
+
+17. **[fixed] The rule of the "solid ceiling" was too coarse.**
+    The rule that stopped the car under the map (`solid_ceiling`,
+    `car_inside_solid_ground`) also stopped the car under the footbridge
+    of `ste` at (118,186) - the deck of the bridge is one level above the
+    road - and it let the car into the building at (122,158), where the
+    ground is air.  The car now has to have a **floor** under its wheels
+    (the block it stands on has to have a lid tile): the car drives under
+    the footbridge and stops at the end of the train tracks at (120,138),
+    where there is no floor.
 
 ## Phased plan
 
@@ -347,30 +388,44 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
 * The player drives a parked car with it: the keys of the player are the
   inputs of the driver (`Car::HandleUserInput_4418D0`), the physics runs on the
   30 Hz logic tick of the game and the camera follows the car.
-* The map collision: the corners of the collision shape of the car are checked
-  against the walls of the map and the box of the car against the boxes of the
-  other cars; a blocked car stops.
+* The map collision: the **collision shape** of the car - the rotated
+  rectangle of the `CARI` footprint - is tested against the walls of the
+  map, and the box of the car against the boxes of the other cars; a
+  blocked car stops.
   The walls of the map are the ones of the engine for the **cars**
   (`Sprite::CheckSpriteMovementRegion_5A2500` ->
-  `Map_0x370::IsTileBlockedForSprite_4E1E00`), not the ones of the peds: the
-  face of the **top step** of a slope on its high side is the face of the
-  block **above** the slope, the faces **across** the gradient never block,
-  the neighbour on the high side of a top step is looked up **one level
-  higher**, a tridiagonal block is a solid block and a partial block is air
-  (`src/map.rs`: `car_wall_blocks_move`, `car_wall_blocks_crossing`,
-  `car_face_blocks`, `slope_rises_to`, `slope_is_top_step`).  This is what
-  lets the car descend the ramp at (179,243) of the bonus stage `ste`.
+  `Map_0x370::IsMovementRegionBlocked_4E4460` ->
+  `Map_0x370::IsTileBlockedForSprite_4E1E00`), not the ones of the peds:
+  the face of the **top step** of a slope on its high side is the face of
+  the block **above** the slope, the faces **across** the gradient never
+  block, the neighbour on the high side of a top step is looked up **one
+  level higher**, a tridiagonal block is a solid block and a partial block
+  is air (`GmpMap::effective_block`, the port of
+  `Map_0x370::GetEffectiveBlock_4DFE60`).  The faces of the map are lines
+  and the shape of the car is tested against them
+  (`Sprite::CheckBBoxScanlineIntersection_5A0970`,
+  `Sprite::HitTestVerticalLine_5A0EF0`), so a car that drives along a wall
+  hits it with its side and not only with its four corners.
+  The port lives in `src/renderer/car_collision.rs`; it is what lets the
+  car descend the ramp at (179,243) and the ramp at (117,129) of the
+  bonus stage `ste`.
+* The collision is tested **after** the height of the car was updated
+  (`update_z_after_move`), like the engine
+  (`CarPhysics::ApplyMovementStep_2895` -> `UpdateZPhysics_55AD90` ->
+  `SweepTestMovementForCollision`): the walls are the walls of the level
+  the car is in after the move.
 * The car must not end up **under the map**: the engine only looks at the
   wall bits of the faces, so a car can drive into a block without walls and
   stays under it (`CarPhysics::UpdateZPhysics_55AD90` does not lift a car
   when the ground above it is more than half a tile higher) - the user found
   this on the railway of `ste`, where the car drove under the deck of the
-  tracks.  The rebuild stops the car instead (a deliberate deviation):
-  `GmpMap::solid_ceiling` and `GmpMap::car_inside_solid_ground` ask whether
-  the solid ground of the level the car is in reaches more than half a tile
-  above its feet; the check runs after the height of the car was updated
-  (so a ramp still works) and looks at the corners of the car as well
-  (`renderer::car::car_inside_map`).
+  tracks.  The rebuild stops the car instead (a deliberate deviation): the
+  car has to have a **floor** under its wheels - the block it stands on
+  has to have a lid tile (`renderer::car_collision::car_without_floor`,
+  `renderer::car::car_under_map`).  The check runs after the height of the
+  car was updated (so a ramp still works) and skips a car that is in the
+  air; it lets the car drive under the footbridge of `ste` at (118,186)
+  and stops it at the end of the train tracks at (120,138).
 * The slopes and the height of the car (`src/cars/slope.rs`, applied to the
   player's car in `renderer/car.rs::drive_player_car` and to the traffic in
   `renderer/traffic/drive.rs::move_traffic`, both after `CarPhysics::step`):
@@ -418,8 +473,10 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
 
 **What is still missing** (the rest of the phase):
 
-* the collision sweep of the engine (`StepMovementAndCollisions`, the
-  `SpriteGrid` rectangle collision) instead of the corner check;
+* the collision sweep of the engine against the **other sprites**
+  (`StepMovementAndCollisions`, the `SpriteGrid` rectangle collision) - the
+  cars are compared with axis-aligned boxes; the walls of the map are the
+  engine's test of the collision shape (`src/renderer/car_collision.rs`);
 * the animation of the ped that walks to the door of the car and the doors
   that open (`Car::OpenAllDoors`, the `DELX` deltas of the style file), the
   camera of the engine (`Camera::UpdateFollowCarCamera_4364A0`), the engine
@@ -714,7 +771,9 @@ deviations of the rebuild:
    blocking them, as the original peds do (`Ped` threat reactions).
 6. **The collision sweep.** `ManageCollisions_452A20` and
    `CarPhysics::ProcessCollisionAndClampVelocity_55F280` sweep the box of
-   the car against the sprites; the rebuild checks the corners of the car.
+   the car against the sprites; the rebuild compares the axis-aligned boxes
+   of the cars (the collision with the **walls** of the map is the engine's
+   test of the collision shape, `src/renderer/car_collision.rs`).
    The collision is **one way**: the car of the player stops the traffic, but
    the traffic drives through the car of the player, because the rebuild
    does not push the other car away.  The engine gives the impulse to both

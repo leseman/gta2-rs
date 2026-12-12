@@ -45,6 +45,7 @@ pub(in crate::renderer) use std::sync::Arc;
 
 mod camera;
 mod car;
+mod car_collision;
 mod combat;
 mod hud;
 mod lighting;
