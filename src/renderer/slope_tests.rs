@@ -312,6 +312,58 @@ fn the_car_does_not_drive_under_the_ramp_at_119_136() {
     );
 }
 
+/// The car does not get partly inside a wall.
+///
+/// The engine tests the collision shape of the car against the faces of
+/// the map (`Sprite::CheckSpriteMovementRegion_5A2500`), so a car that
+/// drives into a wall stops **before** it is inside it.  The rebuild moved
+/// the four corners of the car and asked the map whether the line between
+/// them crossed a wall, so a car could end up half inside a wall - and
+/// under the map with it.
+///
+/// The wall of the building at (122,158) is the west face of its blocks
+/// at the level 1, the level 2 and the level 3.  The car drives east on
+/// the ramp at (121,158) (the ground at z=2.75, so the collision level is
+/// the level 2) and has to stop west of the wall at x = 122.
+#[test]
+fn the_car_does_not_get_partly_inside_a_wall() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    let x = 121.0;
+    let y = 158.5;
+    let z = ground(&map, x, y);
+    assert!((z - 2.75).abs() < 0.01, "the ramp is at z=2.75: {z}");
+    drive(&mut renderer, x, y, z, 90.0);
+    let (end_x, end_y, _) = drive_ticks(&mut renderer, &map, 120);
+    // The nose of the car must stay west of the wall at x = 122.
+    let (rotation, half_w, half_h) = {
+        let car = &renderer.parked_cars[0];
+        (car.rotation, car.half_w, car.half_h)
+    };
+    let shape = super::car::CarBox {
+        x: end_x,
+        y: end_y,
+        angle: rotation,
+        z,
+        half_w,
+        half_h,
+    };
+    let east = shape
+        .world_corners()
+        .iter()
+        .map(|corner| corner.0)
+        .fold(f32::MIN, f32::max);
+    assert!(
+        end_x > 121.0,
+        "the car did not drive to the wall: it stopped at x={end_x}"
+    );
+    assert!(
+        east <= 122.0 + 1e-3,
+        "the car is inside the wall: its nose is at x={east}"
+    );
+}
+
 /// The car drives down the slope at (179, 243) to the west.
 ///
 /// The slope is two steps high and the wall bit of its high side (the

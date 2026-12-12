@@ -59,7 +59,7 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 620 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 621 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -227,7 +227,10 @@ The first ten defects were found by the review of the traffic; the ones with a
     ported now (`src/renderer/car_collision.rs`), with the region of the
     car (`Fix16_Rect::DoSetCurrentRect`), the neighbours of the tile
     (`sNorthTileZ`, `sSouthTileZ`, `sEastTileZ`, `sWestTileZ`), the
-    diagonal corners and the rules of the slopes.
+    diagonal corners and the rules of the slopes.  The regression is
+    `the_car_does_not_get_partly_inside_a_wall` in
+    `src/renderer/slope_tests.rs`: the nose of the car stops at the line
+    of the wall, it does not cross it.
 
 16. **[fixed] The collision was tested before the height of the car was
     updated.**

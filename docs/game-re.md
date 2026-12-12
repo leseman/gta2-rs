@@ -4268,8 +4268,10 @@ drive under the footbridge.
 The regressions of the four places are in `src/renderer/slope_tests.rs`:
 `the_car_drives_down_the_ramp_at_117_129`,
 `the_car_does_not_drive_through_the_building_wall`,
-`the_car_drives_under_the_footbridge` and
-`the_car_does_not_drive_under_the_train_tracks`.
+`the_car_drives_under_the_footbridge`,
+`the_car_does_not_drive_under_the_train_tracks` and
+`the_car_does_not_get_partly_inside_a_wall` (the nose of the car stops at
+the line of the wall, it does not cross it).
 
 ## 38. The credits roll **[implemented in gta2-rs]**
 
