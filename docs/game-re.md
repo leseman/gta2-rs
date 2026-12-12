@@ -3831,6 +3831,192 @@ The differences to the engine:
 * a car whose model is not in the `CARI` section (a style file without car
   models) has no doors: the player gets into it and out of it as before.
 
+### 37.11 The slopes and the height of a car
+
+Besides the plane of a block, `CarPhysics` keeps a z simulation
+(`mCp3`, `mZVel`, `mAirZVel`, `mSurfaceType`, `mCurrentSlopeLength`,
+`mCurrentSlopeLeftTiles`, `mCurrentTileZ`, `mSbw`, `mTpa`; `mCp1` the
+point in front of the middle of the car; `mCm1` its centre of mass).
+
+**The surface type** (`car_surface_type`): `flat_surface_0`,
+`slope_northwards_1`, `slope_southwards_2`, `slope_westwards_3`,
+`slope_eastwards_4`, `no_block_5`, `air_surface_6`, `remapped_water_tile_7`, `water_surface_8`, `water_tile_9`.  Which way a slope rises is
+`gmp_map_slope::mGradientDirection`; `mGradientSize` is 1, 2 or 8 steps
+per tile; `mGradientLevel` which step of the slope a block is;
+`Map_0x370::UpdateZFromSlopeAtCoord_4E5BF0` puts a point at `z` onto the
+lid of a slope.  The rendered slopes of `map.rs` are `SlopeGradient`
+(`lower`/`higher` at the low and high edges of the cell; `slope_gradient`
+returns `None` for diagonal-wall and partial blocks); `slope_size_level`
+returns `mGradientSize`/`mGradientLevel`.  A size-1 slope rises one tile
+over its cell, a size-2 slope a half tile, a size-8 slope an eighth.
+
+**Which surface.**  `CarPhysics::ProcessGroundCollisionAndSurfaceType_1315` runs after the movement: it checks `Map_0x370::IsZOnGround_4E4DB0`
+and reads `Map_0x370::GetBlockSurfaceType_49EBE0` at
+`mCp1.ToInt()`, `mCp3.ToInt()` (minus `kFpOne` when `mCp3.GetFracValue() == 0`); when nothing is under the car `mSurfaceType` becomes
+`air_surface_6`, when `GetBlockSurfaceType` answers `no_block_5` the
+previous type is kept; `mCurrentSlopeLength`, `mCurrentSlopeLeftTiles`,
+`mCurrentTileZ` are set from the block.  When `IsZOnGround` is false,
+the car's four corner `CheckCornerZCollisions` are pushed apart
+(`ApplyImpulseWithTrailerRedirect`, 1/50 per corner), and a water tile
+checks `Sprite::GetWaterCornerMask` for `water_surface_8`.  When in the
+air `mAirZVel` (slowest `-kFP16Eighth`, `kFP16Eighth` = 1/8) is lowered
+by `kFP16One64th` (1/64) per tick; `mAirZVel` otherwise keeps its value.
+
+**Gravity on slopes.**  `CarPhysics::HandleGravityOnSlope_55AA00`, called
+from `ApplyInputsAndIntegratePhysics_562F30` before `UpdateLinearAndAngularAccel`: on `mSurfaceType` `slope_northwards_1`,
+`slope_southwards_2`, `slope_westwards_3`, `slope_eastwards_4`, when
+`mCurrentSlopeLength == 1`, no `mIsFootBrakeOn`, no `mIsHandBrakeOn`,
+not a train, a force `kFpPoint04` (`Fix16(0x28F,0)`, 0.04) in the
+downhill direction - south (+y) on `slope_northwards_1`, north (-y) on
+`slope_southwards_2`, east (+x) on `slope_westwards_3`, west (-x) on
+`slope_eastwards_4`.  The force is `ApplyForceScaledByMass`; the
+acceleration it makes is `kFpPoint04`.  `HandleGravityOnSlope` returns
+at once when `mCurrentSlopeLength != 1` or braking.
+
+**The z update.**  `CarPhysics::UpdateZPhysics_55AD90`, called from
+`ApplyMovementStep_560F20`→`SyncZWithTrailer_55B3F0` with `dt = kFpOne`
+(one logic tick; `sRemainingTimeStep` restores the saved `mZVel`,
+`mAirZVel`, `mCp3`, `mCp1`, ...):
+
+* `mSurfaceType == air_surface_6`: `mCp3` clamped to `kMaxZ`
+  (`kFP16Eight - kFP16One64th`, 8 - 1/64); `map_z =
+  FindGroundZBelowCoord(mCp1, mCp3 - kFP16One64th)`; `zpos = mCp3 +
+  mAirZVel * dt`, stopped at `map_z`, clamped to `kMaxZ`.  `mAirZVel`
+  output is `mZVel`, `mZVel /= dt`.
+* `mSurfaceType == remapped_water_tile_7 / water_surface_8`: `zpos =
+  mCp3`.
+* otherwise `zpos = FindGroundZForCoord(mCp1)`; `kFP16Zero` and no block
+  become `kFpOne`.  When `zpos >= mCp3 + kFP16Half` (half a tile): the
+  car does not teleport up; unless on a slope inside its own level
+  (`mSurfaceType` slope, `zpos.GetFracValue() != kFP16Zero`, `zpos <=
+  mCp3 + kFpOne`), `zpos = FindGroundZBelowCoord(mCp1, zpos -
+  kFP16One64th)`; when `zpos > mCp3`, `zpos =
+  GetGroundZBelowCoord(mCp1, zpos - kFP16One64th)` if that is
+  `> kFP16Zero`; `zpos >= mCp3 + kFpOne` resets `zpos = mCp3`.  When
+  `zpos <= mCp3 - kFP16Half` (the ground drops half a tile) or
+  `zpos < mCp3 && mSbw && mTpa`, `mAirZVel =
+  ComputeSlopeCorrection(&out_y)`, `zpos = mCp3 + out_y`, `mAirZVel /=
+  dt`, `zpos` clamped to `kMaxZ`.  Then `mZVel = zpos - mCp3`, `mCp3 =
+  zpos`, `mZVel /= dt`.
+
+**`ComputeSlopeCorrection_55AB50`.**  `sub_point = mCp1 - sCp1`, `x_val`
+its x, `y_val` its y.  `slope_northwards_1`: `y_val = -y_val; x_val =
+y_val`.  `slope_southwards_2`: `x_val = y_val`.  `slope_westwards_3`:
+`x_val = -x_val`.  `slope_eastwards_4`: `x_val` unchanged.  Otherwise
+out `kFP16Zero`, return `kFP16Zero`.  `slope_val`: `mCurrentSlopeLength == 1` `kFP16One`, `== 2` `kSlopeGradient2`, `== 8` `kSlopeGradient8`,
+else `kFP16Zero`.  `lower = x_val * slope_val`.  When
+`mCurrentSlopeLeftTiles == 0`, `lower > kFP16Zero`, and
+`static_cast<u8>(mCp3.ToInt()) == mCurrentTileZ` or `mSbw && mTpa`:
+`*pOutY = max(lower, kFpOne - mCp3.GetFracValue())`, return `lower`;
+otherwise `*pOutY = lower`, return `lower`.  (Trailer
+`Car_Door`/trailer cab checks on `lower` are not ported.)
+
+**Map queries.**  `FindGroundZForCoord` returns the top of the highest
+non-air block in the column, `UpdateZFromSlopeAtCoord` adjusts a slope
+with `lower = max(lower, kFP16One64th)`, `lower + (higher-lower) *
+t`; `FindGroundZBelowCoord_4E4D40` scans for the highest non-air block
+at or below `z-1`, slope-adjusted; `GetGroundZBelowCoord_4E5030` as
+`FindGroundZBelowCoord` but returns `kFP16Zero` when nothing is found;
+`FindGroundZBelowCoord` returns `kFpOne` when nothing is found;
+`FindGroundZForCoord` returns `kFP16Zero`.
+
+**Rebuild port** (`src/cars/slope.rs`, `renderer/car.rs`, called from
+`drive_player_car` and `renderer/traffic/drive.rs::move_traffic`, after
+`CarPhysics::step`, which moved x/y and theta; the caller runs
+`process_ground_collision_and_surface_type`, then `physics.step()`, then
+`update_z_after_move`, which runs `update_z_physics` with `mSurfaceType`
+from the start of the tick and `query` read at the place the car moved
+to; `mAirZVel` output `air_z_vel`, `mZVel` output `z_vel`, `mCp3`
+`CarPhysics::z`, synced with `ParkedCarSprite::z`):
+
+* `CarSurfaceType`, `CarSurface`, `slope_gravity`, `compute_slope_correction`, `update_z_physics`, `ZQuery`, `ZUpdate`, `SLOPE_GRAVITY`,
+  `ONE_64TH`, `FALL_SPEED_LIMIT`, `K_FP_POINT_HALF`, `K_FP_ONE`,
+  `K_MAX_Z`, `SLOPE_GRADIENT_2` (internal), `SLOPE_GRADIENT_8`
+  (internal);
+* `query_car_surface`, `process_ground_collision_and_surface_type`,
+  `update_z_after_move`, `is_z_on_ground`, `slope_kind`.
+
+Differences to the engine (documented simplifications):
+
+* no fixed point; `f32`;
+* `mSbw`, `mTpa`, `mOilSpinDir`, `mBlockSpec`, `mAirZVel`-related
+  corner pushes (`CheckCornerZCollisions`, `GetWaterCornerMask`), water
+  tiles `remapped_water_tile_7` + `water_tile_9` (mapped to `Water`;
+  `water_tile_9` reads `no_block` in `GetBlockSurfaceType` in the
+  engine; `water_tile_9` stays `Flat` in the rebuild), trailer handling
+  in `ComputeSlopeCorrection`, `SyncZWithTrailer`, trains
+  (`UpdateRailwayZPositionThunk`, `IsTrainModel`);
+* `mSurfaceType` is read at the start of the tick instead of at the end
+  of the previous tick; `query.ground_z` etc. are read at the place the
+  car moved to;
+* `ComputeSlopeCorrection` `mCp3.ToInt()` check uses `floor`; no
+  `kFpOne` clamp of `mCp3` output except `kMaxZ`;
+* `FindGroundZBelowCoord` / `GetGroundZBelowCoord` reads are simplified
+  (scan `block_at`, `walkable_top`, `slope_gradient`, slope
+  `relative.max(kFP16One64th)`, `mCp3`-independent); `IsZOnGround`
+  checks `block_at(z-1)` non-air, `z == kFpOne`, `walkable_top == z`
+  instead of `CheckCornerZCollisions`;
+* collision restores `x`, `y`, `linvel`, `ang_vel` but not `mCp3`.
+
+### 37.12 Arrow-steer assist
+
+`CarPhysics::ApplyArrowSteerAssist_5626F0`, called in states 1 and 2
+after `EnforceGearSensitiveMaxSpeed` (and `Field40Add`, which does
+nothing for the player) before `ApplyMovementStep`, when:
+
+* `mBf24::bArrowSteerAssist` or no `CarAI` (`pAi`);
+* `mPointingAngRad == kFP16Zero`;
+* `IsGasPedalPressedEnough` - `mGasPedal >= kFP16Two` (`MinGasPedal
+  Pressure`; `kFP16Two` = 2; the player; nothing for AI which needs
+  `mGasPedal >= kFP16Zero`);
+* `IsVelocityAlignedWithHeading_40F840`;
+* `mLinvel1` not null;
+* `mOilSpinDir == 0`;
+* `Map_0x370::GetBlock(mCp1.x.ToInt(), mCp1.y.ToInt(), (mCp3 - kFpOne).
+  ToInt())` is not null, `GET_BLOCK_TYPE(mSlopeType) == ROAD`
+  (`block_type::road_1`), and
+  * `mArrows & block_arrow::horizontal_mask` (0x33, `green_left_1` /
+    `green_right_2` / `red_left_10` / `red_right_20`; left or right):
+    * `kAngFix16QuarterCircle - kAngFix16TwentyFiveDegrees < theta_fp <
+      kAngFix16QuarterCircle + kAngFix16TwentyFiveDegrees` →
+      `gArrowSteerAngVel = kAngFix16QuarterCircle - theta_fp`
+    * `kAngFix16ThreeQuarterCircle - kAngFix16TwentyFiveDegrees <
+      theta_fp < kAngFix16ThreeQuarterCircle + kAngFix16TwentyFive
+      Degrees` → `gArrowSteerAngVel = kAngFix16ThreeQuarterCircle -
+      theta_fp`
+  * else `mArrows & block_arrow::vertical_mask` (0xCC; up or down):
+    * `kAngFix16HalfCircle - kAngFix16TwentyFiveDegrees < theta_fp <
+      kAngFix16HalfCircle + kAngFix16TwentyFiveDegrees` →
+      `gArrowSteerAngVel = kAngFix16HalfCircle - theta_fp`
+    * `theta_fp > kAngFix16FullCircle - kAngFix16TwentyFiveDegrees` →
+      `gArrowSteerAngVel = kAngFix16FullCircle - theta_fp`
+    * `theta_fp < kAngFix16TwentyFiveDegrees` → `gArrowSteerAngVel =
+      -theta_fp`
+
+`theta_fp = Ang16::Ang16_to_Fix16(mTheta)`.  `kAngFix16OneDegree` =
+1° in radians, `kAngFix16TwentyFiveDegrees` = 25°, `kAngFix16Quarter
+Circle` = 90°, `kAngFix16HalfCircle` = 180°, `kAngFix16ThreeQuarter
+Circle` = 270°, `kAngFix16FullCircle` = 360°.  When `gArrowSteerAngVel`
+`!= kFP16Zero`, clamp its magnitude to `Car::GetMaxTurnRate`:
+`kFpPoint26 * Car::GetCarLinearSpeed` (0x10A4 / 16384; 0.26) when
+`gtx_0x106C->get_car_info(mCarInfoIdx)->h <= 64`, else `kFpPoint13 *
+Car::GetCarLinearSpeed` (0x852 / 16384; 0.13); `Car::GetCarLinearSpeed`
+is `mLinvel1` length; then `mAngVelRad += gArrowSteerAngVel`.  `h` /
+`w` are `CARI` (`gtx_0x106C::car_info`); `block_arrow` `green_*` /
+`red_*` `horizontal_mask` / `vertical_mask` (`map_0x370.hpp:22`).
+`gArrowSteerAngVel` (0x6FE0B0) is global, reset each call; a HUD
+"snap" message is not ported.  `mCp1` is `mCm1 + rotated
+(-mCenterOfMassOffset)`.
+
+**Rebuild port** (`renderer::car::arrow_steer_ang_vel`,
+`CarPhysics::step_with_arrow_steer_assist`, `drive_player_car`): player
+`arrow_steer_assist = true`, `mOilSpinDir` false; `car_height_px` =
+`CARI::h`; traffic uses `step`, not arrow-steer, because its lane
+keeping already steers; `mPointingAngRad`, `mGasPedal`, `mTheta`,
+`mAngVelRad`, `mLinvel1`, `mCp3` read from `CarPhysics`; `f32`
+radians; `BLOCK_ARROW_LEFT` 0x1 etc. (`renderer::traffic::arrows`)
+match `block_arrow`.  The scan `(mCp3 - kFpOne).floor()`.
+
 ## 38. The credits roll **[implemented in gta2-rs]**
 
 The roll of the credits is not hard-coded in the original game: it is read

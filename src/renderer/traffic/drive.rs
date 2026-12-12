@@ -13,17 +13,12 @@ use super::ai::{traffic_inputs, Obstacle, TrafficInputs};
 use super::arrows::*;
 use super::*;
 use crate::cars::CarPhysics;
-use crate::renderer::car::{car_collision_blocks, CarBox};
+use crate::renderer::car::{
+    car_collision_blocks, process_ground_collision_and_surface_type, update_z_after_move, CarBox,
+};
 
 /// How far a traffic car may be from the player before it is gone.
 pub(in crate::renderer) const TRAFFIC_DESPAWN_DISTANCE: f32 = 32.0;
-
-/// How far the car may differ from the ground before it keeps its height.
-///
-/// The engine has a full slope simulation (`UpdateZFromSlope`,
-/// `HandleGravityOnSlope`); the rebuild lets the car follow the ground
-/// when the step is small and keeps the height of the car otherwise.
-const CAR_MAX_STEP: f32 = crate::map::MAX_STEP_UP;
 
 impl MapRenderer {
     /// The road arrow of the block at (x, y) the car is on.
@@ -62,6 +57,7 @@ impl MapRenderer {
         }
         let mut physics = self.new_traffic_physics(car.model, car.half_w, car.half_h);
         physics.place(car.x, car.y, car.rotation);
+        physics.z = car.z;
         Some(physics)
     }
 
@@ -192,6 +188,9 @@ impl MapRenderer {
             //    (`CarPhysics::HandleUserInputs_55A860`).
             apply_inputs(&mut physics, input);
 
+            // What the car stands on (`ProcessGroundCollisionAndSurfaceType`).
+            process_ground_collision_and_surface_type(map, &mut physics);
+
             // 4. The step of the simulation.
             let old = CarBox {
                 x: physics.x,
@@ -221,13 +220,10 @@ impl MapRenderer {
                 physics.ang_vel = 0.0;
             }
 
-            // 6. The car follows the ground of the map.
-            let mut height = z;
-            if let Some(ground) = map.ground_z(physics.x, physics.y) {
-                if (ground - z).abs() <= CAR_MAX_STEP {
-                    height = ground;
-                }
-            }
+            // 6. The height of the car follows the slopes of the map; in
+            //    the air the car falls; on a slope the car slides downhill
+            //    (`UpdateZPhysics`, `HandleGravityOnSlope`).
+            update_z_after_move(map, &mut physics);
 
             // 7. The sprite of the car is taken from the physics
             //    (`CarPhysics::UpdateCarAndTrailerSpriteFromPhysics_5636C0`).
@@ -235,7 +231,7 @@ impl MapRenderer {
             let car = &mut parked_cars[index];
             car.x = physics.x;
             car.y = physics.y;
-            car.z = height;
+            car.z = physics.z;
             car.rotation = physics.theta;
             car.physics = Some(physics);
             car.traffic = Some(traffic);

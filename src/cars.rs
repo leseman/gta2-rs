@@ -15,6 +15,7 @@
 pub mod doors;
 pub mod physics;
 pub mod player;
+pub mod slope;
 
 pub use doors::{door_offset, door_world_position};
 pub use physics::{CarInfo, CarPhysics};

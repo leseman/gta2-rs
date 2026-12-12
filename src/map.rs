@@ -509,6 +509,28 @@ pub fn slope_gradient(slope_type: u8) -> Option<SlopeGradient> {
     })
 }
 
+/// The gradient size (1, 2 or 8 steps per tile) and gradient level (which
+/// step this block is) of a gradient-slope block
+/// (`gmp_map_slope::mGradientSize` / `mGradientLevel`).
+pub fn slope_size_level(slope_type: u8) -> Option<(u8, u8)> {
+    let bits = slope_bits(slope_type);
+    if bits == 0 || bits >= 0xB4 {
+        return None;
+    }
+    let idx = (slope_type >> 2) as usize;
+    let (size, level): (usize, usize) = if idx <= 8 {
+        (2, if idx % 2 == 1 { 1 } else { 0 })
+    } else if idx <= 40 {
+        let k = idx - 9;
+        (8, 7 - (k % 8))
+    } else if idx <= 44 {
+        (1, 0)
+    } else {
+        return None;
+    };
+    Some((size as u8, level as u8))
+}
+
 /// The cell boundary a move crosses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Crossing {
@@ -927,6 +949,35 @@ impl GmpMap {
         }
         let Some((level, block)) = found else {
             return 1.0;
+        };
+        if let Some(slope) = slope_gradient(block.slope_type) {
+            let mut relative = slope.height(x - xi as f32, y - yi as f32);
+            if relative == 0.0 {
+                relative = 1.0 / 64.0;
+            }
+            return level as f32 + relative;
+        }
+        (level + 1) as f32
+    }
+
+    /// `Map_0x370::GetGroundZBelowCoord_4E5030`.  Like [`Self::ground_z_below`]
+    /// but returns 0 when there is no block at all.
+    pub fn ground_z_below_or_zero(&self, x: f32, y: f32, z: f32) -> f32 {
+        let xi = x.floor() as i32;
+        let yi = y.floor() as i32;
+        let mut level = z.floor() as i32 - 1;
+        let mut found = None;
+        while level >= 0 {
+            if let Some(block) = self.block_at(xi, yi, level) {
+                if block.block_type() != BlockType::Air {
+                    found = Some((level, block));
+                    break;
+                }
+            }
+            level -= 1;
+        }
+        let Some((level, block)) = found else {
+            return 0.0;
         };
         if let Some(slope) = slope_gradient(block.slope_type) {
             let mut relative = slope.height(x - xi as f32, y - yi as f32);

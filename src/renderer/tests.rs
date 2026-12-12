@@ -8179,3 +8179,163 @@ fn the_player_cannot_leave_a_car_that_drives() {
         "the player leaves the car"
     );
 }
+
+/// A size-1 slope block on `walkable_flat_map`, pavement; `direction`
+/// which way it rises (`SlopeDirection`), at every tile.
+fn slope_map(direction: SlopeDirection) -> GmpMap {
+    let mut map = walkable_flat_map();
+    let slope_idx = match direction {
+        SlopeDirection::North => 41,
+        SlopeDirection::South => 42,
+        SlopeDirection::West => 43,
+        SlopeDirection::East => 44,
+    };
+    // The `SlopeDirection` names are the engine's; `slope_gradient` maps
+    // `idx 41..=44`; `slope_idx<<2 | pavement`.  Replace block id 1.
+    let slope_byte = (slope_idx << 2) | 2;
+    // Check the direction name against `slope_gradient`.
+    let decoded = slope_gradient(slope_byte).expect("slope");
+    assert_eq!(decoded.direction, direction);
+    map.blocks[1].slope_type = slope_byte;
+    map
+}
+
+/// The car slides downhill on a slope without any key pressed.
+#[test]
+fn the_car_slides_downhill_on_a_slope() {
+    let map = slope_map(SlopeDirection::North); // rises to the north
+    let mut renderer = renderer_with_drivable_car();
+    // The middle of a size-1 slope is half a tile up.
+    let car = &mut renderer.parked_cars[0];
+    car.x = 128.5;
+    car.y = 128.5;
+    car.z = 1.5; // lid at the middle of the slope
+    renderer.set_car_input(crate::cars::CarInput::none());
+    let start_y = renderer.parked_cars[0].y;
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    // `slope_northwards_1`: the slope falls to the south; the car slides
+    // south; it drives down the slope and its z follows the lid.
+    assert!(
+        car.y > start_y,
+        "the car slides to the south (+y): {} -> {}",
+        start_y,
+        car.y
+    );
+    assert!(car.z.is_finite());
+}
+
+/// The car falls when the ground drops away.
+#[test]
+fn the_car_falls_in_the_air() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    // The car hangs one tile above the pavement at z=2.0.
+    renderer.parked_cars[0].x = 128.5;
+    renderer.parked_cars[0].y = 128.5;
+    renderer.parked_cars[0].z = 3.0;
+    renderer.set_car_input(crate::cars::CarInput::none());
+    // The pavement at z=2.0; the car falls onto it.
+    let mut landed = false;
+    for _ in 0..120 {
+        renderer.update_world(&map, 1.0 / 30.0);
+        let z = renderer.parked_cars[0].z;
+        if (z - 2.0).abs() < 1e-3 {
+            landed = true;
+            break;
+        }
+    }
+    let z = renderer.parked_cars[0].z;
+    assert!(landed, "the car lands on the pavement at z=2.0: z={z}");
+}
+
+/// `query_car_surface` reads the slope direction, size and level.
+#[test]
+fn query_car_surface_reads_the_slope() {
+    let map = slope_map(SlopeDirection::South); // rises to the south
+                                                // A car on the middle of the slope at z=1.5.
+    let query = super::car::query_car_surface(&map, 128.5, 128.5, 1.5);
+    assert_eq!(query.kind, crate::cars::slope::CarSurfaceType::SlopeSouth);
+    assert_eq!(query.gradient_size, 1);
+    assert_eq!(query.gradient_level, 0);
+}
+
+/// A flat road map with `arrows` on every block.
+fn arrow_road_map(arrows: u8) -> GmpMap {
+    let mut map = walkable_flat_map();
+    // `block_id` 1 at level 1 holds the pavement; make it a road with
+    // arrows (keep the slope bits, set the type to road).
+    map.blocks[1].slope_type = (map.blocks[1].slope_type & !3) | 1;
+    map.blocks[1].arrows = arrows;
+    map
+}
+
+/// `CarPhysics::ApplyArrowSteerAssist_5626F0`: without steering, a car on
+/// an arrowed road finds its lane again.
+#[test]
+fn arrow_steer_assist_turns_toward_the_arrow() {
+    // `block_arrow::green_left_1` / `horizontal_mask`.
+    let map = arrow_road_map(0x01);
+    let mut renderer = renderer_with_drivable_car();
+    renderer.parked_cars[0].x = 128.5;
+    renderer.parked_cars[0].y = 128.5;
+    renderer.parked_cars[0].z = 2.0;
+    renderer.parked_cars[0].rotation = 80.0; // 10 degrees off east
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let rotation = renderer.parked_cars[0].rotation;
+    // `horizontal_mask`: snap towards 90 (east); the heading is brought
+    // back onto the arrow.
+    let distance_off = (rotation - 90.0).abs();
+    assert!(
+        distance_off < 5.0,
+        "the heading returns to the arrow: {rotation}"
+    );
+}
+
+/// A stand-alone physics of a standard car for the unit tests.
+fn test_car_physics() -> crate::cars::CarPhysics {
+    let model = handling_of(13);
+    let info = crate::cars::CarInfo::calculate(&model, 32, 64, 20, -14);
+    crate::cars::CarPhysics::new(&model, info, true)
+}
+
+/// No arrow-steer assist when the driver steers.
+#[test]
+fn arrow_steer_assist_leaves_a_car_the_driver_steers() {
+    let map = arrow_road_map(0x01);
+    let mut physics = test_car_physics();
+    physics.x = 128.5;
+    physics.y = 128.5;
+    physics.z = 2.0;
+    physics.theta = 80.0;
+    physics.pointing_angle = 0.1; // `mPointingAngRad != kFP16Zero`
+    physics.gas_pedal = 2.0;
+    physics.linvel = (0.01, 0.0);
+    let correction = super::car::arrow_steer_ang_vel(&map, &physics, 64, true);
+    assert_eq!(correction, 0.0);
+}
+
+/// No arrow-steer assist when the gas is not pressed enough
+/// (`IsGasPedalPressedEnough`).
+#[test]
+fn arrow_steer_assist_needs_the_gas() {
+    let map = arrow_road_map(0x01);
+    let mut physics = test_car_physics();
+    physics.x = 128.5;
+    physics.y = 128.5;
+    physics.z = 2.0;
+    physics.theta = 80.0;
+    physics.pointing_angle = 0.0;
+    physics.gas_pedal = 1.0; // `mGasPedal < kFP16Two`
+    physics.linvel = (0.01, 0.0);
+    let correction = super::car::arrow_steer_ang_vel(&map, &physics, 64, true);
+    assert_eq!(correction, 0.0);
+}

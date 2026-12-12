@@ -47,7 +47,7 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 592 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 603 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -92,7 +92,7 @@ The phases below add their files to the same place:
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; the two counters of the engine (`mRecycledCars`, `mProtoRecycledCars`), the five cases of `MakeTrafficForCurrCamera` and the fallback `SpawnTrafficCarFacing` are in; the police cars of the engine (`TryBeginRoadblock`, the police crews) are not. |
 | Traffic AI | Partial | `traffic/ai.rs`, `traffic/route.rs`, `traffic/drive.rs` | The port of `CarAI` drives the traffic with the physics of the car: the arrows of the road, the lane keeping, the obstacles in the way, the speed control and the turns at the junctions are in; the chase state machine, the traffic lights, the lane change (`DetectCarAhead_44D1D0`), the roadblock objects and the ped reactions are not. |
-| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `renderer/car.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step) and the player drives a parked car with it; the map collision is a corner check, not the engine's sweep, and the slopes, the air state, the trailers and the engine sound are missing. |
+| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `cars/slope.rs`, `renderer/car.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step), the slopes and the height of the car (`UpdateZPhysics`, `HandleGravityOnSlope`, `mSurfaceType`, `mAirZVel`, `mZVel`), the arrow-steer assist (`ApplyArrowSteerAssist`); the map collision is a corner check, not the engine's sweep, and the trailers and the engine sound are missing. |
 | Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs`, `docs/game-re.md:1680-1706` | Health `100` is invented; the original damage scale (0..32000) and its thresholds are known but not used; no burning wreck, blast radius, collision damage, fire, or damaged-car deltas. |
 | Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. The driver of a car that the player took is a real pedestrian that runs away (`PedManager::SpawnRunAwayGuy`). `PedKind::CarThief` exists but its objective is not implemented. |
 | Traffic lights | Missing | only static `LGHT` lights in `map.rs:1460-1492` | The engine has `TrafficLights` (reG2 `Source/TrafficLights.cpp`); no game-side light state/phase.  The manager cheat `skip_traffic_lights` is known (`manager-re.md:912`). |
@@ -316,6 +316,38 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
 * The map collision: the corners of the collision shape of the car are checked
   against the walls of the map and the box of the car against the boxes of the
   other cars; a blocked car stops.
+* The slopes and the height of the car (`src/cars/slope.rs`, applied to the
+  player's car in `renderer/car.rs::drive_player_car` and to the traffic in
+  `renderer/traffic/drive.rs::move_traffic`, both after `CarPhysics::step`):
+  the `car_surface_type` (flat, the four slopes, air, water), which block
+  the car stands on read from the map (`query_car_surface`,
+  `Map_0x370::GetBlockSurfaceType_49EBE0`, `IsZOnGround_4E4DB0`);
+  `ProcessGroundCollisionAndSurfaceType_1315`; `UpdateZPhysics_55AD90`:
+  the height follows the lid of the block under the car, on a slope the car
+  slides downhill (`HandleGravityOnSlope_55AA00`, `kFpPoint04`, only when
+  not braking and the slope has one step, `mCurrentSlopeLength == 1`;
+  `ComputeSlopeCorrection_55AB50` with `kSlopeGradient1/2/8`; when the
+  ground rises the car does not teleport up a whole block
+  (`FindGroundZBelowCoord`); in the air `mAirZVel` grows downwards at
+  `kFP16One64th` per tick up to `kFP16Eighth` and the car falls to the
+  ground below, clamped to `kMaxZ`.  Water keeps the height.
+  **Rebuild simplifications:** no `mSbw` / `mTpa`, no collision sweep
+  restore, `mOilSpinDir`, `kFpPoint04` slope gravity applies per tick
+  without the engine's fixed-point rounding; `mCp3` (the car height) was
+  kept in the renderer in the rebuild and is now `CarPhysics::z`.
+* `CarPhysics::ApplyArrowSteerAssist_5626F0` (`arrow_steer_ang_vel` in
+  `renderer/car.rs`, called from `step_with_arrow_steer_assist` in
+  `CarPhysics`, used by `drive_player_car`): when the driver does not
+  steer, `mGasPedal >= kFP16Two`, `IsVelocityAlignedWithHeading`, not
+  standing still and `mPointingAngRad == kFP16Zero`, on a `ROAD` block
+  with `block_arrow::horizontal_mask` (left or right) the heading is
+  nudged back onto 90° / 270°, with `block_arrow::vertical_mask` onto
+  180° / 0°/360°, when the heading is within `kAngFix16TwentyFiveDegrees`
+  (25°); `gArrowSteerAngVel` is clamped to `Car::GetMaxTurnRate`
+  (`kFpPoint26` when `CARI` `h <= 64`, else `kFpPoint13`, times
+  `Car::GetCarLinearSpeed`, the speed of the car).  `mBf24::bArrowSteerAssist` is `true` for the player; `mOilSpinDir` is
+  not modelled.  The traffic (state 1 with `mBf24::bArrowSteerAssist`)
+  uses the plain `CarPhysics::step`, which already keeps to its lanes.
 * The doors and the exits (`src/cars/doors.rs`, `src/renderer/car.rs`): the
   `CARI` section holds the place of every door of every car model, and
   `Car::GetDoorWorldPosition_43b5a0` turns the offset of a door into a place
@@ -332,8 +364,6 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
 
 * the collision sweep of the engine (`StepMovementAndCollisions`, the
   `SpriteGrid` rectangle collision) instead of the corner check;
-* the slopes and the height of the car (`UpdateZFromSlope`,
-  `HandleGravityOnSlope`, the air state `mSurfaceType` 0x98);
 * the animation of the ped that walks to the door of the car and the doors
   that open (`Car::OpenAllDoors`, the `DELX` deltas of the style file), the
   camera of the engine (`Camera::UpdateFollowCarCamera_4364A0`), the engine

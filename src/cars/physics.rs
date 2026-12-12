@@ -29,11 +29,16 @@
 //! * the engine's angles are `Ang16` (a full circle is 1440 units, so one
 //!   unit is a quarter of a degree); the rebuild keeps the heading in
 //!   degrees and the angles of the simulation in radians;
-//! * the air state, the slopes, the collisions with the map and with the
-//!   other sprites, the skid marks and the trailers are not part of this
-//!   step yet.  The caller checks the walls and the other cars and stops
-//!   the car when it is blocked.
+//! * the slopes and the height of the car are `car_slope::update_z_after_
+//!   move` (`src/cars/slope.rs`, `CarPhysics::UpdateZPhysics_55AD90`),
+//!   called after [`CarPhysics::step`]; `HandleGravityOnSlope` runs inside
+//!   [`CarPhysics::step`];
+//! * the collisions with the map and with the other sprites, the skid
+//!   marks and the trailers are not part of this step yet.  The caller
+//!   checks the walls and the other cars and stops the car when it is
+//!   blocked.
 
+use super::slope::{slope_gravity, CarSurfaceType};
 use super::ModelPhysics;
 
 /// One pixel of a sprite is a 64th of a tile
@@ -238,6 +243,21 @@ pub struct CarPhysics {
     pub x: f32,
     /// `mCm1`: the position of the car, in tiles.
     pub y: f32,
+    /// `mCp3`: the height of the car, in tiles.
+    pub z: f32,
+    /// `mZVel`: the vertical velocity of the car, in tiles per logic tick.
+    pub z_vel: f32,
+    /// `mAirZVel`: the falling speed in the air; the slope correction on a
+    /// slope, in tiles per logic tick.
+    pub air_z_vel: f32,
+    /// `mSurfaceType`: what the car stands on (`car_surface_type`).
+    pub surface: CarSurfaceType,
+    /// `mCurrentSlopeLength`: the number of steps of the slope (1, 2 or 8).
+    pub slope_length: u8,
+    /// `mCurrentSlopeLeftTiles`: which step of the slope this block is.
+    pub slope_left_tiles: u8,
+    /// `mCurrentTileZ`: the z level of the block under the car.
+    pub current_tile_z: i32,
     /// `mTheta`: the heading of the car in degrees (0 = south, growing
     /// counter-clockwise).
     pub theta: f32,
@@ -303,6 +323,13 @@ impl CarPhysics {
         let mut physics = CarPhysics {
             x: 0.0,
             y: 0.0,
+            z: 0.0,
+            z_vel: 0.0,
+            air_z_vel: 0.0,
+            surface: CarSurfaceType::Flat,
+            slope_length: 1,
+            slope_left_tiles: 0,
+            current_tile_z: 0,
             theta: 0.0,
             linvel: (0.0, 0.0),
             ang_vel: 0.0,
@@ -482,6 +509,23 @@ impl CarPhysics {
         self.apply_movement_step();
     }
 
+    /// `CarPhysics::ProcessCarPhysicsStateMachine_562FE0`, state 2, with
+    /// `CarPhysics::ApplyArrowSteerAssist_5626F0`: like [`CarPhysics::step`]
+    /// but `arrow_steer_ang_vel` - which reads the map and returns the
+    /// correction to `mAngVelRad`, `gArrowSteerAngVel` - runs after the
+    /// forces are integrated and before the movement.
+    pub fn step_with_arrow_steer_assist(&mut self, arrow_steer_ang_vel: impl FnOnce(&Self) -> f32) {
+        self.update_steering_angle();
+        self.apply_inputs_and_integrate_physics();
+        self.stabilize_velocity_at_speed();
+        self.enforce_gear_sensitive_max_speed();
+        let correction = arrow_steer_ang_vel(self);
+        if correction != 0.0 {
+            self.ang_vel += correction;
+        }
+        self.apply_movement_step();
+    }
+
     /// `CarPhysics::UpdateSteeringAngle_562560`.
     fn update_steering_angle(&mut self) {
         let turn_ratio = self.info_turn_ratio();
@@ -511,10 +555,25 @@ impl CarPhysics {
         self.apply_brake_physics();
         self.front_skid = self.calculate_front_wheel_force();
         self.rear_skid = self.calculate_rear_wheel_force();
-        // `HandleGravityOnSlope` needs the map; the rebuild has no slopes
-        // in the physics yet.
+        self.handle_gravity_on_slope();
         self.update_linear_and_angular_accel();
         self.integrate_and_clamp_velocities();
+    }
+
+    /// `CarPhysics::HandleGravityOnSlope_55AA00`: on a slope without
+    /// braking, the car slides downhill.
+    fn handle_gravity_on_slope(&mut self) {
+        // `mCurrentSlopeLength != 1`, `mIsHandBrakeOn`, `mIsFootBrakeOn`
+        // return early.
+        if self.slope_length != 1 || self.hand_brake || self.foot_brake {
+            return;
+        }
+        if let Some((force_x, force_y)) = slope_gravity(self.surface, self.slope_length) {
+            // `ApplyForceScaledByMass`.
+            let mass = self.model.mass;
+            self.force_accum.0 += force_x * mass;
+            self.force_accum.1 += force_y * mass;
+        }
     }
 
     /// `CarPhysics::ApplyThrottleInput_562480`.

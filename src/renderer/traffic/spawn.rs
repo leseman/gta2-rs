@@ -840,6 +840,7 @@ impl MapRenderer {
         // with the speed (`CarPhysics::UpdateSteeringAngle_562560`).
         let mut physics = self.new_traffic_physics(model as u16, half_w, half_h);
         physics.place(spawn_x, spawn_y, angle);
+        physics.z = z;
         self.parked_cars.push(ParkedCarSprite {
             model: model as u16,
             x: spawn_x,

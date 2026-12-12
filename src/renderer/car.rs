@@ -15,16 +15,154 @@
 use super::*;
 use crate::cars::doors::door_world_position;
 use crate::cars::player::{car_physics, CarInput};
+use crate::cars::slope::{
+    CarSurface, CarSurfaceType, ZQuery, FALL_SPEED_LIMIT, K_FP_ONE, K_MAX_Z, ONE_64TH,
+};
 use crate::cars::CarPhysics;
 use crate::renderer::peds::ped_ground;
 use crate::sty::door_info;
 
-/// How far the car may differ from the ground before it keeps its height.
-///
-/// The engine has a full slope simulation (`UpdateZFromSlope`,
-/// `HandleGravityOnSlope`); the rebuild lets the car follow the ground
-/// when the step is small and keeps the height of the car otherwise.
-const CAR_MAX_STEP: f32 = crate::map::MAX_STEP_UP;
+/// What the car stands on (`car_surface_type`, `gmp_map_slope`).
+fn slope_kind(direction: SlopeDirection) -> CarSurfaceType {
+    match direction {
+        SlopeDirection::North => CarSurfaceType::SlopeNorth,
+        SlopeDirection::South => CarSurfaceType::SlopeSouth,
+        SlopeDirection::West => CarSurfaceType::SlopeWest,
+        SlopeDirection::East => CarSurfaceType::SlopeEast,
+    }
+}
+
+/// `Map_0x370::IsZOnGround_4E4DB0`.  Simplified faithful checks; the
+/// rebuild skips `CheckCornerZCollisions` and `IsTouchingSlopeBlock`.
+fn is_z_on_ground(map: &GmpMap, x: f32, y: f32, z: f32) -> bool {
+    let tile_x = x.floor() as i32;
+    let tile_y = y.floor() as i32;
+    if z.fract() == 0.0 {
+        // `z == kFpOne` (a car at z=1 at the start of a map).
+        if z == K_FP_ONE {
+            return true;
+        }
+        // `Map_0x370::GetBlock(x, y, (z - kFpOne).ToInt())`, not air.
+        return match map.block_at(tile_x, tile_y, (z - K_FP_ONE).floor() as i32) {
+            Some(block) => block.block_type() != BlockType::Air,
+            None => false,
+        };
+    }
+    // `IS_GRADIENT_SLOPE` at `z.ToInt()`, lid at this place `== z`.
+    let level = z.floor() as i32;
+    if let Some(block) = map.block_at(tile_x, tile_y, level) {
+        if block.block_type() != BlockType::Air && slope_gradient(block.slope_type).is_some() {
+            let x_off = x - tile_x as f32;
+            let y_off = y - tile_y as f32;
+            if let Some(lid) = walkable_top(block, level, x_off, y_off) {
+                if (lid - z).abs() < 1e-4 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// `Map_0x370::GetBlockSurfaceType_49EBE0` + `IsZOnGround`, simplified.
+pub(in crate::renderer) fn query_car_surface(map: &GmpMap, x: f32, y: f32, z: f32) -> CarSurface {
+    let tile_x = x.floor() as i32;
+    let tile_y = y.floor() as i32;
+    let mut query_z = z;
+    if query_z.fract() == 0.0 {
+        query_z -= K_FP_ONE; // `mCp3 -= kFpOne` when `mCp3.GetFracValue()==0`
+    }
+    let level = query_z.floor() as i32; // `cp3_int`
+    let mut read = CarSurface {
+        kind: CarSurfaceType::NoBlock,
+        gradient_size: 1,
+        gradient_level: 0,
+        tile_z: level,
+    };
+    if let Some(block) = map.block_at(tile_x, tile_y, level) {
+        if block.block_type() != BlockType::Air {
+            if let Some(slope) = slope_gradient(block.slope_type) {
+                read.kind = slope_kind(slope.direction);
+                let (size, gradient_level) =
+                    crate::map::slope_size_level(block.slope_type).unwrap_or((1, 0));
+                read.gradient_size = size;
+                read.gradient_level = gradient_level;
+            } else {
+                read.kind = CarSurfaceType::Flat;
+            }
+        }
+    }
+    if !is_z_on_ground(map, x, y, z) {
+        return CarSurface {
+            kind: CarSurfaceType::Air,
+            ..Default::default()
+        };
+    }
+    if read.kind == CarSurfaceType::NoBlock {
+        read.kind = CarSurfaceType::Flat;
+    }
+    read
+}
+
+/// `CarPhysics::ProcessGroundCollisionAndSurfaceType_1315`, simplified
+/// (the `IsZOnGround` + `GetBlockSurfaceType` reads; the corner pushes,
+/// the water remap and the `no_block` fallback keep `mSurfaceType`).
+pub(in crate::renderer) fn process_ground_collision_and_surface_type(
+    map: &GmpMap,
+    physics: &mut CarPhysics,
+) {
+    if physics.surface == CarSurfaceType::Air && physics.air_z_vel > -FALL_SPEED_LIMIT {
+        // `mAirZVel -= kFP16One64th` while `mAirZVel > -kFP16Eighth`.
+        physics.air_z_vel -= ONE_64TH;
+    }
+    let query = query_car_surface(map, physics.x, physics.y, physics.z);
+    if query.kind != CarSurfaceType::NoBlock {
+        physics.surface = query.kind;
+        physics.slope_length = query.gradient_size;
+        physics.slope_left_tiles = query.gradient_level;
+        physics.current_tile_z = query.tile_z;
+    }
+}
+
+/// `CarPhysics::UpdateZPhysics_55AD90`, called after [`CarPhysics::step`]
+/// moved the car; the z update of one logic tick.  The map queries are
+/// `FindGroundZForCoord`, `FindGroundZBelowCoord`, `GetGroundZBelowCoord`
+/// at the place the car moved to.
+pub(in crate::renderer) fn update_z_after_move(map: &GmpMap, physics: &mut CarPhysics) {
+    let x = physics.x;
+    let y = physics.y;
+    let ground_z = match map.ground_z(x, y) {
+        Some(ground) if ground != 0.0 => ground,
+        _ => K_FP_ONE, // `kFP16Zero` / no block → `kFpOne`
+    };
+    // `mCp3` clamped for the air query, `mCp3 - kFP16One64th`.
+    let mut cp3_for_query = physics.z;
+    if physics.surface == CarSurfaceType::Air && cp3_for_query > K_MAX_Z {
+        cp3_for_query = K_MAX_Z;
+    }
+    let ground_z_below_current = map.ground_z_below(x, y, cp3_for_query - ONE_64TH);
+    let find_ground_z_below = |arg: f32| map.ground_z_below(x, y, arg);
+    let get_ground_z_below = |arg: f32| map.ground_z_below_or_zero(x, y, arg);
+    let query = ZQuery {
+        z: physics.z,
+        moved: physics.linvel,
+        ground_z,
+        ground_z_below_current,
+        air_z_vel: physics.air_z_vel,
+        slope_length: physics.slope_length,
+        slope_left_tiles: physics.slope_left_tiles,
+        current_tile_z: physics.current_tile_z,
+    };
+    let update = crate::cars::slope::update_z_physics(
+        physics.surface,
+        query,
+        &find_ground_z_below,
+        &get_ground_z_below,
+    );
+    physics.z = update.z;
+    physics.z_vel = update.z_vel;
+    physics.air_z_vel = update.air_z_vel;
+}
 
 /// The speed under which a car counts as stopped (`kFpPoint3`).
 ///
@@ -389,14 +527,15 @@ impl MapRenderer {
         // The car gets its physics when the player gets into it.
         if self.parked_cars[index].physics.is_none() {
             let model = self.parked_cars[index].model;
-            let (x, y, rotation) = {
+            let (x, y, z, rotation) = {
                 let car = &self.parked_cars[index];
-                (car.x, car.y, car.rotation)
+                (car.x, car.y, car.z, car.rotation)
             };
             let mut physics = self.new_car_physics(model, true);
             if let Some(physics) = physics.as_mut() {
                 // The car starts where it stands.
                 physics.place(x, y, rotation);
+                physics.z = z;
             }
             self.parked_cars[index].physics = physics;
         }
@@ -421,6 +560,9 @@ impl MapRenderer {
             half_h,
         };
 
+        // What the car stands on (`ProcessGroundCollisionAndSurfaceType`).
+        process_ground_collision_and_surface_type(map, &mut physics);
+
         // The inputs of the driver, then the step of the simulation.
         let input = self.car_input;
         physics.handle_user_inputs(
@@ -430,7 +572,20 @@ impl MapRenderer {
             input.right,
             input.hand_brake,
         );
-        physics.step();
+        // `CarPhysics::ApplyArrowSteerAssist_5626F0`: on a road with
+        // arrows, a car that is not steered finds its lane again.
+        let model = self.parked_cars[index].model;
+        let car_height_px = self
+            .sty_file
+            .car_info()
+            .into_iter()
+            .flatten()
+            .find(|info| info.model == model as u8)
+            .map(|info| info.h as u32)
+            .unwrap_or(0);
+        physics.step_with_arrow_steer_assist(|physics| {
+            arrow_steer_ang_vel(map, physics, car_height_px, true)
+        });
 
         // The collision with the map and with the other cars.
         let new = CarBox {
@@ -449,13 +604,11 @@ impl MapRenderer {
             physics.linvel = (0.0, 0.0);
             physics.ang_vel = 0.0;
         }
-        // The car follows the ground of the map.
-        let mut height = z;
-        if let Some(ground) = map.ground_z(physics.x, physics.y) {
-            if (ground - z).abs() <= CAR_MAX_STEP {
-                height = ground;
-            }
-        }
+        // The height of the car follows the slopes of the map; in the air
+        // the car falls; on a slope the car slides downhill
+        // (`UpdateZPhysics`, `HandleGravityOnSlope`).
+        update_z_after_move(map, &mut physics);
+        let height = physics.z;
 
         // The velocity of the car decides how far the camera moves away
         // from it (`Camera::ApplyCarVelocityCameraOffset_436200`).
@@ -501,6 +654,106 @@ impl MapRenderer {
     ) -> bool {
         car_collision_blocks(&self.parked_cars, map, index, old, new)
     }
+}
+
+/// `CarPhysics::ApplyArrowSteerAssist_5626F0`.
+///
+/// When no key steers, the gas is pressed enough, the car drives along its
+/// heading, the block under it is a road with arrows, and its heading is
+/// within 25 degrees of an arrow direction, the car is turned back onto
+/// the arrow direction.  Returns `gArrowSteerAngVel`, added to
+/// `mAngVelRad`, clamped by `Car::GetMaxTurnRate`.
+///
+/// `arrow_steer_assist` is `mBf24.bArrowSteerAssist`; the player has no
+/// AI (`pAi == NULL`) and passes `true`.  `mOilSpinDir` is not modelled.
+/// `car_height_px` is `CARI` `h`.
+pub(in crate::renderer) fn arrow_steer_ang_vel(
+    map: &GmpMap,
+    physics: &CarPhysics,
+    car_height_px: u32,
+    arrow_steer_assist: bool,
+) -> f32 {
+    /// `kAngFix16TwentyFiveDegrees`.
+    const TWENTY_FIVE_DEGREES: f32 = 25.0 * std::f32::consts::PI / 180.0;
+    /// `kAngFix16QuarterCircle`.
+    const QUARTER_CIRCLE: f32 = std::f32::consts::FRAC_PI_2;
+    /// `kAngFix16HalfCircle`.
+    const HALF_CIRCLE: f32 = std::f32::consts::PI;
+    /// `kAngFix16ThreeQuarterCircle`.
+    const THREE_QUARTER_CIRCLE: f32 = 3.0 * std::f32::consts::FRAC_PI_2;
+    /// `kAngFix16FullCircle`.
+    const FULL_CIRCLE: f32 = 2.0 * std::f32::consts::PI;
+    /// `block_arrow::horizontal_mask`: left or right (green or red).
+    const HORIZONTAL_MASK: u8 = 0x33;
+    /// `block_arrow::vertical_mask`: up or down (green or red).
+    const VERTICAL_MASK: u8 = 0xCC;
+    /// `kFpPoint13`.
+    const K_FP_POINT13: f32 = 2130.0 / 16384.0;
+    /// `kFpPoint26`.
+    const K_FP_POINT26: f32 = 4260.0 / 16384.0;
+
+    let mut arrow_steer_ang_vel = 0.0f32;
+    if !arrow_steer_assist || physics.pointing_angle != 0.0 {
+        return arrow_steer_ang_vel;
+    }
+    // `IsGasPedalPressedEnough` for a player-driven car: `mGasPedal >= kFP16Two`.
+    if physics.gas_pedal < K_FP_ONE + K_FP_ONE {
+        return arrow_steer_ang_vel;
+    }
+    if !physics.is_velocity_aligned_with_heading() || physics.linvel == (0.0, 0.0) {
+        return arrow_steer_ang_vel;
+    }
+    let tile_x = physics.x.floor() as i32;
+    let tile_y = physics.y.floor() as i32;
+    // `mCp1` + `mCp3 - kFpOne`, `ToInt`.
+    let level = (physics.z - K_FP_ONE).floor() as i32;
+    let Some(block) = map.block_at(tile_x, tile_y, level) else {
+        return arrow_steer_ang_vel;
+    };
+    if block.block_type() != BlockType::Road {
+        return arrow_steer_ang_vel;
+    }
+    let arrows = block.arrows;
+    let theta_fp = physics.theta.to_radians().rem_euclid(FULL_CIRCLE);
+
+    if (arrows & HORIZONTAL_MASK) != 0 {
+        if theta_fp > QUARTER_CIRCLE - TWENTY_FIVE_DEGREES
+            && theta_fp < TWENTY_FIVE_DEGREES + QUARTER_CIRCLE
+        {
+            arrow_steer_ang_vel = QUARTER_CIRCLE - theta_fp;
+        } else if theta_fp > THREE_QUARTER_CIRCLE - TWENTY_FIVE_DEGREES
+            && theta_fp < THREE_QUARTER_CIRCLE + TWENTY_FIVE_DEGREES
+        {
+            arrow_steer_ang_vel = THREE_QUARTER_CIRCLE - theta_fp;
+        }
+    } else if (arrows & VERTICAL_MASK) != 0 {
+        if theta_fp > HALF_CIRCLE - TWENTY_FIVE_DEGREES
+            && theta_fp < HALF_CIRCLE + TWENTY_FIVE_DEGREES
+        {
+            arrow_steer_ang_vel = HALF_CIRCLE - theta_fp;
+        } else if theta_fp > FULL_CIRCLE - TWENTY_FIVE_DEGREES {
+            arrow_steer_ang_vel = FULL_CIRCLE - theta_fp;
+        } else if theta_fp < TWENTY_FIVE_DEGREES {
+            arrow_steer_ang_vel = -theta_fp;
+        }
+    }
+
+    if arrow_steer_ang_vel != 0.0 {
+        // `Car::GetMaxTurnRate`.
+        let max_turn_rate = if car_height_px <= 64 {
+            K_FP_POINT26 * physics.speed()
+        } else {
+            K_FP_POINT13 * physics.speed()
+        };
+        if arrow_steer_ang_vel > 0.0 {
+            if arrow_steer_ang_vel > max_turn_rate {
+                arrow_steer_ang_vel = max_turn_rate;
+            }
+        } else if arrow_steer_ang_vel < -max_turn_rate {
+            arrow_steer_ang_vel = -max_turn_rate;
+        }
+    }
+    arrow_steer_ang_vel
 }
 
 /// Is the car blocked by a wall or by another car?
