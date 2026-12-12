@@ -231,6 +231,11 @@ impl TrafficState {
     }
 }
 
+/// `threat_reaction_enum::react_as_emergency_1`.
+pub(super) const REACT_AS_EMERGENCY_1: u8 = 1;
+/// `threat_reaction_enum::run_away_3`.
+pub(super) const RUN_AWAY_3: u8 = 3;
+
 /// A dummy driver inside a traffic car (`PedManager::CreateDummyDriver`).
 ///
 /// The original creates a real ped in `ped_state_1::in_car_10` /
@@ -249,6 +254,10 @@ pub(super) struct DriverPed {
     pub(super) target_car_door: u8,
     /// `set_health(100)`.
     pub(super) health: u32,
+    /// `mThreatReaction` (`threat_reaction_enum`): no reaction, emergency,
+    /// normal, run away.  `react_as_emergency_1` keeps the player out
+    /// (`Car::CanBeEnteredByPed`, `Car::IsDoorLockedForPed`).
+    pub(super) threat_reaction: u8,
 }
 
 impl DriverPed {
@@ -260,6 +269,7 @@ impl DriverPed {
             driving: true,
             target_car_door: 0,
             health: 100,
+            threat_reaction: RUN_AWAY_3,
         }
     }
 }

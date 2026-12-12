@@ -55,7 +55,7 @@ mod powerups;
 mod traffic;
 
 pub use self::camera::MapCamera;
-use self::car::CAR_NEARLY_STOPPED;
+use self::car::{can_be_entered_by_ped, CAR_NEARLY_STOPPED};
 use self::combat::{Bullet, Explosion, ThrownObject, WeaponIcon};
 use self::lighting::LightGrid;
 pub use self::mesh::TileTextureCache;
@@ -680,6 +680,11 @@ impl MapRenderer {
             // whose model has no doors in the `CARI` section is entered as
             // before.
             if self.car_has_doors(car_index) && self.usable_car_door(map, car_index).is_none() {
+                return None;
+            }
+            // `Car::CanBeEnteredByPed_445280`: an emergency driver keeps
+            // the player out; a locked door cannot be opened.
+            if !can_be_entered_by_ped(car) {
                 return None;
             }
             let (x, y, z, angle, model) = (car.x, car.y, car.z, car.rotation, car.model);

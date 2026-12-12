@@ -22,6 +22,35 @@ use crate::cars::CarPhysics;
 use crate::renderer::peds::ped_ground;
 use crate::sty::door_info;
 
+/// `car_model_enum::MEDICAR`.
+pub(in crate::renderer) const MEDICAR: u16 = 34;
+
+/// `Car::CanBeEnteredByPed_445280`, simplified.
+///
+/// The emergency-driver check: a car whose driver reacts as an emergency
+/// driver (`mThreatReaction == react_as_emergency_1`) cannot be entered
+/// unless it is a medi-car; `IsMediCar`.  The door lock
+/// (`Car::IsDoorLockedForPed`: `mDoorLock` `locked_1` /
+/// `locked_permanently_4` / `lockout_thief_2` / `lockout_player_5`,
+/// scripted `mDoorLock`, a thief check, `Car_Door_Lock::no_lock_0`) -
+/// the rebuild has no `mDoorLock`, so no car is locked.  The caller
+/// checks `Car::IsEnterable` (trailer, `mIsMaxDamage`, air, ...).
+pub(in crate::renderer) fn can_be_entered_by_ped(car: &ParkedCarSprite) -> bool {
+    if let Some(driver) = &car.driver {
+        if !is_medi_car(car.model)
+            && driver.threat_reaction == crate::renderer::traffic::REACT_AS_EMERGENCY_1
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// `Car::IsMediCar`.
+pub(in crate::renderer) fn is_medi_car(model: u16) -> bool {
+    model == MEDICAR
+}
+
 /// What the car stands on (`car_surface_type`, `gmp_map_slope`).
 fn slope_kind(direction: SlopeDirection) -> CarSurfaceType {
     match direction {

@@ -8339,3 +8339,24 @@ fn arrow_steer_assist_needs_the_gas() {
     let correction = super::car::arrow_steer_ang_vel(&map, &physics, 64, true);
     assert_eq!(correction, 0.0);
 }
+
+/// `Car::CanBeEnteredByPed_445280`: an emergency driver keeps the player
+/// out; the medi-car is the exception; `mDoorLock` no car locked.
+#[test]
+fn can_be_entered_by_ped_emergency_driver_and_medi_car() {
+    use crate::renderer::traffic::{DriverPed, REACT_AS_EMERGENCY_1};
+
+    let mut car = test_car(0.0, 0.0, 0.4, 0.4);
+    // A parked car has no driver.
+    assert!(super::car::can_be_entered_by_ped(&car));
+    // A traffic car has a dummy driver; a normal reaction lets the player
+    // in.
+    car.driver = Some(DriverPed::dummy_driver());
+    assert!(super::car::can_be_entered_by_ped(&car));
+    // `mThreatReaction == react_as_emergency_1` keeps the player out.
+    car.driver.as_mut().expect("driver").threat_reaction = REACT_AS_EMERGENCY_1;
+    assert!(!super::car::can_be_entered_by_ped(&car));
+    // `IsMediCar`: a medi-car is the exception.
+    car.model = super::car::MEDICAR;
+    assert!(super::car::can_be_entered_by_ped(&car));
+}
