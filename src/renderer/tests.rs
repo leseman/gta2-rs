@@ -4326,7 +4326,15 @@ fn the_world_keeps_running_while_the_player_is_in_a_car() {
 /// The `CARI` section holds the footprint of the car and the places of its
 /// wheels; the physics needs both (`CarInfo_2C::CalculateCarInfo_4542A0`).
 fn style_with_car_info(model: u8, w: u8, h: u8, front: i8, rear: i8) -> StyFile {
-    let data = vec![
+    style_with_car(model, w, h, front, rear, &[])
+}
+
+/// A style file with a `CARI` section for one car model with doors.
+///
+/// The doors of a car are in the `CARI` section as well: their offsets in
+/// the frame of the car (`gtx_0x106C::get_car_door_data`).
+fn style_with_car(model: u8, w: u8, h: u8, front: i8, rear: i8, doors: &[(i8, i8)]) -> StyFile {
+    let mut data = vec![
         model,
         1, // the sprite of the car
         w, // the width in pixels
@@ -4337,12 +4345,16 @@ fn style_with_car_info(model: u8, w: u8, h: u8, front: i8, rear: i8) -> StyFile 
         1, // the rating
         front as u8,
         rear as u8,
-        0, // the front window offset
-        0, // the rear window offset
-        0, // the info flags
-        0, // the info flags 2
-        0, // the number of doors
+        0,                 // the front window offset
+        0,                 // the rear window offset
+        0,                 // the info flags
+        0,                 // the info flags 2
+        doors.len() as u8, // the number of doors
     ];
+    for &(rx, ry) in doors {
+        data.push(rx as u8);
+        data.push(ry as u8);
+    }
     StyFile {
         version: 0,
         sections: vec![crate::sty::StySection {
@@ -8052,5 +8064,118 @@ fn the_driver_of_a_stolen_car_runs_away() {
     assert!(
         distance > 1.0,
         "the driver runs away from the car: {distance} tiles"
+    );
+}
+
+/// A style file with one car model that has doors.
+///
+/// The `CARI` section holds the footprint of the car, its flags and the
+/// place of its doors (`gtx_0x106C::get_car_door_data`).
+fn sty_with_car_doors(model: u8, doors: &[(i8, i8)]) -> Arc<StyFile> {
+    Arc::new(style_with_car(model, 32, 64, 20, -14, doors))
+}
+
+/// The player steps out of the door of the car.
+///
+/// `Ped::ExitCarStateMachine_46C250`: the pedestrian steps out of the first
+/// door it can reach and stands on the ground there.
+#[test]
+fn the_player_steps_out_of_the_door_of_the_car() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    // A car with two doors: 16 pixels to the left and to the right of the
+    // middle of the car and 3 pixels behind it (the model 0 of `wil.sty`).
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+
+    // The player gets into the car and leaves it again.
+    renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+    assert_eq!(renderer.toggle_car(&map), Some(false));
+
+    // The first door of the car is on its left side: the car drives to the
+    // south, so the door is to the east of the middle of the car.
+    let player = renderer.player().expect("the player");
+    assert!(
+        (player.x - (108.5 + 0.375)).abs() < 1e-4,
+        "the player stands at the door: x = {}",
+        player.x
+    );
+    assert!(
+        (player.y - (121.5 + 3.0 / 64.0)).abs() < 1e-4,
+        "the player stands at the door: y = {}",
+        player.y
+    );
+    assert_eq!(player.z, 2.0, "the player stands on the road");
+}
+
+/// The player may not get into a car whose door is behind a wall.
+///
+/// `Car::IsDoorAccessible_43AFE0`: a wall between the car and its door
+/// keeps the pedestrian away from the car.
+#[test]
+fn the_player_cannot_get_into_a_car_behind_a_wall() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    // The car stands at the east edge of its tile, so its left door is in
+    // the next tile.
+    let mut car = test_car(108.9, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+    renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
+
+    // Without a wall the player gets into the car.
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+
+    // A wall on the east side of the tile of the car keeps the player out.
+    let mut map = road_map();
+    map.blocks[2].right = 0x0400;
+    assert_eq!(renderer.toggle_car(&map), Some(false));
+    let player = renderer.player().expect("the player");
+    assert!(!player.in_car, "the player is not in the car");
+}
+
+/// The player may not leave a car that drives.
+///
+/// `Car::CanExitCar_43AF10`: the player may only leave a car that stands
+/// still (`CarPhysics::IsNearlyStopped_5636E0`).
+#[test]
+fn the_player_cannot_leave_a_car_that_drives() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+    renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+
+    // The car drives: the player stays in it.
+    renderer.set_model_physics(vec![handling_of(13)]);
+    let mut physics = renderer
+        .new_car_physics(13, true)
+        .expect("the physics of the car");
+    physics.place(108.5, 121.5, 0.0);
+    physics.linvel = (0.0, 0.2);
+    renderer.parked_cars[0].physics = Some(physics);
+    assert_eq!(renderer.toggle_car(&map), None);
+    assert!(
+        renderer.player().expect("the player").in_car,
+        "the player stays in the car"
+    );
+
+    // The car stands still: the player leaves it.
+    renderer.parked_cars[0]
+        .physics
+        .as_mut()
+        .expect("physics")
+        .linvel = (0.0, 0.0);
+    assert_eq!(renderer.toggle_car(&map), Some(false));
+    assert!(
+        !renderer.player().expect("the player").in_car,
+        "the player leaves the car"
     );
 }

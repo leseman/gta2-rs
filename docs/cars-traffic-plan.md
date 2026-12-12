@@ -34,6 +34,11 @@ Traffic is a **partial implementation**, not an engine-faithful one:
   gone, the car keeps its speed and becomes the physics of the player, the
   driver gets out and runs away, and the player gets the score of the car
   (`MapRenderer::hijack_car` in `src/renderer/car.rs`).
+- The **doors of the cars are implemented** (Phase 3): the `CARI` section
+  holds the place of every door, the player steps out of the door of the car
+  (`Ped::ExitCarStateMachine_46C250`), a car whose doors are all blocked
+  cannot be entered (`Car::IsDoorAccessible_43AFE0`) and the player may not
+  leave a car that drives (`Car::CanExitCar_43AF10`).
 - The traffic still has no scheduled, rendered or controllable driver peds.
   Traffic spawning attaches a lightweight `DriverPed` record; it is not a full
   in-car `Ped`.
@@ -42,7 +47,7 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 583 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 592 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -66,6 +71,7 @@ The phases below add their files to the same place:
 | 2 | `src/renderer/traffic/spawn.rs` (grows) | the blocked direction, the spawn rectangle, the visibility and the zone checks |
 | 3 | `src/cars/physics.rs` | the `CarPhysics` component: the acceleration, the drag, the steering, the gears and the collision sweep |
 | 3 | `src/cars/player.rs` | the controls of the player behind the wheel |
+| 3 | `src/cars/doors.rs` | the doors of the cars: the offsets of the `CARI` section and the place of a door in the world |
 | 3 | `src/renderer/car.rs` | the car of the player: the physics on the logic tick, the collision with the map and with the other cars, the camera |
 | 4 | `src/renderer/traffic/ai.rs` | the AI of the traffic: the arrows of the road, the lane keeping, the obstacles in the way and the speed control |
 | 4 | `src/renderer/traffic/route.rs` | the junction graph (`RGEN` chunk of the map) and the route search of `RouteFinder` |
@@ -78,15 +84,15 @@ The phases below add their files to the same place:
 |---|---|---|---|
 | Road blocks + arrows | Implemented | `map.rs:661-700`, `traffic/arrows.rs` | The red arrows are read by the AI of the traffic (`TrySetTargetDirectionFromArrows_447D40`), but the traffic lights that use them are missing. |
 | Zone car density/ratios | Partial | `map.rs`, `traffic/spawn.rs` | `police_car_ratio`, `gang_car_ratio`, `good`, `bad`, `average`, `police` and `gang` model selection are wired; the gang list fills only when gangs exist, and `wanted_level` can scale the density. |
-| `CARI` data | Implemented (read) | `sty.rs`, `src/cars.rs` | The `CARI` fields `passengers`, `wreck`, wheel/window offsets, `info_flags_2`, `doors`, remaps and flags are read; which are *used* by the game is per feature.  The bits of `info_flags` and `info_flags_2` have the names of the engine (`CarInfoFlag`, `CarInfoFlag2`). |
+| `CARI` data | Implemented (read) | `sty.rs`, `src/cars.rs`, `src/cars/doors.rs` | The `CARI` fields `passengers`, `wreck`, wheel/window offsets, `info_flags_2`, `doors`, remaps and flags are read; which are *used* by the game is per feature.  The bits of `info_flags` and `info_flags_2` have the names of the engine (`CarInfoFlag`, `CarInfoFlag2`), and the doors are used when the player gets in and out of a car. |
 | Script parked cars | Partial | `scr.rs`, `renderer.rs` | The scripted trailer field `mTrailerId` at offset `0x1E` is parsed; cab+trailer spawning is missing. |
 | Base sprite + remap rendering | Implemented | `mesh.rs:613-657`, `player.rs:1977-2023`, `sty.rs:508-514` | Dents/doors/lights from `DELS`/`DELX` are not drawn (`docs/game-re.md:2738-2740`). |
 | Car collision footprint | Implemented | `renderer.rs:407-430`, `peds.rs:501-518`, `docs/game-re.md:2819-2830` | Uses axis-aligned half-extents, not rotated boxes. |
-| Enter/exit | Partial | `renderer.rs:479-561` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; exit is approximate; the doors of the car and `Car::CanBeEnteredByPed` (the door lock and the emergency driver) are not checked.  The player takes a car away from its driver (`hijack_car`): the AI of the car is gone, the car keeps its speed and the driver runs away. |
+| Enter/exit | Partial | `renderer.rs`, `cars/doors.rs`, `renderer/car.rs` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; the doors of the car are used for the exit (`Car::GetDoorWorldPosition_43b5a0`, `Ped::ExitCarStateMachine_46C250`), a car whose doors are all blocked cannot be entered (`Car::IsDoorAccessible_43AFE0`) and the player may not leave a car that drives (`Car::CanExitCar_43AF10`); `Car::CanBeEnteredByPed` (the door lock and the emergency driver) is not checked.  The player takes a car away from its driver (`hijack_car`): the AI of the car is gone, the car keeps its speed and the driver gets out of a door and runs away. |
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; the two counters of the engine (`mRecycledCars`, `mProtoRecycledCars`), the five cases of `MakeTrafficForCurrCamera` and the fallback `SpawnTrafficCarFacing` are in; the police cars of the engine (`TryBeginRoadblock`, the police crews) are not. |
 | Traffic AI | Partial | `traffic/ai.rs`, `traffic/route.rs`, `traffic/drive.rs` | The port of `CarAI` drives the traffic with the physics of the car: the arrows of the road, the lane keeping, the obstacles in the way, the speed control and the turns at the junctions are in; the chase state machine, the traffic lights, the lane change (`DetectCarAhead_44D1D0`), the roadblock objects and the ped reactions are not. |
-| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `renderer/car.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step) and the player drives a parked car with it; the map collision is a corner check, not the engine's sweep, and the slopes, the air state, the trailers, the doors and the engine sound are missing. |
+| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `renderer/car.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step) and the player drives a parked car with it; the map collision is a corner check, not the engine's sweep, and the slopes, the air state, the trailers and the engine sound are missing. |
 | Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs`, `docs/game-re.md:1680-1706` | Health `100` is invented; the original damage scale (0..32000) and its thresholds are known but not used; no burning wreck, blast radius, collision damage, fire, or damaged-car deltas. |
 | Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. The driver of a car that the player took is a real pedestrian that runs away (`PedManager::SpawnRunAwayGuy`). `PedKind::CarThief` exists but its objective is not implemented. |
 | Traffic lights | Missing | only static `LGHT` lights in `map.rs:1460-1492` | The engine has `TrafficLights` (reG2 `Source/TrafficLights.cpp`); no game-side light state/phase.  The manager cheat `skip_traffic_lights` is known (`manager-re.md:912`). |
@@ -310,6 +316,17 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
 * The map collision: the corners of the collision shape of the car are checked
   against the walls of the map and the box of the car against the boxes of the
   other cars; a blocked car stops.
+* The doors and the exits (`src/cars/doors.rs`, `src/renderer/car.rs`): the
+  `CARI` section holds the place of every door of every car model, and
+  `Car::GetDoorWorldPosition_43b5a0` turns the offset of a door into a place
+  in the world (the wrap of a door in the middle of the car, the move to the
+  side of the car and the rotation with the heading of the car).  The player
+  steps out of the door of the car (`Ped::ExitCarStateMachine_46C250`), the
+  driver of a car that the player took gets out of a door as well
+  (`Ped::PullDriverOutOfCarStateMachine_46B2F0`), the player may not get
+  into a car whose doors are all blocked
+  (`Car::IsDoorAccessible_43AFE0`) and may not leave a car that drives
+  (`Car::CanExitCar_43AF10`).
 
 **What is still missing** (the rest of the phase):
 
@@ -317,10 +334,10 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
   `SpriteGrid` rectangle collision) instead of the corner check;
 * the slopes and the height of the car (`UpdateZFromSlope`,
   `HandleGravityOnSlope`, the air state `mSurfaceType` 0x98);
-* the doors and the exits (`Ped::EnterCarStateMachine_46BDC0`,
-  `Car::GetDoorWorldPos_43B420`), the camera of the engine
-  (`Camera::UpdateFollowCarCamera_4364A0`), the engine sound
-  (`ShowSpeedRevsDamage_5597B0`);
+* the animation of the ped that walks to the door of the car and the doors
+  that open (`Car::OpenAllDoors`, the `DELX` deltas of the style file), the
+  camera of the engine (`Camera::UpdateFollowCarCamera_4364A0`), the engine
+  sound (`ShowSpeedRevsDamage_5597B0`);
 * the trailers (`CarManager::SpawnCabAndTrailer`);
 * the traffic uses the same physics (`Car::InitCarAIControl_440590`), see
   Phase 4.
@@ -396,6 +413,17 @@ The original sources of the phase:
    `Camera::UpdateFollowPedCamera_436540` (`mTargetCar` / `mTargetPed`); exit
    through the original parsed `door_info` plus the adjustments, blocked exits
    and the ped safe-position checks; inside-car rendering.
+   **Done:** the place of the doors (`src/cars/doors.rs`,
+   `Car::GetDoorWorldPosition_43b5a0`), the doors a pedestrian can reach
+   (`Car::IsDoorAccessible_43AFE0`, `Ped::FindUsableCarDoor_467090`), the exit
+   through the door (`Ped::ExitCarStateMachine_46C250`), the exit of the
+   driver of a stolen car (`Ped::PullDriverOutOfCarStateMachine_46B2F0`) and
+   the rule that the player may not leave a car that drives
+   (`Car::CanExitCar_43AF10`).
+   **Missing:** the animation of the ped that walks to the door, the doors
+   that open and their pictures (the `DELX` deltas), the passenger, the
+   inside-car rendering and `GetNearestFrontVehicle` (the rebuild uses a
+   square around the player).
    **The camera of the original game moves away from the car when the car
    drives fast**: `Camera::ApplyCarVelocityCameraOffset_436200` takes the
    velocity of the car (`GetLinearVelocity() * kFpSixteen`) and, above the

@@ -13,9 +13,11 @@
 //! cars, and stops the car when it is blocked.
 
 use super::*;
+use crate::cars::doors::door_world_position;
 use crate::cars::player::{car_physics, CarInput};
 use crate::cars::CarPhysics;
 use crate::renderer::peds::ped_ground;
+use crate::sty::door_info;
 
 /// How far the car may differ from the ground before it keeps its height.
 ///
@@ -23,6 +25,12 @@ use crate::renderer::peds::ped_ground;
 /// `HandleGravityOnSlope`); the rebuild lets the car follow the ground
 /// when the step is small and keeps the height of the car otherwise.
 const CAR_MAX_STEP: f32 = crate::map::MAX_STEP_UP;
+
+/// The speed under which a car counts as stopped (`kFpPoint3`).
+///
+/// `CarPhysics::IsNearlyStopped_5636E0`: the player may only leave a car
+/// that stands still (`Car::CanExitCar_43AF10`).
+pub(in crate::renderer) const CAR_NEARLY_STOPPED: f32 = 3.0 / 16.0;
 
 impl MapRenderer {
     /// The inputs of the driver of the car of the player.
@@ -126,15 +134,35 @@ impl MapRenderer {
     ///
     /// Returns `true` when the car was driving and the player took it.
     pub(in crate::renderer) fn hijack_car(&mut self, index: usize, map: &GmpMap) -> bool {
-        let Some(car) = self.parked_cars.get_mut(index) else {
+        let Some(car) = self.parked_cars.get(index) else {
             return false;
         };
         if car.traffic.is_none() {
             // A parked car has no driver: there is nothing to take away.
             return false;
         }
+        // The driver gets out of the car and runs away from the thief
+        // (`char.cpp:1051`: `PedManager::SpawnRunAwayGuy`).  The engine
+        // pulls the driver out through a door of the car
+        // (`Ped::PullDriverOutOfCarStateMachine_46B2F0`).
+        let (x, y, z, angle, half_w, half_h) =
+            (car.x, car.y, car.z, car.rotation, car.half_w, car.half_h);
+        let door = self
+            .usable_car_door(map, index)
+            .and_then(|door| self.car_door_position(index, door));
+        let (px, py) = match door {
+            Some((door_x, door_y)) => (door_x, door_y),
+            None => {
+                let (sin, cos) = angle.to_radians().sin_cos();
+                // Just outside of the car's collision box, like the ped
+                // that gets out of the car.
+                let distance = half_w.max(half_h) + PED_HALF_SIZE;
+                (x - cos * distance, y + sin * distance)
+            }
+        };
         // The AI of the car is deallocated (`Car::DeAllocateAI`) and the
         // dummy driver is gone (`Car::ClearDriver`).
+        let car = self.parked_cars.get_mut(index).expect("the car");
         car.traffic = None;
         car.driver = None;
         car.hijacked = true;
@@ -145,15 +173,6 @@ impl MapRenderer {
         if let Some(physics) = car.physics.as_mut() {
             physics.player_driven = true;
         }
-        // The driver gets out of the car and runs away from the thief
-        // (`char.cpp:1051`: `PedManager::SpawnRunAwayGuy`).
-        let (x, y, z, angle, half_w, half_h) =
-            (car.x, car.y, car.z, car.rotation, car.half_w, car.half_h);
-        let (sin, cos) = angle.to_radians().sin_cos();
-        // Just outside of the car's collision box, like the ped that gets
-        // out of the car.
-        let distance = half_w.max(half_h) + PED_HALF_SIZE;
-        let (px, py) = (x - cos * distance, y + sin * distance);
         // The driver stands on the ground next to the car: the pavement
         // beside the road is lower than the road the car drives on.
         let ground = ped_ground(map, px, py, z, true).unwrap_or(z);
@@ -170,6 +189,149 @@ impl MapRenderer {
         let index = player.car_index?;
         let car = self.parked_cars.get(index)?;
         Some((index, car))
+    }
+
+    /// The doors of a car model (`CARI`).
+    ///
+    /// The `CARI` entry of a car model holds the offset of every door of
+    /// the car in the frame of the car
+    /// (`gtx_0x106C::get_car_door_data`).
+    pub(in crate::renderer) fn car_model_doors(&self, model: u16) -> Option<Vec<door_info>> {
+        let infos = self.sty_file.car_info()?;
+        let info = infos.iter().find(|c| c.model == model as u8)?;
+        Some(info.doors.clone())
+    }
+
+    /// The places of the doors of a car in the world.
+    ///
+    /// `Car::GetDoorWorldPosition_43b5a0`: the offset of a door is rotated
+    /// with the heading of the car and the place of the car is added to it.
+    pub(in crate::renderer) fn car_door_positions(&self, index: usize) -> Vec<(f32, f32)> {
+        let Some(car) = self.parked_cars.get(index) else {
+            return Vec::new();
+        };
+        let Some(doors) = self.car_model_doors(car.model) else {
+            return Vec::new();
+        };
+        doors
+            .iter()
+            .enumerate()
+            .map(|(door_index, door)| {
+                door_world_position(car.x, car.y, car.rotation, door_index, door)
+            })
+            .collect()
+    }
+
+    /// The place of a door of a car in the world.
+    pub(in crate::renderer) fn car_door_position(
+        &self,
+        index: usize,
+        door_index: usize,
+    ) -> Option<(f32, f32)> {
+        self.car_door_positions(index).get(door_index).copied()
+    }
+
+    /// Can a pedestrian reach the door of a car?
+    ///
+    /// `Car::IsDoorAccessible_43AFE0`: the door has to be in the tile of
+    /// the car or in a tile next to it
+    /// (`PathFinder::TestMoveToAdjacentTile_5540E0`), no wall may stand
+    /// between the car and its door, the map must not block the way
+    /// (`Fix16_Rect::IsRectBlockedByMap_59DE80`) and no other car may stand
+    /// in the way of the door (`SpriteGrid::CheckRectForCollisions_477F60`).
+    pub(in crate::renderer) fn door_is_accessible(
+        &self,
+        map: &GmpMap,
+        index: usize,
+        door_index: usize,
+    ) -> bool {
+        let Some(car) = self.parked_cars.get(index) else {
+            return false;
+        };
+        let Some((door_x, door_y)) = self.car_door_position(index, door_index) else {
+            return false;
+        };
+        // The door has to be in the tile of the car or next to it.
+        let dx = door_x.floor() as i32 - car.x.floor() as i32;
+        let dy = door_y.floor() as i32 - car.y.floor() as i32;
+        if dx.abs() > 1 || dy.abs() > 1 {
+            return false;
+        }
+        // A wall between the car and its door blocks the way.
+        if map.wall_blocks_move(car.x, car.y, door_x, door_y, car.z) {
+            return false;
+        }
+        // Another car may not stand in the way of the door.
+        for (i, other) in self.parked_cars.iter().enumerate() {
+            if i == index {
+                continue;
+            }
+            if other.z > car.z + 1.0 || car.z > other.z + 1.0 {
+                continue;
+            }
+            if (door_x - other.x).abs() < other.half_w + PED_HALF_SIZE
+                && (door_y - other.y).abs() < other.half_h + PED_HALF_SIZE
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The door a pedestrian uses to get in or out of a car.
+    ///
+    /// `Ped::FindUsableCarDoor_467090`: the doors are tried from the first
+    /// one on and the first door that a pedestrian can reach is used.
+    pub(in crate::renderer) fn usable_car_door(&self, map: &GmpMap, index: usize) -> Option<usize> {
+        let doors = self.car_door_positions(index);
+        (0..doors.len()).find(|door_index| self.door_is_accessible(map, index, *door_index))
+    }
+
+    /// Has the car a door at all?
+    ///
+    /// The wrecks of the game have no doors (`CARI`) and the engine refuses
+    /// to open them.  A car whose model is not in the `CARI` section at all
+    /// (a style file without car models) has no doors either, and the
+    /// rebuild lets the player get in and out of it as before.
+    pub(in crate::renderer) fn car_has_doors(&self, index: usize) -> bool {
+        self.parked_cars
+            .get(index)
+            .is_some_and(|car| self.car_model_doors(car.model).is_some())
+    }
+
+    /// The place where a pedestrian steps out of a car.
+    ///
+    /// `Ped::ExitCarStateMachine_46C250`: the pedestrian steps out of the
+    /// first door it can reach and stands on the ground there; when no door
+    /// is free it appears in the middle of the car.  A car without doors
+    /// (the model is not in the `CARI` section) is left alone: the
+    /// pedestrian steps out next to it.
+    pub(in crate::renderer) fn car_exit_position(
+        &self,
+        map: &GmpMap,
+        index: usize,
+    ) -> Option<(f32, f32, f32)> {
+        let car = self.parked_cars.get(index)?;
+        if !self.car_has_doors(index) {
+            let (sin, cos) = car.rotation.to_radians().sin_cos();
+            // Just outside of the car's collision box.
+            let distance = car.half_w.max(car.half_h) + PED_HALF_SIZE;
+            return Some((car.x - cos * distance, car.y + sin * distance, car.z));
+        }
+        match self
+            .usable_car_door(map, index)
+            .and_then(|door| self.car_door_position(index, door))
+        {
+            Some((door_x, door_y)) => {
+                // The pavement beside the road is lower than the road the
+                // car stands on.
+                let ground = ped_ground(map, door_x, door_y, car.z, true).unwrap_or(car.z);
+                Some((door_x, door_y, ground))
+            }
+            // No door is free: the pedestrian appears in the middle of the
+            // car.
+            None => Some((car.x, car.y, car.z)),
+        }
     }
 
     /// The angle the camera looks at (`Camera::ComputeTargetFacingAngle`).

@@ -3027,10 +3027,12 @@ away from that driver: see §37.7.
 * The cars block the player and the pedestrians: the collision box is the
   `CARI` `w`/`h` footprint.
 * The enter key gets the player into the nearest car and out of it again;
-  a trailer (the container) cannot be entered.
+  a trailer (the container) cannot be entered.  The doors of the car decide
+  where the player steps out (§37.9).
 
-Not implemented yet: driving the car, the doors, the damage and the deltas,
-the engine sound, the trailers of the truck cabs and the traffic cars.
+Not implemented yet: the animation of the ped that walks to the door of the
+car, the damage and the deltas, the engine sound, the trailers of the truck
+cabs and the traffic cars.
 
 ## 36. Collision, pushing and the jump **[reworked in gta2-manager-rs]**
 
@@ -3732,6 +3734,102 @@ The rebuild takes the car away from its driver in
 A car that the player took is not the parked car of the level script: it is
 not brought back when the player comes back from the hospital (the traffic
 brings a new car instead).
+
+### 37.9 The doors of the cars
+
+The `CARI` section of the style file holds the doors of every car model:
+after the number of the doors come the doors themselves, two bytes each -
+the offset of the door in the frame of the car (`gtx_0x106C::
+get_car_door_data`, `Source/gtx_0x106C.hpp:293`).  The offsets are sprite
+pixels (`gPixelsToFix16`: a pixel is a 64th of a tile), the `x` of a door is
+the side of the car (positive is the left side) and its `y` is the length of
+the car (positive is the front).
+
+The doors of the cars of `wil.sty`:
+
+| model | width | doors (x, y in pixels) |
+|---|---|---|
+| 0 (alfa) | 32 | (16, 3), (-16, 3) |
+| 3 (apc) | 48 | (23, 13), (-23, 13), (64, -43) |
+| 9 (CAR9) | 34 | (17, 8), (-17, 8), (17, 6), (-17, -6) |
+| 11 (BUS) | 40 | (84, 24), (-84, 24), (-84, -21) |
+| 54 (TANK) | 40 | none |
+| 59..61 (the train) | | none or two |
+| 72..81 (the wrecks) | | none |
+
+The engine has two functions for the place of a door:
+
+* `Car::GetDoorWorldPos_43b420` uses the offset of the door as it is;
+* `Car::GetDoorWorldPosition_43b5a0` (`Car.cpp:2809`) moves the offset first:
+  an offset of a whole tile to the side is a door in the middle of the car
+  (the boot of a car with three doors), so the engine brings it back to the
+  middle (`x -= 1` or `x += 1`); then the door is moved away from the middle
+  of the car: the door 0 gets 1/8 of a tile to the left, the doors 1 and 3
+  get 1/8 of a tile to the right, and the door 2 gets 1/8 of a tile to the
+  back when it is in the middle of the car.  The offset is then rotated with
+  the heading of the car (`Ang16::RotateVector_41FC90`) and the place of the
+  car is added to it.
+
+The second function is the one the game uses: `Car::IsDoorAccessible_43AFE0`,
+`Car::IsStoppedWithPavementAtDoor_43B140`, `Ped::ExitCarStateMachine_46C250`
+and the animation of a ped that gets into a car all call it.
+
+**Getting in.**  `Player::HandleControls_5668D0` looks for the car in front of
+the player (`CarManager::GetNearestFrontVehicle_445210`) and sets the target
+door to 0.  `Ped::EnterCarStateMachine_46BDC0` then asks
+`Ped::FindUsableCarDoor_467090` for a door: the doors are tried from the
+target door on and the first door that `Car::IsDoorAccessible_43AFE0` accepts
+is used.  A door is accessible when
+
+* the door is in the tile of the car or in a tile next to it
+  (`PathFinder::TestMoveToAdjacentTile_5540E0`);
+* the rectangle between the door and the middle of the car is not blocked by
+  the map (`Fix16_Rect::IsRectBlockedByMap_59DE80`), does not hit a diagonal
+  wall (`Map_0x370::RectHitsDiagonalWall`) and no other sprite stands in it
+  (`SpriteGrid::CheckRectForCollisions_477F60`, the car itself excluded).
+
+When no door is free, the player does not get into the car.
+
+**Getting out.**  `Player::HandleControls_5668D0` only lets the player leave a
+car that stands still (`Car::CanExitCar_43AF10` ->
+`CarPhysics::IsNearlyStopped_5636E0`: the speed of the car is below 3/16 of
+a tile per tick).  `Ped::ExitCarStateMachine_46C250` asks
+`FindUsableCarDoor` for a door again: the pedestrian appears at the place of
+the door, on the ground above the place of the car
+(`Map_0x370::FindGroundZAboveCoord`), and turns with the car.  When no door
+is free, the pedestrian appears in the middle of the car.
+
+**The driver that gets out.**  When the player takes a car from its driver,
+the driver is pulled out of the car (`Ped::PullDriverOutOfCarStateMachine_
+46B2F0`): the engine looks for an accessible door and walks the driver to it.
+
+### 37.10 What the rebuild does with the doors
+
+The rebuild has the doors of the cars (`src/cars/doors.rs`):
+
+* `door_offset` and `door_world_position` are the port of
+  `Car::GetDoorWorldPosition_43b5a0`: the wrap of a door in the middle of the
+  car, the move to the side of the car and the rotation with the heading of
+  the car;
+* `MapRenderer::car_door_positions` (`src/renderer/car.rs`) gives the places
+  of the doors of a car in the world, `MapRenderer::door_is_accessible` is
+  the port of `Car::IsDoorAccessible_43AFE0` and
+  `MapRenderer::usable_car_door` the port of `FindUsableCarDoor`;
+* the player steps out of the door of the car (`Ped::ExitCarStateMachine_46C250`)
+  and stands on the ground there, and the driver of a car that the player took
+  gets out of a door as well (`Ped::PullDriverOutOfCarStateMachine_46B2F0`);
+* the player may not get into a car whose doors are all blocked, and may not
+  leave a car that drives (`Car::CanExitCar_43AF10`).
+
+The differences to the engine:
+
+* the rebuild does not walk the player to the door: it puts the player into
+  the car at once (the animation of the ped that walks to the door is not
+  implemented);
+* the check of the door uses the walls of the map and the other cars, not the
+  full `IsRectBlockedByMap` port;
+* a car whose model is not in the `CARI` section (a style file without car
+  models) has no doors: the player gets into it and out of it as before.
 
 ## 38. The credits roll **[implemented in gta2-rs]**
 

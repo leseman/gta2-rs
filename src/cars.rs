@@ -12,9 +12,11 @@
 //! byte fields (`model`, `turbo`, `value`, `pad`) and `Fix16` fields
 //! marked with `f`, in the order of the original `ModelPhysics` struct.
 
+pub mod doors;
 pub mod physics;
 pub mod player;
 
+pub use doors::{door_offset, door_world_position};
 pub use physics::{CarInfo, CarPhysics};
 pub use player::{car_physics, CarInput};
 

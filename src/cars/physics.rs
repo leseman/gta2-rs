@@ -158,7 +158,7 @@ pub fn direction(angle_degrees: f32) -> (f32, f32) {
 ///
 /// The rotation of the engine is counter-clockwise on the screen, like the
 /// angles of the sprites.
-fn rotate(vector: (f32, f32), angle_degrees: f32) -> (f32, f32) {
+pub fn rotate_vector(vector: (f32, f32), angle_degrees: f32) -> (f32, f32) {
     let radians = angle_degrees.to_radians();
     let (sin, cos) = (radians.sin(), radians.cos());
     let (x, y) = vector;
@@ -661,7 +661,7 @@ impl CarPhysics {
         let force = if self.coasting {
             (0.0, 0.0)
         } else {
-            let local_velocity = rotate(self.compute_point_velocity(wheel_point), -angle);
+            let local_velocity = rotate_vector(self.compute_point_velocity(wheel_point), -angle);
             (
                 local_velocity.0 * -friction.0,
                 local_velocity.1 * -friction.1,
@@ -669,7 +669,7 @@ impl CarPhysics {
         };
         let skid = force.0.abs();
         let force = (force.0, force.1 + slip_speed);
-        let force = rotate(force, angle);
+        let force = rotate_vector(force, angle);
         self.apply_force_at_point(wheel_point, force);
         skid
     }
@@ -681,9 +681,9 @@ impl CarPhysics {
             point.0 - self.info.center_of_mass_offset.0,
             point.1 - self.info.center_of_mass_offset.1,
         );
-        let old = add(rotate(local, self.theta), (self.x, self.y));
+        let old = add(rotate_vector(local, self.theta), (self.x, self.y));
         let new = add(
-            rotate(local, self.theta + self.ang_vel.to_degrees()),
+            rotate_vector(local, self.theta + self.ang_vel.to_degrees()),
             (self.x + self.linvel.0, self.y + self.linvel.1),
         );
         (new.0 - old.0, new.1 - old.1)
@@ -692,7 +692,7 @@ impl CarPhysics {
     /// `CarPhysics::ApplyForceAtPoint_55F930`: a force on a point of the
     /// car turns it as well.
     fn apply_force_at_point(&mut self, point: (f32, f32), force: (f32, f32)) {
-        let point = add(rotate(point, self.theta), (self.x, self.y));
+        let point = add(rotate_vector(point, self.theta), (self.x, self.y));
         self.force_accum.0 += force.0;
         self.force_accum.1 += force.1;
         let cross_a = (point.1 - self.y) * force.0;
@@ -731,10 +731,10 @@ impl CarPhysics {
             self.linvel.0 *= 0.9;
             self.linvel.1 *= 0.9;
         } else {
-            let mut velocity = rotate(self.linvel, -self.theta);
+            let mut velocity = rotate_vector(self.linvel, -self.theta);
             velocity.0 *= 0.9;
             velocity.1 *= 0.97;
-            self.linvel = rotate(velocity, self.theta);
+            self.linvel = rotate_vector(velocity, self.theta);
             self.ang_vel *= 0.88;
         }
     }

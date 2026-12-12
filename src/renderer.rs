@@ -55,6 +55,7 @@ mod powerups;
 mod traffic;
 
 pub use self::camera::MapCamera;
+use self::car::CAR_NEARLY_STOPPED;
 use self::combat::{Bullet, Explosion, ThrownObject, WeaponIcon};
 use self::lighting::LightGrid;
 pub use self::mesh::TileTextureCache;
@@ -622,21 +623,28 @@ impl MapRenderer {
     pub fn toggle_car(&mut self, map: &GmpMap) -> Option<bool> {
         let in_car = self.player.as_ref().is_some_and(Player::in_car);
         if in_car {
-            // Leave the car: step out to the right of it, outside of its
-            // collision box.
+            // Leave the car: the ped steps out of a door of the car.
             let car_index = self.player.as_ref().and_then(|player| player.car_index());
-            let car = car_index.and_then(|index| self.parked_cars.get(index));
-            let (x, y, z, angle) = match car {
-                Some(car) => {
-                    let (sin, cos) = car.rotation.to_radians().sin_cos();
-                    // Just outside of the car's collision box.
-                    let distance = car.half_w.max(car.half_h) + PED_HALF_SIZE;
-                    (
-                        car.x - cos * distance,
-                        car.y + sin * distance,
-                        car.z,
-                        car.rotation,
-                    )
+            let (x, y, z, angle) = match car_index
+                .and_then(|index| self.parked_cars.get(index))
+                .map(|car| (car_index.unwrap(), car))
+            {
+                Some((index, car)) => {
+                    // `Car::CanExitCar_43AF10`: the player may only leave a
+                    // car that stands still.
+                    let moving = car
+                        .physics
+                        .as_ref()
+                        .is_some_and(|physics| physics.speed() >= CAR_NEARLY_STOPPED);
+                    if moving {
+                        return None;
+                    }
+                    // `Ped::ExitCarStateMachine_46C250`: the ped steps out of
+                    // a door of the car.
+                    let (x, y, z) = self
+                        .car_exit_position(map, index)
+                        .unwrap_or((car.x, car.y, car.z));
+                    (x, y, z, car.rotation)
                 }
                 None => match self.player.as_ref() {
                     Some(player) => (player.x, player.y, player.z, player.angle),
@@ -667,6 +675,13 @@ impl MapRenderer {
             let Some(car) = self.parked_cars.get(car_index) else {
                 return None;
             };
+            // `Ped::EnterCarStateMachine_46BDC0`: the player needs a door
+            // to get into the car (`Ped::FindUsableCarDoor_467090`).  A car
+            // whose model has no doors in the `CARI` section is entered as
+            // before.
+            if self.car_has_doors(car_index) && self.usable_car_door(map, car_index).is_none() {
+                return None;
+            }
             let (x, y, z, angle, model) = (car.x, car.y, car.z, car.rotation, car.model);
             // A car that drives by itself has a driver: the player takes it
             // away from the driver (`Ped::EnterCarStateMachine`, the
