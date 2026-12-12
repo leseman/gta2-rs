@@ -1,0 +1,307 @@
+//! Tests for the slopes and the levels of the real city maps.
+//!
+//! The glitches the player found in `ste.gmp` (the bonus stage of the
+//! city of the levels) are the reason for this module: a car that gets
+//! stuck on a slope, a car that drives under the map through the train
+//! tracks and a car that cannot get down a slope.
+//!
+//! The tests need the data of the original game; without it they do
+//! nothing.
+
+use super::traffic::{CarKind, ParkedCarSprite};
+use super::*;
+use crate::cars::CarInput;
+use crate::map::{parse_gmp, slope_gradient, GmpMap};
+use crate::sty::StyFile;
+
+/// The map of the bonus stage `ste`.
+fn ste_map() -> Option<GmpMap> {
+    let data = std::fs::read(crate::test_data::data_file("ste.gmp")).ok()?;
+    Some(parse_gmp(&data).expect("the map of ste.gmp"))
+}
+
+/// A renderer for the bonus stage `ste` with the handling of the cars.
+///
+/// The city of the levels is `nyc.gci`; the bonus stage uses the same
+/// cars.
+fn ste_renderer() -> Option<MapRenderer> {
+    let data = std::fs::read(crate::test_data::data_file("ste.sty")).ok()?;
+    let sty = StyFile::parse(&data).expect("ste.sty");
+    let pal = sty.extract_palette_data();
+    let mut renderer = MapRenderer::new(sty, pal).ok()?;
+    if let Ok(gci) = std::fs::read(crate::test_data::data_file("nyc.gci")) {
+        let mut physics = crate::cars::parse_gci(&gci).expect("nyc.gci");
+        crate::cars::convert_mass(&mut physics);
+        renderer.set_model_physics(physics);
+    }
+    // The tile animations of the map: the moving water of the sea is one
+    // of them (`ANIM` chunk).
+    if let Some(map) = ste_map() {
+        renderer.set_tile_animations(&map.tile_animations);
+    }
+    Some(renderer)
+}
+
+/// A car of the model 13 (the `DART`) at the given place.
+fn ste_car(x: f32, y: f32, z: f32, rotation: f32) -> ParkedCarSprite {
+    ParkedCarSprite {
+        model: 13,
+        x,
+        y,
+        z,
+        rotation,
+        remap: 0,
+        half_w: 0.25,
+        half_h: 0.5,
+        enterable: true,
+        sprite: crate::sty::StySprite {
+            width: 58,
+            height: 58,
+            pixels: vec![255; 58 * 58 * 4],
+        },
+        texture: None,
+        traffic: None,
+        hijacked: false,
+        kind: CarKind::Parked,
+        driver: None,
+        health: super::traffic::CAR_MAX_HEALTH,
+        physics: None,
+    }
+}
+
+/// The player sits in the car the renderer drives.
+fn drive(renderer: &mut MapRenderer, x: f32, y: f32, z: f32, rotation: f32) {
+    renderer.parked_cars.push(ste_car(x, y, z, rotation));
+    renderer.set_player(x, y, z, rotation, player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("the player")
+        .set_in_car(true, Some(0));
+    renderer.set_car_input(CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+}
+
+/// The sprites of the player: the tests do not draw anything, so a plain
+/// sprite is enough.
+fn player_sprites() -> PlayerSprites {
+    let sprite = crate::sty::StySprite {
+        width: 16,
+        height: 32,
+        pixels: vec![255; 16 * 32 * 4],
+    };
+    PlayerSprites {
+        standing: vec![sprite.clone()],
+        walk: vec![sprite.clone()],
+        run: vec![sprite.clone()],
+        walk_weapon: vec![sprite.clone()],
+        run_weapon: vec![sprite.clone()],
+        fire: vec![sprite.clone()],
+        punch: vec![sprite.clone()],
+        punch_move: vec![sprite.clone()],
+        ..Default::default()
+    }
+}
+
+/// Drive the car for `ticks` logic ticks and return where it ended up.
+fn drive_ticks(renderer: &mut MapRenderer, map: &GmpMap, ticks: usize) -> (f32, f32, f32) {
+    for _ in 0..ticks {
+        renderer.update_world(map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    (car.x, car.y, car.z)
+}
+
+/// The height of the ground of the map at a place.
+fn ground(map: &GmpMap, x: f32, y: f32) -> f32 {
+    map.ground_z(x, y).unwrap_or(0.0)
+}
+
+/// The ped does not drown on the ramp into the sea.
+///
+/// The ramp at (138, 3) is a slope block with the water tile as its lid and
+/// the block below it is air.  The engine asks for the block **one level
+/// below** the ped (`Sprite::IsOnWater`, sprite.cpp:557), so it does not
+/// drown there - a rule that looks at the block the ped stands on would.
+#[test]
+fn the_ped_does_not_drown_on_the_ramp_into_the_sea() {
+    let (Some(map), Some(renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    // The ramp is at the level 4, its surface is at 4.5 in the middle of
+    // the tile, and the block below it (the level 3) is air.
+    let x = 138.5;
+    let y = 3.5;
+    let z = ground(&map, x, y);
+    assert!((z - 4.5).abs() < 0.01, "the ramp is at z=4.5: {z}");
+    assert!(
+        !renderer.is_water(&map, x, y, z),
+        "the ped on the ramp must not drown"
+    );
+}
+
+/// The ped drowns in the sea.
+///
+/// The sea of the bonus stage `ste` is on the level 0 (the tile 608 is the
+/// moving water of the `ANIM` chunk of the map).
+///
+/// The water only drowns the ped while the animation shows a frame that is
+/// not the base tile: the engine asks whether the tile is **remapped**
+/// (`gtx_0x106C::IsTileRemapped_5AA850`), and the first frame of the
+/// animation is the base tile itself (`TileAnim::ApplyCurrentFrame_5BC150`
+/// maps 608 to 608).
+#[test]
+fn the_ped_drowns_in_the_sea() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    let x = 16.5;
+    let y = 0.5;
+    let z = ground(&map, x, y);
+    assert!((z - 1.0).abs() < 0.01, "the sea is at z=1: {z}");
+    // The first frame of the water animation is the base tile itself.
+    assert!(
+        !renderer.is_water(&map, x, y, z),
+        "the water is not remapped in the first frame of the animation"
+    );
+    // The frame rate of the water animation is five ticks.
+    for _ in 0..5 {
+        renderer.tile_animations.update();
+    }
+    assert!(
+        renderer.is_water(&map, x, y, z),
+        "the ped in the sea must drown"
+    );
+}
+
+/// The car does not drive under the map through the train tracks.
+///
+/// The tracks at (120, 136) are a tile of their own (the level 2, the top
+/// at z=3.0) and the railway runs on the deck above them (the level 3, the
+/// top at z=4.0).  The deck has no wall bits, so the walls of the map do
+/// not stop the car - the engine drives it under the deck
+/// (`CarPhysics::UpdateZPhysics_55AD90` leaves the car at its height when
+/// the ground above it is too high).  The rebuild stops the car instead (a
+/// deliberate deviation).
+#[test]
+fn the_car_does_not_drive_under_the_train_tracks() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    // The car drives south from the tracks into the railway.
+    let x = 120.5;
+    let y = 136.5;
+    let z = ground(&map, x, y);
+    assert!((z - 3.0).abs() < 0.01, "the tracks are at z=3: {z}");
+    drive(&mut renderer, x, y, z, 0.0);
+    let (end_x, end_y, end_z) = drive_ticks(&mut renderer, &map, 120);
+    assert!(
+        end_y < 137.0,
+        "the car must not drive under the railway: it ended at ({end_x}, {end_y})"
+    );
+    assert!(
+        (end_z - 3.0).abs() < 0.01,
+        "the car must stay on the tracks: it is at z={end_z}"
+    );
+}
+
+/// The car does not drive under the ramp at (119, 136).
+///
+/// The ramp is a slope block at the level 3 (the surface from 3.5 to 4.0);
+/// the tracks at (120, 136) are one level lower.  A car that drives west
+/// from the tracks into the ramp would be inside the ramp - the engine
+/// leaves it at the height of the tracks.
+#[test]
+fn the_car_does_not_drive_under_the_ramp_at_119_136() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    let x = 120.5;
+    let y = 136.5;
+    let z = ground(&map, x, y);
+    drive(&mut renderer, x, y, z, 270.0);
+    let (end_x, end_y, end_z) = drive_ticks(&mut renderer, &map, 120);
+    let ground_z = ground(&map, end_x, end_y);
+    assert!(
+        (end_z - ground_z).abs() < 0.5,
+        "the car must not be under the ramp: it is at z={end_z}, the ground is at {ground_z} (x={end_x})"
+    );
+}
+
+/// The car drives down the slope at (179, 243) to the west.
+///
+/// The slope is two steps high and the wall bit of its high side (the
+/// face of the block that the slope rises to) must not stop the car:
+/// the engine asks the block *above* the slope for that face
+/// (`Map_0x370::IsTileBlockedForSprite_4E2A50`).
+#[test]
+fn the_car_drives_down_the_slope_at_179_243() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    // The car starts on the slope, halfway up.
+    let x = 179.5;
+    let y = 243.5;
+    let z = ground(&map, x, y);
+    drive(&mut renderer, x, y, z, 270.0);
+    let (end_x, _, end_z) = drive_ticks(&mut renderer, &map, 120);
+    assert!(
+        end_x < 178.5,
+        "the car must get down the slope: it stopped at x={end_x} (z={end_z})"
+    );
+}
+
+/// The car drives up the slope at (116, 128) to the east.
+///
+/// The slope at (116, 128) and (117, 128) is a two-step gradient that
+/// rises to the east; the car must be able to drive over it.
+#[test]
+fn the_car_drives_up_the_slope_at_116_128() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    let x = 115.5;
+    let y = 128.5;
+    let z = ground(&map, x, y);
+    drive(&mut renderer, x, y, z, 90.0);
+    let (end_x, _, end_z) = drive_ticks(&mut renderer, &map, 120);
+    assert!(
+        end_x > 118.5,
+        "the car must drive over the slope: it stopped at x={end_x} (z={end_z})"
+    );
+}
+
+/// The car stays on the train tracks.
+///
+/// The tracks at (120, 136) are a tile of their own; the car that drives
+/// over them must stay on top of them and not fall under the map.
+#[test]
+fn the_car_stays_on_the_train_tracks() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    let x = 119.5;
+    let y = 136.5;
+    let z = ground(&map, x, y);
+    drive(&mut renderer, x, y, z, 90.0);
+    let (end_x, _, end_z) = drive_ticks(&mut renderer, &map, 60);
+    let ground_z = ground(&map, end_x, 136.5);
+    assert!(
+        (end_z - ground_z).abs() < 0.5,
+        "the car must stay on the ground: it is at z={end_z}, the ground is at {ground_z} (x={end_x})"
+    );
+}
+
+/// The slope at (179, 243) is a gradient that rises to the east.
+#[test]
+fn the_slope_at_179_243_rises_to_the_east() {
+    let Some(map) = ste_map() else {
+        return; // The game data is not there.
+    };
+    let column = map.columns[243 * 256 + 179].as_ref().expect("the column");
+    let level = 1usize;
+    let block = &map.blocks[column.block_ids[level] as usize];
+    let slope = slope_gradient(block.slope_type).expect("a gradient slope");
+    assert_eq!(slope.direction, crate::map::SlopeDirection::East);
+}

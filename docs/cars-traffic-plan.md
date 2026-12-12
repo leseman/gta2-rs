@@ -39,6 +39,13 @@ Traffic is a **partial implementation**, not an engine-faithful one:
   (`Ped::ExitCarStateMachine_46C250`), a car whose doors are all blocked
   cannot be entered (`Car::IsDoorAccessible_43AFE0`) and the player may not
   leave a car that drives (`Car::CanExitCar_43AF10`).
+- The **emergency vehicles** have the emergency radio (the channel 101,
+  `GTAudio\101A.wav`) instead of a radio station
+  (`sound_obj::IsPoliceOrServiceVehicle_57F090`,
+  `ChooseRadioEmitterForVehicle_57E6C0`), and the ped that the player takes
+  out of them is their crew - a cop, a fireman or a paramedic
+  (`Police::SpawnCrewInCar`, `Firefighters.cpp:171`,
+  `AmbulanceService.cpp:318`).
 - The traffic still has no scheduled, rendered or controllable driver peds.
   Traffic spawning attaches a lightweight `DriverPed` record; it is not a full
   in-car `Ped`.
@@ -47,7 +54,7 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 603 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 620 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -92,9 +99,10 @@ The phases below add their files to the same place:
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; the two counters of the engine (`mRecycledCars`, `mProtoRecycledCars`), the five cases of `MakeTrafficForCurrCamera` and the fallback `SpawnTrafficCarFacing` are in; the police cars of the engine (`TryBeginRoadblock`, the police crews) are not. |
 | Traffic AI | Partial | `traffic/ai.rs`, `traffic/route.rs`, `traffic/drive.rs` | The port of `CarAI` drives the traffic with the physics of the car: the arrows of the road, the lane keeping, the obstacles in the way, the speed control and the turns at the junctions are in; the chase state machine, the traffic lights, the lane change (`DetectCarAhead_44D1D0`), the roadblock objects and the ped reactions are not. |
-| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `cars/slope.rs`, `renderer/car.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step), the slopes and the height of the car (`UpdateZPhysics`, `HandleGravityOnSlope`, `mSurfaceType`, `mAirZVel`, `mZVel`), the arrow-steer assist (`ApplyArrowSteerAssist`); the map collision is a corner check, not the engine's sweep, and the trailers and the engine sound are missing. |
+| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `cars/slope.rs`, `renderer/car.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step), the slopes and the height of the car (`UpdateZPhysics`, `HandleGravityOnSlope`, `mSurfaceType`, `mAirZVel`, `mZVel`); the map collision is a corner check, not the engine's sweep, and the trailers and the engine sound are missing.  The walls of the map are the ones of the engine for the cars (`IsTileBlockedForSprite_4E1E00`: the top step of a slope, the faces across the gradient, the neighbour one level higher) and the car does not drive under the map (a deliberate deviation). |
 | Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs`, `docs/game-re.md:1680-1706` | Health `100` is invented; the original damage scale (0..32000) and its thresholds are known but not used; no burning wreck, blast radius, collision damage, fire, or damaged-car deltas. |
-| Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. The driver of a car that the player took is a real pedestrian that runs away (`PedManager::SpawnRunAwayGuy`). `PedKind::CarThief` exists but its objective is not implemented. |
+| Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. The driver of a car that the player took is a real pedestrian that runs away (`PedManager::SpawnRunAwayGuy`); in an emergency vehicle it is the crew of that vehicle (a cop, a fireman or a paramedic, `PedKind::Emergency`). `PedKind::CarThief` exists but its objective is not implemented. |
+| Car radio | Partial | `game/audio.rs`, `cars/models.rs` | The radio of the car of the player is a station of the game; the emergency vehicles play the emergency channel 101 (`GTAudio\101A.wav`) and cannot change it (`IsPoliceOrServiceVehicle_57F090`, `ChooseRadioEmitterForVehicle_57E6C0`); the radio of the other cars is not modelled. |
 | Traffic lights | Missing | only static `LGHT` lights in `map.rs:1460-1492` | The engine has `TrafficLights` (reG2 `Source/TrafficLights.cpp`); no game-side light state/phase.  The manager cheat `skip_traffic_lights` is known (`manager-re.md:912`). |
 | Engine audio | Missing | `game/audio.rs` has radio only | No engine sound tied to car state/speed. |
 | Save/persistence | Deliberately omitted | `gameplay.rs:478-480`, `player.rs:1189-1190` | Saves restore progress, not player/car world state. |
@@ -174,6 +182,32 @@ The first ten defects were found by the review of the traffic; the ones with a
     (`MapRenderer::hijack_car`): the AI of the car is gone, the car keeps its
     speed and becomes the physics of the player, the driver gets out and runs
     away and the player gets the score of the car (see the end of Phase 4).
+
+12. **[fixed] Cars get stuck on the slopes of the maps.**
+    The rebuild used the wall rule of the **peds** for the cars.  The engine
+    has its own rule for the cars (`Map_0x370::IsTileBlockedForSprite_4E1E00`):
+    the face of the top step of a slope on its high side is the face of the
+    block **above** the slope, the faces across the gradient never block and
+    the neighbour on the high side of a top step is looked up one level
+    higher.  With the rule of the engine the car descends the ramp at
+    (179,243) of the bonus stage `ste` (it was stuck there).
+
+13. **[fixed] Cars drive under the map.**
+    The engine only looks at the wall bits of the faces, so a car can drive
+    into a block without walls - and it stays under the map, because
+    `CarPhysics::UpdateZPhysics_55AD90` does not lift a car when the ground
+    above it is more than half a tile higher.  On the railway of `ste` the
+    car drove under the deck of the tracks.  The rebuild stops the car
+    instead (a deliberate deviation, see Phase 3).
+
+14. **[fixed] The player drowns on low tiles.**
+    The rebuild asked for the block the ped stands on; the engine asks for
+    the block **one level below** the ped (`Sprite::IsOnWater`,
+    sprite.cpp:557) and wants a water tile that the map **remaps**
+    (`gtx_0x106C::IsRemappedWaterTile`).  With the rule of the engine the
+    player does not drown on the ramps into the sea of `ste` (the tiles
+    (138,3), (165,3), (100,5) and (100,6)) and the static water of a style
+    does not drown at all.
 
 ## Phased plan
 
@@ -316,6 +350,27 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
 * The map collision: the corners of the collision shape of the car are checked
   against the walls of the map and the box of the car against the boxes of the
   other cars; a blocked car stops.
+  The walls of the map are the ones of the engine for the **cars**
+  (`Sprite::CheckSpriteMovementRegion_5A2500` ->
+  `Map_0x370::IsTileBlockedForSprite_4E1E00`), not the ones of the peds: the
+  face of the **top step** of a slope on its high side is the face of the
+  block **above** the slope, the faces **across** the gradient never block,
+  the neighbour on the high side of a top step is looked up **one level
+  higher**, a tridiagonal block is a solid block and a partial block is air
+  (`src/map.rs`: `car_wall_blocks_move`, `car_wall_blocks_crossing`,
+  `car_face_blocks`, `slope_rises_to`, `slope_is_top_step`).  This is what
+  lets the car descend the ramp at (179,243) of the bonus stage `ste`.
+* The car must not end up **under the map**: the engine only looks at the
+  wall bits of the faces, so a car can drive into a block without walls and
+  stays under it (`CarPhysics::UpdateZPhysics_55AD90` does not lift a car
+  when the ground above it is more than half a tile higher) - the user found
+  this on the railway of `ste`, where the car drove under the deck of the
+  tracks.  The rebuild stops the car instead (a deliberate deviation):
+  `GmpMap::solid_ceiling` and `GmpMap::car_inside_solid_ground` ask whether
+  the solid ground of the level the car is in reaches more than half a tile
+  above its feet; the check runs after the height of the car was updated
+  (so a ramp still works) and looks at the corners of the car as well
+  (`renderer::car::car_inside_map`).
 * The slopes and the height of the car (`src/cars/slope.rs`, applied to the
   player's car in `renderer/car.rs::drive_player_car` and to the traffic in
   `renderer/traffic/drive.rs::move_traffic`, both after `CarPhysics::step`):
@@ -337,17 +392,18 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
   kept in the renderer in the rebuild and is now `CarPhysics::z`.
 * `CarPhysics::ApplyArrowSteerAssist_5626F0` (`arrow_steer_ang_vel` in
   `renderer/car.rs`, called from `step_with_arrow_steer_assist` in
-  `CarPhysics`, used by `drive_player_car`): when the driver does not
-  steer, `mGasPedal >= kFP16Two`, `IsVelocityAlignedWithHeading`, not
-  standing still and `mPointingAngRad == kFP16Zero`, on a `ROAD` block
+  `CarPhysics`, used by `renderer::traffic::drive::move_traffic`): when
+  nothing steers, `mGasPedal >= kFP16Two`, `IsVelocityAlignedWithHeading`,
+  not standing still and `mPointingAngRad == kFP16Zero`, on a `ROAD` block
   with `block_arrow::horizontal_mask` (left or right) the heading is
   nudged back onto 90° / 270°, with `block_arrow::vertical_mask` onto
   180° / 0°/360°, when the heading is within `kAngFix16TwentyFiveDegrees`
   (25°); `gArrowSteerAngVel` is clamped to `Car::GetMaxTurnRate`
   (`kFpPoint26` when `CARI` `h <= 64`, else `kFpPoint13`, times
-  `Car::GetCarLinearSpeed`, the speed of the car).  `mBf24::bArrowSteerAssist` is `true` for the player; `mOilSpinDir` is
-  not modelled.  The traffic (state 1 with `mBf24::bArrowSteerAssist`)
-  uses the plain `CarPhysics::step`, which already keeps to its lanes.
+  `Car::GetCarLinearSpeed`, the speed of the car).  `mBf24::bArrowSteerAssist` is `true` for traffic; `mOilSpinDir` is not modelled.
+  **The car of the player uses plain `CarPhysics::step`: no arrow-steer
+  assist; the player keeps complete freedom, is not held to roads or
+  arrows.**
 * The doors and the exits (`src/cars/doors.rs`, `src/renderer/car.rs`): the
   `CARI` section holds the place of every door of every car model, and
   `Car::GetDoorWorldPosition_43b5a0` turns the offset of a door into a place
@@ -757,6 +813,19 @@ Original sources checked: reG2 `Source/Car.cpp`, `Source/sprite.cpp`,
    `DriverPed` record has to grow into a scheduled and rendered ped, and the
    car thief (`ped_ocupation_enum::car_thief`, `Ped::SetPedClass`) has to
    steal a car.
+   **The emergency vehicles have a crew of their own**: the police
+   (`Police::SpawnCrewInCar`) uses the occupation `police` (24) and
+   `mThreatReaction = react_as_emergency_1`, the fire brigade
+   (`Firefighters.cpp:171`) the occupation `fireman` (38) - the engine sets
+   only the occupation there, the rebuild gives the ped the remap of the
+   engine (`ped_remap_fireman`) so the player sees a fireman - the ambulance
+   (`AmbulanceService.cpp:318`) the occupation `paramedic_23` (23) with the
+   remap `ped_remap_medic` and the graphic `civilian_0`, the FBI crew the
+   remap `ped_remap_zaibatsu` (8) and the graphic `character_1`, and the
+   driver of a stolen APC, JEEP or TANK the graphic `cop_2` with the remap
+   `ped_remap_army`.  The rebuild spawns that crew as the ped that gets out
+   of the car when the player takes it (`src/renderer/peds.rs`:
+   `PedKind::Emergency`, `EmergencyOccupant`, `emergency_occupant`).
 5. **Stable ids.** Use the `mCarId` of the original (`Car::mCarId` 0x6C)
    instead of the vector index for the player occupancy and the radio state.
 
@@ -827,6 +896,20 @@ Original sources checked: reG2 `Source/sound_obj.cpp`, `Source/sampManager.cpp`,
   variants), the tyre scrub, the horn (`Car::TryHonkHorn_4416D0`), the door
   sounds (`Car::ServiceDoors_441B00`, `Car_Door`), the skid marks
   (`mFrontSkid` 0x84, `mRearSkid` 0x88) and the damage sounds.
+- **The emergency radio.**  The police cars and the other emergency
+  vehicles have no radio station: `sound_obj::IsPoliceOrServiceVehicle_57F090`
+  (sound_obj.cpp:7917) knows the models `apc` 3, `COPCAR` 12, `FIRETRUK` 17,
+  `GUNJEEP` 22, `JEEP` 30, `MEDICAR` 34, `SWATVAN` 52, `TANK` 54 and
+  `EDSELFBI` 84, and `sound_obj::ChooseRadioEmitterForVehicle_57E6C0`
+  (sound_obj.cpp:7448) gives them the emitter 101.  The sample is
+  `GTAudio\101A.wav` (`cSampleManager::PlayVocal`, cSampleManager.cpp:947 -
+  the "A" is the mark of a variant that is not the main one), the channel
+  plays with the fixed radio volume 115 and
+  `sound_obj::CycleRadioStation` (sound_obj.cpp:7831) refuses to change the
+  station in those cars.  **The rebuild plays the emergency channel in the
+  car of the player** (`src/game/audio.rs`: `start_emergency_radio`,
+  `cycle_car_radio`, `EMERGENCY_RADIO_CHANNEL` = 101) and shows the name
+  "Emergency radio" in the HUD.
 - The sample banks come from the shipped `data/` directory; the current
   `game/sfx`, `WorldSfx` and the rodio `Mixer` of the rebuild must not be
   replaced, and the radio/music volume (`cd_vol`) must stay independent of the

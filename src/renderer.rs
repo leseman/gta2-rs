@@ -579,6 +579,46 @@ impl MapRenderer {
         self.player.as_mut()
     }
 
+    /// The model of the car the player is driving (`car_model_enum`).
+    ///
+    /// The radio of the car depends on it: the police and the service
+    /// vehicles listen to the emergency radio channel
+    /// (`sound_obj::IsPoliceOrServiceVehicle_57F090`).
+    pub fn player_car_model(&self) -> Option<u16> {
+        self.player_car().map(|(_, car)| car.model)
+    }
+
+    /// A car of the given model for the tests of the other modules.
+    ///
+    /// The tests of the game need a car of a given model that the player
+    /// drives: the radio of the car depends on the model.
+    #[cfg(test)]
+    pub(crate) fn test_car(&mut self, model: u16) {
+        self.parked_cars.push(ParkedCarSprite {
+            model,
+            x: 128.5,
+            y: 128.5,
+            z: 2.0,
+            rotation: 0.0,
+            remap: 0,
+            half_w: 0.25,
+            half_h: 0.5,
+            enterable: true,
+            sprite: crate::sty::StySprite {
+                width: 58,
+                height: 58,
+                pixels: vec![255; 58 * 58 * 4],
+            },
+            texture: None,
+            traffic: None,
+            hijacked: false,
+            kind: CarKind::Parked,
+            driver: None,
+            health: crate::renderer::traffic::CAR_MAX_HEALTH,
+            physics: None,
+        });
+    }
+
     /// Advance the in-game clock by `dt` seconds.  Runs regardless of whether
     /// the player is on foot or in a car.
     pub fn tick_clock(&mut self, dt: f32) {
@@ -897,17 +937,38 @@ impl MapRenderer {
 
     /// Is the point in the water?
     ///
-    /// The engine gives every tile of a style a surface group (the `SPEC`
-    /// section of the style file) and the group 4 is the water.  The ped
-    /// asks for the group of the block it stands on (`FUN_00465650`), so a
-    /// ped that stands on a block whose lid is a water tile is in the
-    /// water - on every level.  The sea of `wil` is on the level 0, the
-    /// water of the bonus stage `lorne2h` is on the level 1.
+    /// The engine drowns a ped that stands on a tile of the water group
+    /// (`Sprite::IsOnWater`, sprite.cpp:557): the block **one level below**
+    /// the sprite is asked for - `GetBlock(x, y, (zpos - 1).ToInt())` - and
+    /// its lid tile must be a water tile that the map **animates**:
+    /// `gtx_0x106C::IsRemappedWaterTile` wants the water group *and* a
+    /// tile that is remapped to another one (the moving water of the
+    /// `ANIM` chunk of the map).
+    ///
+    /// The rule matters on the ramps into the sea: the ramp is a slope
+    /// block with the water tile as its lid, and the block below it is
+    /// air - so the engine does not drown the ped on the ramp, while a
+    /// rule that looks at the block the ped stands on would.
+    ///
+    /// The static water tiles of a style (tiles that do not animate) do
+    /// not drown in the engine either.
     pub(in crate::renderer) fn is_water(&self, map: &GmpMap, x: f32, y: f32, z: f32) -> bool {
-        let Some(block) = map.block_under(x, y, z) else {
+        // `Sprite::IsOnWater`: the block below the sprite.
+        let level = if z > 0.0 {
+            (z - 1.0).floor() as i32
+        } else {
+            z.floor() as i32
+        };
+        let Some(block) = map.block_at(x.floor() as i32, y.floor() as i32, level) else {
             return false;
         };
-        self.sty_file.tile_groups.is_water(face_tile(block.lid))
+        let tile = face_tile(block.lid);
+        if !self.sty_file.tile_groups.is_water(tile) {
+            return false;
+        }
+        // `gtx_0x106C::IsRemappedWaterTile`: only the water that the map
+        // animates drowns the ped.
+        self.tile_animations.remap(tile) != tile
     }
 
     /// The surface group of the floor under a point.
@@ -1197,4 +1258,68 @@ impl MapRenderer {
 }
 
 #[cfg(test)]
+mod slope_tests;
+#[cfg(test)]
 mod tests;
+
+/// A renderer without a map, for the tests.
+///
+/// The style file is empty: the renderer has no tiles and no sprites, which
+/// is enough for the tests of the movement and of the radio.
+#[cfg(test)]
+pub(crate) fn test_map_renderer() -> MapRenderer {
+    let sty_file = Arc::new(crate::sty::StyFile {
+        version: 0,
+        sections: Vec::new(),
+        tile_groups: crate::sty::TileGroups::default(),
+    });
+    MapRenderer {
+        sty_file: sty_file.clone(),
+        hud_font: StyFont::from_shared(sty_file),
+        tiles: Vec::new(),
+        texture_cache: TileTextureCache::new(),
+        camera: MapCamera::new(),
+        player: None,
+        lighting: false,
+        ambient: 0.3,
+        shading_level: 15,
+        lights: Vec::new(),
+        light_grid: LightGrid::empty(),
+        tile_animations: TileAnimations::default(),
+        map_objects: Vec::new(),
+        script_objects: Vec::new(),
+        parked_cars: Vec::new(),
+        destroyed_cars: Vec::new(),
+        weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
+            .map(|_| None)
+            .collect(),
+        bullets: Vec::new(),
+        thrown: Vec::new(),
+        explosions: Vec::new(),
+        clock: 0.0,
+        pal_data: None,
+        tick_accum: 0.0,
+        screen_rect: egui::Rect::NOTHING,
+        peds: Vec::new(),
+        ped_sprites: HashMap::new(),
+        ped_spawn_side: 0,
+        ped_spawn_index: 0,
+        ped_rng: PedRng(0x2545_F491),
+        dummy_look: None,
+        traffic_counter: 0,
+        traffic_models: TrafficModels::default(),
+        model_physics: crate::cars::CarInfoTable::default(),
+        route_graph: crate::map::RouteGraph::default(),
+        wanted_level: 0,
+        spawn_block: 0,
+        traffic_rng: PedRng(0x7F4A_7C15),
+        removed_car_indices: Vec::new(),
+        brightness: 1.0,
+        radio_station_timer: 0.0,
+        radio_station_name: None,
+        footsteps: Vec::new(),
+        weapon_sounds: Vec::new(),
+        car_input: crate::cars::CarInput::none(),
+        frame_dt: 1.0 / 60.0,
+    }
+}

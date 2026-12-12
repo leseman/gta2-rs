@@ -230,6 +230,94 @@ fn test_app_with_gxt() -> GameApp {
     app
 }
 
+/// An app whose player drives a car of the given model.
+///
+/// The radio of the car depends on the model: the police and the service
+/// vehicles listen to the emergency radio
+/// (`sound_obj::IsPoliceOrServiceVehicle_57F090`).
+fn test_app_in_car(model: u16) -> GameApp {
+    let mut app = test_app();
+    let mut renderer = crate::renderer::test_map_renderer();
+    renderer.test_car(model);
+    renderer.set_player(
+        128.5,
+        128.5,
+        2.0,
+        0.0,
+        crate::renderer::PlayerSprites::default(),
+        None,
+    );
+    renderer
+        .player_mut()
+        .expect("the player")
+        .set_in_car(true, Some(0));
+    app.map_renderer = Some(renderer);
+    app
+}
+
+/// The police and the service vehicles listen to the emergency radio.
+///
+/// `sound_obj::ChooseRadioEmitterForVehicle_57E6C0` gives them the channel
+/// 101 (`GTAudio\101A.WAV`) instead of the music stations.
+#[test]
+fn the_emergency_vehicles_listen_to_the_emergency_radio() {
+    use crate::cars::models;
+
+    let mut app = test_app_in_car(models::COPCAR);
+    assert!(app.player_car_is_emergency());
+    app.start_car_radio();
+    assert_eq!(app.car_radio_station, EMERGENCY_RADIO_CHANNEL);
+    assert_eq!(app.car_radio.tuned(), Some(EMERGENCY_RADIO_CHANNEL));
+
+    // The station of an emergency vehicle cannot be changed
+    // (`sound_obj::CycleRadioStation_57EEE0`: "can't change their sucky
+    // radio station ;)").
+    app.cycle_car_radio(1);
+    assert_eq!(app.car_radio_station, EMERGENCY_RADIO_CHANNEL);
+    assert_eq!(app.car_radio.tuned(), Some(EMERGENCY_RADIO_CHANNEL));
+}
+
+/// An ordinary car listens to a music station and its station can be
+/// changed.
+#[test]
+fn an_ordinary_car_has_a_music_station() {
+    let mut app = test_app_in_car(13);
+    assert!(!app.player_car_is_emergency());
+    app.start_car_radio();
+    assert!(app.car_radio_station < RADIO_STATION_COUNT);
+    let station = app.car_radio_station;
+    app.cycle_car_radio(1);
+    assert_ne!(app.car_radio_station, station);
+    // The cycle goes through the stations and the "radio off" at the end of
+    // the list, so the new station can be the last one.
+    assert!(app.car_radio_station < RADIO_SELECTION_COUNT);
+}
+
+/// The cars of the police and of the services are the ones of
+/// `sound_obj::IsPoliceOrServiceVehicle_57F090`.
+#[test]
+fn the_emergency_vehicles_of_the_engine_are_recognised() {
+    use crate::cars::models;
+
+    for model in [
+        models::APC,
+        models::COPCAR,
+        models::FIRETRUK,
+        models::GUNJEEP,
+        models::JEEP,
+        models::MEDICAR,
+        models::SWATVAN,
+        models::TANK,
+        models::EDSELFBI,
+    ] {
+        assert!(
+            models::is_police_or_service_vehicle(model),
+            "the model {model} is an emergency vehicle"
+        );
+    }
+    assert!(!models::is_police_or_service_vehicle(13));
+}
+
 /// The size of the window of the original game.
 const VIEWPORT: egui::Vec2 = egui::vec2(640.0, 480.0);
 

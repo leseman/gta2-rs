@@ -13,6 +13,7 @@
 //! marked with `f`, in the order of the original `ModelPhysics` struct.
 
 pub mod doors;
+pub mod models;
 pub mod physics;
 pub mod player;
 pub mod slope;

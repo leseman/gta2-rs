@@ -1152,6 +1152,284 @@ impl GmpMap {
         false
     }
 
+    /// Whether a car that moves from (from_x, from_y) to (to_x, to_y) at
+    /// feet height `z` crosses a wall.
+    ///
+    /// The cars do not use the rule of the pedestrians
+    /// ([`Self::wall_blocks_move`]) but the rule of the sprite movement
+    /// region of the engine (`Map_0x370::IsTileBlockedForSprite_4E1E00`,
+    /// called by `Sprite::CheckSpriteMovementRegion_5A2500` through
+    /// `Map_0x370::IsMovementRegionBlocked_4E4460`).  It differs in three
+    /// points from the rule of the pedestrians:
+    ///
+    /// * The face of the **top step** of a slope (the gradient level 0) on
+    ///   the side the slope rises to is the face of the block **above** the
+    ///   slope.  The face of the slope itself is the edge of the ramp: it
+    ///   does not stop the car, so the car can drive down the ramp.
+    /// * The faces **across** the gradient never stop the car: the north
+    ///   and south faces of an east-west slope and the east and west faces
+    ///   of a north-south slope are open, the car drives sideways over the
+    ///   ramp.
+    /// * The neighbour on the high side of the top step of a slope is
+    ///   looked up **one level higher**: the ground there is one step up.
+    ///
+    /// The level of the faces is the level of the space the car is in: the
+    /// feet height rounded down (`mZpos.ToInt()`).  A car on a flat floor
+    /// at `z = L + 1` is in the space of the level `L + 1` and meets the
+    /// walls of that level; a car on a slope at `z = L + h` is in the space
+    /// of the level `L`.
+    pub fn car_wall_blocks_move(
+        &self,
+        from_x: f32,
+        from_y: f32,
+        to_x: f32,
+        to_y: f32,
+        z: f32,
+    ) -> bool {
+        let z_level = z.floor() as i32;
+        let fx = from_x.floor() as i32;
+        let fy = from_y.floor() as i32;
+        let tx = to_x.floor() as i32;
+        let ty = to_y.floor() as i32;
+
+        if tx != fx && self.car_wall_blocks_crossing(fx, fy, tx, ty, z_level, Crossing::Vertical) {
+            return true;
+        }
+        if ty != fy && self.car_wall_blocks_crossing(fx, fy, tx, ty, z_level, Crossing::Horizontal)
+        {
+            return true;
+        }
+        // The diagonal walls are solid whatever their wall bits say; the
+        // engine puts an invisible object on them.  Only the destination is
+        // tested, so a car that starts inside the solid half can still
+        // move out.
+        self.diagonal_solid_at(to_x, to_y, z_level)
+            || (z.fract() != 0.0 && self.diagonal_solid_at(to_x, to_y, z_level + 1))
+    }
+
+    /// Whether the cell boundary the car crosses is blocked by a wall.
+    ///
+    /// The faces of the two cells are checked with the rules of the engine
+    /// for the slopes (see [`Self::car_wall_blocks_move`]).
+    fn car_wall_blocks_crossing(
+        &self,
+        fx: i32,
+        fy: i32,
+        tx: i32,
+        ty: i32,
+        z_level: i32,
+        crossing: Crossing,
+    ) -> bool {
+        // The cell the car is leaving, the face of it on the boundary, the
+        // cell it is entering and the face of that one.  `towards` is the
+        // direction the car drives to.
+        let (src_x, src_y, src_face, dst_x, dst_y, dst_face, towards) = match crossing {
+            Crossing::Vertical => {
+                if tx > fx {
+                    (
+                        fx,
+                        fy,
+                        FaceSide::Right,
+                        tx,
+                        ty,
+                        FaceSide::Left,
+                        SlopeDirection::East,
+                    )
+                } else {
+                    (
+                        fx,
+                        fy,
+                        FaceSide::Left,
+                        tx,
+                        ty,
+                        FaceSide::Right,
+                        SlopeDirection::West,
+                    )
+                }
+            }
+            Crossing::Horizontal => {
+                if ty > fy {
+                    (
+                        fx,
+                        fy,
+                        FaceSide::Bottom,
+                        tx,
+                        ty,
+                        FaceSide::Top,
+                        SlopeDirection::South,
+                    )
+                } else {
+                    (
+                        fx,
+                        fy,
+                        FaceSide::Top,
+                        tx,
+                        ty,
+                        FaceSide::Bottom,
+                        SlopeDirection::North,
+                    )
+                }
+            }
+        };
+
+        // The face of the cell the car is leaving.
+        if self.car_face_blocks(src_x, src_y, z_level, src_face, towards) {
+            return true;
+        }
+        // The face of the cell the car is entering.  The engine looks up
+        // the neighbour one level higher when the cell it is leaving is
+        // the top step of a slope that rises towards it.
+        let level = if self.slope_rises_to(src_x, src_y, z_level, towards) {
+            z_level + 1
+        } else {
+            z_level
+        };
+        let back = match towards {
+            SlopeDirection::East => SlopeDirection::West,
+            SlopeDirection::West => SlopeDirection::East,
+            SlopeDirection::South => SlopeDirection::North,
+            SlopeDirection::North => SlopeDirection::South,
+        };
+        // The face of the cell the car is entering.
+        self.car_face_blocks(dst_x, dst_y, level, dst_face, back)
+    }
+
+    /// The height of the solid ground of the block at the tile position.
+    ///
+    /// The solid space of a block is the part of its level that is filled:
+    ///
+    /// * a flat block fills its whole level: from `level` to `level + 1`;
+    /// * a gradient slope is filled below its lid, so the solid space ends
+    ///   at the height of the lid at the place;
+    /// * a tridiagonal block (the slope bits `0xC4..=0xD0`) is a solid
+    ///   block (`Map_0x370::GetEffectiveBlock_4DFE60`);
+    /// * a partial block (the slope bits `0xD4..=0xF4`) is air for the
+    ///   collision, and so is a block of the air type.
+    ///
+    /// Returns `None` when the block is not solid.
+    pub fn solid_ceiling(&self, x: f32, y: f32, level: i32) -> Option<f32> {
+        let xi = x.floor() as i32;
+        let yi = y.floor() as i32;
+        let block = self.block_at(xi, yi, level)?;
+        if block.block_type() == BlockType::Air {
+            return None;
+        }
+        let bits = slope_bits(block.slope_type);
+        if (0xD4..=0xF4).contains(&bits) {
+            // A partial block is air for the collision.
+            return None;
+        }
+        if (0xC4..=0xD0).contains(&bits) {
+            // A tridiagonal block is a solid block.
+            return Some(level as f32 + 1.0);
+        }
+        match slope_gradient(block.slope_type) {
+            Some(slope) => {
+                let x_off = x - xi as f32;
+                let y_off = y - yi as f32;
+                let mut relative = slope.height(x_off, y_off);
+                if relative == 0.0 {
+                    relative = 1.0 / 64.0;
+                }
+                Some(level as f32 + relative)
+            }
+            None => Some(level as f32 + 1.0),
+        }
+    }
+
+    /// Whether the body of a car at (x, y, z) would be inside the ground.
+    ///
+    /// The body of a car is the level its height is in: the engine collides
+    /// the car with the level `mZpos.ToInt()` (`Sprite::
+    /// CheckSpriteMovementRegion_5A2500` -> `Map_0x370::
+    /// IsTileBlockedForSprite_4E1E00`), so the body of a car at `z = L + h`
+    /// reaches from `z` to the top of the level `L`.
+    ///
+    /// The engine only looks at the wall bits of the faces of that level, so
+    /// a car can drive into a block without walls - under the map.  The
+    /// rebuild stops the car instead (a deliberate deviation, see the
+    /// notes).
+    ///
+    /// The ground may be half a tile above the car: the engine follows the
+    /// ground when it is less than `kFP16Half` above the car
+    /// (`CarPhysics::UpdateZPhysics_55AD90`), and a car on a slope is
+    /// always a little below the lid at its front.
+    pub fn car_inside_solid_ground(&self, x: f32, y: f32, z: f32) -> bool {
+        let level = z.floor() as i32;
+        let Some(top) = self.solid_ceiling(x, y, level) else {
+            return false;
+        };
+        // The solid ground reaches too far above the car: the car would be
+        // inside the block (under the map).
+        top > z + MAX_STEP_UP
+    }
+
+    /// Whether the face `side` of the block at (x, y, level) stops a car.
+    ///
+    /// The rules of the engine for the slopes (see
+    /// [`Self::car_wall_blocks_move`]): `towards` is the direction the face
+    /// looks at.
+    fn car_face_blocks(
+        &self,
+        x: i32,
+        y: i32,
+        level: i32,
+        side: FaceSide,
+        towards: SlopeDirection,
+    ) -> bool {
+        let Some(block) = self.block_at(x, y, level) else {
+            return false;
+        };
+        let bits = slope_bits(block.slope_type);
+        // A partial block (a step shorter than a whole level) is air for
+        // the collision (`Map_0x370::GetEffectiveBlock_4DFE60`).
+        if (0xD4..=0xF4).contains(&bits) {
+            return false;
+        }
+        // A diagonal wall is a solid block: every face of it is a wall.
+        if (0xC4..=0xD0).contains(&bits) {
+            return true;
+        }
+        if let Some(gradient) = slope_gradient(block.slope_type) {
+            // The top step of a slope: the face on the side the slope rises
+            // to is the face of the block above the slope.
+            if gradient.direction == towards && self.slope_is_top_step(block.slope_type) {
+                return self.face_wall_at(x, y, level + 1, side);
+            }
+            // The faces across the gradient never stop the car.
+            let across = match gradient.direction {
+                SlopeDirection::North | SlopeDirection::South => {
+                    matches!(side, FaceSide::Left | FaceSide::Right)
+                }
+                SlopeDirection::West | SlopeDirection::East => {
+                    matches!(side, FaceSide::Top | FaceSide::Bottom)
+                }
+            };
+            if across {
+                return false;
+            }
+        }
+        self.face_wall_at(x, y, level, side)
+    }
+
+    /// Whether the block at (x, y, level) is the top step of a slope that
+    /// rises towards `direction`.
+    fn slope_rises_to(&self, x: i32, y: i32, level: i32, direction: SlopeDirection) -> bool {
+        let Some(block) = self.block_at(x, y, level) else {
+            return false;
+        };
+        let Some(gradient) = slope_gradient(block.slope_type) else {
+            return false;
+        };
+        gradient.direction == direction && self.slope_is_top_step(block.slope_type)
+    }
+
+    /// Whether the slope byte belongs to the top step of a slope (the
+    /// gradient level 0 of `gmp_map_slope`).
+    fn slope_is_top_step(&self, slope_type: u8) -> bool {
+        slope_size_level(slope_type).is_some_and(|(_, level)| level == 0)
+    }
+
     /// Whether the ped may step up from the top step of a slope onto the
     /// target cell.
     ///

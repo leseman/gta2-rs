@@ -642,11 +642,18 @@ impl GameApp {
         let in_car = self.current_car_index().is_some();
         let station_name = if in_car && self.radio_station_display_timer > 0.0 {
             let station_idx = self.car_radio_station;
-            let idx = (station_idx % RADIO_SELECTION_COUNT) as usize;
-            if idx == RADIO_OFF_IDX as usize {
-                Some(RADIO_OFF_NAME)
+            if station_idx == EMERGENCY_RADIO_CHANNEL {
+                // The police and the service vehicles listen to the
+                // emergency radio (`sound_obj::
+                // ChooseRadioEmitterForVehicle_57E6C0`).
+                Some(EMERGENCY_RADIO_NAME)
             } else {
-                RADIO_STATIONS.get(idx).copied().map(|(_, name)| name)
+                let idx = (station_idx % RADIO_SELECTION_COUNT) as usize;
+                if idx == RADIO_OFF_IDX as usize {
+                    Some(RADIO_OFF_NAME)
+                } else {
+                    RADIO_STATIONS.get(idx).copied().map(|(_, name)| name)
+                }
             }
         } else {
             None

@@ -14,7 +14,8 @@ use super::peds::{
     angle_between, ped_blocks_move_index, ped_ground, set_ped_repulsion, DummyLook, Ped, PedKind,
     PedRng, PedSpriteSet, ELVIS_FOLLOWERS, ELVIS_FOLLOW_OFFSET, PED_BODY_TIME,
     PED_GRAPHIC_CHARACTER, PED_GRAPHIC_CIVILIAN, PED_GRAPHIC_COP, PED_OFFSCREEN_DESPAWN,
-    PED_REMAP_ELVIS, PED_REMAP_MUGGER, PED_REMAP_NAKED, PED_REPULSION_SPEED, PED_REPULSION_TIME,
+    PED_REMAP_ARMY, PED_REMAP_ELVIS, PED_REMAP_FIREMAN, PED_REMAP_MEDIC, PED_REMAP_MUGGER,
+    PED_REMAP_NAKED, PED_REMAP_ZAIBATSU, PED_REPULSION_SPEED, PED_REPULSION_TIME,
 };
 use super::player::{
     jump_scale, FrameAnim, JumpAnim, PlayerAnim, PlayerDraw, PlayerFrame, DEATH_HOURS, GAME_TICK,
@@ -29,7 +30,7 @@ use super::traffic::arrows::{
 use super::traffic::spawn::{TRAFFIC_LANE_OFFSETS, TRAFFIC_SPAWN_DISTANCE};
 use super::traffic::{CarKind, ParkedCarSprite, TrafficModels, CAR_MAX_HEALTH, MAX_TRAFFIC_CARS};
 use super::*;
-use crate::map::SlopeGradient;
+use crate::map::{SlopeGradient, TileAnimation};
 use crate::sty_font::TextStyle;
 use std::collections::HashMap;
 
@@ -424,60 +425,7 @@ fn tunnel_map() -> GmpMap {
 }
 
 fn test_renderer() -> MapRenderer {
-    let sty_file = Arc::new(StyFile {
-        version: 0,
-        sections: Vec::new(),
-        tile_groups: crate::sty::TileGroups::default(),
-    });
-    MapRenderer {
-        sty_file: sty_file.clone(),
-        hud_font: StyFont::from_shared(sty_file),
-        tiles: Vec::new(),
-        texture_cache: TileTextureCache::new(),
-        camera: MapCamera::new(),
-        player: None,
-        lighting: false,
-        ambient: 0.3,
-        shading_level: 15,
-        lights: Vec::new(),
-        light_grid: LightGrid::empty(),
-        tile_animations: TileAnimations::default(),
-        map_objects: Vec::new(),
-        script_objects: Vec::new(),
-        parked_cars: Vec::new(),
-        destroyed_cars: Vec::new(),
-        weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
-            .map(|_| None)
-            .collect(),
-        bullets: Vec::new(),
-        thrown: Vec::new(),
-        explosions: Vec::new(),
-        clock: 0.0,
-        pal_data: None,
-        tick_accum: 0.0,
-        screen_rect: egui::Rect::NOTHING,
-        peds: Vec::new(),
-        ped_sprites: HashMap::new(),
-        ped_spawn_side: 0,
-        ped_spawn_index: 0,
-        ped_rng: PedRng(0x2545_F491),
-        dummy_look: None,
-        traffic_counter: 0,
-        traffic_models: TrafficModels::default(),
-        model_physics: crate::cars::CarInfoTable::default(),
-        route_graph: crate::map::RouteGraph::default(),
-        wanted_level: 0,
-        spawn_block: 0,
-        traffic_rng: PedRng(0x7F4A_7C15),
-        removed_car_indices: Vec::new(),
-        brightness: 1.0,
-        radio_station_timer: 0.0,
-        radio_station_name: None,
-        footsteps: Vec::new(),
-        weapon_sounds: Vec::new(),
-        car_input: crate::cars::CarInput::none(),
-        frame_dt: 1.0 / 60.0,
-    }
+    super::test_map_renderer()
 }
 
 /// A renderer with the real style file of `wil`.
@@ -3581,11 +3529,28 @@ fn add_water_block(map: &mut GmpMap) -> u16 {
     (map.blocks.len() - 1) as u16
 }
 
+/// The animation of the water of the maps.
+///
+/// The engine only drowns a ped in water that the map **animates**
+/// (`gtx_0x106C::IsRemappedWaterTile`): the tile of the lid must be remapped
+/// to another tile (`gtx_0x106C::IsTileRemapped_5AA850`).  Every map of the
+/// game animates the tile 608 - the `ANIM` chunk of the map has it - so the
+/// tests do the same.
+fn water_animation() -> Vec<TileAnimation> {
+    vec![TileAnimation {
+        base: WATER_TILE,
+        frame_rate: 1,
+        repeat: 0,
+        tiles: (608..620).collect(),
+    }]
+}
+
 /// The player drowns when they walk into the sea.
 #[test]
 fn the_player_drowns_in_the_water() {
     let map = sea_map(&[(11, 10), (12, 10), (13, 10), (14, 10)], &[]);
     let mut renderer = test_renderer_with_sty();
+    renderer.set_tile_animations(&water_animation());
     renderer.set_player(10.5, 10.5, 2.0, 90.0, jumping_player_sprites(), Some(&map));
 
     // The player walks into the sea and drowns.
@@ -3614,6 +3579,7 @@ fn the_player_drowns_in_the_water() {
 fn the_player_drowns_in_the_water_on_the_level_one() {
     let map = pool_map(&[(11, 10), (12, 10), (13, 10), (14, 10)]);
     let mut renderer = test_renderer_with_sty();
+    renderer.set_tile_animations(&water_animation());
     renderer.set_player(10.5, 10.5, 2.0, 90.0, jumping_player_sprites(), Some(&map));
 
     for _ in 0..60 {
@@ -3645,6 +3611,9 @@ fn the_player_drowns_in_the_water_of_the_bonus_stage() {
     let data = std::fs::read(crate::test_data::data_file("lorne2h.gmp")).expect("lorne2h.gmp");
     let map = crate::map::parse_gmp(&data).expect("lorne2h.gmp should parse");
     let mut renderer = test_renderer_with_sty();
+    // The water of the stage is animated by the map (`ANIM` chunk), so the
+    // engine drowns the ped in it.
+    renderer.set_tile_animations(&map.tile_animations);
 
     // The tile (123, 132) is the ground at the shore - the player stands on
     // the level 2 there - and the tile (124, 132) is the water of the stage
@@ -3685,6 +3654,9 @@ fn the_player_drowns_in_the_sea_of_the_first_city() {
     let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
     let map = crate::map::parse_gmp(&data).expect("wil.gmp should parse");
     let mut renderer = test_renderer_with_sty();
+    // The sea of the map is animated by the map (`ANIM` chunk), so the
+    // engine drowns the ped in it.
+    renderer.set_tile_animations(&map.tile_animations);
 
     // The tile (162, 2) is the ground at the shore, the tile (161, 2) is
     // the sea on the level 0.
@@ -3767,6 +3739,7 @@ fn the_player_walks_up_the_ramp_of_the_bonus_stage() {
 fn the_player_drowns_when_they_jump_into_the_water() {
     let map = pool_map(&[(11, 10), (12, 10), (13, 10), (14, 10)]);
     let mut renderer = test_renderer_with_sty();
+    renderer.set_tile_animations(&water_animation());
     renderer.set_player(10.5, 10.5, 2.0, 90.0, jumping_player_sprites(), Some(&map));
 
     // The player jumps into the pool and drowns.
@@ -6673,6 +6646,49 @@ fn the_car_of_the_player_counts_against_the_traffic() {
     assert_eq!(renderer.traffic_car_count(), 1);
 }
 
+/// The driver of an emergency vehicle that the player takes is the crew of
+/// that vehicle.
+///
+/// The engine puts a police crew into the police cars
+/// (`Police::SpawnCrewInCar`), a firefighter into the fire engine
+/// (`Firefighter::Update`) and a paramedic into the ambulance
+/// (`AmbulanceTask::SpawnParamedicCrew`); the stolen military vehicles get
+/// a driver in the army colours (`char.cpp:1062`).
+#[test]
+fn the_driver_of_an_emergency_vehicle_is_its_crew() {
+    use crate::cars::models;
+
+    let map = road_map();
+    // The graphic and the remap of the crew of every emergency vehicle.
+    let crews = [
+        (models::COPCAR, PED_GRAPHIC_COP, 0u8),
+        (models::FIRETRUK, PED_GRAPHIC_CIVILIAN, PED_REMAP_FIREMAN),
+        (models::MEDICAR, PED_GRAPHIC_CIVILIAN, PED_REMAP_MEDIC),
+        (models::APC, PED_GRAPHIC_COP, PED_REMAP_ARMY),
+        (models::EDSELFBI, PED_GRAPHIC_CHARACTER, PED_REMAP_ZAIBATSU),
+    ];
+    for (model, graphic, remap) in crews {
+        let mut renderer = traffic_renderer();
+        let mut car = traffic_car(108.5, 121.5, 0.45, 0.45, ROAD_LEFT);
+        car.model = model;
+        renderer.parked_cars.push(car);
+
+        assert!(renderer.hijack_car(0, &map), "the car had a driver");
+
+        let ped = renderer
+            .peds
+            .last()
+            .expect("the driver of the car is on the street");
+        assert_eq!(ped.graphic, graphic, "the graphic of the crew");
+        assert_eq!(ped.remap, remap, "the remap of the crew");
+        assert_eq!(
+            ped.kind,
+            PedKind::Emergency(super::peds::emergency_occupant(model).expect("a crew")),
+            "the driver is the crew of the vehicle"
+        );
+    }
+}
+
 /// A map with a short road on the right edge of the view, with the green
 /// arrow to the right.
 ///
@@ -8272,11 +8288,12 @@ fn arrow_road_map(arrows: u8) -> GmpMap {
     map
 }
 
-/// `CarPhysics::ApplyArrowSteerAssist_5626F0`: without steering, a car on
-/// an arrowed road finds its lane again.
+/// The player drives freely: arrow-steer assist does not hold a car
+/// the player drives to the roads or the arrow markers
+/// (`CarPhysics::ApplyArrowSteerAssist_5626F0` is for traffic with
+/// `mBf24::bArrowSteerAssist`, not the player-driven car).
 #[test]
-fn arrow_steer_assist_turns_toward_the_arrow() {
-    // `block_arrow::green_left_1` / `horizontal_mask`.
+fn arrow_steer_assist_does_not_touch_a_car_the_player_drives() {
     let map = arrow_road_map(0x01);
     let mut renderer = renderer_with_drivable_car();
     renderer.parked_cars[0].x = 128.5;
@@ -8291,12 +8308,9 @@ fn arrow_steer_assist_turns_toward_the_arrow() {
         renderer.update_world(&map, 1.0 / 30.0);
     }
     let rotation = renderer.parked_cars[0].rotation;
-    // `horizontal_mask`: snap towards 90 (east); the heading is brought
-    // back onto the arrow.
-    let distance_off = (rotation - 90.0).abs();
     assert!(
-        distance_off < 5.0,
-        "the heading returns to the arrow: {rotation}"
+        (rotation - 90.0).abs() > 2.0,
+        "no lane correction onto the arrow: {rotation}"
     );
 }
 

@@ -19,11 +19,11 @@ use crate::cars::slope::{
     CarSurface, CarSurfaceType, ZQuery, FALL_SPEED_LIMIT, K_FP_ONE, K_MAX_Z, ONE_64TH,
 };
 use crate::cars::CarPhysics;
-use crate::renderer::peds::ped_ground;
+use crate::renderer::peds::{emergency_occupant, ped_ground};
 use crate::sty::door_info;
 
 /// `car_model_enum::MEDICAR`.
-pub(in crate::renderer) const MEDICAR: u16 = 34;
+pub(in crate::renderer) use crate::cars::models::MEDICAR;
 
 /// `Car::CanBeEnteredByPed_445280`, simplified; `Car::IsEnterable_445360` checks.
 ///
@@ -325,8 +325,15 @@ impl MapRenderer {
         // (`char.cpp:1051`: `PedManager::SpawnRunAwayGuy`).  The engine
         // pulls the driver out through a door of the car
         // (`Ped::PullDriverOutOfCarStateMachine_46B2F0`).
-        let (x, y, z, angle, half_w, half_h) =
-            (car.x, car.y, car.z, car.rotation, car.half_w, car.half_h);
+        let (x, y, z, angle, half_w, half_h, car_model) = (
+            car.x,
+            car.y,
+            car.z,
+            car.rotation,
+            car.half_w,
+            car.half_h,
+            car.model,
+        );
         let door = self
             .usable_car_door(map, index)
             .and_then(|door| self.car_door_position(index, door));
@@ -356,7 +363,18 @@ impl MapRenderer {
         // The driver stands on the ground next to the car: the pavement
         // beside the road is lower than the road the car drives on.
         let ground = ped_ground(map, px, py, z, true).unwrap_or(z);
-        self.spawn_robbed_driver(px, py, ground, (angle - 90.0).rem_euclid(360.0), (x, y));
+        // The driver of an emergency vehicle is the crew of that vehicle: a
+        // cop, a firefighter, a paramedic, a soldier or an FBI agent
+        // (`emergency_occupant`).
+        let occupant = emergency_occupant(car_model);
+        self.spawn_robbed_driver(
+            px,
+            py,
+            ground,
+            (angle - 90.0).rem_euclid(360.0),
+            (x, y),
+            occupant,
+        );
         true
     }
 
@@ -614,20 +632,14 @@ impl MapRenderer {
             input.right,
             input.hand_brake,
         );
-        // `CarPhysics::ApplyArrowSteerAssist_5626F0`: on a road with
-        // arrows, a car that is not steered finds its lane again.
-        let model = self.parked_cars[index].model;
-        let car_height_px = self
-            .sty_file
-            .car_info()
-            .into_iter()
-            .flatten()
-            .find(|info| info.model == model as u8)
-            .map(|info| info.h as u32)
-            .unwrap_or(0);
-        physics.step_with_arrow_steer_assist(|physics| {
-            arrow_steer_ang_vel(map, physics, car_height_px, true)
-        });
+        // The player drives freely: no arrow-steer assist
+        // (`CarPhysics::ApplyArrowSteerAssist_5626F0` is for traffic cars
+        // whose `mBf24::bArrowSteerAssist` is set; the car of the player
+        // keeps full control - `mPointingAngRad`, roads and markers do not
+        // hold it).  The traffic (`renderer::traffic::drive`) uses
+        // `CarPhysics::step`; `arrow_steer_ang_vel` is retained for
+        // traffic-car arrow-steer, not applied to a car the player drives.
+        physics.step();
 
         // The collision with the map and with the other cars.
         let new = CarBox {
@@ -650,6 +662,17 @@ impl MapRenderer {
         // the car falls; on a slope the car slides downhill
         // (`UpdateZPhysics`, `HandleGravityOnSlope`).
         update_z_after_move(map, &mut physics);
+        // The car must not end up inside the map: the engine leaves a car
+        // at its height when the ground above it is too high, so the car
+        // drives under the map (the railway of the bonus stage `ste`).
+        // The rebuild stops the car instead (a deliberate deviation).
+        if car_inside_map(map, &physics, half_w, half_h) {
+            physics.x = old.x;
+            physics.y = old.y;
+            physics.z = z;
+            physics.linvel = (0.0, 0.0);
+            physics.ang_vel = 0.0;
+        }
         let height = physics.z;
 
         // The velocity of the car decides how far the camera moves away
@@ -696,6 +719,48 @@ impl MapRenderer {
     ) -> bool {
         car_collision_blocks(&self.parked_cars, map, index, old, new)
     }
+}
+
+/// Whether the car would be inside the map.
+///
+/// The engine only looks at the wall bits of the faces of the level the car
+/// is in (`Map_0x370::IsTileBlockedForSprite_4E1E00`), so a car can drive
+/// into a block without walls - under the map.  The rebuild stops the car
+/// before that happens (a deliberate deviation, see the notes).
+///
+/// The corners of the car are checked as well: the nose of the car must
+/// not go under a deck (the railway of the bonus stage `ste`).
+///
+/// A car that is in the air (falling) is never inside the ground.
+pub(in crate::renderer) fn car_inside_map(
+    map: &GmpMap,
+    physics: &CarPhysics,
+    half_w: f32,
+    half_h: f32,
+) -> bool {
+    let surface = query_car_surface(map, physics.x, physics.y, physics.z);
+    if surface.kind == CarSurfaceType::Air {
+        return false;
+    }
+    if map.car_inside_solid_ground(physics.x, physics.y, physics.z) {
+        return true;
+    }
+    // The corners of the collision shape of the car.
+    let car = CarBox {
+        x: physics.x,
+        y: physics.y,
+        angle: physics.theta,
+        z: physics.z,
+        half_w,
+        half_h,
+    };
+    for corner in car.corners() {
+        let (x, y) = car.corner(corner);
+        if map.car_inside_solid_ground(x, y, physics.z) {
+            return true;
+        }
+    }
+    false
 }
 
 /// `CarPhysics::ApplyArrowSteerAssist_5626F0`.
@@ -814,7 +879,12 @@ pub(in crate::renderer) fn car_collision_blocks(
     for corner in old.corners() {
         let from = old.corner(corner);
         let to = new.corner(corner);
-        if map.wall_blocks_move(from.0, from.1, to.0, to.1, old.z) {
+        // The cars use the rule of the sprite movement region of the
+        // engine (`Map_0x370::IsTileBlockedForSprite_4E1E00`), not the rule
+        // of the pedestrians: the face of the top step of a slope is the
+        // face of the block above the slope, so the car can drive down a
+        // ramp.
+        if map.car_wall_blocks_move(from.0, from.1, to.0, to.1, old.z) {
             return true;
         }
     }

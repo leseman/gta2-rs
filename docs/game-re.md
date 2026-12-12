@@ -1767,12 +1767,18 @@ so the rule holds on every level.
 
 The rebuild drowns the player like this:
 
-* `GmpMap::block_under` finds the block the ped stands on: the highest block
-  of the column whose top is not above the feet - and not more than
-  `MAX_STEP_UP` below them, so a ped that is still in the air is not in the
-  water yet;
-* `MapRenderer::is_water` looks at the **lid tile** of that block and asks
-  the style whether the tile is in the water group;
+* `MapRenderer::is_water` asks for the block **one level below** the ped -
+  `GetBlock(x, y, (zpos - 1).ToInt())`, and `zpos.ToInt()` when `zpos <= 0` -
+  and looks at the **lid tile** of that block;
+* the tile must be in the **water group** of the style *and* it must be a
+  tile that the map **remaps**: `gtx_0x106C::IsRemappedWaterTile`
+  (gtx_0x106C.hpp:214) wants the group 4 *and* `IsTileRemapped`
+  (gtx_0x106C.cpp:272: `mTile->mTileMapping[tile_idx] != tile_idx`).  Only
+  the tile animations (`ANIM` chunk, `TileAnim::ApplyCurrentFrame_5BC150`
+  -> `gtx_0x106C::SetTileRemap_5AA930`) and the door pool remap tiles, so
+  the **static** water of a style (the tiles 670 and 671 of `ste.sty`) does
+  not drown in the engine - and the animated water does not drown while its
+  first frame is shown, because that frame is the base tile itself;
 * the **health goes to zero** - the water is an instant death
   (`Player::drown`).  The armour does not help against it either;
 * the check runs on the logic tick, so it also catches a player who drives
@@ -1781,7 +1787,13 @@ The rebuild drowns the player like this:
 
 A ped that walks over the edge of the street falls one tile into the sea
 and drowns there; a player on a bridge over the sea is safe, because the
-block under their feet is the bridge and not the sea below it.
+block below their feet is the bridge and not the sea below it.  A ped on
+the **ramp into the sea** (a slope block with the water tile as its lid and
+air below it) does not drown: the block one level below the ped is the air
+under the ramp, not the water.  The rebuild used to ask for the block the
+ped stood on and drowned the player on those ramps - the "death on a low
+tile" of the bonus stage `ste` (the tiles (138,3), (165,3), (100,5) and
+(100,6)).
 
 The pedestrians of the city do not drown yet - the rebuild only checks the
 player.
@@ -4009,13 +4021,145 @@ is `mLinvel1` length; then `mAngVelRad += gArrowSteerAngVel`.  `h` /
 (-mCenterOfMassOffset)`.
 
 **Rebuild port** (`renderer::car::arrow_steer_ang_vel`,
-`CarPhysics::step_with_arrow_steer_assist`, `drive_player_car`): player
-`arrow_steer_assist = true`, `mOilSpinDir` false; `car_height_px` =
-`CARI::h`; traffic uses `step`, not arrow-steer, because its lane
-keeping already steers; `mPointingAngRad`, `mGasPedal`, `mTheta`,
-`mAngVelRad`, `mLinvel1`, `mCp3` read from `CarPhysics`; `f32`
-radians; `BLOCK_ARROW_LEFT` 0x1 etc. (`renderer::traffic::arrows`)
-match `block_arrow`.  The scan `(mCp3 - kFpOne).floor()`.
+`CarPhysics::step_with_arrow_steer_assist`, `renderer::traffic::drive::
+move_traffic`): traffic `arrow_steer_assist = true`, `mOilSpinDir`
+false; `car_height_px` = `CARI::h`; `mPointingAngRad`, `mGasPedal`,
+`mTheta`, `mAngVelRad`, `mLinvel1`, `mCp3` read from `CarPhysics`;
+`f32` radians; `BLOCK_ARROW_LEFT` 0x1 etc. (`renderer::traffic::
+arrows`) match `block_arrow`.  The scan `(mCp3 - kFpOne).floor()`.
+
+**The player-driven car (`renderer::car::drive_player_car`) uses plain
+`CarPhysics::step`, not arrow-steer assist**: the car of the player is
+not held to roads or arrow markers; it keeps complete freedom.  Only
+traffic cars use `ApplyArrowSteerAssist`.  *(User-tested 2026-12-12:
+arrow correction interferes with driving; arrow-steer does not apply to
+a car the player drives.)*
+
+### 37.13 The collision of a car with the map
+
+**The engine's rule.**  A car is a sprite, and the sprite asks the map
+whether it may move: `Sprite::CheckSpriteMovementRegion_5A2500`
+(sprite.cpp:2198) -> `Map_0x370::IsMovementRegionBlocked_4E4460` ->
+`Map_0x370::IsTileBlockedForSprite_4E1E00` (map_0x370.cpp:1860).  The
+collision **level** of the car is `mZpos.ToInt()` - the level the height of
+the car is in - and the face mask of the car is `gFaceCollisionMask` =
+1024 = `block_face::wall` (0x400).  The bits 0x1000 (`flat`) and 0x800
+(`bullet_wall`) do not stop a car.
+
+`IsTileBlockedForSprite_4E1E00` looks at the **destination** tile and at
+its **neighbours**, and it has three rules for the slopes that the rebuild
+did not know:
+
+* the face of the **top step** of a slope (the gradient level 0) on its
+  **high side** is the face of the block **above** the slope - the face of
+  the slope itself is ignored;
+* the faces **across** the gradient never block: the north and south faces
+  of an east/west slope and the east and west faces of a north/south slope;
+* the neighbour on the high side of a top step is looked up **one level
+  higher** than the level of the car.
+
+`Map_0x370::GetEffectiveBlock_4DFE60` (map_0x370.cpp:794) answers the
+lookup: a **partial** block (the slope bits 0xD4..=0xF4) is air for the
+collision, a **tridiagonal** block (the slope bits 0xC4..=0xD0) is a
+**solid** block (all of its faces are walls).
+
+The case of the bonus stage `ste` that the user found: the ramp at
+(179,243) is an east gradient of size 2 on the level 1 (the gradient level
+0, so it is the top step).  Its own high side (the east face) carries the
+wall bit, but the block **above** it (the level 2) has no wall on that
+face, so the engine lets the car descend the ramp - the rebuild stopped the
+car there.
+
+**The rebuild** (`src/map.rs`: `car_wall_blocks_move`,
+`car_wall_blocks_crossing`, `car_face_blocks`, `slope_rises_to`,
+`slope_is_top_step`; `src/renderer/car.rs`: `car_collision_blocks`): the
+faces of the crossed boundary are checked with the rules above, the level
+of the check is `floor(z)` of the car, and the neighbour on the high side
+of a top step is looked up one level higher.
+
+**The car under the map.**  The engine only looks at the **wall bits** of
+the faces, so a car can drive into a block without walls - and then it is
+*under the map*: `CarPhysics::UpdateZPhysics_55AD90` keeps the height of
+the car when the ground above it is more than `kFP16Half` (half a tile)
+higher (`zpos >= mCp3 + kFP16Half` does not lift the car), so the car
+drives on under the deck.
+
+The user found this on the railway of `ste`: the tracks at (120,136) are a
+tile of their own (the level 2, the top at z=3.0) and the railway runs on
+the deck above them (the level 3, the top at z=4.0, the flat bit 0x1000
+but no wall bit), so nothing stopped the car from driving south into the
+railway - it ended up at y=138.75 with z=3.0 under the map.
+
+The rebuild stops the car instead (a deliberate deviation):
+`GmpMap::solid_ceiling` (the height of the solid ground of a block: a
+flat block fills its level, a gradient slope is filled below its lid, a
+tridiagonal block is solid, a partial block and air are not) and
+`GmpMap::car_inside_solid_ground` (the solid ground reaches more than
+`MAX_STEP_UP` = half a tile above the feet of the car).  The check runs
+after `update_z_after_move`, so the car still climbs a ramp (the engine
+follows the ground when it is less than half a tile above the car), and
+the corners of the car are checked as well, so the nose of the car does
+not go under a deck.  `renderer::car::car_inside_map` is called for the
+car of the player (`drive_player_car`) and for the traffic
+(`renderer::traffic::drive::move_traffic`); a car that would end up inside
+the map keeps its place and loses its speed.
+
+### 37.14 The emergency radio
+
+The police cars and the other emergency vehicles of the engine do not have
+a radio station: they have the **emergency channel**.
+
+* `sound_obj::IsPoliceOrServiceVehicle_57F090` (sound_obj.cpp:7917) is
+  true for the models `apc` 3, `COPCAR` 12, `FIRETRUK` 17, `GUNJEEP` 22,
+  `JEEP` 30, `MEDICAR` 34, `SWATVAN` 52, `TANK` 54 and `EDSELFBI` 84.
+* `sound_obj::ChooseRadioEmitterForVehicle_57E6C0` (sound_obj.cpp:7448)
+  sets `mMainVariant = 0` and `mActiveEmitterIdx[0] = 101` for them.
+* `cSampleManager::PlayVocal` (cSampleManager.cpp:947) builds the name of
+  the sample: `GTAudio\` + the number + ("A" when it is **not** the main
+  variant) + ".WAV".  The channel 101 is not the main variant, so the
+  sample is `GTAudio\101A.wav` (the file in the shipped data is
+  `GTAudio/101a.wav`).
+* `sound_obj::CycleRadioStation` (sound_obj.cpp:7831) refuses to change the
+  station in those cars.
+* The channel 101 plays with a fixed radio volume of 115.
+
+**The rebuild** (`src/cars/models.rs`: `is_police_or_service_vehicle`;
+`src/game/audio.rs`: `EMERGENCY_RADIO_CHANNEL` = 101, `EMERGENCY_RADIO_FILE`
+= "101a.wav", `EMERGENCY_RADIO_NAME` = "Emergency radio",
+`player_car_is_emergency`, `emergency_radio_path`, `start_emergency_radio`):
+the car of the player plays the emergency channel instead of a station, the
+button that changes the station does nothing in it, and the HUD shows the
+name of the emergency radio.
+
+### 37.15 The crew of the emergency vehicles
+
+The engine puts the right ped into the emergency vehicles:
+
+* the police (`Police::SpawnCrewInCar`): the occupation `police`
+  (`ped_ocupation_enum::police` = 24) and `mThreatReaction =
+  react_as_emergency_1`;
+* the fire brigade (`Firefighters.cpp:171`): the occupation `fireman` = 38;
+  the engine sets only the occupation and leaves the art of the ped at its
+  default - the rebuild gives the ped the remap of the engine
+  (`ped_remap_enum::ped_remap_fireman` = 14), so the player sees a fireman
+  (a rebuild extension);
+* the ambulance (`AmbulanceService.cpp:318`): the occupation `paramedic_23`
+  = 23, the remap `ped_remap_medic` and the graphic `civilian_0`;
+* the FBI crew: the remap `ped_remap_zaibatsu` (8) and the graphic
+  `character_1`;
+* the driver of a stolen APC, JEEP or TANK: the graphic `cop_2` and the
+  remap `ped_remap_army`.
+
+The remaps are `blue_police` 0, `army` 4, `zaibatsu` 8, `fireman` 14 and
+`medic` 16; the occupations are `paramedic_23` 23, `police` 24, `swat` 25,
+`fbi` 26, `army_army` 27, `tank_driver` 36 and `fireman` 38.
+
+**The rebuild** (`src/renderer/peds.rs`: `PedKind::Emergency`,
+`EmergencyOccupant::{Cop,Fireman,Paramedic,Army,Fbi}`,
+`emergency_occupant(model)`, `spawn_robbed_driver`): the driver that the
+player takes out of an emergency vehicle is the crew of that vehicle - a
+cop out of the police car, a fireman out of the fire truck and a paramedic
+out of the ambulance.
 
 ## 38. The credits roll **[implemented in gta2-rs]**
 

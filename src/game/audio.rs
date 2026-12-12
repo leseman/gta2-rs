@@ -42,6 +42,24 @@ pub(super) const RADIO_STATIONS: &[(&str, &str)] = &[
 /// Display name for the radio-off selection.
 pub(super) const RADIO_OFF_NAME: &str = "Radio off";
 
+/// The channel of the emergency radio (`sound_obj::mActiveEmitterIdx[0]`).
+///
+/// The police and the service vehicles of the engine do not listen to the
+/// music stations: they listen to the emergency radio
+/// (`sound_obj::ChooseRadioEmitterForVehicle_57E6C0`:
+/// `mMainVariant = 0; mActiveEmitterIdx[0] = 101;`).
+pub(super) const EMERGENCY_RADIO_CHANNEL: u32 = 101;
+
+/// The file of the emergency radio (`GTAudio\101A.WAV`).
+///
+/// The engine builds the name of the file from the channel and the variant
+/// of the radio (`cSampleManager::PlayVocal_58E510`): the channel 101 is
+/// not the main variant of the radio, so the "A" is added to the name.
+pub(super) const EMERGENCY_RADIO_FILE: &str = "101A.wav";
+
+/// The name of the emergency radio on the screen.
+pub(super) const EMERGENCY_RADIO_NAME: &str = "Emergency radio";
+
 /// Index of "Radio off" in the radio selection (last option).
 pub(super) const RADIO_OFF_IDX: u32 = RADIO_STATION_COUNT;
 
@@ -839,6 +857,33 @@ impl GameApp {
         RADIO_STATIONS.get(idx).copied().map(|(_, name)| name)
     }
 
+    /// Whether the car the player is driving is a police or a service
+    /// vehicle.
+    ///
+    /// `sound_obj::IsPoliceOrServiceVehicle_57F090` (`reG2`
+    /// `Source/sound_obj.cpp:7917`): the police car, the fire engine, the
+    /// ambulance, the SWAT van, the FBI car and the military vehicles.
+    pub(super) fn player_car_is_emergency(&self) -> bool {
+        self.map_renderer
+            .as_ref()
+            .and_then(|r| r.player_car_model())
+            .is_some_and(crate::cars::models::is_police_or_service_vehicle)
+    }
+
+    /// The file of the emergency radio.
+    ///
+    /// The engine names the file `GTAudio\101A.WAV`; the file of the game is
+    /// named `101a.wav`, and a file system that knows the difference
+    /// between upper and lower case gets the name of the game.
+    fn emergency_radio_path(&self) -> PathBuf {
+        let dir = gtaudio_dir(&self.game_root);
+        let path = dir.join(EMERGENCY_RADIO_FILE);
+        if path.exists() {
+            return path;
+        }
+        dir.join("101a.wav")
+    }
+
     /// Start (or keep) the car radio playing the selected station.
     ///
     /// The radio replaces the city ambience while the player is in a car.
@@ -847,7 +892,15 @@ impl GameApp {
     /// and resumes where it was left when the player comes back to it.
     /// "Radio off" (station 11) stops the radio but can still be cycled
     /// through.
+    ///
+    /// The police and the service vehicles listen to the emergency radio
+    /// instead of the music stations
+    /// (`sound_obj::ChooseRadioEmitterForVehicle_57E6C0`).
     pub(super) fn start_car_radio(&mut self) {
+        if self.player_car_is_emergency() {
+            self.start_emergency_radio();
+            return;
+        }
         let Some(station) = self.assigned_car_station() else {
             self.stop_car_radio();
             return;
@@ -883,6 +936,27 @@ impl GameApp {
             .tune(station, &path, manager_volume(self.settings.cd_vol));
     }
 
+    /// Start the emergency radio of a police or a service vehicle.
+    ///
+    /// The engine plays the channel 101 (`GTAudio\101A.WAV`) in the cars of
+    /// the police and of the services; the station cannot be changed there
+    /// (`sound_obj::CycleRadioStation_57EEE0`: "can't change their sucky
+    /// radio station ;)").
+    fn start_emergency_radio(&mut self) {
+        self.car_radio_station = EMERGENCY_RADIO_CHANNEL;
+        if self.car_radio_display_station != Some(EMERGENCY_RADIO_CHANNEL) {
+            self.car_radio_display_station = Some(EMERGENCY_RADIO_CHANNEL);
+            self.radio_station_display_timer = 3.0;
+        }
+        let path = self.emergency_radio_path();
+        self.car_radio.update();
+        self.car_radio.tune(
+            EMERGENCY_RADIO_CHANNEL,
+            &path,
+            manager_volume(self.settings.cd_vol),
+        );
+    }
+
     /// Stop the car radio.
     ///
     /// The stations keep their broadcast positions, so the player hears the
@@ -893,7 +967,14 @@ impl GameApp {
 
     /// Cycle the radio station of the car the player is driving by `delta`
     /// stations (wrapping) and start playing the new one.
+    ///
+    /// The police and the service vehicles listen to the emergency radio
+    /// and their station cannot be changed
+    /// (`sound_obj::CycleRadioStation_57EEE0`).
     pub(super) fn cycle_car_radio(&mut self, delta: i32) {
+        if self.player_car_is_emergency() {
+            return;
+        }
         let Some(station) = self.assigned_car_station() else {
             return;
         };

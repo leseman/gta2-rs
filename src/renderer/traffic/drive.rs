@@ -14,7 +14,8 @@ use super::arrows::*;
 use super::*;
 use crate::cars::CarPhysics;
 use crate::renderer::car::{
-    car_collision_blocks, process_ground_collision_and_surface_type, update_z_after_move, CarBox,
+    arrow_steer_ang_vel, car_collision_blocks, car_inside_map,
+    process_ground_collision_and_surface_type, update_z_after_move, CarBox,
 };
 
 /// How far a traffic car may be from the player before it is gone.
@@ -191,6 +192,20 @@ impl MapRenderer {
             // What the car stands on (`ProcessGroundCollisionAndSurfaceType`).
             process_ground_collision_and_surface_type(map, &mut physics);
 
+            // `CarPhysics::ApplyArrowSteerAssist_5626F0`: on an arrowed
+            // road a traffic car that is not steered finds its lane again
+            // (`mBf24::bArrowSteerAssist`; the car of the player is not
+            // restricted).  `arrow_steer_ang_vel`.
+            let model = parked_cars[index].model;
+            let car_height_px = self
+                .sty_file
+                .car_info()
+                .into_iter()
+                .flatten()
+                .find(|info| info.model == model as u8)
+                .map(|info| info.h as u32)
+                .unwrap_or(0);
+
             // 4. The step of the simulation.
             let old = CarBox {
                 x: physics.x,
@@ -200,7 +215,9 @@ impl MapRenderer {
                 half_w,
                 half_h,
             };
-            physics.step();
+            physics.step_with_arrow_steer_assist(|physics| {
+                arrow_steer_ang_vel(map, physics, car_height_px, true)
+            });
             let new = CarBox {
                 x: physics.x,
                 y: physics.y,
@@ -224,6 +241,19 @@ impl MapRenderer {
             //    the air the car falls; on a slope the car slides downhill
             //    (`UpdateZPhysics`, `HandleGravityOnSlope`).
             update_z_after_move(map, &mut physics);
+
+            // 6a. The car must not end up inside the map: the engine
+            //     leaves a car at its height when the ground above it is
+            //     too high, so the car drives under the map (the railway
+            //     of the bonus stage `ste`).  The rebuild stops the car
+            //     instead (a deliberate deviation).
+            if car_inside_map(map, &physics, half_w, half_h) {
+                physics.x = old.x;
+                physics.y = old.y;
+                physics.z = z;
+                physics.linvel = (0.0, 0.0);
+                physics.ang_vel = 0.0;
+            }
 
             // 7. The sprite of the car is taken from the physics
             //    (`CarPhysics::UpdateCarAndTrailerSpriteFromPhysics_5636C0`).

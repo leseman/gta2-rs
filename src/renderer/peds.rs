@@ -36,6 +36,18 @@ pub(super) const PED_GRAPHIC_COP: u16 = 316;
 /// white sleeves.
 pub(super) const PED_REMAP_MUGGER: u8 = 17;
 
+/// `ped_remap_enum::ped_remap_fireman`.
+pub(super) const PED_REMAP_FIREMAN: u8 = 14;
+
+/// `ped_remap_enum::ped_remap_medic`.
+pub(super) const PED_REMAP_MEDIC: u8 = 16;
+
+/// `ped_remap_enum::ped_remap_army`.
+pub(super) const PED_REMAP_ARMY: u8 = 4;
+
+/// `ped_remap_enum::ped_remap_zaibatsu`.
+pub(super) const PED_REMAP_ZAIBATSU: u8 = 8;
+
 /// The remap of the naked ped: the whole body is one light skin tone.
 ///
 /// The remap is the only thing that makes a ped naked: the shirt of the
@@ -122,6 +134,89 @@ pub(super) enum PedKind {
     /// `threat_reaction_enum::run_away_3`: the driver gets out of the car
     /// and runs away from the thief.
     RobbedDriver,
+    /// The driver of an emergency vehicle that the player took
+    /// ([`EmergencyOccupant`]).
+    Emergency(EmergencyOccupant),
+}
+
+/// The crew of an emergency vehicle.
+///
+/// The emergency vehicles of the engine do not have a dummy driver: the
+/// police put a police crew into their cars (`Police::SpawnCrewInCar`:
+/// the occupation `ped_ocupation_enum::police`), the fire brigade puts a
+/// firefighter into the fire engine (`Firefighter::Update`: the occupation
+/// `ped_ocupation_enum::fireman`) and the ambulance service puts a
+/// paramedic into the ambulance (`AmbulanceTask::SpawnParamedicCrew`: the
+/// occupation `ped_ocupation_enum::paramedic_23`).  The rebuild gives the
+/// driver of such a car the same look, so the player sees a cop, a
+/// firefighter or a paramedic leave the vehicle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EmergencyOccupant {
+    /// A police officer (`ped_ocupation_enum::police`): the remap
+    /// `ped_remap_blue_police` and the art of the cops
+    /// (`ped_graphic_type::cop_2`).
+    Cop,
+    /// A firefighter (`ped_ocupation_enum::fireman`): the remap
+    /// `ped_remap_fireman` and the civilian art
+    /// (`ped_graphic_type::civilian_0`).
+    ///
+    /// The engine sets only the occupation of the fireman
+    /// (`Firefighters.cpp:171`) and leaves the art of the ped at its
+    /// default; the rebuild gives the ped the remap of the engine
+    /// (`ped_remap_enum::ped_remap_fireman`), so the player sees a
+    /// fireman leave the fire engine (a rebuild extension).
+    Fireman,
+    /// A paramedic (`ped_ocupation_enum::paramedic_23`): the remap
+    /// `ped_remap_medic` and the civilian art
+    /// (`ped_graphic_type::civilian_0`).
+    Paramedic,
+    /// A soldier (`ped_remap_army` and the art of the cops
+    /// `ped_graphic_type::cop_2`): the crew of the APC, the jeeps, the SWAT
+    /// van and the tank.
+    ///
+    /// The engine gives the stolen APC, jeep and tank a driver in the army
+    /// colours (`char.cpp:1062`: `ped_graphic_type::cop_2` and
+    /// `ped_remap_army`).
+    Army,
+    /// An agent of the FBI (`ped_ocupation_enum::fbi`): the remap
+    /// `ped_remap_zaibatsu` and the art of the characters
+    /// (`ped_graphic_type::character_1`); `Police::SpawnCrewInCar` gives
+    /// the FBI crew that look.
+    Fbi,
+}
+
+impl EmergencyOccupant {
+    /// The sprite set (graphic type and remap) of the occupant.
+    ///
+    /// The engine's emergency peds: `Ped::mGraphicType` and `Ped::mRemap`.
+    pub fn sprite(self) -> (u16, u8) {
+        match self {
+            EmergencyOccupant::Cop => (PED_GRAPHIC_COP, 0),
+            EmergencyOccupant::Fireman => (PED_GRAPHIC_CIVILIAN, PED_REMAP_FIREMAN),
+            EmergencyOccupant::Paramedic => (PED_GRAPHIC_CIVILIAN, PED_REMAP_MEDIC),
+            EmergencyOccupant::Army => (PED_GRAPHIC_COP, PED_REMAP_ARMY),
+            EmergencyOccupant::Fbi => (PED_GRAPHIC_CHARACTER, PED_REMAP_ZAIBATSU),
+        }
+    }
+}
+
+/// The occupant of an emergency vehicle, by the model of the vehicle.
+///
+/// The emergency vehicles of the engine (`sound_obj::
+/// IsPoliceOrServiceVehicle_57F090`): the police car, the fire engine, the
+/// ambulance, the SWAT van, the FBI car and the military vehicles.
+pub(super) fn emergency_occupant(model: u16) -> Option<EmergencyOccupant> {
+    use crate::cars::models;
+    match model {
+        models::COPCAR => Some(EmergencyOccupant::Cop),
+        models::FIRETRUK => Some(EmergencyOccupant::Fireman),
+        models::MEDICAR => Some(EmergencyOccupant::Paramedic),
+        models::SWATVAN | models::APC | models::GUNJEEP | models::JEEP | models::TANK => {
+            Some(EmergencyOccupant::Army)
+        }
+        models::EDSELFBI => Some(EmergencyOccupant::Fbi),
+        _ => None,
+    }
 }
 
 /// The elvis chain: the leader plus the number of followers
@@ -1045,6 +1140,12 @@ impl MapRenderer {
                 PED_REMAP_RUNAWAY[self.ped_rng.int(4) as usize],
                 false,
             ),
+            // The crew of an emergency vehicle; the spawner of the ambient
+            // peds never makes one.
+            PedKind::Emergency(occupant) => {
+                let (graphic, remap) = occupant.sprite();
+                (graphic, remap, false)
+            }
         };
         self.ensure_ped_sprites(graphic, remap);
 
@@ -1088,6 +1189,10 @@ impl MapRenderer {
     /// the car.
     ///
     /// `car` is the place of the car the driver comes from.
+    ///
+    /// `occupant` is the crew of an emergency vehicle
+    /// ([`EmergencyOccupant`]); `None` is the ordinary driver of an
+    /// ordinary car.
     pub(super) fn spawn_robbed_driver(
         &mut self,
         x: f32,
@@ -1095,17 +1200,35 @@ impl MapRenderer {
         z: f32,
         angle: f32,
         car: (f32, f32),
+        occupant: Option<EmergencyOccupant>,
     ) {
-        let remap = PED_REMAP_RUNAWAY[self.ped_rng.int(4) as usize];
-        self.ensure_ped_sprites(PED_GRAPHIC_CIVILIAN, remap);
+        // `PedManager::SpawnRunAwayGuy` (`robbed_driver_10`); the driver of
+        // an emergency vehicle is the crew of that vehicle: the police
+        // (`police`, `ped_remap_blue_police`, `cop_2`), the fire brigade
+        // (`fireman`, `ped_remap_fireman`, `civilian_0`), the ambulance
+        // service (`paramedic_23`, `ped_remap_medic`, `civilian_0`), the
+        // army (`ped_remap_army`, `cop_2`) and the FBI (`fbi`,
+        // `ped_remap_zaibatsu`, `character_1`).
+        let (kind, graphic, remap) = match occupant {
+            Some(occupant) => {
+                let (graphic, remap) = occupant.sprite();
+                (PedKind::Emergency(occupant), graphic, remap)
+            }
+            None => (
+                PedKind::RobbedDriver,
+                PED_GRAPHIC_CIVILIAN,
+                PED_REMAP_RUNAWAY[self.ped_rng.int(4) as usize],
+            ),
+        };
+        self.ensure_ped_sprites(graphic, remap);
         self.peds.push(Ped {
             x,
             y,
             z,
             angle,
-            graphic: PED_GRAPHIC_CIVILIAN,
+            graphic,
             remap,
-            kind: PedKind::RobbedDriver,
+            kind,
             elvis_leader: false,
             health: 100,
             dead_timer: 0,
