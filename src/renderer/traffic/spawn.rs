@@ -853,24 +853,21 @@ impl MapRenderer {
             enterable: true,
             sprite,
             texture: None,
+            damage_sprite: None,
+            damage_texture: None,
             traffic: Some(TrafficState::new(arrow_direction, speed, lane_offset)),
             hijacked: false,
             // The traffic car is a recycled car (`car_kind::recycled_1`).
             kind: CarKind::Recycled,
             // `SpawnDriverPed` + `InitCarAIControl` + `StartEngine`.
             driver: Some(DriverPed::dummy_driver()),
-            health: CAR_MAX_HEALTH,
+            damage: crate::cars::CarDamage::new(),
+            flags: 0,
+            fire: None,
+            is_wreck: false,
             physics: Some(physics),
         });
         true
-    }
-
-    /// The `CARI` entry of a car model.
-    fn car_info_of(&self, model: u8) -> Option<crate::sty::StyCarInfo> {
-        self.sty_file
-            .car_info()?
-            .into_iter()
-            .find(|c| c.model == model)
     }
 
     /// The speed of a traffic car (`GetRandomTrafficSpeed_583750`).

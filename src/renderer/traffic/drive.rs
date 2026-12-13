@@ -14,8 +14,8 @@ use super::arrows::*;
 use super::*;
 use crate::cars::CarPhysics;
 use crate::renderer::car::{
-    arrow_steer_ang_vel, car_collision_blocks, process_ground_collision_and_surface_type,
-    update_z_after_move, CarBox,
+    arrow_steer_ang_vel, car_collision_blocks, crash_damage_area, crash_impulse,
+    process_ground_collision_and_surface_type, update_z_after_move, Blocked, CarBox,
 };
 
 /// How far a traffic car may be from the player before it is gone.
@@ -128,6 +128,9 @@ impl MapRenderer {
 
         // The cars that left the view.
         let mut gone: Vec<usize> = Vec::new();
+        // The crashes of this tick: the car, the impulse of the crash and
+        // the place of the car that was hit.
+        let mut crashes: Vec<(usize, f32, Option<crate::cars::DamageArea>)> = Vec::new();
         for index in 0..parked_cars.len() {
             let Some(mut traffic) = parked_cars[index].traffic.take() else {
                 continue;
@@ -236,7 +239,14 @@ impl MapRenderer {
             };
 
             // 6. The collision with the map and with the other cars.
-            if car_collision_blocks(parked_cars, map, index, old, new) {
+            let blocked = car_collision_blocks(parked_cars, map, index, old, new);
+            if blocked != Blocked::Nothing {
+                // The impulse of the crash, with the velocity the car had
+                // before it stopped (`CarPhysics::HandleWorldCollision_55FD00`,
+                // `CarPhysics::HandleCarCollision_55FF20`).
+                let impulse = crash_impulse(&physics, blocked, parked_cars);
+                // The place of the car that the crash hit.
+                let area = crash_damage_area(&physics, blocked, impulse);
                 // The car stops where it was
                 // (`CarPhysics::ProcessCollisionAndClampVelocity_55F280`).
                 physics.x = old.x;
@@ -244,6 +254,19 @@ impl MapRenderer {
                 physics.z = old.z;
                 physics.linvel = (0.0, 0.0);
                 physics.ang_vel = 0.0;
+                // The crash does damage: the impulse times 200
+                // (`Car::ApplyImpactDamage_43D5D0`).  The damage is given
+                // to the cars after all of them have moved, because a car
+                // that explodes leaves the world and the indices of the
+                // cars shift.
+                if impulse > 0.0 {
+                    crashes.push((index, impulse, area));
+                    // The other car of the crash takes the same damage
+                    // (`CarPhysics::HandleCarCollision_55FF20`).
+                    if let Blocked::Car(other) = blocked {
+                        crashes.push((other, impulse, None));
+                    }
+                }
             }
 
             // 7. The sprite of the car is taken from the physics
@@ -263,6 +286,14 @@ impl MapRenderer {
         // still there do not change while they are taken out.
         for idx in gone.into_iter().rev() {
             self.remove_car(idx);
+        }
+
+        // The cars take the damage of their crashes.  A car that explodes
+        // leaves the world, so the crashes are handled from the last car
+        // to the first one: the removal of a car shifts the cars behind it.
+        crashes.sort_by_key(|(index, _, _)| std::cmp::Reverse(*index));
+        for (index, impulse, area) in crashes {
+            self.impact_damage_car(index, impulse, area);
         }
     }
 }

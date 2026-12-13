@@ -39,8 +39,8 @@ pub(in crate::renderer) use crate::cars::models::MEDICAR;
 /// checks `Car::IsEnterable` (trailer, `mIsMaxDamage`, air, ...).
 pub(in crate::renderer) fn can_be_entered_by_ped(car: &ParkedCarSprite) -> bool {
     // `Car::IsEnterable_445360` additions, checked before `mDoorLock`.
-    // `mIsMaxDamage`: a car with no health left cannot be entered.
-    if car.health == 0 {
+    // `mIsMaxDamage`: a car that is destroyed cannot be entered.
+    if car.damage.is_destroyed() {
         return false;
     }
     // `Car::IsCarInAir_421930`: a car in the air cannot be entered.
@@ -659,7 +659,14 @@ impl MapRenderer {
             half_w,
             half_h,
         };
-        if car_collision_blocks(&self.parked_cars, map, index, old, new) {
+        let blocked = car_collision_blocks(&self.parked_cars, map, index, old, new);
+        if blocked != Blocked::Nothing {
+            // The impulse of the crash, with the velocity the car had
+            // before it stopped (`CarPhysics::HandleWorldCollision_55FD00`,
+            // `CarPhysics::HandleCarCollision_55FF20`).
+            let impulse = crash_impulse(&physics, blocked, &self.parked_cars);
+            // The place of the car that the crash hit.
+            let area = crash_damage_area(&physics, blocked, impulse);
             // The car stops where it was (`CarPhysics::
             // ProcessCollisionAndClampVelocity_55F280`).
             physics.x = old.x;
@@ -667,6 +674,14 @@ impl MapRenderer {
             physics.z = old.z;
             physics.linvel = (0.0, 0.0);
             physics.ang_vel = 0.0;
+            // The crash does damage: the impulse times 200
+            // (`Car::ApplyImpactDamage_43D5D0`).
+            self.impact_damage_car(index, impulse, area);
+            // The car may have exploded: it is gone then and the player is
+            // out of it (`Car::HandleCarExplosion_43D840`).
+            if self.player.as_ref().and_then(|player| player.car_index()) != Some(index) {
+                return;
+            }
         }
         let height = physics.z;
 
@@ -711,7 +726,7 @@ impl MapRenderer {
         index: usize,
         old: CarBox,
         new: CarBox,
-    ) -> bool {
+    ) -> Blocked {
         car_collision_blocks(&self.parked_cars, map, index, old, new)
     }
 }
@@ -816,6 +831,24 @@ pub(in crate::renderer) fn arrow_steer_ang_vel(
     arrow_steer_ang_vel
 }
 
+/// What blocked the car.
+///
+/// The engine has two kinds of collisions for a car: the walls of the map
+/// (`CarPhysics::HandleWorldCollision_55FD00`, reG2
+/// `Source/CarPhysics.cpp:2485`) and the other cars
+/// (`CarPhysics::HandleCarCollision_55FF20`, `CarPhysics.cpp:2530`).  Both
+/// of them do damage: the impulse of the crash is the damage of the car
+/// (`Car::ApplyImpactDamage_43D5D0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::renderer) enum Blocked {
+    /// The car drove on.
+    Nothing,
+    /// A wall of the map stopped the car.
+    Wall,
+    /// Another car stopped the car (the index of the car).
+    Car(usize),
+}
+
 /// Is the car blocked by a wall or by another car?
 ///
 /// The traffic uses the same check as the car of the player, so the check
@@ -831,12 +864,12 @@ pub(in crate::renderer) fn car_collision_blocks(
     index: usize,
     old: CarBox,
     new: CarBox,
-) -> bool {
+) -> Blocked {
     // The walls of the map: the collision shape of the car against the
     // faces of the blocks (`Map_0x370::IsTileBlockedForSprite_4E1E00`).
     // The engine tests the car at its new place and at its new height.
     if car_wall_blocks(map, &new, new.z, is_z_on_ground(map, new.x, new.y, new.z)) {
-        return true;
+        return Blocked::Wall;
     }
     // The other cars: the box of the car against the box of the other
     // car.  The engine uses the rotated shapes of the sprites
@@ -859,10 +892,106 @@ pub(in crate::renderer) fn car_collision_blocks(
         };
         // The car is only stopped when it drives into the other car.
         if !boxes_overlap(&old, &other_box) && boxes_overlap(&new, &other_box) {
-            return true;
+            return Blocked::Car(i);
         }
     }
-    false
+    Blocked::Nothing
+}
+
+/// The impulse of the crash of a car.
+///
+/// `CarPhysics::ComputeCollisionImpulse_55F3B0` (reG2
+/// `Source/CarPhysics.cpp:2229`): the impulse of the crash is the speed of
+/// the crash times the mass of the car and the bounce of the crash (0.25).
+/// The terms of the rotation are left out, because the rebuild does not
+/// turn a car in a crash.
+///
+/// The impulse is the damage of the crash: `Car::ApplyImpactDamage_43D5D0`
+/// multiplies it by 200.
+pub(in crate::renderer) fn crash_impulse(
+    physics: &CarPhysics,
+    blocked: Blocked,
+    cars: &[ParkedCarSprite],
+) -> f32 {
+    match blocked {
+        Blocked::Nothing => 0.0,
+        // A wall has an infinite mass (`kFP16MinusOne`).
+        Blocked::Wall => crate::cars::damage::wall_impulse(physics.speed(), physics.model.mass),
+        Blocked::Car(other) => {
+            let Some(other_car) = cars.get(other) else {
+                return 0.0;
+            };
+            let other_physics = other_car.physics.as_ref();
+            let other_velocity = other_physics.map(|p| p.linvel).unwrap_or((0.0, 0.0));
+            // The line between the two cars: the speed of the crash is the
+            // speed of the two cars towards each other.
+            let dx = physics.x - other_car.x;
+            let dy = physics.y - other_car.y;
+            let length = (dx * dx + dy * dy).sqrt();
+            if length < 1e-6 {
+                return 0.0;
+            }
+            let (nx, ny) = (dx / length, dy / length);
+            let relative = (physics.linvel.0 - other_velocity.0) * nx
+                + (physics.linvel.1 - other_velocity.1) * ny;
+            let other_mass = other_physics
+                .map(|p| p.model.mass)
+                .unwrap_or(physics.model.mass);
+            crate::cars::damage::car_impulse(relative, physics.model.mass, other_mass)
+        }
+    }
+}
+
+/// The speed a car needs to mark the place of a crash into a wall.
+///
+/// `CarPhysics::FastCarMinVelocity` (reG2 `Source/CarPhysics.cpp:91`):
+/// 0x1EB / 16384 = 0.02997.
+pub(in crate::renderer) const FAST_CAR_MIN_VELOCITY: f32 = 0.03;
+
+/// The damage a crash into another car needs to mark the place.
+///
+/// `CarPhysics::kFpPoint3` (reG2 `Source/CarPhysics.cpp:62`):
+/// 0x1333 / 16384 = 0.3.
+pub(in crate::renderer) const CAR_COLLISION_MIN_DAMAGE: f32 = 0.3;
+
+/// The place of the car that a crash hits.
+///
+/// `Car::TryDamageArea_43D2C0` (reG2 `Source/Car.cpp:3520`) marks the
+/// place of the car that the crash hit, so that the picture of the car
+/// shows the damage.  The engine asks for the place when the crash is hard
+/// enough: a crash into a wall when the car is faster than
+/// `FastCarMinVelocity` and a crash into another car when the damage of
+/// the crash is bigger than 0.3.
+pub(in crate::renderer) fn crash_damage_area(
+    physics: &CarPhysics,
+    blocked: Blocked,
+    impulse: f32,
+) -> Option<crate::cars::DamageArea> {
+    match blocked {
+        Blocked::Nothing => None,
+        Blocked::Wall => {
+            if physics.speed() <= FAST_CAR_MIN_VELOCITY {
+                return None;
+            }
+            Some(area_of_velocity(physics))
+        }
+        Blocked::Car(_) => {
+            if impulse <= CAR_COLLISION_MIN_DAMAGE {
+                return None;
+            }
+            Some(area_of_velocity(physics))
+        }
+    }
+}
+
+/// The place of the car that a crash at the given velocity hits.
+///
+/// The direction of the velocity in the frame of the car tells the place:
+/// the local +x is the left side of the car and the local +y is its front.
+fn area_of_velocity(physics: &CarPhysics) -> crate::cars::DamageArea {
+    let (vx, vy) = physics.linvel;
+    let (local_x, local_y) = crate::cars::physics::rotate_vector((vx, vy), -physics.theta);
+    crate::cars::DamageArea::of_local_hit(local_x, local_y)
 }
 
 /// Do two boxes of the world overlap?

@@ -52,15 +52,23 @@ Traffic is a **partial implementation**, not an engine-faithful one:
   after its height was updated.  The engine has no rule that the car needs
   a floor under its wheels: the car drives under a deck (the over-roads of
   the bonus stage `ste`) and through the tunnel under the railway.
+- The **damage of the cars is the engine's damage** (Phase 5): the damage is
+  the 16 bit value of the engine (0..32000), scaled with the anti strength
+  of the model of the `.gci` file, the car catches fire at 16000, burns bigger
+  at 25000 and explodes at 32000, the people inside it die with it and the
+  car burns down to a wreck after 50 ticks.  The picture of a damaged car is
+  the picture of the car with the deltas of the style file drawn over it
+  (`DELX`/`DELS`); the dent of a crash shows in the corner of the picture
+  that the crash hit.
 - The traffic still has no scheduled, rendered or controllable driver peds.
   Traffic spawning attaches a lightweight `DriverPed` record; it is not a full
   in-car `Ped`.
-- Real driver peds, traffic lights, wrecks/damaged-car deltas, trailers,
-  the chase AI and engine audio are missing.
+- Real driver peds, traffic lights, trailers, the chase AI and engine audio
+  are missing.
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 624 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 646 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -89,7 +97,7 @@ The phases below add their files to the same place:
 | 3 | `src/renderer/car_collision.rs` | the collision of a car with the walls of the map: the region of the car, the faces of the blocks and the rules of the slopes |
 | 4 | `src/renderer/traffic/ai.rs` | the AI of the traffic: the arrows of the road, the lane keeping, the obstacles in the way and the speed control |
 | 4 | `src/renderer/traffic/route.rs` | the junction graph (`RGEN` chunk of the map) and the route search of `RouteFinder` |
-| 5 | `src/cars/damage.rs` | the damage of the cars, the wrecks, the `DELS`/`DELX` deltas and the blast damage |
+| 5 | `src/cars/damage.rs` | the damage of the cars: the damage scale of the engine, the anti strength of the model, the damage of the weapons, the places of the car that are damaged and the countdown to the wreck |
 | 6 | `src/renderer/traffic/lights.rs` | the traffic lights and their phases |
 
 ## Capability table
@@ -100,14 +108,14 @@ The phases below add their files to the same place:
 | Zone car density/ratios | Partial | `map.rs`, `traffic/spawn.rs` | `police_car_ratio`, `gang_car_ratio`, `good`, `bad`, `average`, `police` and `gang` model selection are wired; the gang list fills only when gangs exist, and `wanted_level` can scale the density. |
 | `CARI` data | Implemented (read) | `sty.rs`, `src/cars.rs`, `src/cars/doors.rs` | The `CARI` fields `passengers`, `wreck`, wheel/window offsets, `info_flags_2`, `doors`, remaps and flags are read; which are *used* by the game is per feature.  The bits of `info_flags` and `info_flags_2` have the names of the engine (`CarInfoFlag`, `CarInfoFlag2`), and the doors are used when the player gets in and out of a car. |
 | Script parked cars | Partial | `scr.rs`, `renderer.rs` | The scripted trailer field `mTrailerId` at offset `0x1E` is parsed; cab+trailer spawning is missing. |
-| Base sprite + remap rendering | Implemented | `mesh.rs:613-657`, `player.rs:1977-2023`, `sty.rs:508-514` | Dents/doors/lights from `DELS`/`DELX` are not drawn (`docs/game-re.md:2738-2740`). |
+| Base sprite + remap rendering | Implemented | `mesh.rs:613-657`, `player.rs:1977-2023`, `sty.rs:508-514` | The dents, the doors and the broken lights of a damaged car are drawn: the deltas of the style file (`DELX`/`DELS`) are merged into the picture of the car (`DamageAreaFlags::ApplyDamageDeltas_48F820`). |
 | Car collision footprint | Implemented | `renderer/car_collision.rs`, `renderer/car.rs`, `peds.rs`, `docs/game-re.md:2819-2830` | The cars use the rotated box of the `CARI` footprint against the faces of the map (`Map_0x370::IsTileBlockedForSprite_4E1E00`); the other cars are still compared with axis-aligned half-extents instead of rotated boxes. |
 | Enter/exit | Partial | `renderer.rs`, `cars/doors.rs`, `renderer/car.rs` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; the doors of the car are used for the exit (`Car::GetDoorWorldPosition_43b5a0`, `Ped::ExitCarStateMachine_46C250`), a car whose doors are all blocked cannot be entered (`Car::IsDoorAccessible_43AFE0`) and the player may not leave a car that drives (`Car::CanExitCar_43AF10`); `Car::CanBeEnteredByPed` (`can_be_entered_by_ped`, called from `toggle_car`): an emergency driver (`mThreatReaction` `react_as_emergency_1`) keeps the player out unless `Car::IsMediCar`; `Car::IsDoorLockedForPed` (`mDoorLock`) cannot refuse a car - no `mDoorLock` in the rebuild; `mIsMaxDamage` (`ParkedCarSprite::health == 0`, `Car::IsEnterable`), `mIsCarInAir` (`mSurfaceType == air_surface_6`, `Car::IsCarInAir`), `mIsTrailerInfo`, `mHasSpriteZoom`, `mIsDeactivated`, train checks; `mHasSpriteZoom`, `mIsDeactivated`, train checks not ported.  The player takes a car away from its driver (`hijack_car`): the AI of the car is gone, the car keeps its speed and the driver gets out of a door and runs away. |
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; the two counters of the engine (`mRecycledCars`, `mProtoRecycledCars`), the five cases of `MakeTrafficForCurrCamera` and the fallback `SpawnTrafficCarFacing` are in; the police cars of the engine (`TryBeginRoadblock`, the police crews) are not. |
 | Traffic AI | Partial | `traffic/ai.rs`, `traffic/route.rs`, `traffic/drive.rs` | The port of `CarAI` drives the traffic with the physics of the car: the arrows of the road, the lane keeping, the obstacles in the way, the speed control and the turns at the junctions are in; the chase state machine, the traffic lights, the lane change (`DetectCarAhead_44D1D0`), the roadblock objects and the ped reactions are not. |
 | Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `cars/slope.rs`, `renderer/car.rs`, `renderer/car_collision.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step), the slopes and the height of the car (`UpdateZPhysics`, `HandleGravityOnSlope`, `mSurfaceType`, `mAirZVel`, `mZVel`); the collision with the map is the engine's test of the collision shape of the car against the faces of the blocks (`IsTileBlockedForSprite_4E1E00`), the trailers and the engine sound are missing.  The car drives under a deck and through a tunnel, as the engine does: the engine does not know whether the block under the car has a lid tile. |
-| Damage/destruction | Partial | `combat.rs:625-655`, `traffic.rs`, `docs/game-re.md:1680-1706` | Health `100` is invented; the original damage scale (0..32000) and its thresholds are known but not used; no burning wreck, blast radius, collision damage, fire, or damaged-car deltas. |
+| Damage/destruction | Implemented (core) | `src/cars/damage.rs`, `renderer/traffic.rs`, `renderer/combat.rs`, `renderer/mesh.rs`, `docs/game-re.md` §37.14 | The damage scale of the engine (0..32000), the anti strength of the model, the thresholds of the fire (16000, 25000), the explosion (32000), the wreck after 50 ticks, the death of the people inside the car, the fire of the car and the damage deltas of the style file are in.  The blast damage of the explosion on the cars around it (`Object_5C`), the damage of the script (`miss2_0x11C`) and the repair of the cars by the script (`Car::RemoveAllDamage_43A600`) are not. |
 | Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. The driver of a car that the player took is a real pedestrian that runs away (`PedManager::SpawnRunAwayGuy`); in an emergency vehicle it is the crew of that vehicle (a cop, a fireman or a paramedic, `PedKind::Emergency`). `PedKind::CarThief` exists but its objective is not implemented. |
 | Car radio | Partial | `game/audio.rs`, `cars/models.rs` | The radio of the car of the player is a station of the game; the emergency vehicles play the emergency channel 101 (`GTAudio\101A.wav`) and cannot change it (`IsPoliceOrServiceVehicle_57F090`, `ChooseRadioEmitterForVehicle_57E6C0`); the radio of the other cars is not modelled. |
 | Traffic lights | Missing | only static `LGHT` lights in `map.rs:1460-1492` | The engine has `TrafficLights` (reG2 `Source/TrafficLights.cpp`); no game-side light state/phase.  The manager cheat `skip_traffic_lights` is known (`manager-re.md:912`). |
@@ -844,71 +852,190 @@ brings a new car instead).
 
 ### Phase 5 — Damage, occupants and visuals
 
-Original sources checked: reG2 `Source/Car.cpp`, `Source/sprite.cpp`,
-`Source/gtx_0x106C.cpp`, `Source/Char_Pool.cpp`, `Source/Object_5C.cpp`.
+Original sources checked: reG2 `Source/Car.cpp`, `Source/CarPhysics.cpp`,
+`Source/sprite.cpp`, `Source/gtx_0x106C.cpp`, `Source/Explosion.cpp`,
+`Source/Particle_4C.cpp`, `Source/Char_Pool.cpp`, `Source/Object_5C.cpp`.
 
-1. **The damage scale.** The original damage is a 16 bit value, not a health
-   of 100: `Car::AccumulateDamage_43DA90` scales the incoming damage with the
-   `mAntiStrngth` of the model and clamps `mDamage` to 32000; `IsMaxDamage()`
-   is `mDamage == 32001`.  The thresholds are 16000 (fire effect size 1,
-   `mDamageLevel` 3), 25000 (fire effect size 2, `mDamageLevel` 4), 31500
-   (`Car::PrepareForExplosion_43C1C0`) and 32000
-   (`Car::HandleCarExplosion_43D840`).  Collision damage comes from
-   `Car::ApplyImpactDamage_43D5D0` (`damage * 200`) and
-   `GetDamageFactorOnSpeed_439EE0`; the blast damage is the explosion of the
-   `Object_5C`/`Ped` code.
-2. **Wrecks.** `Car::StartWreckCountdown_441380` starts a countdown of 50
-   ticks, `Car::CountDownToWreck_441360` ticks it and
-   `Car::TurnToWreck_4436A0` switches the sprite to the wreck model
-   (`pCarInfo->wreck + car_model_enum::WRECK0`).  The burning car is an
-   effect (`Car::SpawnDamageFireEffect_43B870`).
-   **The wreck models are in the style file**: the `CARI` entry of a car model
-   holds the number of its wreck (`wreck`), and the sprite of the wreck is
-   `wreck + car_model_enum::WRECK0` in the car sprite range of the style
-   file.  The wreck sprites of the shipped style files are already decoded by
-   the STY viewer project (`/Users/jimleseman/Opencode/STY viewer/`), which is
-   the reference for the sprite lookup of Phase 5.
-3. **The damage overlays (DELS/DELX).** The deltas are *not* separate sprites
-   drawn on top: the style file has a `DELX` chunk (the index) and a `DELS`
-   chunk (the pixel data), which the engine reads with
-   `gtx_0x106C::load_delta_index_5AAD80` ->
-   `load_delx_5AAB30` -> `build_delta_container` and
-   `gtx_0x106C::load_delta_store_5AADD0`; the pixels are then merged into the
-   sprite mask by `DamageAreaFlags::ApplyDamageDeltas_48F820` (the deltas of
-   the right side are applied mirrored) and cached by
-   `SpriteMaskCache::FindCachedMask_48F600`.  The damage bits are
-   `CarDeltaBitsEnum` (`Source/enums.hpp:3-48`): four corner damages, the
-   windshield, the brake lights, the headlights, the roof lights and the four
-   doors of each side (bits 0..31).  The rebuild has to read the two chunks
-   and apply the deltas to the drawn sprite, not to invent overlay sprites.
-   **The two chunks are in the style file and are already decoded by the STY
-   viewer project** (`/Users/jimleseman/Opencode/STY viewer/src/sty.rs`),
-   which is the reference for the layout of the deltas and for the tiles they
-   are painted on.
-4. **The occupants.** `Car::SpawnDriverPed_4405F0` takes a spare driver from
-   the pool or creates one with `PedManager::CreateDummyDriver_470CC0`
-   (`dummy_driver_4`, `in_car_10`, `ped2_driving_10`, health 100, target door
-   0), `Car::AddGangDriver_440630` adds a gang driver and
-   `Car::AttachGangIcon_440660` its icon, and `Car::KillContainedPeds_43DB80`
-   kills the driver and the passengers when the car explodes.  The rebuild's
-   `DriverPed` record has to grow into a scheduled and rendered ped, and the
-   car thief (`ped_ocupation_enum::car_thief`, `Ped::SetPedClass`) has to
-   steal a car.
-   **The emergency vehicles have a crew of their own**: the police
-   (`Police::SpawnCrewInCar`) uses the occupation `police` (24) and
-   `mThreatReaction = react_as_emergency_1`, the fire brigade
-   (`Firefighters.cpp:171`) the occupation `fireman` (38) - the engine sets
-   only the occupation there, the rebuild gives the ped the remap of the
-   engine (`ped_remap_fireman`) so the player sees a fireman - the ambulance
-   (`AmbulanceService.cpp:318`) the occupation `paramedic_23` (23) with the
-   remap `ped_remap_medic` and the graphic `civilian_0`, the FBI crew the
-   remap `ped_remap_zaibatsu` (8) and the graphic `character_1`, and the
-   driver of a stolen APC, JEEP or TANK the graphic `cop_2` with the remap
-   `ped_remap_army`.  The rebuild spawns that crew as the ped that gets out
-   of the car when the player takes it (`src/renderer/peds.rs`:
-   `PedKind::Emergency`, `EmergencyOccupant`, `emergency_occupant`).
-5. **Stable ids.** Use the `mCarId` of the original (`Car::mCarId` 0x6C)
-   instead of the vector index for the player occupancy and the radio state.
+The damage is shipped in six steps; the first five are done.  The occupants
+and the stable ids are still to come.
+
+#### Step 1 — The damage scale **[done]**
+
+The original damage is a 16 bit value, not a health of 100:
+`Car::AccumulateDamage_43DA90` (reG2 `Source/Car.cpp:3689`) scales the
+incoming damage with the `mAntiStrngth` of the model and clamps `mDamage` to
+32000; `IsMaxDamage()` is `mDamage == 32001`.  The thresholds are 16000 (fire
+effect size 1, `mDamageLevel` 3), 25000 (fire effect size 2, `mDamageLevel`
+4), 31500 (`Car::PrepareForExplosion_43C1C0`) and 32000
+(`Car::HandleCarExplosion_43D840`).  Collision damage comes from
+`Car::ApplyImpactDamage_43D5D0` (`Source/Car.cpp:1918`) (`impulse * 200`) and
+`Car::GetDamageFactorOnSpeed_439EE0` (`Source/Car.cpp:1957`).
+
+The model lives in `src/cars/damage.rs`:
+
+| what | engine | rebuild |
+|---|---|---|
+| the damage of the car | `mDamage` | `CarDamage::damage` (0..32000, 32001 = destroyed) |
+| the stage of the fire | `mDamageLevel` | `CarDamage::level` (0, 3, 4) |
+| the damaged places | `mDamagedAreas` | `CarDamage::areas` (`CarDeltaBitsEnum`, bits 0..31) |
+| the countdown to the wreck | `mWreckCountdown` | `CarDamage::wreck_countdown` |
+| the flags of the car | `car_flag` (`Source/car_flags.hpp`) | `damage::car_flag` (`NoCollisionDamage` 0x8, `Bulletproof` 0x100, `Rocketproof` 0x200, `Flameproof` 0x400) |
+| the damage of a weapon | `Car::HandleCarHitByObject_43F130` (`Source/Car.cpp:4091`) | `damage::weapon_damage` |
+| the impulse of a crash | `CarPhysics::ComputeCollisionImpulse_55F3B0` (`Source/CarPhysics.cpp:2229`) | `damage::wall_impulse`, `damage::car_impulse` |
+
+The **anti strength** of the model comes from the `.gci` file of the city
+(`mAntiStrngth`, read in `src/cars.rs`).  Most cars of `nyc.gci` have 1.0, the
+models 3, 4 and 52 have 0.5, the tank (the model 54) has 0.25, the models 7,
+11, 32 and 33 have 0.75, the models 10 and 14 have 0.8 and the models 16 and
+36 have 1.25.  A rocket (32000 damage) therefore destroys a normal car, takes
+a normal car of 0.5 to 16000 and the tank to 8000; a machine gun bullet (800)
+needs 40 hits for a normal car.
+
+#### Step 2 — The damage of a crash **[done]**
+
+`CarPhysics::ComputeCollisionImpulse_55F3B0` computes the impulse of the
+crash and `Car::ApplyImpactDamage_43D5D0` turns it into the damage of the
+car.  The rebuild computes the impulse of the crash into a wall
+(`1.25 * speed * mass`) and of the crash between two cars
+(`1.25 * speed / (1 / mass1 + 1 / mass2)`) in `renderer::car::crash_impulse`
+and applies it in `MapRenderer::impact_damage_car`
+(`src/renderer/traffic.rs`).
+
+The place of the car that the crash hit is marked as well, so that the
+picture of the car shows the damage: `Car::TryDamageArea_43D2C0`
+(`Source/Car.cpp:3520`) calls `Car::DamageArea_43CF30` (`Source/Car.cpp:3442`).
+The engine marks the place when the crash is hard enough: a crash into a
+wall when the car is faster than `FastCarMinVelocity` (0x1EB / 16384) and a
+crash into another car when the damage of the crash is bigger than
+`kFpPoint3` (0x1333 / 16384 = 0.3).
+
+The place is the **corner of the picture** of the car that the crash hit.  The
+picture of a car in the style file is a view from above with the front of the
+car at the **bottom** of the picture and the right side of the car on the
+left, so the names of the places of the engine ("TopLeft", "TopRight",
+"BottomRight", "BottomLeft") are the corners of the picture and not the
+corners of the car: a crash on the front left side of the car is the
+"BottomRight" place of the engine.  The names of the deltas of the style file
+are the names of the picture in the same way: the delta 6 is the
+`FrontRightHeadlight_6` of the picture, and that is the headlight of the left
+side of the car.  The rebuild takes the corner that the velocity of the car
+points at, in the frame of the car (the local +x is the left side of the car
+and the local +y is its front), and turns it into the corner of the picture
+(`cars::damage::DamageArea::of_local_hit`).  The engine takes instead the
+corner of the collision shape that is nearest to the wall
+(`Sprite::GetNearestHorizontalEdgeToCoordinate_5A0A70`), which the rebuild
+approximates with the direction of the crash.  The details are in
+`docs/game-re.md` §37.17.
+
+#### Step 3 — The fire of the car **[done]**
+
+`Car::SpawnDamageFireEffect_43B870` (`Source/Car.cpp:2970`) attaches the fire
+to the sprite of the car, so the fire follows the car while it drives.  The
+engine has three sizes of fire:
+
+| size | explosion | sprites of the object 112 | where it sits |
+|---|---|---|---|
+| 1 (the small flame, the damage of 16000) | `explosion_type::car_fire_level1_12` | 148..162 (`Particle_4C::UpdateDirectedBurstSweep_state_4`) | the rear window of the car |
+| 2 (the big fire, the damage of 25000) | `explosion_type::car_fire_level2_13` | 148..162 (`Particle_4C::UpdateDirectedBurst_state_13_14_36`) | the front window on the other side |
+| 3 (the big fire) | `explosion_type::car_fire_level3_14` | 148..162 | the front window of the car |
+
+Which side the fire is on depends on the fire cycle of the car manager
+(`gCarManager_6C->mFireEffectCycle`, `Source/Car.cpp:3042`): the counter
+counts from 0 to 3 and moves on with every fire that starts.
+
+A weapon that hits the car puts the fire at the place of the hit: the engine
+passes the middle between the place of the bullet and the centre of the car
+(`(bullet + car) * kFpHalf`) to `SpawnDamageFireEffect`.
+
+#### Step 4 — The wreck of the car **[done]**
+
+`Car::HandleCarExplosion_43D840` (`Source/Car.cpp:3596`) starts the
+countdown of 50 ticks (`Car::StartWreckCountdown_441380`,
+`Source/Car.cpp:4794`), kills the people inside the car
+(`Car::KillContainedPeds_43DB80`) and sets the damage of the car to 32001.
+**The car stays in the world.**  `Car::CountDownToWreck_441360`
+(`Source/Car.cpp:4767`) counts down and `Car::TurnToWreck_4436A0`
+(`Source/Car.cpp:4780`) switches the sprite to the wreck model
+(`pCarInfo->wreck + car_model_enum::WRECK0` = 72), copies the visual shape to
+the collision shape, clears the damaged places and burns the wreck
+(`Car::SpawnFire_43BBC0`, the explosion `explosion_type::car_fire_4`, the
+sprites 97..103 of the object 112, `Particle_4C::UpdateCircularBurst_state_5`).
+
+The player that is inside the car when it explodes dies with it.
+
+#### Step 5 — The damage overlays (DELS/DELX) **[done]**
+
+The deltas are *not* separate sprites drawn on top: the style file has a
+`DELX` chunk (the index) and a `DELS` chunk (the pixel data), which the
+engine reads with `gtx_0x106C::load_delta_index_5AAD80` ->
+`load_delx_5AAB30` -> `build_delta_container` and
+`gtx_0x106C::load_delta_store_5AADD0`; the pixels are then merged into the
+sprite mask by `DamageAreaFlags::ApplyDamageDeltas_48F820` (the deltas of
+the right side are applied mirrored) and cached by
+`SpriteMaskCache::FindCachedMask_48F600`.  The damage bits are
+`CarDeltaBitsEnum` (`Source/enums.hpp:3-48`): four corner damages, the
+windscreen, the brake lights, the headlights, the roof lights and the four
+doors of each side (bits 0..31).
+
+The rebuild reads the two chunks in `src/sty.rs`:
+
+- `DELX`: every record is the number of the sprite (u16), the number of its
+  deltas (u8), a pad byte and the length of the data of every delta (u16
+  each) - the `delta_entry` of the engine (`Source/gtx_0x106C.hpp:63`).
+- `DELS`: every delta is a series of runs, and every run is an offset (u16,
+  the distance from the end of the previous run), a length (u8) and the bytes
+  of the run - the `delta_store_entry` of the engine
+  (`Source/gtx_0x106C.hpp:161`).
+
+The pixels of a sprite are stored with a stride of 256 bytes
+(`sprite_index::CopyPixels_5ABB00`, `Source/gtx_0x106C.cpp:1303`), and the
+deltas are written over that layout: `sprite_delta::ApplyToPixels_5ABA00`
+(`Source/gtx_0x106C.cpp:1175`) writes them from the left, the mirrored
+deltas (`sprite_delta::ApplyMirroredToPixels_5ABA40`,
+`Source/gtx_0x106C.cpp:1219`) write them from the right.
+
+`DamageAreaFlags::ApplyDamageDeltas_48F820` (`Source/sprite.cpp:355`) walks
+the bits of the damage mask: the bits 0 to 21 are the deltas of the sprite
+itself, the bits 22 to 31 are the mirror images of the deltas 5 to 14.
+
+73 of the 83 cars of `wil.sty` have the deltas of their damage; the cars
+have 11 to 21 deltas.
+
+The deltas are drawn over the picture of the car, so they follow the picture:
+the delta 6 (`FrontRightHeadlight_6`) covers the last rows of the picture and
+the delta 5 (`BackRightBrakeLight_5`) the first ones, because the picture of
+a car has its front at the bottom and its right side on the left (see
+`docs/game-re.md` §37.17).
+
+#### Step 6 — The occupants **[to do]**
+
+`Car::SpawnDriverPed_4405F0` takes a spare driver from the pool or creates
+one with `PedManager::CreateDummyDriver_470CC0` (`dummy_driver_4`,
+`in_car_10`, `ped2_driving_10`, health 100, target door 0),
+`Car::AddGangDriver_440630` adds a gang driver and `Car::AttachGangIcon_440660`
+its icon, and `Car::KillContainedPeds_43DB80` kills the driver and the
+passengers when the car explodes.  The rebuild's `DriverPed` record has to
+grow into a scheduled and rendered ped, and the car thief
+(`ped_ocupation_enum::car_thief`, `Ped::SetPedClass`) has to steal a car.
+
+**The emergency vehicles have a crew of their own**: the police
+(`Police::SpawnCrewInCar`) uses the occupation `police` (24) and
+`mThreatReaction = react_as_emergency_1`, the fire brigade
+(`Firefighters.cpp:171`) the occupation `fireman` (38) - the engine sets
+only the occupation there, the rebuild gives the ped the remap of the
+engine (`ped_remap_fireman`) so the player sees a fireman - the ambulance
+(`AmbulanceService.cpp:318`) the occupation `paramedic_23` (23) with the
+remap `ped_remap_medic` and the graphic `civilian_0`, the FBI crew the
+remap `ped_remap_zaibatsu` (8) and the graphic `character_1`, and the
+driver of a stolen APC, JEEP or TANK the graphic `cop_2` with the remap
+`ped_remap_army`.  The rebuild spawns that crew as the ped that gets out
+of the car when the player takes it (`src/renderer/peds.rs`:
+`PedKind::Emergency`, `EmergencyOccupant`, `emergency_occupant`).
+
+#### Step 7 — Stable ids **[to do]**
+
+Use the `mCarId` of the original (`Car::mCarId` 0x6C) instead of the vector
+index for the player occupancy and the radio state.
 
 ### Phase 6 — Traffic lights
 

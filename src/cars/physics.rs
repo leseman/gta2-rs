@@ -384,8 +384,9 @@ impl CarPhysics {
 
     /// `Car::GetDamageFactorOnSpeed_439EE0`: a damaged car is slower.
     ///
-    /// The rebuild has no car damage yet (the health of a car is 100), so
-    /// the factor is 1 until the damage of Phase 5 comes.
+    /// The damage of the car is the damage value of the engine (0 to
+    /// 32000): at the damage of 16000 the car has lost half of its speed
+    /// and at 32000 it cannot move at all.
     pub fn set_damage(&mut self, damage: u16) {
         self.damage_speed_factor = if damage >= 16000 {
             (32001.0 - damage as f32) / 16000.0

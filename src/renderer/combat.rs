@@ -294,6 +294,32 @@ pub(super) struct WeaponIcon {
     pub(super) texture: Option<egui::TextureHandle>,
 }
 
+/// The fire of a damaged car (`Car::SpawnDamageFireEffect_43B870`).
+///
+/// The engine attaches the fire to the sprite of the car, so it follows the
+/// car while it drives.  The fire of the first stage (the damage of 16000)
+/// is the small flame, the fire of the second stage (the damage of 25000)
+/// is the big one (`Car::GetFireExplosionType_43BB90`,
+/// `explosion_type::car_fire_level1_12` and `car_fire_level2_13`).
+pub(super) struct CarFire {
+    /// The stage of the fire: 1 = the small flame, 2 = the big fire,
+    /// 3 = the fire of the wreck.
+    pub(super) level: u8,
+    /// The place of the fire in the frame of the car.
+    ///
+    /// The engine attaches the fire to the sprite of the car, so the place
+    /// is a point of the picture of the car.
+    pub(super) offset: (f32, f32),
+    /// The frame of the animation.
+    pub(super) frame: usize,
+    /// The ticks until the next frame.
+    pub(super) timer: u32,
+    /// The graphics of the frames.
+    pub(super) sprites: Vec<StySprite>,
+    /// The uploaded textures.
+    pub(super) textures: Vec<Option<egui::TextureHandle>>,
+}
+
 impl MapRenderer {
     /// The HUD icon of a weapon.
     ///
@@ -500,6 +526,136 @@ impl MapRenderer {
         });
     }
 
+    /// The fire of a damaged car (`Car::SpawnDamageFireEffect_43B870`).
+    ///
+    /// The engine attaches the fire to the sprite of the car, so it follows
+    /// the car while it drives.  The fire is a trail of particles: the
+    /// small flame (`Explosion::EmitFireTrail_3_12`) and the big fire
+    /// (`Explosion::EmitFireTrail_13_14`) are the same flames - the
+    /// particles of the object 112 with the sprites 148 to 162
+    /// (`Particle_4C::UpdateDirectedBurstSweep_state_4` and
+    /// `Particle_4C::UpdateDirectedBurst_state_13_14_36`).  The fire of the
+    /// wreck (`Explosion::EmitFireTrail_4`) is the smoke of the sprites 97
+    /// to 103 (`Particle_4C::UpdateCircularBurst_state_5`).
+    ///
+    /// `fire` is the stage of the fire: 1 = the small flame, 2 = the big
+    /// fire, 3 = the fire of the wreck.
+    ///
+    /// `offset` is the place of the fire in the frame of the car: the
+    /// engine puts the fire at the place of the hit
+    /// (`Car::SpawnDamageFireEffect` uses the place of the hit when it is
+    /// not the null point) and at the window of the car otherwise.
+    pub(super) fn spawn_car_fire(&mut self, index: usize, fire: u8, offset: Option<(f32, f32)>) {
+        let sprites: Vec<StySprite> = if fire >= 3 {
+            (97..104)
+                .filter_map(|frame| self.explosion_sprite(frame))
+                .collect()
+        } else {
+            (148..163)
+                .filter_map(|frame| self.explosion_sprite(frame))
+                .collect()
+        };
+        if sprites.is_empty() {
+            return;
+        }
+        let Some(car) = self.parked_cars.get(index) else {
+            return;
+        };
+        let offset = offset.unwrap_or_else(|| self.default_fire_offset(car.model, fire));
+        // `Car::SpawnDamageFireEffect`: the cycle of the fires of the car
+        // manager moves on with every fire that starts.
+        self.fire_effect_cycle = (self.fire_effect_cycle + 1) & 3;
+        let Some(car) = self.parked_cars.get_mut(index) else {
+            return;
+        };
+        car.fire = Some(CarFire {
+            level: fire,
+            offset,
+            frame: 0,
+            timer: 0,
+            textures: (0..sprites.len()).map(|_| None).collect(),
+            sprites,
+        });
+    }
+
+    /// The place of the fire of a car that burns without a hit at it.
+    ///
+    /// `Car::SpawnDamageFireEffect_43B870` (reG2 `Source/Car.cpp:2970`):
+    /// the small flame sits at the rear window of the car, the big fire at
+    /// the front window on the other side of the car.  Which side the fire
+    /// is on depends on the fire cycle of the car manager
+    /// (`gCarManager_6C->mFireEffectCycle`), that counts from 0 to 3 and
+    /// moves on with every fire that starts.
+    ///
+    /// The fire of the wreck sits in the middle of the wreck
+    /// (`Car::SpawnFire_43BBC0`).
+    fn default_fire_offset(&self, model: u16, fire: u8) -> (f32, f32) {
+        let info = self
+            .sty_file
+            .car_info()
+            .and_then(|infos| infos.into_iter().find(|info| info.model == model as u8));
+        // The windows of the car in pixels (`CARI`), one pixel is a 64th of
+        // a tile (`gPixelsToFix16`).
+        let (rear, front, half_width) = match &info {
+            Some(info) => (
+                // `SignedPixelsToFix16_440860`: the offsets are signed.
+                info.rear_window_offset as f32 / 64.0,
+                info.front_window_offset as f32 / 64.0,
+                // `Get_half_width`: 0.4 times the width of the car in
+                // pixels.
+                0.4 * info.w as f32 / 64.0,
+            ),
+            None => (0.0, 0.0, 0.0),
+        };
+        // The cycle of the fires of the car manager (0 to 3).
+        let cycle = self.fire_effect_cycle;
+        match fire {
+            // The small flame: the rear window of the car.  The fire is
+            // on the side of the car when the cycle is 0 or 2, in the
+            // middle of the car otherwise.
+            1 => {
+                let x = if cycle != 0 && cycle != 2 {
+                    0.0
+                } else {
+                    half_width
+                };
+                (x, rear)
+            }
+            // The big fire: the other side of the car, at the front
+            // window when the cycle is 1 or 2 and at the rear window
+            // otherwise.
+            2 => {
+                let y = if cycle != 0 && cycle != 3 {
+                    front
+                } else {
+                    rear
+                };
+                (-half_width, y)
+            }
+            // The fire of the wreck: the middle of the wreck.
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// Advance the fire of the damaged cars.
+    ///
+    /// The engine emits the fire as a trail of particles
+    /// (`Explosion::EmitFireTrail_3_12`), so the flames change every few
+    /// ticks.
+    pub(super) fn update_car_fires(&mut self) {
+        for car in &mut self.parked_cars {
+            let Some(fire) = car.fire.as_mut() else {
+                continue;
+            };
+            if fire.timer > 0 {
+                fire.timer -= 1;
+                continue;
+            }
+            fire.frame = (fire.frame + 1) % fire.sprites.len().max(1);
+            fire.timer = if fire.level >= 2 { 1 } else { 2 };
+        }
+    }
+
     /// Move the thrown objects and let the grenades explode.
     pub(super) fn update_thrown(&mut self, gmp_map: &GmpMap) {
         let mut landed = Vec::new();
@@ -622,7 +778,7 @@ impl MapRenderer {
         // The places where the rockets hit something.
         let mut impacts = Vec::new();
         // The cars that are hit and the damage they take.
-        let mut car_hits: Vec<(usize, u32)> = Vec::new();
+        let mut car_hits: Vec<(usize, i32, (f32, f32))> = Vec::new();
         for (index, bullet) in self.bullets.iter().enumerate() {
             let (sin, cos) = bullet.angle.to_radians().sin_cos();
             let nx = bullet.x + sin * bullet.speed;
@@ -652,7 +808,12 @@ impl MapRenderer {
                     }
                 }
                 Some(BulletHit::Car(car_index)) => {
-                    car_hits.push((car_index, damage));
+                    // `Car::HandleCarHitByObject_43F130`: the damage a
+                    // bullet does to a car is not the damage it does to a
+                    // ped - the rocket destroys the car and the machine gun
+                    // does 800.
+                    let damage = self.car_damage(bullet, car_index);
+                    car_hits.push((car_index, damage, (bullet.x, bullet.y)));
                     dead.push(index);
                     if bullet.model == crate::weapons::bullet::ROCKET {
                         impacts.push((bullet.x, bullet.y, bullet.z));
@@ -671,16 +832,19 @@ impl MapRenderer {
         // The cars take their damage.  A car without health explodes and is
         // gone, so the cars are handled from the last to the first: the
         // removal of a car shifts the cars behind it.
-        let mut car_damage: Vec<(usize, u32)> = Vec::new();
-        for (car_index, damage) in car_hits {
-            match car_damage.iter_mut().find(|(index, _)| *index == car_index) {
-                Some((_, total)) => *total += damage,
-                None => car_damage.push((car_index, damage)),
+        let mut car_damage: Vec<(usize, i32, (f32, f32))> = Vec::new();
+        for (car_index, damage, hit) in car_hits {
+            match car_damage
+                .iter_mut()
+                .find(|(index, _, _)| *index == car_index)
+            {
+                Some((_, total, _)) => *total += damage,
+                None => car_damage.push((car_index, damage, hit)),
             }
         }
-        car_damage.sort_by_key(|(index, _)| std::cmp::Reverse(*index));
-        for (car_index, damage) in car_damage {
-            self.damage_car(car_index, damage);
+        car_damage.sort_by_key(|(index, _, _)| std::cmp::Reverse(*index));
+        for (car_index, damage, hit) in car_damage {
+            self.damage_car_hit(car_index, damage, Some(hit));
         }
         // The rocket explodes where it hits (`Object::HandleImpactNoSprite_528BA0`:
         // the rocket and the molotov create an explosion, the explosion of
@@ -722,6 +886,28 @@ impl MapRenderer {
         } else {
             damage
         }
+    }
+
+    /// The damage a bullet does to a car.
+    ///
+    /// `Car::HandleCarHitByObject_43F130` (reG2 `Source/Car.cpp:4091`): the
+    /// rocket and the molotov destroy the car, the flame does a little
+    /// damage, the pistol does more than the machine gun and every other
+    /// bullet does the same as the machine gun.  The double damage power-up
+    /// doubles the damage (`GetDamageMultiplier_45CF90`).
+    fn car_damage(&self, bullet: &Bullet, car_index: usize) -> i32 {
+        let double = bullet.from_player
+            && self
+                .player
+                .as_ref()
+                .is_some_and(|player| player.powerups.is_active(PowerUp::DoubleDamage));
+        let multiplier = if double { 2 } else { 1 };
+        let flags = self
+            .parked_cars
+            .get(car_index)
+            .map(|car| car.flags)
+            .unwrap_or(0);
+        crate::cars::damage::weapon_damage(bullet.model, flags, multiplier)
     }
 
     /// Who does the bullet hit, if anybody?

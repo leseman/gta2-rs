@@ -60,11 +60,16 @@ fn ste_car(x: f32, y: f32, z: f32, rotation: f32) -> ParkedCarSprite {
             pixels: vec![255; 58 * 58 * 4],
         },
         texture: None,
+        damage_sprite: None,
+        damage_texture: None,
         traffic: None,
         hijacked: false,
         kind: CarKind::Parked,
         driver: None,
-        health: super::traffic::CAR_MAX_HEALTH,
+        damage: crate::cars::CarDamage::new(),
+        flags: 0,
+        fire: None,
+        is_wreck: false,
         physics: None,
     }
 }

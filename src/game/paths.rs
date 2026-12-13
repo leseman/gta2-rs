@@ -51,7 +51,17 @@ pub fn probe_game_root(base: &Path) -> PathBuf {
 pub fn resolve_game_root(base: &Path, settings_path: &Path) -> PathBuf {
     // The environment variable wins over everything else: it is the way to
     // point the game at an install that is somewhere else.
-    if let Some(root) = std::env::var_os(GAME_ROOT_ENV).map(PathBuf::from) {
+    let env_root = std::env::var_os(GAME_ROOT_ENV).map(PathBuf::from);
+    resolve_game_root_with(base, settings_path, env_root)
+}
+
+/// Find the game data of the rebuild, with the environment variable given
+/// by the caller.
+///
+/// The environment variable is a parameter so that the tests of the order of
+/// the places do not depend on the environment of the shell that runs them.
+fn resolve_game_root_with(base: &Path, settings_path: &Path, env_root: Option<PathBuf>) -> PathBuf {
+    if let Some(root) = env_root {
         if root.join("data").is_dir() {
             return root;
         }
@@ -128,6 +138,9 @@ mod tests {
     }
 
     /// The install named in the settings file is used.
+    ///
+    /// The environment variable is not given to the resolver, so that the
+    /// test does not depend on the shell that runs it.
     #[test]
     fn the_settings_file_can_name_the_install() {
         let base = std::env::temp_dir().join(format!("gta2-settings-{}", std::process::id()));
@@ -140,9 +153,30 @@ mod tests {
         )
         .expect("the settings file");
         assert_eq!(
-            resolve_game_root(&base, &settings),
+            resolve_game_root_with(&base, &settings, None),
             install,
             "the install of the settings file is not used"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The environment variable wins over the settings file.
+    #[test]
+    fn the_environment_variable_wins_over_the_settings_file() {
+        let base = std::env::temp_dir().join(format!("gta2-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let settings_install = install(&base, "elsewhere");
+        let env_install = install(&base, "from-the-environment");
+        let settings = base.join("gta2.toml");
+        std::fs::write(
+            &settings,
+            format!("[game]\ngame_root = \"{}\"\n", settings_install.display()),
+        )
+        .expect("the settings file");
+        assert_eq!(
+            resolve_game_root_with(&base, &settings, Some(env_install.clone())),
+            env_install,
+            "the install of the environment variable is not used"
         );
         let _ = std::fs::remove_dir_all(&base);
     }

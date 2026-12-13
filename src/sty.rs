@@ -260,6 +260,12 @@ pub struct StyFile {
     pub sections: Vec<StySection>,
     /// The surface group of every tile (the `SPEC` section).
     pub tile_groups: TileGroups,
+    /// The deltas of the sprites (the `DELX` and `DELS` sections).
+    ///
+    /// The deltas of the cars are the pictures of the damaged car: the
+    /// dents, the broken lights and the broken doors are drawn over the
+    /// picture of the car.
+    pub deltas: DeltaStore,
 }
 
 /// A single tile graphic (8-bit palette indices)
@@ -547,11 +553,25 @@ impl StyFile {
             Some(section) => TileGroups::from_spec(&section.data),
             None => TileGroups::default(),
         };
+        // The `DELX` and `DELS` sections hold the deltas of the sprites.
+        let deltas = DeltaStore::parse(
+            sections
+                .iter()
+                .find(|s| s.section_type == *b"DELX")
+                .map(|section| section.data.as_slice())
+                .unwrap_or(&[]),
+            sections
+                .iter()
+                .find(|s| s.section_type == *b"DELS")
+                .map(|section| section.data.as_slice())
+                .unwrap_or(&[]),
+        );
 
         Ok(StyFile {
             version,
             sections,
             tile_groups,
+            deltas,
         })
     }
 
@@ -1035,15 +1055,136 @@ impl StyFile {
         index: usize,
         palette: SpritePalette,
     ) -> Option<StySprite> {
-        let pd = pal_data.as_ref()?;
+        pal_data.as_ref()?;
+        let colors = self.sprite_colors(pal_data, index, palette);
+        self.decode_sprite(pal_data, index, &colors)
+    }
+
+    /// The colours of a sprite with the given palette.
+    ///
+    /// The palette of a sprite is the one of its own global `SPRX` entry or
+    /// one of the shared remap palettes.
+    fn sprite_colors(
+        &self,
+        pal_data: &Option<PaletteData>,
+        index: usize,
+        palette: SpritePalette,
+    ) -> [[u8; 3]; 256] {
+        let Some(pd) = pal_data.as_ref() else {
+            return [[0u8; 3]; 256];
+        };
         let virtual_palette = match palette {
             SpritePalette::Own => pd.sprite_base.wrapping_add(index as u16),
             SpritePalette::PedRemap(remap) => pd.ped_remap_base.wrapping_add(remap as u16),
             SpritePalette::CodeObjRemap(remap) => pd.code_obj_remap_base.wrapping_add(remap as u16),
             SpritePalette::CarRemap(remap) => pd.car_remap_base.wrapping_add(remap as u16),
         };
-        let colors = Self::palette_for_virtual(pal_data, virtual_palette);
-        self.decode_sprite(pal_data, index, &colors)
+        Self::palette_for_virtual(pal_data, virtual_palette)
+    }
+
+    /// The palette indices of a sprite in the page layout of the engine.
+    ///
+    /// The engine stores the pixels of a sprite with a stride of 256 bytes
+    /// (`sprite_index::CopyPixels_5ABB00`, reG2
+    /// `Source/gtx_0x106C.cpp:1303`), and the deltas of the style file
+    /// use that layout.
+    fn sprite_page(&self, index: usize) -> Option<(usize, usize, Vec<u8>)> {
+        let sprx = self.get_section(b"SPRX")?;
+        let sprg = self.get_section(b"SPRG")?;
+        let entry = index.checked_mul(8)?;
+        if entry + 8 > sprx.data.len() {
+            return None;
+        }
+        let data_ptr = u32::from_le_bytes([
+            sprx.data[entry],
+            sprx.data[entry + 1],
+            sprx.data[entry + 2],
+            sprx.data[entry + 3],
+        ]) as usize;
+        let width = sprx.data[entry + 4] as usize;
+        let height = sprx.data[entry + 5] as usize;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let mut indices = vec![0u8; height * SPRITE_PAGE_STRIDE];
+        for y in 0..height {
+            let row = data_ptr + y * SPRITE_PAGE_STRIDE;
+            if row + width > sprg.data.len() {
+                return None;
+            }
+            indices[y * SPRITE_PAGE_STRIDE..y * SPRITE_PAGE_STRIDE + width]
+                .copy_from_slice(&sprg.data[row..row + width]);
+        }
+        Some((width, height, indices))
+    }
+
+    /// The picture of a damaged sprite.
+    ///
+    /// `DamageAreaFlags::ApplyDamageDeltas_48F820` (reG2
+    /// `Source/sprite.cpp:355`) walks the bits of the damage mask: the bits
+    /// 0 to 21 are the deltas of the sprite itself, the bits 22 to 31 are
+    /// the mirror images of the deltas 5 to 14
+    /// (`sprite_delta::ApplyMirroredToPixels_5ABA40`).
+    ///
+    /// The result is the picture of the sprite with the deltas drawn over
+    /// it - the dents and the broken lights of a damaged car.
+    pub fn apply_damage_deltas(
+        &self,
+        pal_data: &Option<PaletteData>,
+        sprite_index: usize,
+        mask: u32,
+        palette: SpritePalette,
+    ) -> Option<StySprite> {
+        pal_data.as_ref()?;
+        let Some(deltas) = self.deltas.deltas_of(sprite_index as u16) else {
+            return None;
+        };
+        let (width, height, mut indices) = self.sprite_page(sprite_index)?;
+        // The bits of the mask: the bit 0 is the first delta.
+        let mut remaining = mask;
+        let mut delta_index = 0u32;
+        let mut bit = 1u32;
+        while remaining != 0 {
+            if remaining & bit != 0 {
+                let delta = if delta_index >= 22 {
+                    deltas.get((delta_index - 17) as usize)
+                } else {
+                    deltas.get(delta_index as usize)
+                };
+                if let Some(delta) = delta {
+                    if delta_index >= 22 {
+                        delta.apply_mirrored(&mut indices, width);
+                    } else {
+                        delta.apply(&mut indices);
+                    }
+                }
+                remaining &= !bit;
+            }
+            bit <<= 1;
+            delta_index += 1;
+        }
+        // The picture with the colours of the palette.
+        let colors = self.sprite_colors(pal_data, sprite_index, palette);
+        let mut pixels = vec![0u8; width * height * 4];
+        for y in 0..height {
+            for x in 0..width {
+                let color = indices[y * SPRITE_PAGE_STRIDE + x] as usize;
+                if color == 0 {
+                    continue;
+                }
+                let rgb = colors[color];
+                let at = (y * width + x) * 4;
+                pixels[at] = rgb[0];
+                pixels[at + 1] = rgb[1];
+                pixels[at + 2] = rgb[2];
+                pixels[at + 3] = 255;
+            }
+        }
+        Some(StySprite {
+            width: width as u16,
+            height: height as u16,
+            pixels,
+        })
     }
 
     /// Decode one global `SPRX` sprite entry with a physical palette.
@@ -1608,6 +1749,93 @@ mod tests {
         assert_eq!(sty.map_object_sprite(200), None);
     }
 
+    /// The `DELX` and the `DELS` sections hold the pictures of the damaged
+    /// cars (`DamageAreaFlags::ApplyDamageDeltas_48F820`).
+    #[test]
+    fn the_deltas_of_the_style_file_are_parsed() {
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty should exist");
+        let sty = StyFile::parse(&data).expect("wil.sty should parse");
+
+        assert!(
+            sty.deltas.sprite_count() > 0,
+            "the style file has the deltas of the cars"
+        );
+        // Every car of the `CARI` section has deltas: the picture of the
+        // damaged car is the picture of the car with the deltas drawn over
+        // it.
+        let bases = sty.sprite_graphic_bases().expect("SPRB");
+        let infos = sty.car_info().expect("CARI");
+        let mut with_deltas = 0;
+        for info in &infos {
+            let sprite = info.sprite as u16 + bases[0];
+            if let Some(deltas) = sty.deltas.deltas_of(sprite) {
+                with_deltas += 1;
+                // The deltas 0 to 4 are the five places of the car that
+                // can be damaged, the deltas 5 to 20 are the doors and the
+                // lights of the car.  The engine walks the bits 0 to 21
+                // and uses the mirror images of the deltas 5 to 14 for
+                // the bits 22 to 31
+                // (`DamageAreaFlags::ApplyDamageDeltas_48F820`).
+                assert!(
+                    deltas.len() >= 5,
+                    "the car has the deltas of its five damaged places"
+                );
+                assert!(
+                    deltas.len() <= 21,
+                    "the car has no more deltas than the engine walks"
+                );
+            }
+        }
+        assert_eq!(
+            with_deltas, 73,
+            "73 of the 83 cars of `wil.sty` have the deltas of their damage"
+        );
+    }
+
+    /// The picture of a damaged car is the picture of the car with the
+    /// deltas drawn over it.
+    #[test]
+    fn the_deltas_change_the_picture_of_the_car() {
+        let data =
+            std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty should exist");
+        let sty = StyFile::parse(&data).expect("wil.sty should parse");
+        let pal_data = sty.extract_palette_data();
+
+        let bases = sty.sprite_graphic_bases().expect("SPRB");
+        let infos = sty.car_info().expect("CARI");
+        // The first car that has deltas.
+        let info = infos
+            .iter()
+            .find(|info| {
+                let sprite = info.sprite as u16 + bases[0];
+                sty.deltas
+                    .deltas_of(sprite)
+                    .is_some_and(|deltas| !deltas.is_empty())
+            })
+            .expect("a car with deltas");
+        let sprite_index = info.sprite as usize + bases[0] as usize;
+
+        let whole = sty
+            .parse_sprite(&pal_data, sprite_index, crate::sty::SpritePalette::Own)
+            .expect("the picture of the car");
+        // The mask of the front left corner of the car.
+        let damaged = sty
+            .apply_damage_deltas(
+                &pal_data,
+                sprite_index,
+                1 << 3,
+                crate::sty::SpritePalette::Own,
+            )
+            .expect("the picture of the damaged car");
+        assert_eq!(whole.width, damaged.width, "the size is the same");
+        assert_eq!(whole.height, damaged.height, "the size is the same");
+        assert_ne!(
+            whole.pixels, damaged.pixels,
+            "the delta changes the picture of the car"
+        );
+    }
+
     #[test]
     fn test_parse_wil_sty() {
         let data =
@@ -1908,77 +2136,163 @@ mod tests {
     }
 }
 
-/// A single delta modification for a sprite.
-/// Offsets are relative to the last position (initially 0), in pixels.
-/// Offsets take account of the 256-pixel-wide page layout.
-struct Delta {
-    /// Byte offset from the start of the sprite data (relative to last delta).
+/// The deltas of the sprites of a style file (`DELX` and `DELS`).
+///
+/// The engine loads the two sections of the style file
+/// (`gtx_0x106C::load_delta_index_5AAD80` and
+/// `gtx_0x106C::load_delta_store_5AADD0`):
+///
+/// * the `DELX` section is the index: every record names the sprite, the
+///   number of its deltas and the length of the data of every delta;
+/// * the `DELS` section holds the data of the deltas: every delta is a
+///   series of runs, and every run is an offset, a length and the bytes
+///   of the run.
+///
+/// A delta writes palette indices over the picture of a sprite.  The deltas
+/// of the cars are the pictures of the damaged car: the dents, the broken
+/// lights and the broken doors are drawn over the picture of the car
+/// (`DamageAreaFlags::ApplyDamageDeltas_48F820`, reG2
+/// `Source/sprite.cpp:355`).
+#[derive(Debug, Clone, Default)]
+pub struct DeltaStore {
+    /// The deltas of every sprite that has deltas: the number of the
+    /// sprite and its deltas.
+    entries: Vec<(u16, Vec<SpriteDelta>)>,
+}
+
+/// The deltas of one sprite (`sprite_deltas`).
+#[derive(Debug, Clone, Default)]
+pub struct SpriteDelta {
+    /// The runs of the delta (`delta_store_entry`).
+    pub runs: Vec<DeltaRun>,
+}
+
+/// One run of a delta: the bytes that are written over the picture.
+#[derive(Debug, Clone, Default)]
+pub struct DeltaRun {
+    /// The offset from the end of the previous run (`mOffset`).
     pub offset: u16,
-    /// Number of bytes of pixel data to modify.
-    pub length: u8,
-    /// Pixel modification data (RGBA bytes, matching sprite format).
+    /// The number of bytes (`mLen`).
+    pub len: u8,
+    /// The bytes: the palette indices of the picture.
     pub data: Vec<u8>,
 }
 
-/// Store of deltas for a sprite, grouped by sprite index.
+/// The stride of the pixel buffer of a sprite.
 ///
-/// Deltas are applied on top of the base sprite pixels.
-/// Maximum 32 deltas per sprite.
-struct DeltaStore {
-    /// Deltas indexed by sprite index.
-    deltas: Vec<Vec<Delta>>,
-}
+/// The engine stores the pixels of a sprite with a stride of 256 bytes
+/// (`sprite_index::CopyPixels_5ABB00`, reG2 `Source/gtx_0x106C.cpp:1303`),
+/// and the deltas of the style file use that layout.
+pub const SPRITE_PAGE_STRIDE: usize = 256;
 
 impl DeltaStore {
-    /// Create a new empty delta store for the given number of sprites.
-    fn new(num_sprites: usize) -> Self {
-        let mut deltas = Vec::new();
-        for _ in 0..num_sprites {
-            deltas.push(Vec::new());
-        }
-        Self { deltas }
-    }
-
-    /// Add a delta for the given sprite index.
-    /// Returns false if too many deltas already added (max 32).
-    fn add_delta(&mut self, sprite_index: usize, delta: Delta) -> bool {
-        if sprite_index >= self.deltas.len() {
-            return false;
-        }
-        if self.deltas[sprite_index].len() >= 32 {
-            return false;
-        }
-        self.deltas[sprite_index].push(delta);
-        true
-    }
-
-    /// Apply all deltas for a sprite to its pixel buffer.
-    /// The sprite width must be a multiple of 256 pixels for page alignment.
-    fn apply_deltas(&self, sprite: &mut StySprite) {
-        for (sprite_idx, sprite_deltas) in self.deltas.iter().enumerate() {
-            if sprite_idx != 0 {
-                continue; // Only apply to sprite 0 for now, or adjust as needed
-            }
-            let mut pos: u16 = 0;
-            for delta in sprite_deltas {
-                // offset is relative to last position
-                pos = pos.saturating_add(delta.offset);
-                // Ensure we don't go beyond sprite data
-                let max_pos = (sprite.width * sprite.height * 4) as u16;
-                if pos >= max_pos {
-                    continue;
+    /// Parse the `DELX` and the `DELS` sections of a style file.
+    ///
+    /// `gtx_0x106C::load_delta_index_5AAD80` reads the index and
+    /// `gtx_0x106C::load_delta_store_5AADD0` reads the data; the rebuild
+    /// reads both at once and keeps the data of every delta with it.
+    pub fn parse(delx: &[u8], dels: &[u8]) -> DeltaStore {
+        let mut entries = Vec::new();
+        let mut store = 0usize;
+        let mut off = 0usize;
+        while off + 4 <= delx.len() {
+            let sprite = u16::from_le_bytes([delx[off], delx[off + 1]]);
+            let count = delx[off + 2] as usize;
+            // The lengths of the deltas of the sprite.
+            let mut lengths = Vec::with_capacity(count);
+            for index in 0..count {
+                let at = off + 4 + 2 * index;
+                if at + 2 > delx.len() {
+                    break;
                 }
-                // Apply delta data
-                let data_len = delta.data.len();
-                let pixel_data = &mut sprite.pixels;
-                let mut pixel_idx = pos as usize;
-                for i in 0..data_len {
-                    if pixel_idx >= pixel_data.len() {
+                lengths.push(u16::from_le_bytes([delx[at], delx[at + 1]]) as usize);
+            }
+            let mut deltas = Vec::with_capacity(lengths.len());
+            for length in lengths {
+                // The data of the delta: the runs until the length of the
+                // delta is used up.
+                let mut runs = Vec::new();
+                let mut used = 0usize;
+                while used < length {
+                    if store + 3 > dels.len() {
                         break;
                     }
-                    pixel_data[pixel_idx] = delta.data[i];
-                    pixel_idx = pixel_idx.wrapping_add(1);
+                    let offset = u16::from_le_bytes([dels[store], dels[store + 1]]);
+                    let len = dels[store + 2] as usize;
+                    if store + 3 + len > dels.len() {
+                        break;
+                    }
+                    runs.push(DeltaRun {
+                        offset,
+                        len: len as u8,
+                        data: dels[store + 3..store + 3 + len].to_vec(),
+                    });
+                    store += 3 + len;
+                    used += 3 + len;
                 }
+                deltas.push(SpriteDelta { runs });
+            }
+            entries.push((sprite, deltas));
+            off += 4 + 2 * count;
+        }
+        DeltaStore { entries }
+    }
+
+    /// The deltas of a sprite.
+    pub fn deltas_of(&self, sprite: u16) -> Option<&[SpriteDelta]> {
+        self.entries
+            .iter()
+            .find(|(index, _)| *index == sprite)
+            .map(|(_, deltas)| deltas.as_slice())
+    }
+
+    /// The number of sprites that have deltas.
+    pub fn sprite_count(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+impl SpriteDelta {
+    /// `sprite_delta::ApplyToPixels_5ABA00` (reG2
+    /// `Source/gtx_0x106C.cpp:1175`).
+    ///
+    /// The runs are written over the picture: the offset of a run is the
+    /// distance from the end of the previous run.
+    pub fn apply(&self, buffer: &mut [u8]) {
+        let mut pos = 0usize;
+        for run in &self.runs {
+            pos += run.offset as usize;
+            let end = (pos + run.len as usize).min(buffer.len());
+            if pos < end {
+                buffer[pos..end].copy_from_slice(&run.data[..end - pos]);
+            }
+            pos += run.len as usize;
+        }
+    }
+
+    /// `sprite_delta::ApplyMirroredToPixels_5ABA40` (reG2
+    /// `Source/gtx_0x106C.cpp:1219`).
+    ///
+    /// The runs are written over the picture from right to left: the deltas
+    /// of the other side of the car are the mirror images of the deltas of
+    /// the first side.
+    pub fn apply_mirrored(&self, buffer: &mut [u8], width: usize) {
+        // The engine starts at the last pixel of the first row.
+        let mut dst = width as i64 - 1;
+        for run in &self.runs {
+            let offset = run.offset as u32;
+            let column = (offset & 0xFF) << 1;
+            dst += offset as i64;
+            dst -= column as i64;
+            if column >= 0x100 {
+                // The run wraps around the end of the row.
+                dst += 0x200;
+            }
+            for byte in &run.data {
+                if dst >= 0 && (dst as usize) < buffer.len() {
+                    buffer[dst as usize] = *byte;
+                }
+                dst -= 1;
             }
         }
     }

@@ -320,6 +320,16 @@ pub(super) struct ParkedCarSprite {
     pub(super) sprite: StySprite,
     /// The uploaded texture.
     pub(super) texture: Option<egui::TextureHandle>,
+    /// The picture of the damaged car.
+    ///
+    /// The picture of a damaged car is the picture of the car with the
+    /// deltas of the style file drawn over it
+    /// (`DamageAreaFlags::ApplyDamageDeltas_48F820`, reG2
+    /// `Source/sprite.cpp:355`).  It is `None` while the car has no
+    /// damaged place.
+    pub(super) damage_sprite: Option<StySprite>,
+    /// The uploaded texture of the damaged car.
+    pub(super) damage_texture: Option<egui::TextureHandle>,
     /// The traffic state, when the car drives by itself.
     ///
     /// `None` for a parked car of the level script: it stands still, like
@@ -348,11 +358,28 @@ pub(super) struct ParkedCarSprite {
     pub(super) physics: Option<crate::cars::CarPhysics>,
     /// The dummy driver of a traffic car (`Car::SpawnDriverPed`).
     pub(super) driver: Option<DriverPed>,
-    /// The health of the car (0..=[`CAR_MAX_HEALTH`]).
+    /// The damage of the car (`Car::mDamage` and the rest).
     ///
-    /// The bullets that hit the car take its health away, and a car without
-    /// health explodes (the notes §28.8).
-    pub(super) health: u32,
+    /// The engine does not have a health of 100 for its cars: the damage
+    /// grows with every hit and every crash, the car catches fire at 16000,
+    /// burns bigger at 25000 and explodes at 32000
+    /// (`Car::AccumulateDamage_43DA90`, reG2 `Source/Car.cpp:3689`).
+    pub(super) damage: crate::cars::CarDamage,
+    /// The flags of the car (`car_flags.hpp`).
+    ///
+    /// The level script sets them (`ScriptThread.cpp:5679`): a car of the
+    /// script can be bulletproof, rocketproof or flameproof.
+    pub(super) flags: u16,
+    /// The fire of the car (`Car::SpawnDamageFireEffect_43B870`).
+    ///
+    /// The fire is attached to the car, so it follows the car while it
+    /// drives.  It is there from the damage of 16000 on and it grows bigger
+    /// at the damage of 25000.
+    pub(super) fire: Option<super::combat::CarFire>,
+    /// Whether the car has become a wreck (`Car::TurnToWreck_4436A0`).
+    ///
+    /// A wreck has the picture of the wreck model of its car and it burns.
+    pub(super) is_wreck: bool,
 }
 
 impl ParkedCarSprite {
@@ -365,13 +392,6 @@ impl ParkedCarSprite {
                 .is_some_and(|traffic| traffic.ai_control && traffic.engine_started)
     }
 }
-
-/// The health of a car.
-///
-/// The engine's cars have a damage value and burn when it is full, but
-/// the numbers are not in the notes, so the rebuild picks its own: the
-/// health is the same scale as the health of a pedestrian.
-pub(super) const CAR_MAX_HEALTH: u32 = 100;
 
 /// A map with a road at the level 0 for the given tiles and arrows.
 ///
@@ -429,33 +449,238 @@ pub(in crate::renderer) fn test_road_map(roads: &[(i32, i32, u8)]) -> GmpMap {
 }
 
 impl MapRenderer {
-    /// Damage the car: a car without health explodes.
+    /// The anti strength of a car model (`Car::GetAntiStrength_43A1D0`).
     ///
-    /// The explosion kills the player that is inside the car - the car is
-    /// the worst place to be when it goes up.  The car itself is gone
-    /// afterwards: the engine leaves a burning wreck, but the rebuild has
-    /// no wreck art yet, so the car is removed from the world.
+    /// The value comes from the `.gci` file of the city (`mAntiStrngth`): it
+    /// scales the damage that the car takes.  A car without handling data
+    /// takes the damage as it comes.
+    pub(super) fn anti_strength_of(&self, model: u16) -> f32 {
+        self.model_physics
+            .physics_of(model as u8)
+            .map(|handling| handling.anti_strength)
+            .unwrap_or(1.0)
+    }
+
+    /// A damaged car is slower (`Car::GetDamageFactorOnSpeed_439EE0`).
     ///
-    /// The car's health is restored when the player comes back from the
-    /// hospital (see [`MapRenderer::restore_destroyed_cars`]), so the
-    /// parked cars of the level are there again.
-    ///
-    /// The car index of the player shifts when a car in front of it is
-    /// removed.
-    pub(super) fn damage_car(&mut self, index: usize, damage: u32) {
+    /// The factor belongs to the physics of the car, so it is given to the
+    /// physics of the car that took the damage.
+    fn update_car_speed_factor(&mut self, index: usize) {
         let Some(car) = self.parked_cars.get(index) else {
             return;
         };
-        if car.health == 0 {
+        let damage = car.damage.damage;
+        if let Some(physics) = self.parked_cars[index].physics.as_mut() {
+            physics.set_damage(damage as u16);
+        }
+    }
+
+    /// `Car::AccumulateDamage_43DA90` (reG2 `Source/Car.cpp:3689`).
+    ///
+    /// The damage of the car grows: at 16000 the car catches fire, at 25000
+    /// it burns bigger and at 32000 it explodes.  The damage that was really
+    /// applied is returned - the engine uses it for the score of the player
+    /// (`PlayerScoreTracker::AwardCarDamageScore`).
+    pub(super) fn damage_car(&mut self, index: usize, damage: i32) -> i32 {
+        self.damage_car_hit(index, damage, None)
+    }
+
+    /// The damage of a weapon that hits the car.
+    ///
+    /// `hit` is the place of the hit in the world: the engine puts the
+    /// fire of the car at the place of the hit
+    /// (`Car::SpawnDamageFireEffect_43B870`).
+    pub(super) fn damage_car_hit(
+        &mut self,
+        index: usize,
+        damage: i32,
+        hit: Option<(f32, f32)>,
+    ) -> i32 {
+        let Some(car) = self.parked_cars.get(index) else {
+            return 0;
+        };
+        if car.damage.is_destroyed() {
+            return 0;
+        }
+        let anti_strength = self.anti_strength_of(car.model);
+        let level = car.damage.level;
+        let applied = self.parked_cars[index]
+            .damage
+            .accumulate(damage, anti_strength);
+        let new_level = self.parked_cars[index].damage.level;
+        // `Car::SpawnDamageFireEffect_43B870`: the fire of the car.  A
+        // single hit can cross both stages (the rocket does 32000), so
+        // every stage that is new gets its fire.
+        for fire_level in (level + 1)..=new_level {
+            if fire_level >= 3 {
+                // The damage level 3 is the small flame, the level 4 the
+                // big fire.  The engine puts the fire at the place of the
+                // hit: the middle between the hit and the centre of the
+                // car.
+                let offset = hit.map(|(x, y)| {
+                    let (car_x, car_y, rotation) = {
+                        let car = &self.parked_cars[index];
+                        (car.x, car.y, car.rotation)
+                    };
+                    crate::cars::physics::rotate_vector(
+                        ((x - car_x) * 0.5, (y - car_y) * 0.5),
+                        rotation,
+                    )
+                });
+                self.spawn_car_fire(index, fire_level - 2, offset);
+            }
+        }
+        if self.parked_cars[index].damage.damage >= crate::cars::damage::MAX_DAMAGE {
+            // `Car::HandleCarExplosion_43D840`.
+            self.explode_car(index);
+        } else {
+            // A damaged car is slower (`Car::GetDamageFactorOnSpeed_439EE0`).
+            self.update_car_speed_factor(index);
+        }
+        applied
+    }
+
+    /// The damage of a crash (`Car::ApplyImpactDamage_43D5D0`).
+    ///
+    /// The impulse of the collision is multiplied by 200 and the result is
+    /// the damage of the car.
+    ///
+    /// `area` is the place of the car that the crash hit: the engine marks
+    /// it, so that the picture of the car shows the damage
+    /// (`Car::TryDamageArea_43D2C0`).
+    pub(super) fn impact_damage_car(
+        &mut self,
+        index: usize,
+        impulse: f32,
+        area: Option<crate::cars::DamageArea>,
+    ) -> i32 {
+        let Some(car) = self.parked_cars.get(index) else {
+            return 0;
+        };
+        if car.flags & crate::cars::damage::car_flag::NO_COLLISION_DAMAGE != 0 {
+            // `Car::ApplyImpactDamage_43D5D0`: a car with the flag takes no
+            // damage from a crash.
+            return 0;
+        }
+        let model = car.model;
+        let anti_strength = self.anti_strength_of(model);
+        // The place of the car that was hit.
+        if let Some(area) = area {
+            let info = self.car_info_of(model as u8);
+            let popup_headlights = info
+                .as_ref()
+                .is_some_and(|info| info.has_popup_headlights());
+            let top_roof_lights = info.as_ref().is_some_and(|info| info.has_top_roof_lights());
+            if self.parked_cars[index].damage.try_damage_area(
+                area,
+                impulse,
+                anti_strength,
+                popup_headlights,
+                top_roof_lights,
+            ) {
+                // The picture of the car shows the damage.
+                self.rebuild_damage_sprite(index);
+            }
+        }
+        let level = self.parked_cars[index].damage.level;
+        let applied = self.parked_cars[index]
+            .damage
+            .apply_impact(impulse, anti_strength);
+        let new_level = self.parked_cars[index].damage.level;
+        for fire_level in (level + 1)..=new_level {
+            if fire_level >= 3 {
+                // The damage level 3 is the small flame, the level 4 the
+                // big fire.
+                self.spawn_car_fire(index, fire_level - 2, None);
+            }
+        }
+        if self.parked_cars[index].damage.damage >= crate::cars::damage::MAX_DAMAGE {
+            self.explode_car(index);
+        } else {
+            // A damaged car is slower (`Car::GetDamageFactorOnSpeed_439EE0`).
+            self.update_car_speed_factor(index);
+        }
+        applied
+    }
+
+    /// The `CARI` entry of a car model.
+    pub(super) fn car_info_of(&self, model: u8) -> Option<crate::sty::StyCarInfo> {
+        self.sty_file
+            .car_info()?
+            .into_iter()
+            .find(|info| info.model == model)
+    }
+
+    /// The picture of the damaged car.
+    ///
+    /// `DamageAreaFlags::ApplyDamageDeltas_48F820` (reG2
+    /// `Source/sprite.cpp:355`): the picture of the car with the deltas of
+    /// the damaged places drawn over it.  The deltas are the dents, the
+    /// broken lights and the broken doors of the car.
+    pub(super) fn rebuild_damage_sprite(&mut self, index: usize) {
+        let Some(car) = self.parked_cars.get(index) else {
+            return;
+        };
+        if car.damage.areas == 0 || car.is_wreck {
+            self.parked_cars[index].damage_sprite = None;
+            self.parked_cars[index].damage_texture = None;
             return;
         }
-        let health = car.health.saturating_sub(damage);
-        if health > 0 {
-            self.parked_cars[index].health = health;
+        let Some(info) = self.car_info_of(car.model as u8) else {
+            return;
+        };
+        let Some(bases) = self.sty_file.sprite_graphic_bases() else {
+            return;
+        };
+        let sprite_index = info.sprite as usize + bases[0] as usize;
+        let palette = if car.remap == 0 {
+            crate::sty::SpritePalette::Own
+        } else {
+            crate::sty::SpritePalette::CarRemap(car.remap)
+        };
+        let areas = car.damage.areas;
+        let Some(sprite) =
+            self.sty_file
+                .apply_damage_deltas(&self.pal_data, sprite_index, areas, palette)
+        else {
+            return;
+        };
+        self.parked_cars[index].damage_sprite = Some(sprite);
+        self.parked_cars[index].damage_texture = None;
+    }
+
+    /// `Car::HandleCarExplosion_43D840` (reG2 `Source/Car.cpp:3596`).
+    ///
+    /// The car explodes: the people inside die, the car burns down to a
+    /// wreck and its damage becomes 32001 - the value of a car that is
+    /// destroyed (`Car::IsMaxDamage`).
+    ///
+    /// The car stays in the world: the engine starts the countdown to the
+    /// wreck (`Car::StartWreckCountdown_441380`, 50 ticks) and the car
+    /// becomes the wreck model when the countdown is over
+    /// (`Car::TurnToWreck_4436A0`).  The car does not drive any more and
+    /// cannot be entered.
+    pub(super) fn explode_car(&mut self, index: usize) {
+        let Some(car) = self.parked_cars.get(index) else {
+            return;
+        };
+        if car.damage.is_destroyed() {
             return;
         }
-        // The car explodes.
         let (x, y, z) = (car.x, car.y, car.z);
+        // The damage of a destroyed car (`mDamage = 32001`).
+        self.parked_cars[index].damage.damage = crate::cars::damage::DESTROYED_DAMAGE;
+        // `Car::StartWreckCountdown_441380`: the car burns down to a wreck
+        // after 50 ticks.
+        self.parked_cars[index].damage.wreck_countdown = crate::cars::damage::WRECK_COUNTDOWN;
+        // The car does not drive any more and nobody can get into it.
+        self.parked_cars[index].traffic = None;
+        self.parked_cars[index].driver = None;
+        self.parked_cars[index].enterable = false;
+        if let Some(physics) = self.parked_cars[index].physics.as_mut() {
+            physics.linvel = (0.0, 0.0);
+            physics.ang_vel = 0.0;
+        }
         // The player that is inside the car dies with it.  The
         // invulnerability power-up and the grace period after the respawn
         // are the two things that save the player from it: the scripting
@@ -468,42 +693,169 @@ impl MapRenderer {
         if player_inside {
             if let Some(player) = self.player.as_mut() {
                 player.kill();
+                // The player comes out of the car (`Car::KillContainedPeds`
+                // kills the people inside the car).
+                player.set_in_car(false, None);
             }
         }
-        // The car is gone.  The parked cars of the level script are kept,
-        // so they can come back when the player comes back from the
-        // hospital; the traffic cars are not kept - the traffic brings new
-        // ones.  A car that the player took from its driver is a traffic
-        // car as well: the traffic brings a new one.
-        let car = self.parked_cars.remove(index);
-        if car.traffic.is_none() && !car.hijacked {
-            self.destroyed_cars.push(car);
-        }
-        // The player comes out of the car, and the cars behind it move one
-        // place to the front.
-        if let Some(player) = self.player.as_mut() {
-            if let Some(car_index) = player.car_index() {
-                if car_index == index {
-                    player.set_in_car(false, None);
-                } else if car_index > index {
-                    player.set_in_car(true, Some(car_index - 1));
-                }
-            }
-        }
-        self.removed_car_indices.push(index);
         self.spawn_explosion(x, y, z);
+    }
+
+    /// `Car::CountDownToWreck_441360` (reG2 `Source/Car.cpp:4767`).
+    ///
+    /// Every car that exploded counts down to its wreck.  When the
+    /// countdown is over the car becomes the wreck model
+    /// (`Car::TurnToWreck_4436A0`).
+    pub(super) fn count_down_wrecks(&mut self) {
+        for index in 0..self.parked_cars.len() {
+            if self.parked_cars[index].damage.wreck_countdown == 0 {
+                continue;
+            }
+            self.parked_cars[index].damage.wreck_countdown -= 1;
+            if self.parked_cars[index].damage.wreck_countdown == 0 {
+                self.turn_to_wreck(index);
+            }
+        }
+    }
+
+    /// `Car::TurnToWreck_4436A0` (reG2 `Source/Car.cpp:4780`).
+    ///
+    /// The car becomes the wreck of its model: the sprite of the car is
+    /// the sprite of the wreck model, the collision shape follows the
+    /// picture (`CopyCollisionShapeToVisual`) and the wreck burns
+    /// (`Car::SpawnFire`).
+    ///
+    /// The wreck model is the wreck of the car plus the first wreck model
+    /// (`car_model_enum::WRECK0`).
+    pub(super) fn turn_to_wreck(&mut self, index: usize) {
+        let Some(car) = self.parked_cars.get(index) else {
+            return;
+        };
+        if car.is_wreck {
+            // The car is already a wreck.
+            return;
+        }
+        let Some(infos) = self.sty_file.car_info() else {
+            return;
+        };
+        let Some(info) = infos.iter().find(|info| info.model == car.model as u8) else {
+            return;
+        };
+        let wreck_model = info.wreck as u16 + crate::cars::models::WRECK0;
+        let Some(wreck_info) = infos.iter().find(|info| info.model as u16 == wreck_model) else {
+            return;
+        };
+        // The wreck has its own palette (`palette_types_enum::sprites_2`).
+        let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
+        let sprite_index = wreck_info.sprite as usize + bases[0] as usize;
+        let sprite = self.sty_file.parse_sprite(
+            &self.pal_data,
+            sprite_index,
+            crate::sty::SpritePalette::Own,
+        );
+        let Some(sprite) = sprite else {
+            return;
+        };
+        let half_w = wreck_info.w as f32 / 128.0;
+        let half_h = wreck_info.h as f32 / 128.0;
+        let car = &mut self.parked_cars[index];
+        car.sprite = sprite;
+        car.texture = None;
+        // The wreck has its own picture: the picture of the damaged car is
+        // gone.
+        car.damage_sprite = None;
+        car.damage_texture = None;
+        car.half_w = half_w;
+        car.half_h = half_h;
+        car.enterable = false;
+        car.is_wreck = true;
+        // `mDamagedAreas.m_var = 0`: the wreck has no damage any more.
+        car.damage.areas = 0;
+        // `Car::SpawnFire`: the wreck burns.
+        self.spawn_car_fire(index, 3, None);
     }
 
     /// Put the destroyed cars back into the world.
     ///
     /// The player comes back from the hospital and the level's parked cars
-    /// are there again - with their health (the notes §28.9).  The traffic
-    /// cars are not restored: the traffic brings new ones.
+    /// are there again - whole and undamaged (`Car::RepairDamage_43D400`).
+    /// The traffic cars are not restored: the traffic brings new ones.
     pub(super) fn restore_destroyed_cars(&mut self) {
         for mut car in self.destroyed_cars.drain(..) {
-            car.health = CAR_MAX_HEALTH;
+            car.damage.repair();
+            car.fire = None;
             self.parked_cars.push(car);
         }
+        // The cars that exploded are wrecks now.  The parked cars of the
+        // level script are whole again, the traffic cars are gone: the
+        // traffic brings new ones.
+        let mut gone = Vec::new();
+        let mut repair = Vec::new();
+        for (index, car) in self.parked_cars.iter().enumerate() {
+            if !car.damage.is_destroyed() {
+                continue;
+            }
+            if car.kind == CarKind::Parked {
+                repair.push(index);
+            } else {
+                gone.push(index);
+            }
+        }
+        for index in repair {
+            self.repair_car(index);
+        }
+        for index in gone.into_iter().rev() {
+            self.remove_car(index);
+        }
+    }
+
+    /// `Car::RepairDamage_43D400` (reG2 `Source/Car.cpp:3545`).
+    ///
+    /// The car is whole again: the damage, the fire and the damaged places
+    /// are gone and the car has its own picture again.
+    fn repair_car(&mut self, index: usize) {
+        let Some(car) = self.parked_cars.get(index) else {
+            return;
+        };
+        let model = car.model;
+        let remap = car.remap;
+        // The picture of the car comes from the style file.  A level
+        // without a style file has no pictures to restore, but the damage
+        // is gone all the same.
+        if let Some(infos) = self.sty_file.car_info() {
+            let Some(info) = infos.iter().find(|info| info.model == model as u8) else {
+                return;
+            };
+            let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
+            let sprite_index = info.sprite as usize + bases[0] as usize;
+            let sprite_palette = if remap == 0 {
+                crate::sty::SpritePalette::Own
+            } else {
+                crate::sty::SpritePalette::CarRemap(remap)
+            };
+            let Some(sprite) =
+                self.sty_file
+                    .parse_sprite(&self.pal_data, sprite_index, sprite_palette)
+            else {
+                return;
+            };
+            let half_w = info.w as f32 / 128.0;
+            let half_h = info.h as f32 / 128.0;
+            let car = &mut self.parked_cars[index];
+            car.sprite = sprite;
+            car.texture = None;
+            // The car is whole again: the picture of the damaged car is
+            // gone.
+            car.damage_sprite = None;
+            car.damage_texture = None;
+            car.half_w = half_w;
+            car.half_h = half_h;
+        }
+        let car = &mut self.parked_cars[index];
+        car.enterable = true;
+        car.is_wreck = false;
+        car.damage.repair();
+        car.fire = None;
     }
 
     /// Remove a car from the world.

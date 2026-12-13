@@ -28,7 +28,7 @@ use super::traffic::arrows::{
     BLOCK_ARROW_RIGHT, BLOCK_ARROW_UP, ROAD_DOWN, ROAD_LEFT, ROAD_RIGHT, ROAD_UP,
 };
 use super::traffic::spawn::{TRAFFIC_LANE_OFFSETS, TRAFFIC_SPAWN_DISTANCE};
-use super::traffic::{CarKind, ParkedCarSprite, TrafficModels, CAR_MAX_HEALTH, MAX_TRAFFIC_CARS};
+use super::traffic::{CarKind, ParkedCarSprite, TrafficModels, MAX_TRAFFIC_CARS};
 use super::*;
 use crate::map::{SlopeGradient, TileAnimation};
 use crate::sty_font::TextStyle;
@@ -2208,6 +2208,10 @@ fn the_death_costs_the_player_eight_hours_at_night() {
 }
 
 /// The parked cars that were destroyed are back after the death.
+///
+/// The engine leaves a burning wreck behind (`Car::TurnToWreck_4436A0`),
+/// but the level's parked cars are whole again when the player comes back
+/// from the hospital (`Car::RepairDamage_43D400`).
 #[test]
 fn the_destroyed_parked_cars_are_back_after_the_death() {
     let map = hospital_map();
@@ -2216,8 +2220,16 @@ fn the_destroyed_parked_cars_are_back_after_the_death() {
     renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
 
     // The car is destroyed.
-    renderer.damage_car(0, CAR_MAX_HEALTH);
-    assert!(renderer.parked_cars.is_empty(), "the car is gone");
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+    assert_eq!(
+        renderer.parked_cars.len(),
+        1,
+        "the car stays in the world as a wreck"
+    );
+    assert!(
+        renderer.parked_cars[0].damage.is_destroyed(),
+        "the car is destroyed"
+    );
 
     // The accident and the hospital.
     renderer.player_mut().expect("player").take_damage(100);
@@ -2229,9 +2241,10 @@ fn the_destroyed_parked_cars_are_back_after_the_death() {
         "the parked car is there again"
     );
     assert_eq!(
-        renderer.parked_cars[0].health, CAR_MAX_HEALTH,
-        "the car has its health again"
+        renderer.parked_cars[0].damage.damage, 0,
+        "the car has no damage again"
     );
+    assert!(!renderer.parked_cars[0].is_wreck, "the car is not a wreck");
 }
 
 /// The traffic cars are not restored: the traffic brings new ones.
@@ -2243,9 +2256,19 @@ fn the_destroyed_traffic_cars_are_not_restored() {
     let mut car = test_car(40.0, 40.0, 0.45, 0.45);
     car.traffic = Some(super::traffic::TrafficState::new(ROAD_DOWN, 2.0, 0.0));
     car.traffic.as_mut().expect("the traffic state").speed = 1.0;
+    car.kind = CarKind::Recycled;
     renderer.parked_cars.push(car);
 
-    renderer.damage_car(0, CAR_MAX_HEALTH);
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+    assert_eq!(
+        renderer.parked_cars.len(),
+        1,
+        "the traffic car stays in the world as a wreck"
+    );
+    assert!(
+        renderer.parked_cars[0].traffic.is_none(),
+        "the wreck does not drive any more"
+    );
     renderer.player_mut().expect("player").take_damage(100);
     renderer.respawn_player(&map);
 
@@ -2343,7 +2366,7 @@ fn the_grace_period_after_the_respawn_saves_the_player_from_the_car_explosion() 
         .player_mut()
         .expect("player")
         .set_in_car(true, Some(0));
-    renderer.damage_car(0, CAR_MAX_HEALTH);
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
 
     let player = renderer.player().expect("player");
     assert!(!player.is_dead(), "the player survives the explosion");
@@ -3063,6 +3086,7 @@ fn bare_renderer() -> MapRenderer {
         version: 0,
         sections: Vec::new(),
         tile_groups: crate::sty::TileGroups::default(),
+        deltas: crate::sty::DeltaStore::default(),
     });
     MapRenderer {
         sty_file: sty_file.clone(),
@@ -3105,6 +3129,7 @@ fn bare_renderer() -> MapRenderer {
         spawn_block: 0,
         traffic_rng: PedRng(0x7F4A_7C15),
         removed_car_indices: Vec::new(),
+        fire_effect_cycle: 0,
         brightness: 1.0,
         radio_station_timer: 0.0,
         radio_station_name: None,
@@ -4138,11 +4163,16 @@ fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSprite {
             pixels: vec![255; 58 * 58 * 4],
         },
         texture: None,
+        damage_sprite: None,
+        damage_texture: None,
         traffic: None,
         hijacked: false,
         kind: CarKind::Parked,
         driver: None,
-        health: CAR_MAX_HEALTH,
+        damage: crate::cars::CarDamage::new(),
+        flags: 0,
+        fire: None,
+        is_wreck: false,
         physics: None,
     }
 }
@@ -4335,6 +4365,7 @@ fn style_with_car(model: u8, w: u8, h: u8, front: i8, rear: i8, doors: &[(i8, i8
             data,
         }],
         tile_groups: crate::sty::TileGroups::default(),
+        deltas: crate::sty::DeltaStore::default(),
     }
 }
 
@@ -5851,16 +5882,375 @@ fn a_bullet_that_hits_a_car_damages_it() {
     renderer.bullets.push(bullet);
     renderer.update_bullets(&map);
 
-    assert_eq!(renderer.parked_cars[0].health, 75, "the car took the hit");
+    assert_eq!(
+        renderer.parked_cars[0].damage.damage, 800,
+        "the car took the hit"
+    );
     assert_eq!(renderer.bullet_count(), 0, "the bullet is gone");
 }
 
-/// A car without health explodes and is gone.
+/// The car catches fire at 16000 and burns bigger at 25000.
 ///
-/// The engine leaves a burning wreck, but the rebuild has no wreck art yet,
-/// so the car leaves the world with the explosion.
+/// `Car::AccumulateDamage_43DA90` (reG2 `Source/Car.cpp:3689`).
 #[test]
-fn a_destroyed_car_explodes_and_is_gone() {
+fn the_car_catches_fire_and_burns_bigger() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    // The damage of 15999 does not make the car burn.
+    renderer.damage_car(0, 15999);
+    assert_eq!(renderer.parked_cars[0].damage.level, 0, "the car is whole");
+    assert!(
+        renderer.parked_cars[0].fire.is_none(),
+        "the car does not burn"
+    );
+
+    // One more point of damage and the car catches fire.
+    renderer.damage_car(0, 1);
+    assert_eq!(
+        renderer.parked_cars[0].damage.level, 3,
+        "the car catches fire"
+    );
+    assert!(renderer.parked_cars[0].fire.is_some(), "the car burns");
+
+    // The damage of 25000 makes the car burn bigger.
+    renderer.damage_car(0, 25000 - 16000);
+    assert_eq!(
+        renderer.parked_cars[0].damage.level, 4,
+        "the car burns bigger"
+    );
+    assert!(
+        !renderer.parked_cars[0].damage.is_destroyed(),
+        "the car is not destroyed yet"
+    );
+}
+
+/// The car explodes at 32000 and becomes a wreck after 50 ticks.
+///
+/// `Car::HandleCarExplosion_43D840`, `Car::StartWreckCountdown_441380`
+/// and `Car::TurnToWreck_4436A0` (reG2 `Source/Car.cpp:3596`, `:4794` and
+/// `:4780`).
+#[test]
+fn the_exploded_car_becomes_a_wreck_after_fifty_ticks() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+    assert!(
+        !renderer.parked_cars[0].is_wreck,
+        "the car is still the car itself"
+    );
+    assert_eq!(
+        renderer.parked_cars[0].damage.wreck_countdown, 50,
+        "the car counts down to the wreck"
+    );
+
+    for _ in 0..49 {
+        renderer.count_down_wrecks();
+    }
+    assert!(
+        !renderer.parked_cars[0].is_wreck,
+        "the car is not a wreck yet"
+    );
+
+    renderer.count_down_wrecks();
+    assert!(renderer.parked_cars[0].is_wreck, "the car is a wreck");
+    assert!(renderer.parked_cars[0].fire.is_some(), "the wreck burns");
+    assert!(
+        !renderer.parked_cars[0].enterable,
+        "nobody can get into the wreck"
+    );
+}
+
+/// The anti strength of the model scales the damage of the car.
+///
+/// `Car::GetAntiStrength_43A1D0` (reG2 `Source/Car.cpp:2026`): the value
+/// comes from the `.gci` file of the city.  Most cars of `nyc.gci` have
+/// 1.0, the tank (the model 54) has 0.25.
+#[test]
+fn the_strong_car_takes_less_damage() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    // The rocket does 32000 (`Car::HandleCarHitByObject_43F130`).
+    let damage = crate::cars::damage::weapon_damage(
+        crate::weapons::bullet::ROCKET,
+        renderer.parked_cars[0].flags,
+        1,
+    );
+    assert_eq!(damage, 32000, "the rocket does 32000");
+
+    // The tank takes a quarter of the damage: 8000.
+    let mut tank = crate::cars::damage::CarDamage::new();
+    assert_eq!(tank.accumulate(damage, 0.25), 8000, "the tank is strong");
+    assert_eq!(tank.damage, 8000);
+    assert!(!tank.is_destroyed(), "the tank survives the rocket");
+}
+
+/// A crash marks the place of the car, so that the picture of the car shows
+/// the damage.
+///
+/// `Car::TryDamageArea_43D2C0` (reG2 `Source/Car.cpp:3520`) and
+/// `DamageAreaFlags::ApplyDamageDeltas_48F820` (reG2
+/// `Source/sprite.cpp:355`).
+#[test]
+fn a_crash_marks_the_place_of_the_car() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    // The crash into a wall: the impulse of 1 does 200 damage
+    // (`Car::ApplyImpactDamage_43D5D0`).
+    renderer.impact_damage_car(0, 1.0, Some(crate::cars::DamageArea::TopLeft));
+
+    assert_eq!(
+        renderer.parked_cars[0].damage.damage, 200,
+        "the crash does 200 damage"
+    );
+    assert!(
+        renderer.parked_cars[0].damage.areas & crate::cars::damage::area_bit::TOP_LEFT != 0,
+        "the place of the crash is marked"
+    );
+    assert!(
+        renderer.parked_cars[0].damage_sprite.is_some(),
+        "the picture of the car shows the damage"
+    );
+}
+
+/// A car that has the flag of the script takes no damage from a crash.
+///
+/// `car_flag::NoCollisionDamage` (0x8): the level script sets it
+/// (`ScriptThread.cpp:5679`).
+#[test]
+fn a_car_with_the_flag_takes_no_damage_from_a_crash() {
+    let mut renderer = test_renderer_with_sty();
+    let mut car = test_car(40.0, 40.0, 0.45, 0.45);
+    car.flags = crate::cars::damage::car_flag::NO_COLLISION_DAMAGE;
+    renderer.parked_cars.push(car);
+
+    renderer.impact_damage_car(0, 1.0, Some(crate::cars::DamageArea::TopLeft));
+
+    assert_eq!(
+        renderer.parked_cars[0].damage.damage, 0,
+        "the car takes no damage"
+    );
+    assert_eq!(
+        renderer.parked_cars[0].damage.areas, 0,
+        "the place of the crash is not marked"
+    );
+}
+
+/// The wreck has its own picture: the picture of the damaged car is gone.
+///
+/// `Car::TurnToWreck_4436A0` (reG2 `Source/Car.cpp:4780`) clears the
+/// damaged places of the car and swaps its sprite for the sprite of the
+/// wreck.
+#[test]
+fn the_wreck_has_its_own_picture() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    // The crash marks the place of the car: the picture of the car shows
+    // the damage.
+    renderer.impact_damage_car(0, 1.0, Some(crate::cars::DamageArea::TopLeft));
+    assert!(
+        renderer.parked_cars[0].damage_sprite.is_some(),
+        "the picture of the car shows the damage"
+    );
+
+    // The car explodes and becomes a wreck.
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+    for _ in 0..crate::cars::damage::WRECK_COUNTDOWN {
+        renderer.count_down_wrecks();
+    }
+    assert!(renderer.parked_cars[0].is_wreck, "the car is a wreck");
+    assert!(
+        renderer.parked_cars[0].damage_sprite.is_none(),
+        "the wreck has no picture of the damaged car"
+    );
+    assert_eq!(
+        renderer.parked_cars[0].damage.areas, 0,
+        "the wreck has no damaged places"
+    );
+}
+
+/// The picture of a repaired car is the picture of the whole car.
+///
+/// `Car::RepairDamage_43D400` (reG2 `Source/Car.cpp:3545`).  The engine
+/// only repairs a car when the script asks for it
+/// (`Car::RemoveAllDamage_43A600`) or when a police car rejoins the chase
+/// (`CarAI.cpp:2865`), so a car that is only damaged keeps its damage when
+/// the player comes back from the hospital.
+#[test]
+fn the_repaired_car_has_the_picture_of_the_whole_car() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    renderer.impact_damage_car(0, 1.0, Some(crate::cars::DamageArea::TopLeft));
+    assert!(
+        renderer.parked_cars[0].damage_sprite.is_some(),
+        "the picture of the car shows the damage"
+    );
+
+    // The car is only damaged: it keeps the damage.
+    renderer.restore_destroyed_cars();
+    assert!(
+        renderer.parked_cars[0].damage_sprite.is_some(),
+        "the damaged car keeps the picture of its damage"
+    );
+    assert_eq!(
+        renderer.parked_cars[0].damage.damage, 200,
+        "the damaged car keeps its damage"
+    );
+
+    // The car explodes: the parked cars of the level script are whole
+    // again when the player comes back from the hospital.
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+    renderer.restore_destroyed_cars();
+    assert!(
+        renderer.parked_cars[0].damage_sprite.is_none(),
+        "the repaired car has no picture of the damaged car"
+    );
+    assert_eq!(
+        renderer.parked_cars[0].damage.damage, 0,
+        "the repaired car is whole"
+    );
+}
+
+/// The dent of a crash shows in the corner of the picture that it hit.
+///
+/// The picture of a car in the style file is a view from above with the
+/// front of the car at the **bottom** of the picture and the right side of
+/// the car on the left, so the corners of the picture are the corners of
+/// the car upside down: a crash on the front left side of the car is the
+/// "BottomRight" area of the engine and the dent shows in the bottom
+/// right corner of the picture.
+#[test]
+fn the_dent_of_a_crash_is_in_the_corner_of_the_picture() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    // The car crashes into a wall on its front left side: the local x of
+    // the crash is positive (the left side of the car) and the local y is
+    // positive (its front).
+    let area = crate::cars::DamageArea::of_local_hit(1.0, 1.0);
+    renderer.impact_damage_car(0, 1.0, Some(area));
+    assert_ne!(
+        renderer.parked_cars[0].damage.areas & crate::cars::damage::area_bit::BOTTOM_RIGHT,
+        0,
+        "the corner of the picture is marked"
+    );
+
+    // The picture of the car shows the dent.
+    let damaged = renderer.parked_cars[0]
+        .damage_sprite
+        .as_ref()
+        .expect("the picture of the car shows the damage");
+    let info = renderer.car_info_of(13).expect("the model of the car");
+    let bases = renderer.sty_file.sprite_graphic_bases().expect("SPRB");
+    let index = info.sprite as usize + bases[0] as usize;
+    let whole = renderer
+        .sty_file
+        .parse_sprite(&renderer.pal_data, index, crate::sty::SpritePalette::Own)
+        .expect("the picture of the car");
+    let width = whole.width as usize;
+    let height = whole.height as usize;
+    let mut changed = 0;
+    let mut columns = 0;
+    for y in 0..height {
+        for x in 0..width {
+            let at = (y * width + x) * 4;
+            if damaged.pixels[at..at + 4] != whole.pixels[at..at + 4] {
+                changed += 1;
+                columns += x;
+                assert!(
+                    y * 2 >= height,
+                    "the dent is in the bottom half of the picture (row {y})"
+                );
+            }
+        }
+    }
+    assert!(changed > 0, "the picture of the car shows the dent");
+    assert!(
+        columns > changed * width / 2,
+        "the dent is in the right half of the picture"
+    );
+}
+
+/// The fire of a car sits at the place of the hit.
+///
+/// `Car::SpawnDamageFireEffect_43B870` (reG2 `Source/Car.cpp:2970`): the
+/// engine puts the fire at the middle between the place of the hit and the
+/// centre of the car, and it attaches the fire to the sprite of the car, so
+/// the place of the fire turns with the car.
+#[test]
+fn the_fire_of_the_car_sits_at_the_place_of_the_hit() {
+    let mut renderer = test_renderer_with_sty();
+    let mut car = test_car(40.0, 40.0, 0.45, 0.45);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+
+    // The bullet hits the front of the car: the fire sits half way between
+    // the hit and the centre of the car.
+    renderer.damage_car_hit(
+        0,
+        crate::cars::damage::FIRE_DAMAGE as i32,
+        Some((40.0, 41.0)),
+    );
+    let fire = renderer.parked_cars[0]
+        .fire
+        .as_ref()
+        .expect("the car burns");
+    assert!(
+        (fire.offset.0).abs() < 0.001,
+        "the fire is on the middle line of the car"
+    );
+    assert!(
+        (fire.offset.1 - 0.5).abs() < 0.001,
+        "the fire is half way between the hit and the centre"
+    );
+}
+
+/// The fire of a car that burns without a hit sits at the window of the car.
+///
+/// `Car::SpawnDamageFireEffect_43B870` (reG2 `Source/Car.cpp:2970`): the
+/// small flame sits at the rear window of the car, the big fire at the front
+/// window on the other side of the car.  Which side the fire is on depends
+/// on the fire cycle of the car manager
+/// (`gCarManager_6C->mFireEffectCycle`).
+#[test]
+fn the_fire_of_a_burning_car_sits_at_the_window() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    // The small flame: the rear window of the car.
+    renderer.damage_car(0, crate::cars::damage::FIRE_DAMAGE as i32);
+    let fire = renderer.parked_cars[0]
+        .fire
+        .as_ref()
+        .expect("the car burns");
+    assert_eq!(fire.level, 1, "the small flame");
+
+    // The cycle moves on with every fire: the second fire of another car
+    // sits in the middle of the car.
+    renderer.parked_cars.push(test_car(60.0, 60.0, 0.45, 0.45));
+    renderer.damage_car(1, crate::cars::damage::FIRE_DAMAGE as i32);
+    let fire = renderer.parked_cars[1]
+        .fire
+        .as_ref()
+        .expect("the car burns");
+    assert_eq!(fire.level, 1, "the small flame");
+    assert_eq!(
+        fire.offset.0, 0.0,
+        "the fire of the second car sits in the middle of the car"
+    );
+}
+
+/// A car that takes too much damage explodes and becomes a wreck.
+///
+/// The engine leaves a burning wreck behind (`Car::HandleCarExplosion_43D840`
+/// and `Car::TurnToWreck_4436A0`).
+#[test]
+fn a_destroyed_car_explodes_and_becomes_a_wreck() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer_with_sty();
     renderer.set_player(120.5, 120.5, 2.0, 0.0, jumping_player_sprites(), None);
@@ -5868,8 +6258,9 @@ fn a_destroyed_car_explodes_and_is_gone() {
         .parked_cars
         .push(test_car(120.5, 123.5, 0.45, 0.45));
 
-    // Four machine gun bullets destroy the car (25 damage each).
-    for _ in 0..4 {
+    // Forty machine gun bullets destroy the car (800 damage each,
+    // `Car::HandleCarHitByObject_43F130`).
+    for _ in 0..40 {
         let mut bullet =
             test_ped_bullet(120.5, 123.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
         bullet.speed = 0.2;
@@ -5877,8 +6268,16 @@ fn a_destroyed_car_explodes_and_is_gone() {
         renderer.update_bullets(&map);
     }
 
-    assert!(renderer.parked_cars.is_empty(), "the car is gone");
+    assert_eq!(renderer.parked_cars.len(), 1, "the wreck is still there");
+    assert!(
+        renderer.parked_cars[0].damage.is_destroyed(),
+        "the car is destroyed"
+    );
     assert_eq!(renderer.explosion_count(), 1, "the car exploded");
+    assert!(
+        !renderer.parked_cars[0].enterable,
+        "nobody can get into the wreck"
+    );
 }
 
 /// The explosion of the car kills the player that is inside it.
@@ -5897,12 +6296,16 @@ fn the_explosion_of_the_car_kills_the_player_inside() {
         .set_in_car(true, Some(0));
 
     // The car is destroyed.
-    renderer.damage_car(0, CAR_MAX_HEALTH);
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
 
     let player = renderer.player().expect("player");
     assert!(player.is_dead(), "the player died with the car");
     assert!(!player.in_car(), "the player is not in the car any more");
-    assert!(renderer.parked_cars.is_empty(), "the car is gone");
+    assert_eq!(
+        renderer.parked_cars.len(),
+        1,
+        "the wreck of the car is still there"
+    );
 
     // The next tick takes the player to the hospital.
     renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
@@ -5935,11 +6338,39 @@ fn the_invulnerability_powerup_saves_the_player_from_the_car_explosion() {
         .powerups
         .start(PowerUp::Invulnerability, POWERUP_DURATION);
 
-    renderer.damage_car(0, CAR_MAX_HEALTH);
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
 
     let player = renderer.player().expect("player");
     assert!(!player.is_dead(), "the player survives the explosion");
     assert!(!player.in_car(), "the player is not in the car any more");
+}
+
+/// The car index of the player stays when a car in front of it explodes.
+///
+/// The explosion leaves a wreck behind (`Car::HandleCarExplosion_43D840`),
+/// so the car does not leave the world and the index does not move.
+#[test]
+fn the_car_index_of_the_player_stays_when_a_car_in_front_explodes() {
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    // The player sits in the second car.
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(1));
+
+    // The first car is destroyed.
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+
+    let player = renderer.player().expect("player");
+    assert_eq!(player.car_index(), Some(1), "the car index stayed");
+    assert!(player.in_car(), "the player is still in the car");
+    assert!(
+        !player.is_dead(),
+        "the player is not in the car that exploded"
+    );
 }
 
 /// The car index of the player shifts when a car in front of it is gone.
@@ -5955,16 +6386,13 @@ fn the_car_index_of_the_player_shifts_with_the_cars() {
         .expect("player")
         .set_in_car(true, Some(1));
 
-    // The first car is destroyed.
-    renderer.damage_car(0, CAR_MAX_HEALTH);
+    // The first car leaves the world (a traffic car that goes out of the
+    // view).
+    renderer.remove_car(0);
 
     let player = renderer.player().expect("player");
     assert_eq!(player.car_index(), Some(0), "the car index moved");
     assert!(player.in_car(), "the player is still in the car");
-    assert!(
-        !player.is_dead(),
-        "the player is not in the car that exploded"
-    );
 }
 
 /// The player cannot walk into a ped.
@@ -7179,6 +7607,7 @@ fn the_surface_group_of_the_floor() {
         version: 0,
         sections: Vec::new(),
         tile_groups: crate::sty::TileGroups::from_spec(&spec),
+        deltas: crate::sty::DeltaStore::default(),
     };
     let mut renderer = test_renderer();
     renderer.sty_file = Arc::new(sty_file);
@@ -8384,7 +8813,7 @@ fn cannot_enter_a_wrecked_car_or_a_car_in_the_air() {
     car.driver = Some(DriverPed::dummy_driver());
     assert!(super::car::can_be_entered_by_ped(&car));
     // `mIsMaxDamage`.
-    car.health = 0;
+    car.damage.damage = crate::cars::damage::DESTROYED_DAMAGE;
     assert!(!super::car::can_be_entered_by_ped(&car));
     // `mIsCarInAir`.
     let mut car = test_car(0.0, 0.0, 0.4, 0.4);

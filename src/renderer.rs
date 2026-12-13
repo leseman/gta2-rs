@@ -69,7 +69,7 @@ use self::player::{fall_step, GAME_TICK};
 pub use self::player::{FallState, Player, PlayerSprites, MAX_SCORE};
 use self::powerups::POWERUP_DURATION;
 pub use self::powerups::{PowerUp, PowerUps};
-use self::traffic::{CarKind, ParkedCarSprite, TrafficModels, CAR_MAX_HEALTH};
+use self::traffic::{CarKind, ParkedCarSprite, TrafficModels};
 
 /// The engine's angle convention (`Ang16`).
 ///
@@ -297,6 +297,12 @@ pub struct MapRenderer {
     /// The radio station of a car is remembered by its index, so the game
     /// has to move the stations of the cars behind a removed car.
     pub(in crate::renderer) removed_car_indices: Vec<usize>,
+    /// The cycle of the fires of the cars (0 to 3).
+    ///
+    /// `gCarManager_6C->mFireEffectCycle` (reG2 `Source/Car.cpp:3042`):
+    /// the counter tells on which side of the car the fire of a car that
+    /// catches fire sits, and it moves on with every fire that starts.
+    pub(in crate::renderer) fire_effect_cycle: u8,
     /// Brightness adjustment factor for the final render (0.5..1.5, default 1.0).
     /// This is applied as a multiplier to the final color after all lighting
     /// calculations, effectively adjusting overall scene brightness.
@@ -372,6 +378,7 @@ impl MapRenderer {
             spawn_block: 0,
             traffic_rng: PedRng(0x7F4A_7C15),
             removed_car_indices: Vec::new(),
+            fire_effect_cycle: 0,
             brightness: 1.0,
             radio_station_timer: 0.0,
             radio_station_name: None,
@@ -557,13 +564,18 @@ impl MapRenderer {
                 enterable,
                 sprite,
                 texture: None,
+                damage_sprite: None,
+                damage_texture: None,
                 traffic: None,
                 hijacked: false,
                 // A car of the level script is a parked car, it does not
                 // count against the traffic (`car_kind::parked_car_9`).
                 kind: CarKind::Parked,
                 driver: None,
-                health: CAR_MAX_HEALTH,
+                damage: crate::cars::CarDamage::new(),
+                flags: 0,
+                fire: None,
+                is_wreck: false,
                 // The physics is built when somebody drives the car.
                 physics: None,
             });
@@ -611,11 +623,16 @@ impl MapRenderer {
                 pixels: vec![255; 58 * 58 * 4],
             },
             texture: None,
+            damage_sprite: None,
+            damage_texture: None,
             traffic: None,
             hijacked: false,
             kind: CarKind::Parked,
             driver: None,
-            health: crate::renderer::traffic::CAR_MAX_HEALTH,
+            damage: crate::cars::CarDamage::new(),
+            flags: 0,
+            fire: None,
+            is_wreck: false,
             physics: None,
         });
     }
@@ -1152,6 +1169,10 @@ impl MapRenderer {
 
             self.update_thrown(gmp_map);
             self.update_explosions();
+            self.update_car_fires();
+            // The cars that exploded count down to their wreck
+            // (`Car::CountDownToWreck_441360`).
+            self.count_down_wrecks();
             // The car of the player drives on the logic tick, like every
             // other car of the world (`Car::ServicePhysics_442190`).
             self.drive_player_car(gmp_map);
@@ -1273,6 +1294,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         version: 0,
         sections: Vec::new(),
         tile_groups: crate::sty::TileGroups::default(),
+        deltas: crate::sty::DeltaStore::default(),
     });
     MapRenderer {
         sty_file: sty_file.clone(),
@@ -1315,6 +1337,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         spawn_block: 0,
         traffic_rng: PedRng(0x7F4A_7C15),
         removed_car_indices: Vec::new(),
+        fire_effect_cycle: 0,
         brightness: 1.0,
         radio_station_timer: 0.0,
         radio_station_name: None,

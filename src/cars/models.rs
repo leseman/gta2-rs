@@ -31,6 +31,13 @@ pub const TANK: u16 = 54;
 /// `car_model_enum::EDSELFBI` - the car of the FBI.
 pub const EDSELFBI: u16 = 84;
 
+/// `car_model_enum::WRECK0` - the first wreck model.
+///
+/// The wreck of a car is the number of the wreck in the `CARI` section plus
+/// this number (`Car::TurnToWreck`: `pCarInfo->wreck +
+/// car_model_enum::WRECK0`).
+pub const WRECK0: u16 = 72;
+
 /// Whether the car is a police or a service vehicle.
 ///
 /// `sound_obj::IsPoliceOrServiceVehicle_57F090` (`reG2`

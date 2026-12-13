@@ -3558,6 +3558,10 @@ that select the deltas are `CarDeltaBitsEnum` (`Source/enums.hpp:3-48`):
 the four corners, the windshield, the brake lights, the headlights, the
 roof lights and the four doors of each side (bits 0..31).
 
+§37.17 has the details: the weapon table, the anti strength of the models
+of `nyc.gci`, the places of the car that a crash marks, the place of the
+fire and the layout of the two chunks.
+
 ### 37.6 What this means for the rebuild
 
 Everything the traffic needs is already parsed: the map has the road blocks
@@ -4294,6 +4298,305 @@ The regressions of the four places are in `src/renderer/slope_tests.rs`:
 `the_car_drives_in_the_tunnel_under_the_road_at_130_242` and
 `the_car_does_not_get_partly_inside_a_wall` (the nose of the car stops at
 the line of the wall, it does not cross it).
+
+### 37.17 The damage of the cars, in detail
+
+This section collects the facts of the damage of the cars that the rebuild
+needs; §37.5 has the short version.  The paths are relative to the root of
+`reG2`.
+
+#### The damage value
+
+`Car::AccumulateDamage_43DA90` (`Source/Car.cpp:3689`) is the only place
+where the damage of a car grows:
+
+```
+damage = floor(mAntiStrngth * Fix16(incoming_damage));
+if (damage == 0 && mAntiStrngth != 0) damage = 1;
+mDamage += damage;
+if (mDamage < 0 || mDamage > 32000) mDamage = 32000;
+```
+
+The stages of the fire follow the damage:
+
+| the damage | what happens |
+|---|---|
+| 16000 | `mDamageLevel` 3, the small flame (`SpawnDamageFireEffect(1, ...)`) |
+| 25000 | `mDamageLevel` 4, the big flame (`SpawnDamageFireEffect(2, ...)`) |
+| 31500 | `Car::PrepareForExplosion_43C1C0` (`Source/Car.cpp:3187`): the lights go out |
+| 32000 | `Car::HandleCarExplosion_43D840` (`Source/Car.cpp:3596`): the car explodes |
+| 32001 | `mDamage = 32001` (`IsMaxDamage()`): the car is destroyed and cannot be entered |
+
+`Car::GetDamageFactorOnSpeed_439EE0` (`Source/Car.cpp:1957`) is `(32001 -
+mDamage) / 16000` when the damage is 16000 or more, and 1.0 otherwise: a
+burning car is slower and a car of 32000 cannot move at all.
+
+#### The anti strength
+
+`Car::GetAntiStrength_43A1D0` (`Source/Car.cpp:2026`) reads `mAntiStrngth`
+of the model out of the `.gci` file of the city.  The values of `nyc.gci`:
+
+| the anti strength | the models |
+|---|---|
+| 0.25 | 54 (the tank) |
+| 0.5 | 3, 4, 52 |
+| 0.75 | 7, 11, 32, 33 |
+| 0.8 | 10, 14 |
+| 1.0 | every other model |
+| 1.25 | 16, 36 |
+
+So a rocket (32000 damage) destroys a normal car, leaves a car of 0.5 with
+16000 (it burns) and the tank with 8000 (it does not even burn), and a
+machine gun bullet (800) needs 40 hits for a normal car.
+
+#### The damage of the weapons
+
+`Car::HandleCarHitByObject_43F130` (`Source/Car.cpp:4091`):
+
+| the object | the damage | the flag that stops it |
+|---|---|---|
+| `rocket_bullet_128`, `moving_molotov_138` | 32000 | `car_flag::Rocketproof` (0x200) |
+| `fire_hitting_194` | 100 | `car_flag::Flameproof` (0x400) |
+| `pistol_bullet_265` | 1600 | `car_flag::Bulletproof` (0x100) |
+| every other bullet (the machine gun 254, the shotgun 192, the invisible bullets 154/159/193, the flame thrower's bullet 195) | 800 | `car_flag::Bulletproof` (0x100) |
+
+The damage is multiplied with `Car::GetDamageMultiplier_45CF90`
+(`Source/Car.cpp:4072`), which is 2 with the double damage power-up.
+
+The flags of the cars (`Source/car_flags.hpp`) are set by the level script
+(`ScriptThread.cpp:5679`), so a car of the script can be bulletproof,
+rocketproof or flameproof.  `car_flag::NoCollisionDamage` (0x8) is the flag
+that makes a crash harmless.
+
+#### The damage of a crash
+
+`CarPhysics::ComputeCollisionImpulse_55F3B0` (`Source/CarPhysics.cpp:2229`)
+computes the impulse of the crash; `Car::ApplyImpactDamage_43D5D0`
+(`Source/Car.cpp:1918`) turns it into the damage of the car:
+`AccumulateDamage((impulse * 200).ToInt(), &kZeroPoint)`.
+
+The engine marks the **place** of the car that the crash hit, so that the
+picture of the car shows the damage.  `Car::TryDamageArea_43D2C0`
+(`Source/Car.cpp:3520`) calls `Car::DamageArea_43CF30`
+(`Source/Car.cpp:3442`), and the places are the four corners of the car and
+the windshield.
+
+The number of the place is the number of the script (`miss2_0x11C`), and it
+is **not** the number of the bit: `Car::IsAreaDamaged_43D1C0`
+(`Source/Car.cpp:3491`) says so in a comment, and the jump table of
+`DamageArea_43CF30` agrees:
+
+| the number of the script | the place | the bit that is set |
+|---|---|---|
+| 0 | the bottom right corner | `BottomRightDamage_2` |
+| 1 | the bottom left corner | `BottomLeftDamage_3` |
+| 2 | the top right corner | `TopRightDamage_1` |
+| 3 | the top left corner | `TopLeftDamage_0` |
+| 4 | the windshield | `WindshieldDamage_4` |
+
+The corners are the corners of the **picture** of the car, not the corners of
+the car itself; the next section explains why.
+
+`DamageArea` also clears the bits of the headlights, the brake lights and the
+doors that the place belongs to, and the roof lights of the car go out
+(`Car::ResetTopRightRoofLight_43C310`, `Car::ResetTopLeftRoofLight_43C470`)
+when the car has top roof lights.
+
+The places are set by the crashes (`Source/CarPhysics.cpp:2524`, `:2674`,
+`:2675`, `:2785`) and by the script - **not** by the weapons.
+
+#### The corners of the picture of a car
+
+The picture of a car in the style file is a view of the car from above with
+the **front of the car at the bottom** of the picture; in such a view the
+**right side of the car is on the left of the picture**.  The deltas of the
+style file show it:
+
+| the delta | what it is | where it is in the picture |
+|---|---|---|
+| 6 | `FrontRightHeadlight_6` | the last rows, on the right |
+| 5 | `BackRightBrakeLight_5` | the first rows, on the right |
+| 4 | `WindshieldDamage_4` | the middle, in front of the middle |
+| 0 to 3 | the four corners | the four quarters of the picture |
+
+The names of the deltas are the names of the **picture**: the delta 6 is the
+headlight of the right side of the picture, and that is the headlight of the
+**left** side of the car.  The engine mirrors the delta for the other side
+of the car (`DamageAreaFlags::ApplyDamageDeltas_48F820`,
+`Source/sprite.cpp:355`: the bits 22 to 31 use the delta of the bit minus 17,
+mirrored), so the "FrontLeftHeadlight_23" is the mirror image of the delta 6.
+
+The glass of the rear window is in the first rows of the picture, and the
+rear window of the model 0 of `wil.sty` is 19 pixels behind the middle of the
+car (`rear_window_offset` = -19), which is the row 13 of a picture of 64 rows.
+The front is at the bottom of the picture in the same way: the front window
+of the model 0 is 12 pixels in front of the middle (`front_window_offset` =
+12), which is the row 44, and the windscreen delta (the delta 4) covers the
+rows 34 to 46.
+
+The frame of the engine is the frame of the car: the local +x is the **left**
+side of the car and the local +y is its **front**.
+
+* the angle of the car is 0 when it drives to the south and 90 when it
+  drives to the east (`Ang16::PolarToCartesian_41FC20`), and the engine
+  turns the car to the left by growing the angle, so the local +x is the
+  left side of the car;
+* the doors 0 and 2 are the doors of the left side (`Car::IsStoppedWithPavementAtDoor_43B140`
+  asks for the pavement at the angle `mRotation + 90`, which is the left side
+  of the car) and their x offset in the `CARI` data is positive: the doors of
+  the model 0 are 16 pixels to the left and to the right of the middle of the
+  car, and the car is 32 pixels wide;
+* the front wheels have a positive y (`CarPhysics::UpdateWheelSkidEffects`,
+  `Source/CarPhysics.cpp:1842`) and the front window a positive one as well
+  (`Car::SpawnDamageFireEffect_43B870`).
+
+The engine draws the picture of the sprite without turning it
+(`Sprite::Draw_59EFF0`, `Source/sprite.cpp:1171`: the texture's (0,0) is the
+corner (-w/2, -h/2) of the shape, and the corner 1 of the shape is the
+corner (w/2, -h/2) with the texture's (width, 0)), so the first row of the
+picture is at the rear of the car and its first column on the right side of
+the car.
+
+The corners of the collision shape of the car (`SpriteShape::UpdateRotatedBoundingBox_5A3550`,
+`Source/sprite.cpp:2500`) are the corners of the picture: the corner 0 is the
+place (-w/2, -h/2), the top left corner of the picture.  `Car::TryDamageArea_43D2C0`
+sends the corner 0 to the area `DamageArea(3)`, the "TopLeft", and so on: the
+names of the areas are the names of the picture:
+
+| the corner of the collision shape | the corner of the car | the area of the engine | the bit |
+|---|---|---|---|
+| 0 | the rear right | `TopLeft` | `TopLeftDamage_0` |
+| 1 | the rear left | `TopRight` | `TopRightDamage_1` |
+| 2 | the front left | `BottomRight` | `BottomRightDamage_2` |
+| 3 | the front right | `BottomLeft` | `BottomLeftDamage_3` |
+
+So a crash on the front left side of the car is the "BottomRight" area of the
+engine, and the dent shows in the bottom right corner of the picture - which
+is the front left of the car, where the crash happened.
+
+#### The fire of the car
+
+`Car::SpawnDamageFireEffect_43B870` (`Source/Car.cpp:2970`) attaches the
+fire to the sprite of the car, so the fire follows the car while it drives.
+The explosion of the fire is `Car::GetFireExplosionType_43BB90`
+(`Source/Car.cpp:3050`):
+
+| the size of the fire | the explosion |
+|---|---|
+| 1 | `explosion_type::car_fire_level1_12` |
+| 2 | `explosion_type::car_fire_level2_13` |
+| 3 | `explosion_type::car_fire_level3_14` |
+
+The place of the fire is the place of the hit when there is one, and the
+window of the car otherwise:
+
+* the small flame (the size 1) sits at the **rear** window of the car
+  (`Get_rear_window_offset`), on the side of the car when the fire cycle of
+  the car manager is 0 or 2 and in the middle of the car otherwise;
+* the big fire (the size 2) sits at the **front** window of the car on the
+  other side (`-Get_half_width`), or at the rear window when the cycle is 0
+  or 3;
+* `Get_half_width` (`Source/Car.cpp:2964`) is `0.4 * gPixelsToFix16.list[w]`,
+  that is 0.4 times the width of the car in tiles.
+
+`gCarManager_6C->mFireEffectCycle` (`Source/Car.cpp:3042`) counts from 0 to
+3 and moves on with every fire that starts, so the fires of the cars of the
+street alternate between the sides of the cars.
+
+The sprites of the fire are the sprites of the object 112: the particle of
+the small flame and of the big fire is the sprite 148 to 162
+(`Particle_4C::UpdateDirectedBurstSweep_state_4` and
+`Particle_4C::UpdateDirectedBurst_state_13_14_36`), the fire of the wreck is
+the sprite 97 to 103 (`Particle_4C::UpdateCircularBurst_state_5`).
+
+#### The wreck
+
+`Car::HandleCarExplosion_43D840` (`Source/Car.cpp:3596`):
+
+1. `Car::StartWreckCountdown_441380` (`Source/Car.cpp:4794`) sets
+   `mWreckCountdown = 50`;
+2. the explosion `explosion_type::item_19` is spawned;
+3. `Car::KillContainedPeds_43DB80` (`Source/Car.cpp:3744`) kills the driver
+   and the passengers;
+4. `mDamage = 32001`.
+
+**The car stays in the world.**  `Car::CountDownToWreck_441360`
+(`Source/Car.cpp:4767`) counts down and `Car::TurnToWreck_4436A0`
+(`Source/Car.cpp:4780`) switches the sprite to the wreck model
+(`pCarInfo->wreck + car_model_enum::WRECK0` = 72), copies the visual shape to
+the collision shape, clears the damaged places and calls `Car::SpawnFire`
+(`Source/Car.cpp:3069`), which burns the wreck with the explosion
+`explosion_type::car_fire_4`.
+
+#### The deltas of the style file
+
+The `DELX` chunk is the index of the deltas and the `DELS` chunk is their
+data.
+
+`DELX`: every record is a `delta_entry` (`Source/gtx_0x106C.hpp:63`):
+
+```c
+struct delta_entry
+{
+    s16 mWhichSprite; // 0x0
+    u8 mDeltaCount;   // 0x2
+    u8 mPad3;         // 0x3
+    s16 mDelta[2];    // 0x4: the length of the data of every delta
+};
+```
+
+The record is `4 + 2 * mDeltaCount` bytes long (`gtx_0x106C::load_delx_5AAB30`,
+`Source/gtx_0x106C.cpp:408`).
+
+`DELS`: the data of the deltas is a series of `delta_store_entry`
+(`Source/gtx_0x106C.hpp:161`):
+
+```c
+struct delta_store_entry
+{
+    u16 mOffset; // 0x0: the distance from the end of the previous run
+    u8 mLen;    // 0x2
+    u8 mData[1]; // 0x3
+};
+```
+
+The pixels of a sprite are stored with a stride of 256 bytes
+(`sprite_index::CopyPixels_5ABB00`, `Source/gtx_0x106C.cpp:1303`), and the
+deltas are written over that layout:
+
+* `sprite_delta::ApplyToPixels_5ABA00` (`Source/gtx_0x106C.cpp:1175`) walks
+  the runs from the left: the position moves by the offset of the run, the
+  bytes of the run are copied and the position moves on by the length of the
+  run;
+* `sprite_delta::ApplyMirroredToPixels_5ABA40`
+  (`Source/gtx_0x106C.cpp:1219`) walks them from the right: the position
+  starts at the last pixel of the first row and the bytes of the run are
+  written backwards.
+
+`DamageAreaFlags::ApplyDamageDeltas_48F820` (`Source/sprite.cpp:355`) walks
+the bits of the damage mask: the bits 0 to 21 are the deltas of the sprite
+itself and the bits 22 to 31 are the **mirror images** of the deltas 5 to 14.
+
+73 of the 83 cars of `wil.sty` have the deltas of their damage; the cars
+have 11 to 21 deltas.
+
+#### What the rebuild does with it
+
+The damage lives in `src/cars/damage.rs` (`CarDamage`, `DamageArea`,
+`area_bit`, `car_flag`, `weapon_damage`, `wall_impulse`, `car_impulse`), the
+deltas of the style file in `src/sty.rs` (`DeltaStore`, `SpriteDelta`,
+`DeltaRun`, `StyFile::apply_damage_deltas`) and the effects in
+`src/renderer/traffic.rs` (`damage_car`, `damage_car_hit`,
+`impact_damage_car`, `explode_car`, `count_down_wrecks`, `turn_to_wreck`,
+`repair_car`) and `src/renderer/combat.rs` (`spawn_car_fire`).
+
+The rebuild draws the picture of a damaged car with the deltas over it
+(`ParkedCarSprite::damage_sprite`), so the dents, the broken doors and the
+broken lights of the car show up where the crash happened.
+
+The gaps: the blast damage of an explosion on the cars around it
+(`Object_5C`), the damage of the script (`miss2_0x11C`) and the repair of the
+cars by the script (`Car::RemoveAllDamage_43A600`) are not in.
 
 ## 38. The credits roll **[implemented in gta2-rs]**
 

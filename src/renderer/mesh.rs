@@ -617,21 +617,28 @@ impl MapRenderer {
             if sprite_layer(gmp_map, car.x, car.y, z) != layer {
                 continue;
             }
-            let width = car.sprite.width as usize;
-            let height = car.sprite.height as usize;
+            // The picture of the car: a damaged car is drawn with the
+            // deltas of the style file over its picture
+            // (`DamageAreaFlags::ApplyDamageDeltas_48F820`).
+            let (sprite, texture_slot) = match car.damage_sprite.as_ref() {
+                Some(sprite) => (sprite, &mut car.damage_texture),
+                None => (&car.sprite, &mut car.texture),
+            };
+            let width = sprite.width as usize;
+            let height = sprite.height as usize;
             if width == 0 || height == 0 {
                 continue;
             }
-            if car.texture.is_none() {
+            if texture_slot.is_none() {
                 let image =
-                    egui::ColorImage::from_rgba_unmultiplied([width, height], &car.sprite.pixels);
-                car.texture = Some(ui.ctx().load_texture(
+                    egui::ColorImage::from_rgba_unmultiplied([width, height], &sprite.pixels);
+                *texture_slot = Some(ui.ctx().load_texture(
                     "parked_car",
                     image,
                     egui::TextureOptions::NEAREST,
                 ));
             }
-            let Some(texture) = car.texture.as_ref().map(|t| t.id()) else {
+            let Some(texture) = texture_slot.as_ref().map(|t| t.id()) else {
                 continue;
             };
             let z = (z * 64.0).round() / 64.0;
@@ -641,13 +648,61 @@ impl MapRenderer {
                 &camera,
                 screen_scale,
                 texture,
-                &car.sprite,
+                sprite,
                 car.x,
                 car.y,
                 z,
                 car.rotation,
                 1.0,
             );
+            // The fire of the damaged car (`Car::SpawnDamageFireEffect_43B870`).
+            // The fire is attached to the sprite of the car, so it sits at
+            // the place of the fire in the picture of the car and turns
+            // with it.
+            let fire_position = car
+                .fire
+                .as_ref()
+                .map(|fire| crate::cars::physics::rotate_vector(fire.offset, car.rotation));
+            if let (Some(fire), Some((dx, dy))) = (car.fire.as_mut(), fire_position) {
+                let Some(sprite) = fire.sprites.get(fire.frame) else {
+                    continue;
+                };
+                let width = sprite.width as usize;
+                let height = sprite.height as usize;
+                if width == 0 || height == 0 {
+                    continue;
+                }
+                let texture = fire.textures.get_mut(fire.frame).and_then(|slot| {
+                    if slot.is_none() {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [width, height],
+                            &sprite.pixels,
+                        );
+                        *slot = Some(ui.ctx().load_texture(
+                            "car_fire",
+                            image,
+                            egui::TextureOptions::NEAREST,
+                        ));
+                    }
+                    slot.as_ref().map(|t| t.id())
+                });
+                let Some(texture) = texture else {
+                    continue;
+                };
+                draw_flat_sprite(
+                    ui,
+                    screen,
+                    &camera,
+                    screen_scale,
+                    texture,
+                    sprite,
+                    car.x + dx,
+                    car.y + dy,
+                    z,
+                    car.rotation,
+                    1.0,
+                );
+            }
         }
         for object in &mut self.map_objects {
             let Some(z) = gmp_map.ground_z(object.object.x, object.object.y) else {
