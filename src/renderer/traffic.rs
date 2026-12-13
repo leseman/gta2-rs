@@ -400,6 +400,21 @@ impl ParkedCarSprite {
                 .as_ref()
                 .is_some_and(|traffic| traffic.ai_control && traffic.engine_started)
     }
+
+    /// The picture of the car and the slot of its texture.
+    ///
+    /// The engine draws the deltas of the damaged places over the picture
+    /// of the car itself (`DamageAreaFlags::ApplyDamageDeltas_48F820`, reG2
+    /// `Source/sprite.cpp:355`), so a damaged car is drawn with its dents.
+    /// The rebuild keeps the picture of the whole car and the picture of
+    /// the damaged car apart, so every path that draws a car has to ask
+    /// for the picture here.
+    pub(super) fn picture(&mut self) -> (&StySprite, &mut Option<egui::TextureHandle>) {
+        match self.damage_sprite.as_ref() {
+            Some(sprite) => (sprite, &mut self.damage_texture),
+            None => (&self.sprite, &mut self.texture),
+        }
+    }
 }
 
 /// A map with a road at the level 0 for the given tiles and arrows.

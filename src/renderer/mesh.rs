@@ -462,6 +462,60 @@ pub(super) fn draw_flat_sprite(
     ui.painter_at(screen).add(egui::Shape::mesh(mesh));
 }
 
+/// Draw the fire of a car (`Car::SpawnDamageFireEffect_43B870`).
+///
+/// The fire is attached to the sprite of the car, so it sits at the place
+/// of the fire in the picture of the car and turns with it.  The fire is
+/// drawn over the picture of the car, so the car of the player gets its
+/// fire here as well.
+pub(super) fn draw_car_fire(
+    ui: &mut egui::Ui,
+    screen: egui::Rect,
+    camera: &MapCamera,
+    screen_scale: f32,
+    z: f32,
+    car: &mut ParkedCarSprite,
+) {
+    let Some(fire) = car.fire.as_mut() else {
+        return;
+    };
+    let (dx, dy) = crate::cars::physics::rotate_vector(fire.offset, car.rotation);
+    let Some(sprite) = fire.sprites.get(fire.frame) else {
+        return;
+    };
+    let width = sprite.width as usize;
+    let height = sprite.height as usize;
+    if width == 0 || height == 0 {
+        return;
+    }
+    let texture = fire.textures.get_mut(fire.frame).and_then(|slot| {
+        if slot.is_none() {
+            let image = egui::ColorImage::from_rgba_unmultiplied([width, height], &sprite.pixels);
+            *slot = Some(
+                ui.ctx()
+                    .load_texture("car_fire", image, egui::TextureOptions::NEAREST),
+            );
+        }
+        slot.as_ref().map(|t| t.id())
+    });
+    let Some(texture) = texture else {
+        return;
+    };
+    draw_flat_sprite(
+        ui,
+        screen,
+        camera,
+        screen_scale,
+        texture,
+        sprite,
+        car.x + dx,
+        car.y + dy,
+        z,
+        car.rotation,
+        1.0,
+    );
+}
+
 /// Draw a beam between two points of the world.
 ///
 /// The rocket launcher draws the beam of its shot from the launcher to the
@@ -604,8 +658,15 @@ impl MapRenderer {
         }
         let camera = self.camera;
         let screen_scale = self.screen_scale(screen.width());
+        // The car of the player is drawn with the player (see
+        // `render_player`), so that the fire of the car is drawn over its
+        // picture.
+        let player_car = self.player.as_ref().and_then(|player| player.car_index());
         // Draw the parked cars first so they sit under map objects.
-        for car in &mut self.parked_cars {
+        for (index, car) in self.parked_cars.iter_mut().enumerate() {
+            if Some(index) == player_car {
+                continue;
+            }
             let z = if car.z == 255.0 {
                 match gmp_map.ground_z(car.x, car.y) {
                     Some(z) => z,
@@ -620,10 +681,8 @@ impl MapRenderer {
             // The picture of the car: a damaged car is drawn with the
             // deltas of the style file over its picture
             // (`DamageAreaFlags::ApplyDamageDeltas_48F820`).
-            let (sprite, texture_slot) = match car.damage_sprite.as_ref() {
-                Some(sprite) => (sprite, &mut car.damage_texture),
-                None => (&car.sprite, &mut car.texture),
-            };
+            let (x, y, rotation) = (car.x, car.y, car.rotation);
+            let (sprite, texture_slot) = car.picture();
             let width = sprite.width as usize;
             let height = sprite.height as usize;
             if width == 0 || height == 0 {
@@ -649,60 +708,14 @@ impl MapRenderer {
                 screen_scale,
                 texture,
                 sprite,
-                car.x,
-                car.y,
+                x,
+                y,
                 z,
-                car.rotation,
+                rotation,
                 1.0,
             );
             // The fire of the damaged car (`Car::SpawnDamageFireEffect_43B870`).
-            // The fire is attached to the sprite of the car, so it sits at
-            // the place of the fire in the picture of the car and turns
-            // with it.
-            let fire_position = car
-                .fire
-                .as_ref()
-                .map(|fire| crate::cars::physics::rotate_vector(fire.offset, car.rotation));
-            if let (Some(fire), Some((dx, dy))) = (car.fire.as_mut(), fire_position) {
-                let Some(sprite) = fire.sprites.get(fire.frame) else {
-                    continue;
-                };
-                let width = sprite.width as usize;
-                let height = sprite.height as usize;
-                if width == 0 || height == 0 {
-                    continue;
-                }
-                let texture = fire.textures.get_mut(fire.frame).and_then(|slot| {
-                    if slot.is_none() {
-                        let image = egui::ColorImage::from_rgba_unmultiplied(
-                            [width, height],
-                            &sprite.pixels,
-                        );
-                        *slot = Some(ui.ctx().load_texture(
-                            "car_fire",
-                            image,
-                            egui::TextureOptions::NEAREST,
-                        ));
-                    }
-                    slot.as_ref().map(|t| t.id())
-                });
-                let Some(texture) = texture else {
-                    continue;
-                };
-                draw_flat_sprite(
-                    ui,
-                    screen,
-                    &camera,
-                    screen_scale,
-                    texture,
-                    sprite,
-                    car.x + dx,
-                    car.y + dy,
-                    z,
-                    car.rotation,
-                    1.0,
-                );
-            }
+            draw_car_fire(ui, screen, &camera, screen_scale, z, car);
         }
         for object in &mut self.map_objects {
             let Some(z) = gmp_map.ground_z(object.object.x, object.object.y) else {

@@ -4594,6 +4594,29 @@ The rebuild draws the picture of a damaged car with the deltas over it
 (`ParkedCarSprite::damage_sprite`), so the dents, the broken doors and the
 broken lights of the car show up where the crash happened.
 
+#### The picture of a damaged car
+
+The engine writes the deltas over the picture of the car itself
+(`DamageAreaFlags::ApplyDamageDeltas_48F820`, `Source/sprite.cpp:355`), so
+the sprite of the car carries its dents from then on: every path that draws
+the car draws the damage with it.  The fire of the car is a sprite of its
+own that is drawn over the picture of the car.
+
+The rebuild keeps the picture of the whole car and the picture of the damaged
+car apart, so every path that draws a car has to ask for the picture
+(`ParkedCarSprite::picture`).
+
+The car of the player is drawn with the player (`MapRenderer::render_player`),
+not with the other cars: the car of the player is drawn over the peds of its
+layer, and the fire of the car (`renderer::mesh::draw_car_fire`) has to be
+drawn over the picture of the car.
+
+The user found the gap: the damage of the car of the player was only visible
+while the player was out of the car, and the fire of the car was hidden
+behind a second picture of the car.  The regressions are
+`the_car_of_the_player_shows_the_damage` and
+`the_fire_of_the_car_of_the_player_is_drawn` in `src/renderer/tests.rs`.
+
 The gaps: the blast damage of an explosion on the cars around it
 (`Object_5C`), the damage of the script (`miss2_0x11C`) and the repair of the
 cars by the script (`Car::RemoveAllDamage_43A600`) are not in.

@@ -1087,6 +1087,20 @@ the delta 5 (`BackRightBrakeLight_5`) the first ones, because the picture of
 a car has its front at the bottom and its right side on the left (see
 `docs/game-re.md` §37.17).
 
+**The picture of a damaged car is drawn by every path that draws a car.**  The
+engine writes the deltas over the picture of the car itself, so the sprite of
+the car carries its dents from then on.  The rebuild keeps the picture of the
+whole car (`ParkedCarSprite::sprite`) and the picture of the damaged car
+(`ParkedCarSprite::damage_sprite`) apart, so every path that draws a car asks
+for the picture (`ParkedCarSprite::picture`).
+
+The car of the player is drawn with the player (`MapRenderer::render_player`),
+not with the other cars: the car of the player is drawn over the peds of its
+layer, and the fire of the car (`renderer::mesh::draw_car_fire`) has to be
+drawn over the picture of the car.  The user found the gap: the damage of the
+car of the player was only visible while the player was out of the car, and
+the fire of the car was hidden behind a second picture of the car.
+
 #### Step 6 — The occupants **[to do]**
 
 `Car::SpawnDriverPed_4405F0` takes a spare driver from the pool or creates

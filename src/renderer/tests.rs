@@ -6176,6 +6176,121 @@ fn the_dent_of_a_crash_is_in_the_corner_of_the_picture() {
     );
 }
 
+/// The pictures that a frame uploads.
+///
+/// The textures of a frame are applied by the renderer of the game; the
+/// test drops them, so the delta is cleared before it goes.
+fn uploaded_pictures(output: &mut egui::FullOutput) -> Vec<Vec<egui::Color32>> {
+    let pictures = output
+        .textures_delta
+        .set
+        .values()
+        .flat_map(|deltas| deltas.iter())
+        .map(|delta| match &delta.image {
+            egui::ImageData::Color(image) => image.pixels.clone(),
+        })
+        .collect();
+    output.textures_delta.clear();
+    pictures
+}
+
+/// The pixels of a picture of the style file as the colours of egui.
+fn picture_colours(pixels: &[u8]) -> Vec<egui::Color32> {
+    let mut colours = Vec::with_capacity(pixels.len() / 4);
+    for rgba in pixels.chunks(4) {
+        colours.push(match rgba {
+            [r, g, b, a] => egui::Color32::from_rgba_unmultiplied(*r, *g, *b, *a),
+            _ => egui::Color32::TRANSPARENT,
+        });
+    }
+    colours
+}
+
+/// The car of the player shows its damage.
+///
+/// The engine draws the deltas of the damaged places over the picture of
+/// the car itself (`DamageAreaFlags::ApplyDamageDeltas_48F820`, reG2
+/// `Source/sprite.cpp:355`), so the car of the player shows its dents
+/// while it drives.  The rebuild keeps the picture of the whole car and
+/// the picture of the damaged car apart, so the path that draws the car
+/// of the player has to use the damaged one.
+#[test]
+fn the_car_of_the_player_shows_the_damage() {
+    let map = hospital_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    // The player sits in the car.
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+
+    // The car crashes into a wall: the dent shows in the picture.
+    renderer.impact_damage_car(0, 1.0, Some(crate::cars::DamageArea::TopLeft));
+    let damaged = picture_colours(
+        &renderer.parked_cars[0]
+            .damage_sprite
+            .as_ref()
+            .expect("the picture of the damaged car")
+            .pixels,
+    );
+
+    // The car of the player is drawn with the damaged picture.
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0));
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        renderer.render_player(ui, screen);
+    });
+    let pictures = uploaded_pictures(&mut output);
+    assert!(
+        pictures.contains(&damaged),
+        "the car of the player is drawn with its damage"
+    );
+}
+
+/// The fire of the car of the player is drawn over its picture.
+///
+/// The fire is a sprite of its own in the world
+/// (`Car::SpawnDamageFireEffect_43B870`), so it is drawn over the picture
+/// of the car - the car of the player as well.
+#[test]
+fn the_fire_of_the_car_of_the_player_is_drawn() {
+    let map = hospital_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    // The player sits in the car.
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+
+    // The car burns.
+    renderer.damage_car_hit(
+        0,
+        crate::cars::damage::FIRE_DAMAGE as i32,
+        Some((50.0, 51.0)),
+    );
+    let fire = renderer.parked_cars[0]
+        .fire
+        .as_ref()
+        .expect("the car burns");
+    let flame = picture_colours(&fire.sprites[fire.frame].pixels);
+
+    // The flame of the car of the player is drawn.
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0));
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        renderer.render_player(ui, screen);
+    });
+    let pictures = uploaded_pictures(&mut output);
+    assert!(
+        pictures.contains(&flame),
+        "the fire of the car of the player is drawn"
+    );
+}
+
 /// The fire of a car sits at the place of the hit.
 ///
 /// `Car::SpawnDamageFireEffect_43B870` (reG2 `Source/Car.cpp:2970`): the

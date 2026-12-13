@@ -2073,43 +2073,50 @@ impl MapRenderer {
             if player.in_car {
                 if let Some(car_idx) = player.car_index {
                     if let Some(car) = self.parked_cars.get_mut(car_idx) {
-                        let width = car.sprite.width as usize;
-                        let height = car.sprite.height as usize;
+                        // The picture of the car: a damaged car is drawn
+                        // with the deltas of the style file over its
+                        // picture (`DamageAreaFlags::ApplyDamageDeltas_48F820`).
+                        let (x, y, z, rotation) = (car.x, car.y, car.z, car.rotation);
+                        let (sprite, texture_slot) = car.picture();
+                        let width = sprite.width as usize;
+                        let height = sprite.height as usize;
                         if width == 0 || height == 0 {
                             return;
                         }
 
-                        if car.texture.is_none() {
+                        if texture_slot.is_none() {
                             let image = egui::ColorImage::from_rgba_unmultiplied(
                                 [width, height],
-                                &car.sprite.pixels,
+                                &sprite.pixels,
                             );
-                            car.texture = Some(ui.ctx().load_texture(
+                            *texture_slot = Some(ui.ctx().load_texture(
                                 "car_sprite",
                                 image,
                                 egui::TextureOptions::NEAREST,
                             ));
                         }
-                        let Some(texture) = car.texture.as_ref().map(|t| t.id()) else {
+                        let Some(texture) = texture_slot.as_ref().map(|t| t.id()) else {
                             return;
                         };
 
                         // `RoundZToLayer_4B9C70`: (z + 1/128) truncated to
                         // 1/64-tile steps.
-                        let z = (car.z * 64.0).round() / 64.0;
+                        let z = (z * 64.0).round() / 64.0;
                         draw_flat_sprite(
                             ui,
                             screen,
                             &camera,
                             screen_scale,
                             texture,
-                            &car.sprite,
-                            car.x,
-                            car.y,
+                            sprite,
+                            x,
+                            y,
                             z,
-                            car.rotation,
+                            rotation,
                             1.0,
                         );
+                        // The fire of the car is drawn over its picture.
+                        super::mesh::draw_car_fire(ui, screen, &camera, screen_scale, z, car);
                         return;
                     }
                 }
