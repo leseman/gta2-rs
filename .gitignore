@@ -10,8 +10,10 @@ saves/
 
 # The data of the original game is copyrighted and is not part of this
 # repository; it lives in an install of the game (see the README).
+# The patterns are anchored at the root of the repository, so that they do
+# not swallow the source folders with the same name (`src/renderer/player/`).
 data/
-player/
+/player/
 
 # The scripting documentation of the original game: it is not ours to
 # publish, so it stays out of the repository wherever it is kept.

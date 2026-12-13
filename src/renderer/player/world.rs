@@ -1,0 +1,541 @@
+//! The player in the world: the pickups, the tick and the respawn.
+
+use super::anim::{PlayerAnim, PUNCH_CONTACT_FRAME};
+use super::mesh::angle_difference;
+use super::movement::{
+    falls_ahead, land_player, try_move, try_move_with_ground, StepState, PLAYER_AIM_DEAD_ZONE,
+    PLAYER_AIM_GAIN, PLAYER_SPEED_ACCEL, PLAYER_STRAFE_SPEED, PLAYER_STRAFE_STEP,
+    PLAYER_TURN_SPEED, PLAYER_WALK_SPEED,
+};
+use super::peds::{angle_between, ped_blocks_move_index, ped_repulsion_angle, set_ped_repulsion};
+use super::*;
+
+/// The pickups the player can collect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::renderer) enum Pickup {
+    /// The health pickup (`health_powerup_230`).
+    Health,
+    /// The armour pickup (`armor_powerup_231`).
+    Armour,
+    /// A weapon pickup (the models 200 to 227).
+    ///
+    /// The weapon type is the model minus 200 and the ammo is the number of
+    /// clips the pickup gives (`Ped::HandlePickupCollision_45DE80`).
+    Weapon {
+        /// The kind of the weapon.
+        kind: crate::weapons::WeaponType,
+        /// The number of clips the pickup gives.
+        clips: u8,
+    },
+    /// A power-up (the models 228 to 240).
+    ///
+    /// The power-up lasts for a while and wears off; the death takes it
+    /// away (the notes §28.9).
+    PowerUp(PowerUp),
+}
+
+impl MapRenderer {
+    /// Collect the pickups the player walks over.
+    ///
+    /// `Ped::HandlePickupCollision_45DE80` gives the player the pickup's
+    /// effect and removes the object.  The rebuild understands the health
+    /// and the armour pickup; the weapons come with the weapon manager.
+    pub(in crate::renderer) fn collect_pickups(&mut self) {
+        /// How close the player has to be to pick something up, in tiles.
+        const TOUCH_RANGE: f32 = 0.5;
+
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        let (px, py) = (player.x, player.y);
+        let mut collected = Vec::new();
+        for (index, object) in self.script_objects.iter().enumerate() {
+            let dx = object.x - px;
+            let dy = object.y - py;
+            if dx * dx + dy * dy > TOUCH_RANGE * TOUCH_RANGE {
+                continue;
+            }
+            match object.model {
+                // `health_powerup_230`: the ped is healed.
+                230 => collected.push((index, Pickup::Health)),
+                // `armor_powerup_231`: the ped gets the armour.
+                231 => collected.push((index, Pickup::Armour)),
+                // The weapon pickups: the models 200 to 227
+                // (`Ped::HandlePickupCollision_45DE80`).
+                200..=227 => {
+                    let Some(kind) =
+                        crate::weapons::WeaponType::from_index((object.model - 200) as u8)
+                    else {
+                        continue;
+                    };
+                    collected.push((
+                        index,
+                        Pickup::Weapon {
+                            kind,
+                            clips: object.param,
+                        },
+                    ));
+                }
+                // The power-ups: the models 228 to 240.  The health (230)
+                // and the armour (231) are the pools of the player and are
+                // handled above; the rest are timers.
+                _ => {
+                    let Some(powerup) = PowerUp::from_model(object.model) else {
+                        continue;
+                    };
+                    collected.push((index, Pickup::PowerUp(powerup)));
+                }
+            }
+        }
+        if collected.is_empty() {
+            return;
+        }
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        let mut taken = Vec::new();
+        for (index, pickup) in &collected {
+            match pickup {
+                Pickup::Health => player.add_health(MAX_HEALTH),
+                Pickup::Armour => player.add_armour(MAX_HEALTH),
+                Pickup::Weapon { kind, clips } => {
+                    // `Ped::AddWeaponWithAmmo_45DD30`: the parameter 100
+                    // means "the default amount of this weapon".
+                    let clips = if *clips == crate::weapons::DEFAULT_AMMO_MARKER {
+                        crate::weapons::DEFAULT_AMMO[kind.index() as usize]
+                    } else {
+                        *clips
+                    };
+                    // A weapon that is already full takes no ammo, so the
+                    // pickup stays on the ground.
+                    if !player.weapons.add_weapon_with_ammo(*kind, clips) {
+                        continue;
+                    }
+                }
+                // `Player::CollectPowerUp_564D60`: the power-up starts its
+                // timer.
+                Pickup::PowerUp(powerup) => {
+                    player.powerups.start(*powerup, POWERUP_DURATION);
+                }
+            }
+            taken.push(*index);
+        }
+        // The engine frees the object (`pPickUp->Dealloc_5291B0`).
+        for index in taken.iter().rev() {
+            self.script_objects.remove(*index);
+        }
+    }
+
+    /// Apply the tank-style controls and keep the camera on the player.
+    ///
+    /// Forward/backward move along the facing direction, left/right rotate.
+    /// The feet height is re-sampled from the map after moving, so the player
+    /// follows slopes and kerbs like the engine's `FindGroundZForCoord`.
+    ///
+    /// Map collision is checked before the move is committed: a crossed cell
+    /// boundary blocks when either adjacent face has the wall bit, diagonal
+    /// walls are solid along their cut, and the destination ground may not be
+    /// more than [`crate::map::MAX_STEP_UP`] above the player.  Each axis is
+    /// tried separately so the player slides along walls instead of sticking.
+    ///
+    /// The walking speed follows `Char::state_0_54DDF0`: it ramps up by
+    /// 1/256 of a tile per logic tick until it reaches
+    /// `gRunOrJumpSpeed_6FD7D0` (4/64 of a tile per tick) and is cleared as
+    /// soon as the move direction is zero.  The turn rate follows
+    /// `Player::HandleControls_5668D0`: it ramps up to
+    /// `kMaxTurnSpeed_6FE700` (12 degrees per logic tick) and is cleared when
+    /// neither turn key is held.
+    ///
+    /// The jump button starts the jump animation (`Char::DoJump_5454D0`); it
+    /// is ignored while the ped is already airborne.  The animation itself
+    /// advances on the engine's 30 Hz logic tick, like the game's.
+    /// Take the dead player to the hospital and bring them back to life.
+    ///
+    /// The player is taken to the restart zone (the hospital) nearest to the
+    /// place where they died, comes back with a full health and without
+    /// their weapons.  Returns true when the player was dead and has been
+    /// brought back to life.
+    ///
+    /// The map without a restart zone is handled by bringing the player back
+    /// to life where they are, so a death never leaves the player stuck.
+    ///
+    /// The accident costs the player eight hours of the day: the clock of
+    /// the game jumps forward by eight hours (the notes §28.9).  The cars
+    /// that were destroyed are back, too: the level's parked cars are there
+    /// again.
+    pub fn respawn_player(&mut self, gmp_map: &GmpMap) -> bool {
+        let Some(player) = self.player.as_ref() else {
+            return false;
+        };
+        if !player.is_dead() {
+            return false;
+        }
+        // The car the player sat in is left behind.
+        let car_index = player.car_index();
+        let (x, y, angle) = (player.x, player.y, player.angle);
+        let (x, y) = gmp_map.restart_point(x, y).unwrap_or((x, y));
+        let z = gmp_map.ground_z(x, y).unwrap_or(0.0);
+        let Some(player) = self.player.as_mut() else {
+            return false;
+        };
+        player.revive(x, y, z, angle);
+        if let Some(index) = car_index {
+            self.stop_car(index);
+        }
+        // The camera follows the player, so it has to jump to the hospital.
+        self.camera.center_x = x;
+        self.camera.center_y = y;
+        // The hospital costs the player eight hours of the day.
+        self.clock = (self.clock + DEATH_HOURS * 60.0).rem_euclid(24.0 * 60.0);
+        // The cars that were destroyed are back (the notes §28.9).
+        self.restore_destroyed_cars();
+        true
+    }
+
+    pub fn update_player(&mut self, input: PlayerInput, gmp_map: &GmpMap, dt: f32) {
+        let dt = dt.clamp(0.0, 0.1);
+
+        // A dead player is taken to the hospital and comes back to life
+        // there, so the rest of the tick works with a living player again.
+        self.respawn_player(gmp_map);
+
+        // `Player::HandleControls_5668D0`: the attack button makes the ped
+        // attack.  Without a weapon that is a punch
+        // (`Char_Anim_state::Punching_4`); the engine only punches on the
+        // ground - `Char::CheckCollisionsAndUpdateAnim_54DD70` is skipped
+        // while the ped is jumping.
+        //
+        // The engine sets the flag before the ped is updated, so the punch
+        // starts in the same tick.
+        if let Some(player) = self.player.as_mut() {
+            let attack = input.attack && !player.is_jumping() && !player.is_falling();
+            // `Player::field_8D_attack_changed`: the rising edge of the
+            // attack button.
+            player.attack_edge = attack && !player.attack_held;
+            player.attack_held = attack;
+            player.attacking = attack;
+            // `Player::SelectNextOrPrevWeapon_5649D0`: the weapon buttons
+            // cycle through the weapons the player has ammo for.
+            if input.next_weapon {
+                player.weapons.select_next();
+            } else if input.prev_weapon {
+                player.weapons.select_previous();
+            }
+        }
+
+        // The game logic runs at 30 Hz (`Game::GetFrameDurationMs_4B8BB0`).
+        // The tile animations advance on that tick, like the engine's
+        // `Game::UpdateGame_4B9410` does, and so does the jump animation.
+        //
+        // The jump ends on that tick as well, so the ped's state before and
+        // after the world tick tells whether it just landed.
+        let was_jumping = self.player.as_ref().is_some_and(Player::is_jumping);
+        self.tick_world(gmp_map, dt, true);
+        let landed = was_jumping && !self.player.as_ref().is_some_and(Player::is_jumping);
+
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+
+        if landed {
+            // The player came down on a ped or on a parked car: the ped is
+            // pushed aside and the player is moved out of the car.
+            land_player(gmp_map, &mut self.peds, &self.parked_cars, player);
+        }
+
+        if input.jump {
+            player.start_jump();
+        }
+
+        // `Char::Attack_54DD70`: when unarmed, the attack is a punch.
+        // The punch hits on the rising edge of the attack button and
+        // damages peds within one tile in front of the player.  While
+        // the button is held, every punch of the repeated punching
+        // animation checks again (`PUNCH_CONTACT_FRAME`).
+        let punch_trigger = if player.weapons.current().is_some() {
+            false
+        } else if player.attack_edge {
+            true
+        } else {
+            match player.anim {
+                PlayerAnim::Punching(anim) => player.attacking && anim.frame == PUNCH_CONTACT_FRAME,
+                _ => false,
+            }
+        };
+        if punch_trigger {
+            // The punch reaches about one tile in front of the player.
+            let (px, py) = (player.x, player.y);
+            let mut hit_any = false;
+            for ped in self.peds.iter_mut() {
+                if ped.dead_timer > 0 {
+                    continue;
+                }
+                if (ped.x - px).abs() < PED_HALF_SIZE + 0.1
+                    && (ped.y - py).abs() < PED_HALF_SIZE + 0.1
+                    && ped.z >= player.z - 0.5
+                    && ped.z < player.z + 1.5
+                {
+                    ped.take_damage(25);
+                    // Repulse the ped away from the player.
+                    let angle = angle_between((player.x, player.y), (ped.x, ped.y));
+                    set_ped_repulsion(ped, angle);
+                    hit_any = true;
+                }
+            }
+            if hit_any {
+                // The sound of a punch that hits.
+                self.weapon_sounds.push(WeaponSound::PunchHit);
+            }
+        }
+
+        // The mouse steers the ped: the wanted turn speed is proportional
+        // to the angle that is still missing and limited by the engine's
+        // maximum turn rate (`kMaxTurnSpeed_6FE700`), so the sprite eases
+        // into the direction of the pointer.
+        //
+        // The left and right buttons do not turn the ped any more - they
+        // step it sideways (a rebuild extension, see the notes §25).
+        match input.aim {
+            Some(aim) => {
+                let error = angle_difference(aim, player.angle);
+                player.turn_speed = if error.abs() < PLAYER_AIM_DEAD_ZONE {
+                    0.0
+                } else {
+                    (error * PLAYER_AIM_GAIN).clamp(-PLAYER_TURN_SPEED, PLAYER_TURN_SPEED)
+                };
+                player.angle += player.turn_speed * dt;
+            }
+            None => player.turn_speed = 0.0,
+        }
+        player.angle = player.angle.rem_euclid(360.0);
+
+        // The left and right buttons make the ped step to the side of its
+        // facing - a rebuild extension (the notes §25).
+        //
+        // A press always covers a full step, even when the button is
+        // released right away; holding it keeps the ped side-stepping.
+        let step_left = input.strafe_left && !player.strafe_held.0;
+        let step_right = input.strafe_right && !player.strafe_held.1;
+        player.strafe_held = (input.strafe_left, input.strafe_right);
+
+        // The direction the ped walks in.
+        //
+        // Forward and backward are along the facing, the left and right
+        // buttons 90° to the side of it.  Holding several buttons adds the
+        // directions and normalises the result, so the eight directions
+        // all move at the same speed - like the original game's eight-way
+        // movement (`(sin, cos)` of the `Ang16`).
+        let (sin, cos) = player.angle.to_radians().sin_cos();
+        let (mut mx, mut my) = (0.0f32, 0.0f32);
+        if input.forward {
+            mx += sin;
+            my += cos;
+        }
+        if input.backward {
+            mx -= sin;
+            my -= cos;
+        }
+        if input.strafe_left {
+            // The left step is the facing plus 90°, the right step the
+            // facing minus 90° (the `Ang16` grows counter-clockwise).
+            mx += cos;
+            my -= sin;
+        }
+        if input.strafe_right {
+            mx -= cos;
+            my += sin;
+        }
+        let mut moving = mx != 0.0 || my != 0.0;
+        if moving {
+            let length = (mx * mx + my * my).sqrt();
+            mx /= length;
+            my /= length;
+        }
+
+        // A press of the left or right button starts a step.
+        if (step_left || step_right)
+            && player.step.is_none()
+            && !player.is_falling()
+            && !player.is_jumping()
+        {
+            let direction = if step_left { (cos, -sin) } else { (-cos, sin) };
+            player.step = Some(StepState {
+                direction,
+                remaining: PLAYER_STRAFE_STEP,
+            });
+        }
+        // A step that is still running keeps the ped moving, even when the
+        // button was released already.
+        if !moving {
+            if let Some(step) = player.step {
+                mx = step.direction.0;
+                my = step.direction.1;
+                moving = true;
+            }
+        }
+
+        // Collect ped positions before moving the player, so the collision
+        // check does not borrow `self.peds` mutably and immutably at once.
+        let ped_positions: Vec<(f32, f32, f32)> =
+            self.peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
+
+        // `Char::ManageZCoordAndSlopes_548590` follows the ground with the
+        // feet; the engine does that during the movement, so the height is
+        // up to date when the fall check looks at it.
+        //
+        // A drop of more than a step is not followed: walking off a ledge
+        // is the fall's job, and a jump flies over the gap below it.
+        if !player.is_falling() {
+            if let Some(z) = gmp_map.ground_z_near(player.x, player.y, player.z) {
+                // Follow ground within step-up/step-down range (MAX_STEP_UP = 0.5 tiles)
+                let dz = z - player.z;
+                if dz >= -crate::map::MAX_STEP_UP && dz <= crate::map::MAX_STEP_UP {
+                    player.z = z;
+                }
+            }
+        }
+
+        if player.is_falling() {
+            // The fall state owns the ped: it drifts forward and drops (on
+            // the logic tick, see `fall_step`).
+        } else if player.is_jumping() {
+            // A jumping ped keeps moving along its facing at the jump
+            // speed: `Char::DoJump_5454D0` sets `field_38_velocity` to
+            // `gRunOrJumpSpeed_6FD7D0` (4/64 of a tile per logic tick)
+            // and `Char::state_0_54DDF0` holds it there for the whole
+            // jump, no matter which way the player is steering.
+            //
+            // The jump ignores a missing ground - it is a leap over gaps -
+            // but walls still stop the ped.  Whether the other side is
+            // reached is decided when the jump ends: only then does the
+            // engine look for ground and start a fall
+            // (`Char::state_0_54DDF0`: "A jumping ped only starts falling
+            // once the jump is over").
+            let (sin, cos) = player.angle.to_radians().sin_cos();
+            // The jump follows the direction the ped is walking in; when it
+            // is standing still that is its facing.
+            let (dx, dy) = if moving { (mx, my) } else { (sin, cos) };
+            let step = PLAYER_WALK_SPEED * dt;
+            // The jump flies over the parked cars: the sprite collision
+            // check is skipped while the ped is jumping, so an empty list
+            // of cars is passed here.
+            let (x, y) = try_move_with_ground(
+                gmp_map,
+                &[],
+                player.x,
+                player.y,
+                player.z,
+                dx * step,
+                dy * step,
+                false,
+            );
+            // `Char::CheckCollisionsAndUpdateAnim_54DD70`: the sprite
+            // collision check is skipped while the ped is jumping, so the
+            // jumping ped passes over the pedestrians, the parked cars and
+            // the objects.  Only the walls stop it.
+            player.x = x;
+            player.y = y;
+        } else {
+            // The engine looks 3/16 of a tile ahead of the ped: when
+            // there is no ground there the ped falls - even when it stands
+            // still at the edge.  It looks along the direction the ped
+            // walks, which is the facing when it stands still.
+            let ahead = if moving { (mx, my) } else { (sin, cos) };
+            if falls_ahead(gmp_map, player.x, player.y, player.z, ahead) {
+                player.start_fall(ahead);
+            }
+
+            if moving {
+                if !player.is_falling() {
+                    // `Char::state_0_54DDF0` ramps the velocity up to
+                    // `field_3C_run_or_jump_speed` by 1/256 of a tile per
+                    // tick.
+                    //
+                    // The ped runs when it walks forward or back and
+                    // side-steps when only the left or right button is
+                    // held - the walk speed is also the threshold between
+                    // the walk and the run animation.
+                    let only_strafe = (input.strafe_left || input.strafe_right)
+                        && !input.forward
+                        && !input.backward;
+                    let max_speed = if only_strafe {
+                        PLAYER_STRAFE_SPEED
+                    } else {
+                        PLAYER_WALK_SPEED
+                    };
+                    player.speed = (player.speed + PLAYER_SPEED_ACCEL * dt).min(max_speed);
+                    // A step always covers its full distance.
+                    if player.step.is_some() {
+                        player.speed = player.speed.max(PLAYER_STRAFE_SPEED);
+                    }
+                    let mut step = player.speed * dt;
+                    // The step is exactly as long as it is.
+                    if let Some(state) = player.step.as_mut() {
+                        step = step.min(state.remaining);
+                    }
+                    let (x, y) = try_move(
+                        gmp_map,
+                        &self.parked_cars,
+                        player.x,
+                        player.y,
+                        player.z,
+                        mx * step,
+                        my * step,
+                    );
+                    // `Char::HandlePedCollision_548BD0`: the player pushes the
+                    // ped it walks into aside - the engine only repels the
+                    // other ped, the player is not blocked by a pedestrian.
+                    // The ped is pushed to the side, so the player's front
+                    // is cleared (see `ped_repulsion_angle`).
+                    if let Some(index) = ped_blocks_move_index(&ped_positions, None, x, y, player.z)
+                    {
+                        let angle = ped_repulsion_angle(
+                            gmp_map,
+                            &self.peds,
+                            index,
+                            (mx, my),
+                            &self.parked_cars,
+                            (player.x, player.y),
+                        );
+                        set_ped_repulsion(&mut self.peds[index], angle);
+                    }
+                    player.x = x;
+                    player.y = y;
+                    if let Some(state) = player.step.as_mut() {
+                        state.remaining -= step;
+                        if state.remaining <= 0.0 {
+                            player.step = None;
+                        }
+                    }
+                }
+            } else {
+                // The engine clears the velocity as soon as the move
+                // direction is zero.
+                player.speed = 0.0;
+            }
+        }
+
+        // The same after the move: the feet follow the ground, but a
+        // falling ped owns its own height.
+        if !player.is_falling() {
+            if let Some(z) = gmp_map.ground_z_near(player.x, player.y, player.z) {
+                // Follow ground within step-up/step-down range (MAX_STEP_UP = 0.5 tiles)
+                let dz = z - player.z;
+                if dz >= -crate::map::MAX_STEP_UP && dz <= crate::map::MAX_STEP_UP {
+                    player.z = z;
+                }
+            }
+        }
+
+        // The jump animation runs on the game's 30 Hz logic tick
+        // (`Game::GetFrameDurationMs_4B8BB0` returns 33 ms); the tick itself
+        // is driven at the top of this function, together with the tile
+        // animations.
+
+        // The camera follows the player (`Camera::UpdateFollowPedCamera_436540`).
+        self.camera.follow_subject(player.x, player.y, player.z);
+
+        // The pickups the player walks over.
+        self.collect_pickups();
+    }
+}
