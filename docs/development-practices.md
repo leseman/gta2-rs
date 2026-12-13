@@ -49,7 +49,8 @@ src/
 ├── objects.rs           # Game objects
 ├── radio.rs             # Radio stations as continuous broadcasts (transmitters)
 ├── weapons.rs           # Weapon system
-├── sty.rs               # Style/sprites
+├── sty.rs               # Style/sprites: the sections, the palettes, the cars, the objects
+├── sty/                 # `fonts` (the fonts) + `sprites` (the sprites) + `deltas` (the damage deltas) + `tests`
 ├── scr.rs               # Level script (.scr) PARSER - no VM yet
 ├── save.rs              # Save/load
 └── tile_anim.rs         # Tile animations
@@ -323,6 +324,18 @@ keep `cargo test` at 268 passing.
       which makes it testable.
 - [ ] **Phase E** - New work, not a split: the mission script VM
       (`src/script_vm.rs`) and the traffic lights (inside `src/traffic.rs`)
+- [x] **Phase H** - Split `src/sty.rs` (2299 lines) into `src/sty.rs` (the
+      style file itself: the sections, the tile groups, the palettes, the
+      cars and the objects), `src/sty/fonts.rs` (`StyFontInfo`,
+      `FONT_CHARSET`, the glyphs), `src/sty/sprites.rs` (`parse_sprite` and
+      the other sprite decoders), `src/sty/deltas.rs` (`DeltaStore`,
+      `SpriteDelta`, `DeltaRun` - the `DELX`/`DELS` chunks) and
+      `src/sty/tests.rs` (the inline tests moved out).  The one
+      `impl StyFile` block became three.  The public paths of the crate
+      are the same: `sty/deltas.rs` and `sty/fonts.rs` are re-exported by
+      the parent (`pub use deltas::*; pub use fonts::*;`).  No behaviour
+      change: every moved item is the same text and the test count stays
+      at 654.
 - [x] **Phase G** - Split `src/game/menu.rs` (2526 lines) into
       `src/game/menu.rs` (the framework: the entries of a menu, the drawing
       of a menu and the screens that lead to the other ones),

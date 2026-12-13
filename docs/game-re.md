@@ -4584,8 +4584,8 @@ have 11 to 21 deltas.
 
 The damage lives in `src/cars/damage.rs` (`CarDamage`, `DamageArea`,
 `area_bit`, `car_flag`, `weapon_damage`, `wall_impulse`, `car_impulse`), the
-deltas of the style file in `src/sty.rs` (`DeltaStore`, `SpriteDelta`,
-`DeltaRun`, `StyFile::apply_damage_deltas`) and the effects in
+deltas of the style file in `src/sty/deltas.rs` (`DeltaStore`, `SpriteDelta`,
+`DeltaRun`) and `src/sty/sprites.rs` (`StyFile::apply_damage_deltas`) and the effects in
 `src/renderer/traffic.rs` (`damage_car`, `damage_car_hit`,
 `impact_damage_car`, `explode_car`, `count_down_wrecks`, `turn_to_wreck`,
 `repair_car`) and `src/renderer/combat.rs` (`spawn_car_fire`).

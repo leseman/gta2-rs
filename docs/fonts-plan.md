@@ -225,7 +225,7 @@ So the advance of a space is a property of the style file, not a constant:
 | `wil` / `ste` / `bil` 6 | 25 px | 42 px |
 
 `StyFont::space_advance(font)` and `StyFont::line_height(font)` implement this
-(`sty.rs::font_glyph_size` reads the `SPRX` entry).  The rebuild reads both
+(`sty/fonts.rs::font_glyph_size` reads the `SPRX` entry).  The rebuild reads both
 from the style file at run time, so the menu font gets the advance of the font
 it actually uses.
 
@@ -326,11 +326,11 @@ and the rebuild now matches it.
 
 ### Phase 1 — STY font metadata (foundation)
 
-Status: **implemented** in `sty.rs` (`StyFontInfo`, `fonts`,
+Status: **implemented** in `sty/fonts.rs` (`StyFontInfo`, `fonts`,
 `font_glyph_sprite_index`, `parse_font_glyph`, `font_char_glyph`,
 `font_char_sprite`) with headless tests for `wil`/`bil`/`ste` and `fstyle`.
 
-1. Add to `sty.rs`:
+1. Add to `sty/fonts.rs`:
    - `StyFontInfo { base: u16, size: u16 }` (or equivalent).
    - `StyFile::fonts() -> Vec<StyFontInfo>` parsing FONB (`u16 count`, then `count` × `u16 size`, cumulative base).
    - `font_glyph_sprite_index(font_id, glyph_index) -> Option<usize>` =
@@ -538,7 +538,12 @@ the pen by the width of the glyph, like the community generator does).
 
 ## References (in repo)
 
-- `src/sty.rs` — STY parsing, SPRB/SPRX/SPRG, `parse_sprite`, palettes.
+- `src/sty.rs` — STY parsing, SPRB/SPRX/SPRG, palettes, the cars and the
+  objects.
+- `src/sty/fonts.rs` — the fonts of the style file (`StyFontInfo`, `fonts`,
+  the glyphs).
+- `src/sty/sprites.rs` — the sprites of the style file (`parse_sprite`).
+- `src/sty/deltas.rs` — the `DELX`/`DELS` chunks (the deltas of the damage).
 - `src/sty_font.rs` — the bitmap font of the game and the egui fallback for
   the characters it does not have.
 - `src/game/menu.rs` — menu rendering (the bitmap font of `fstyle.sty`).
