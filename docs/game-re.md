@@ -2497,7 +2497,7 @@ player does not change at all, so the water and the falls cannot hurt the
 player either (§28.9).  The invisibility makes the player invisible: the
 peds of the world do not notice them.  The rebuild has no hostile peds yet,
 so only the look of the player changes - the sprite of the player is drawn
-in grey instead of its own colours (`renderer/player.rs`: `grey_pixels`).
+in grey instead of its own colours (`renderer/player/anim.rs`: `grey_pixels`).
 
 ### 33.6 The throwing: the distance, the fuse and the fire **[rebuild extension]**
 

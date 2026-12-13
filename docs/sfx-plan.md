@@ -55,7 +55,7 @@ small local scripts. The game binary was not launched for this research.
 
 - **Trigger**: the player's walking and running animation take a step on
   frames 0 and 3 of the six frame cycle while the ped moves
-  (`renderer/player.rs`; `Player::steps_taken`; `FrameAnim::tick`;
+  (`renderer/player/anim.rs`; `Player::steps_taken`; `FrameAnim::tick`;
   `FOOTSTEP_EVERY_FRAMES` = 3).  Two steps per cycle.  A ped in a car
   takes none.  `MapRenderer` reports `Footstep` events (`take_footsteps`):
   `surface`, the **surface group** of the lid tile of the block under

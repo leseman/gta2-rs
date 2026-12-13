@@ -36,6 +36,7 @@ src/
 ├── renderer/
 │   ├── mesh.rs          # Tile geometry, sprite decoding, the block mesh
 │   ├── player.rs        # Player character: movement, animation, physics helpers
+│   ├── player/          # `anim` (the animations) + `movement` + `life` + `world` + `render`
 │   ├── peds.rs          # Pedestrian population
 │   ├── traffic.rs       # Traffic cars: the types, the damage and the tick
 │   ├── traffic/         # `arrows` (the road arrows) + `spawn` (the spawner) + `drive` (the driving)
@@ -324,6 +325,20 @@ keep `cargo test` at 268 passing.
       which makes it testable.
 - [ ] **Phase E** - New work, not a split: the mission script VM
       (`src/script_vm.rs`) and the traffic lights (inside `src/traffic.rs`)
+- [x] **Phase I** - Split `src/renderer/player.rs` (2188 lines) into
+      `src/renderer/player.rs` (the player itself: the struct, the sprites,
+      the constants and the weapons), `src/renderer/player/anim.rs` (the
+      frames, the states and the timers of the animations),
+      `src/renderer/player/movement.rs` (the speeds, the collision and the
+      fall), `src/renderer/player/life.rs` (the health, the armour, the
+      money and the hospital), `src/renderer/player/world.rs` (the pickups,
+      the tick and the respawn) and `src/renderer/player/render.rs` (the
+      drawing of the player).  The items that the rest of the renderer
+      used (`FrameAnim`, `PlayerFrame`, `fall_step`, the speeds, ...) are
+      re-exported by the parent with a glob
+      (`pub(in crate::renderer) use anim::*;`), so the paths of the crate
+      do not change.  No behaviour change: every moved item is the same
+      text and the test count stays at 654.
 - [x] **Phase H** - Split `src/sty.rs` (2299 lines) into `src/sty.rs` (the
       style file itself: the sections, the tile groups, the palettes, the
       cars and the objects), `src/sty/fonts.rs` (`StyFontInfo`,
