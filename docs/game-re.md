@@ -4598,6 +4598,113 @@ The gaps: the blast damage of an explosion on the cars around it
 (`Object_5C`), the damage of the script (`miss2_0x11C`) and the repair of the
 cars by the script (`Car::RemoveAllDamage_43A600`) are not in.
 
+### 37.18 The u-turn of the traffic at (107,119) of `ste.gmp`
+
+The user found a traffic car that drove north on the road at x = 107..108 of
+the bonus stage `ste.gmp`, turned around at (107,119) and drove south again.
+The tile (107,119) and its neighbour (108,119) carry the green arrows "up and
+left" (`0x05`), and there is no road to the west there.
+
+**The map of the place.**  The road runs from x = 105 to x = 108: the tiles
+x = 105 and x = 106 carry the arrow "down" (`0x08`, the lane of the traffic
+that drives south) and the tiles x = 107 and x = 108 carry the arrow "up"
+(`0x04`).  Every row between the junctions has the plain arrows, except the
+row y = 119, where the two tiles of the northbound carriageway carry the
+stray arrow "left" as well.  The `RGEN` graph of the stage knows three
+junctions on this road:
+
+- the junction 102 at (105,107)..(108,108) with a road to the north (78), to
+  the south (112) and to the west (101), but none to the east;
+- the junction 112 at (105,111)..(108,114) with a road to the north (102), to
+  the south (123) and to the east (105), but **none to the west**: the road
+  that leaves the junction to the west does not exist, the pavement starts at
+  x = 104;
+- the junction 123 at (105,127)..(108,130) with a road to the north (112) and
+  to the west (130).
+
+The tiles of the junction 112 are (106,111) and (106,112) with "left and
+down" (`0x09`), (107,111) and (107,112) with "up and left" (`0x05`), (107,113)
+and (107,114) with "up and right" (`0x06`) and (105,113) and (105,114) with
+"right and down" (`0x0A`).  The lane that drives west comes from the east
+(x = 109..112), crosses the junction and ends by turning south at (105,111).
+
+**The engine can do it.**  `CarAI::TrySetTargetDirectionFromArrows_447D40`
+(`Source/CarAI.cpp:414`) reads the arrows of the block in front of the car and
+nothing else:
+
+- the case of the car that drives north (`:420-461`) takes the turn the car
+  has planned (`IsTurnLeft` is the turn to the **right** of the driver, so it
+  reads the arrow "right" and sets the target "east"; `IsTurnRight` reads the
+  arrow "left" and sets the target "west");
+- the case of the car that drives west (`:555-592`) sets the target "south"
+  when the green arrows of the block are exactly "down" (`0x08`).
+
+`CarAI::ChooseRandomTurn_4537D0` (`Source/CarAI.cpp:5099`) picks the turn of
+the car at random every time the block half a tile ahead of it is a road
+(`CheckRoadAhead_448770`, `Source/CarAI.cpp:922-930`), and the flag of the
+turn stays until the turn is over (`ClearSteeringIfTurning_4538B0`,
+`Source/CarAI.cpp:5115`).  So the chain of the u-turn is:
+
+1. the car plans the turn to the west (the random turn) and the block
+   (108,119) has the arrow "left": the target of the car is "west";
+2. the car turns west and crosses the lane of the oncoming traffic;
+3. the block (105,119) has the arrow "down" and nothing else: the target of
+   the car is "south" - the car drives back the way it came.
+
+The arrows of a block mark the lanes that **pass through** it, and a lane may
+end in a block whose arrows still carry it: the westbound lane of the
+junction 112 crosses (108,111), (107,111) and (106,111) and ends by turning
+south at (105,111).  A block with an arrow is therefore no proof that the
+road goes that way.
+
+**The route of the rebuild.**  The rebuild uses the route of the map
+(`RouteFinder::FindOffScreenRoute_58A130`) for the ordinary traffic as well,
+and it planned the turn at the next junction with it
+(`CarAI::PlanTurnAtNextJunction_447710`, `Source/CarAI.cpp:158`).  The engine
+only uses the route for the cars that follow one (the police) and for the
+spawner (`CarManager::SpawnCarOnRoadNetwork`, `Source/Car.cpp:1179`), which
+drives the route **backwards**: the engine stores it reversed
+(`RouteFinder::StoreRouteReversed_589F70`) and the spawner puts the car at
+the far end of it.  The rule of the engine for the first step of the search,
+`RouteFinder::InitSearchWithDirection_5895C0` (`Source/RouteFinder.cpp:712`),
+is the rule of that spawner: a car that drives north takes the link to the
+south when the junction has one.  The route of the rebuild therefore led
+**back** to the camera, and `PlanTurnAtNextJunction` planned the turn of the
+car in the wrong direction.
+
+#### What the rebuild does with it
+
+The rebuild asks the road network before it turns (`src/renderer/traffic/ai.rs`):
+
+- at a junction of the `RGEN` graph the car may only take the roads of the
+  junction - the link of the junction in the direction of the turn has to be
+  open;
+- outside a junction the lane in the direction of the turn has to be there:
+  the next tile **and** the one behind it have to be roads that carry the
+  green arrow of the turn.  One tile is not enough: the tile (107,119) of
+  `ste.gmp` carries the stray arrow "left" as well, but the tile behind it -
+  (106,119) - is the lane of the traffic that drives south.
+
+The rule refuses the u-turn at (107,119): the lane to the west does not
+continue.
+
+The rebuild also refuses the turn that leaves a junction through the arm the
+car came from (`turn_is_a_u_turn`): a car that drives north turns west in the
+junction 102 and then south in the same junction, so that it ends up in the
+lane of the oncoming traffic.  The engine has no such rule.
+
+The route of the rebuild now leads the way the car drives: the first step of
+the search is the link in the direction of the car (`InitSearchWithDirection`
+is the rule of the spawner, the rebuild uses the route to plan the turn at
+the next junction), and the position in the route is only counted up when
+the car has **passed** the junction, so that the junction ahead of the car
+stays the junction it plans its turn at.
+
+The deviations from the engine are listed in `docs/cars-traffic-plan.md`
+(Phase 4).  The regressions are in `src/renderer/traffic/ai.rs`:
+`the_road_decides_if_a_turn_is_possible` and
+`the_traffic_drives_on_at_the_stray_arrow_of_ste`.
+
 ## 38. The credits roll **[implemented in gta2-rs]**
 
 The roll of the credits is not hard-coded in the original game: it is read

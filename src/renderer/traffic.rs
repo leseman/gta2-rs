@@ -195,6 +195,14 @@ pub(super) struct TrafficState {
     pub(super) route_idx: i32,
     /// The position in the route (`CarAI::mRoutePos`).
     pub(super) route_pos: usize,
+    /// The junction the car drives into and the direction it drives in.
+    ///
+    /// The rebuild remembers it to refuse the turn that leads the car back
+    /// through the arm of the junction it came from - the u-turn of the
+    /// traffic.  The engine has no such rule: its cars turn west in a
+    /// junction and then south in the same junction, so that they drive
+    /// back the way they came.
+    pub(super) junction_entry: Option<(u16, u8)>,
 }
 
 impl TrafficState {
@@ -227,6 +235,7 @@ impl TrafficState {
             route: Vec::new(),
             route_idx: -1,
             route_pos: 0,
+            junction_entry: None,
         }
     }
 }

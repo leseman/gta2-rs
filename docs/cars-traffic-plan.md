@@ -29,7 +29,10 @@ Traffic is a **partial implementation**, not an engine-faithful one:
   (`src/renderer/traffic/ai.rs`) writes their pedals and their steering wheel,
   and the traffic keeps to its lane, follows the arrows of the road, brakes
   for the cars and the pedestrians in its way and plans its turns with the
-  junction graph of the map (`src/renderer/traffic/route.rs`).
+  junction graph of the map (`src/renderer/traffic/route.rs`).  The road
+  network decides if a turn is possible, so the traffic does not turn into a
+  direction the road does not go to and does not drive back the way it came
+  (`docs/game-re.md` §37.18).
 - The player can **take a car away from its driver**: the AI of the car is
   gone, the car keeps its speed and becomes the physics of the player, the
   driver gets out and runs away, and the player gets the score of the car
@@ -68,7 +71,7 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 646 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 652 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -280,6 +283,23 @@ The first ten defects were found by the review of the traffic; the ones with a
     `the_car_drives_in_the_tunnel_under_the_road_at_130_242` and
     `the_car_drives_through_the_tunnel_under_the_railway` in
     `src/renderer/slope_tests.rs`.
+
+19. **[fixed] The traffic makes a u-turn at a block with a stray arrow.**
+    The user found a traffic car that drove north on the road at x = 107..108
+    of the bonus stage `ste.gmp`, turned around at (107,119) and drove south
+    again.  The tiles (107,119) and (108,119) carry the green arrows "up and
+    left", but there is no road to the west there.  The engine reads the
+    arrows of the block and nothing else
+    (`CarAI::TrySetTargetDirectionFromArrows_447D40`), so its traffic can
+    turn into a direction the road does not go to and drive back the way it
+    came.  The rebuild asks the road network before it turns (the links of
+    the junction of the `RGEN` graph, the lane of the turn outside a
+    junction) and refuses the turn that leaves a junction through the arm
+    the car came from.  The route of the rebuild also leads the way the car
+    drives now: the rule of the engine for the first step of the search is
+    the rule of the spawner, which drives the route backwards.  The details
+    are in `docs/game-re.md` §37.18, the regressions in
+    `src/renderer/traffic/ai.rs`.
 
 ## Phased plan
 
@@ -685,6 +705,66 @@ writes the fields of the physics itself.
 - The cars that no player can see any more are recycled
   (`Car::DespawnSoon_421490`) and the collision with the map and with the
   other cars stops them (`CarPhysics::ProcessCollisionAndClampVelocity_55F280`).
+
+**The u-turn of the traffic at (107,119) of `ste.gmp`** (the follow-up of
+Phase 4).  The user found a traffic car that drove north on the road at
+x = 107..108, turned around at (107,119) and drove south again.  The tiles
+(107,119) and (108,119) carry the green arrows "up and left" (`0x05`), but
+there is no road to the west there: the tile (106,119) is the lane of the
+traffic that drives south and the pavement starts at x = 104.  The findings of
+the original sources and the deviations of the rebuild (the details are in
+`docs/game-re.md` §37.18):
+
+- **The arrows of a block are not a proof that the road goes that way.**  The
+  arrows mark the lanes that **pass through** the block, and a lane may end
+  in a block whose arrows still carry it: the westbound lane of the junction
+  112 crosses (108,111), (107,111) and (106,111) and ends by turning south at
+  (105,111).  `CarAI::TrySetTargetDirectionFromArrows_447D40`
+  (`reG2/Source/CarAI.cpp:414`) reads the arrows of the block and nothing
+  else, so the traffic of the engine can drive over the pavement and turn
+  back at a block with a stray arrow.  *The rebuild asks the road network
+  before it turns* (`turn_is_possible` in `src/renderer/traffic/ai.rs`):
+  - at a junction of the `RGEN` graph the car may only take the roads of the
+    junction - the link of the junction in the direction of the turn has to be
+    open (the junction 112 of `ste.gmp` has no road to the west);
+  - outside a junction the lane in the direction of the turn has to be there:
+    the next tile **and** the one behind it have to be roads that carry the
+    green arrow of the turn.  One tile is not enough: the tile (107,119)
+    carries the stray arrow "left" as well, but the tile behind it -
+    (106,119) - is the lane of the traffic that drives south.
+- **A car may not leave a junction through the arm it came from.**  The
+  engine has no such rule: a car that drives north turns west in the junction
+  102 and then south in the same junction, so that it ends up in the lane of
+  the oncoming traffic - the u-turn moves twelve tiles north.  *The rebuild
+  remembers the junction the car drives into and the direction it drives in*
+  (`TrafficState::junction_entry`) and refuses the turn that would lead the
+  car back the way it came (`turn_is_a_u_turn`).
+- **The route of the rebuild leads the way the car drives.**  The rule of the
+  engine for the first step of the search,
+  `RouteFinder::InitSearchWithDirection_5895C0` (`reG2/Source/RouteFinder.cpp:712`),
+  is the rule of the spawner: the engine stores the route reversed
+  (`StoreRouteReversed_589F70`) and puts the car at the far end of it
+  (`CarManager::SpawnCarOnRoadNetwork`, `reG2/Source/Car.cpp:1179`), so a
+  car that drives north takes the link to the south.  The rebuild uses the
+  route to plan the turn at the next junction, so *the first step of the
+  search is the link in the direction of the car*.  The position in the route
+  is only counted up when the car has **passed** the junction, so that the
+  junction ahead of the car stays the junction it plans its turn at
+  (`advance_route`).
+- **The random turn of the engine is kept until the turn is over.**
+  `PlanTurnAtNextJunction_447710` clears the flags of the turn before its
+  switch, but the ordinary traffic of the engine has no route at all: its
+  turn is the random one of `ChooseRandomTurn_4537D0`
+  (`reG2/Source/CarAI.cpp:5099`), and the engine keeps it until the turn is
+  over (`ClearSteeringIfTurning_4538B0`, `reG2/Source/CarAI.cpp:5115`).  *The
+  rebuild keeps the random turn when the route leads straight on*, so that the
+  car may still turn where the road allows it.
+
+The regressions are in `src/renderer/traffic/ai.rs`:
+`the_road_decides_if_a_turn_is_possible` (the road of `ste.gmp` decides if a
+turn is possible) and `the_traffic_drives_on_at_the_stray_arrow_of_ste` (the
+traffic of `ste.gmp` drives north to the junction and does not cross the lane
+of the oncoming traffic).
 
 **The smoothness of the traffic** (the follow-up of Phase 4).  The first
 version of the traffic drove at the top speed of its model, left its lane and

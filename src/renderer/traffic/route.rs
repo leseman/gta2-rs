@@ -519,6 +519,16 @@ impl<'a> RouteFinder<'a> {
     ///
     /// The search starts at the junction of the point and its first step
     /// goes into the given direction.
+    ///
+    /// **The rebuild takes the first step in the direction the car drives.**
+    /// The rule of the engine is the rule of the spawner: the route of the
+    /// engine leads *back* to the camera, because the engine stores the
+    /// route reversed (`StoreRouteReversed_589F70`) and spawns the car at
+    /// the far end of it (`CarManager::SpawnCarOnRoadNetwork`,
+    /// `Car.cpp:1195`).  The rebuild uses the route to plan the turn at the
+    /// next junction, so the route has to lead the way the car drives: the
+    /// first link is the one in the direction of the car, then the turn to
+    /// the right, the turn to the left and the way back.
     fn init_search_with_direction(
         &mut self,
         x: u8,
@@ -568,53 +578,45 @@ impl<'a> RouteFinder<'a> {
         );
         let child = match direction {
             arrow_direction::UP => {
-                if south == 0 {
-                    if east != 0 {
-                        Some((east, junction.east.length))
-                    } else if west != 0 {
-                        Some((west, junction.west.length))
-                    } else {
-                        Some((north, junction.north.length))
-                    }
+                if north != 0 {
+                    Some((north, junction.north.length))
+                } else if east != 0 {
+                    Some((east, junction.east.length))
+                } else if west != 0 {
+                    Some((west, junction.west.length))
                 } else {
                     Some((south, junction.south.length))
                 }
             }
             arrow_direction::DOWN => {
-                if north == 0 {
-                    if east != 0 {
-                        Some((east, junction.east.length))
-                    } else if west != 0 {
-                        Some((west, junction.west.length))
-                    } else {
-                        Some((south, junction.south.length))
-                    }
+                if south != 0 {
+                    Some((south, junction.south.length))
+                } else if east != 0 {
+                    Some((east, junction.east.length))
+                } else if west != 0 {
+                    Some((west, junction.west.length))
                 } else {
                     Some((north, junction.north.length))
                 }
             }
             arrow_direction::RIGHT => {
-                if west == 0 {
-                    if south != 0 {
-                        Some((south, junction.south.length))
-                    } else if north != 0 {
-                        Some((north, junction.north.length))
-                    } else {
-                        Some((east, junction.east.length))
-                    }
+                if east != 0 {
+                    Some((east, junction.east.length))
+                } else if south != 0 {
+                    Some((south, junction.south.length))
+                } else if north != 0 {
+                    Some((north, junction.north.length))
                 } else {
                     Some((west, junction.west.length))
                 }
             }
             _ => {
-                if east == 0 {
-                    if south != 0 {
-                        Some((south, junction.south.length))
-                    } else if north != 0 {
-                        Some((north, junction.north.length))
-                    } else {
-                        Some((west, junction.west.length))
-                    }
+                if west != 0 {
+                    Some((west, junction.west.length))
+                } else if south != 0 {
+                    Some((south, junction.south.length))
+                } else if north != 0 {
+                    Some((north, junction.north.length))
                 } else {
                     Some((east, junction.east.length))
                 }

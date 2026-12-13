@@ -43,7 +43,7 @@ use super::route::{RouteFinder, ARROW_GREEN};
 use super::*;
 use crate::cars::physics::angle_delta;
 use crate::cars::CarPhysics;
-use crate::map::{BlockInfo, GmpMap, RouteGraph};
+use crate::map::{BlockInfo, BlockType, GmpMap, RouteGraph, RouteJunction};
 use crate::renderer::car::{boxes_overlap, CarBox};
 
 /// The lane centre: the part of the tile between 0.4 and 0.6.
@@ -373,6 +373,203 @@ fn try_set_target_direction_from_arrows(state: &mut TrafficState, arrows: u8, th
     true
 }
 
+/// The junction of the road network that covers the tile.
+///
+/// The junction 0 of the graph is the empty one the engine uses as the "no
+/// junction" answer, and a junction of the type 2 is not usable with the
+/// green arrows (`RouteFinder::Junction::IsUsableWithArrowType_588580`).
+fn junction_at(graph: &RouteGraph, x: u8, y: u8) -> Option<(u16, &RouteJunction)> {
+    graph
+        .junctions
+        .iter()
+        .enumerate()
+        .find(|(index, junction)| {
+            *index != 0
+                && junction.is_usable_with_arrow_type(ARROW_GREEN)
+                && junction.contains_point(x, y)
+        })
+        .map(|(index, junction)| (index as u16, junction))
+}
+
+/// The direction that is the opposite of a direction.
+fn opposite_direction(direction: u8) -> u8 {
+    match direction {
+        ROAD_UP => ROAD_DOWN,
+        ROAD_DOWN => ROAD_UP,
+        ROAD_RIGHT => ROAD_LEFT,
+        ROAD_LEFT => ROAD_RIGHT,
+        _ => 0,
+    }
+}
+
+/// The junction the car drives into.
+///
+/// The rebuild remembers the junction and the direction the car drives in,
+/// so that it can refuse the turn that leads the car back through the arm
+/// of the junction it came from.
+fn update_junction_entry(state: &mut TrafficState, graph: &RouteGraph, physics: &CarPhysics) {
+    let x = physics.x.floor().clamp(0.0, 255.0) as u8;
+    let y = physics.y.floor().clamp(0.0, 255.0) as u8;
+    match junction_at(graph, x, y) {
+        Some((index, _)) => {
+            if state.junction_entry.map(|(junction, _)| junction) != Some(index) {
+                // The car has entered a new junction.
+                state.junction_entry = Some((index, state.direction));
+            }
+        }
+        None => {
+            // The car is between the junctions.  The junction it drives into
+            // is kept while it turns: the turn is planned before the car
+            // reaches the junction.
+            if !state.turning {
+                state.junction_entry = None;
+            }
+        }
+    }
+}
+
+/// Is the turn a u-turn in the junction?
+///
+/// The engine can make the traffic turn back the way it came: a car that
+/// drives north turns west in the junction 102 of `ste.gmp` and then south
+/// in the same junction, so that it ends up in the lane of the oncoming
+/// traffic.  The rebuild refuses the turn that leaves the junction through
+/// the arm the car came from.
+fn turn_is_a_u_turn(
+    state: &TrafficState,
+    graph: &RouteGraph,
+    x: i32,
+    y: i32,
+    direction: u8,
+) -> bool {
+    let Some((entry_junction, entry_direction)) = state.junction_entry else {
+        return false;
+    };
+    if !(0..=255).contains(&x) || !(0..=255).contains(&y) {
+        return false;
+    }
+    // The check only applies while the car is in the junction it entered.
+    let Some((index, _)) = junction_at(graph, x as u8, y as u8) else {
+        return false;
+    };
+    index == entry_junction && opposite_direction(direction) == entry_direction
+}
+
+/// The junction the car drives into when it plans its turn.
+///
+/// The turn is planned before the car reaches the junction, so the
+/// direction the car drives in is the direction it enters the junction
+/// with.
+fn remember_junction(state: &mut TrafficState, graph: &RouteGraph, x: i32, y: i32) {
+    if !(0..=255).contains(&x) || !(0..=255).contains(&y) {
+        return;
+    }
+    let Some((index, _)) = junction_at(graph, x as u8, y as u8) else {
+        return;
+    };
+    if state.junction_entry.map(|(junction, _)| junction) != Some(index) {
+        state.junction_entry = Some((index, state.direction));
+    }
+}
+
+/// Is there a road in the direction the car wants to drive to?
+///
+/// The arrows of the map are not enough to tell whether a turn is possible:
+/// the tiles (107,119) and (108,119) of `ste.gmp` carry the arrow "up and
+/// left", but the road does not go to the west there.  A car that follows
+/// the arrow alone crosses the lane of the oncoming traffic and turns back
+/// on it: it looks like a u-turn.
+///
+/// The rebuild asks the road network:
+///
+/// * at a junction of the `RGEN` graph the car may only take the roads of
+///   the junction - the links of the junction are the roads that leave it;
+/// * outside a junction the lane in the direction of the turn has to be
+///   there: the next tile *and* the one behind it have to be roads that
+///   carry the green arrow of the turn.  One tile is not enough: the tile
+///   (107,119) of `ste.gmp` carries the stray arrow "left" too, but the
+///   tile behind it - (106,119) - is the lane of the traffic that drives
+///   south.
+///
+/// This is a **deviation from the engine**: `TrySetTargetDirectionFromArrows_447D40`
+/// only looks at the arrow of the block, and the traffic of the engine
+/// drives over the pavement at the tiles with a stray arrow.
+fn turn_is_possible(
+    graph: &RouteGraph,
+    map: &GmpMap,
+    z: f32,
+    x: i32,
+    y: i32,
+    direction: u8,
+) -> bool {
+    if !(0..=255).contains(&x) || !(0..=255).contains(&y) {
+        return false;
+    }
+    if let Some((_, junction)) = junction_at(graph, x as u8, y as u8) {
+        let link = match direction {
+            ROAD_UP => junction.north,
+            ROAD_DOWN => junction.south,
+            ROAD_RIGHT => junction.east,
+            _ => junction.west,
+        };
+        return link.enabled;
+    }
+    let (dx, dy) = match direction {
+        ROAD_UP => (0, -1),
+        ROAD_DOWN => (0, 1),
+        ROAD_RIGHT => (1, 0),
+        _ => (-1, 0),
+    };
+    let bit = arrow_bit_for_direction(direction);
+    for step in 1..=2 {
+        let nx = x + dx * step;
+        let ny = y + dy * step;
+        if !(0..=255).contains(&nx) || !(0..=255).contains(&ny) {
+            return false;
+        }
+        let Some(block) = block_at_point(map, nx as f32, ny as f32, z) else {
+            return false;
+        };
+        if block.block_type() != BlockType::Road || block.arrows & bit == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// The arrows of a block ask for a turn - but does the road allow it?
+///
+/// The engine reads the arrows of the block and drives the turn
+/// (`TrySetTargetDirectionFromArrows_447D40`); the rebuild asks the road
+/// network first (see [`turn_is_possible`]), so that the car does not turn
+/// into a direction the road does not go to, and it refuses the turn that
+/// leads the car back the way it came (see [`turn_is_a_u_turn`]).
+fn turn_from_arrows(
+    state: &mut TrafficState,
+    graph: &RouteGraph,
+    map: &GmpMap,
+    z: f32,
+    block: &BlockInfo,
+    tile: (i32, i32),
+    physics: &CarPhysics,
+) -> bool {
+    if !try_set_target_direction_from_arrows(state, block.arrows, physics.theta) {
+        return false;
+    }
+    if !turn_is_possible(graph, map, z, tile.0, tile.1, state.target_direction) {
+        // The road does not go that way: the car drives on.
+        state.target_direction = 0;
+        return false;
+    }
+    let car_tile = (physics.x.floor() as i32, physics.y.floor() as i32);
+    if turn_is_a_u_turn(state, graph, car_tile.0, car_tile.1, state.target_direction) {
+        // The car would drive back the way it came: it drives on.
+        state.target_direction = 0;
+        return false;
+    }
+    true
+}
+
 /// `CarAI::CheckRoadAhead_448770`.
 ///
 /// The arrows of the block in front of the car decide where it drives to.
@@ -384,6 +581,7 @@ fn check_road_ahead(
     physics: &CarPhysics,
     z: f32,
     map: &GmpMap,
+    graph: &RouteGraph,
     rng: &mut PedRng,
 ) {
     // The distance of the arrow probe.
@@ -397,6 +595,9 @@ fn check_road_ahead(
     } else {
         probe_distance
     };
+
+    // The junction the car drives into.
+    update_junction_entry(state, graph, physics);
 
     // The half-ahead block: the engine plans a random turn on a road.
     let (half_x, half_y) = probe_point(physics, AI_HALF_PROBE);
@@ -429,30 +630,26 @@ fn check_road_ahead(
     // rebuild is wider than the turn of the engine, so the car has to
     // start it earlier to end up in the lane it drives to.
     if let Some(turn) = turn {
-        if try_set_target_direction_from_arrows(state, turn.arrows, physics.theta) {
+        let tile = (turn_x.floor() as i32, turn_y.floor() as i32);
+        if turn_from_arrows(state, graph, map, z, turn, tile, physics) {
             state.maneuver_active = 20;
             state.target_from_arrows = false;
             state.turning = true;
-            state.target_lane = Some(lane_of_turn(
-                turn_x.floor() as i32,
-                turn_y.floor() as i32,
-                state.target_direction,
-            ));
+            state.target_lane = Some(lane_of_turn(tile.0, tile.1, state.target_direction));
+            remember_junction(state, graph, tile.0, tile.1);
             return;
         }
     }
     // The engine reads the near block first and the far block only when the
     // near block does not ask for a turn (`CarAI.cpp:1029`).
     if let Some(near) = near {
-        if try_set_target_direction_from_arrows(state, near.arrows, physics.theta) {
+        let tile = (near_x.floor() as i32, near_y.floor() as i32);
+        if turn_from_arrows(state, graph, map, z, near, tile, physics) {
             state.maneuver_active = 20;
             state.target_from_arrows = false;
             state.turning = true;
-            state.target_lane = Some(lane_of_turn(
-                near_x.floor() as i32,
-                near_y.floor() as i32,
-                state.target_direction,
-            ));
+            state.target_lane = Some(lane_of_turn(tile.0, tile.1, state.target_direction));
+            remember_junction(state, graph, tile.0, tile.1);
             return;
         }
     } else {
@@ -460,7 +657,8 @@ fn check_road_ahead(
         return;
     }
     if let Some(far) = far {
-        if try_set_target_direction_from_arrows(state, far.arrows, physics.theta) {
+        let tile = (far_x.floor() as i32, far_y.floor() as i32);
+        if turn_from_arrows(state, graph, map, z, far, tile, physics) {
             // The engine only notes the turn of the far block
             // (`bTargetSetFromArrows`); the turn itself starts at the near
             // block.
@@ -1093,6 +1291,12 @@ fn new_route(
 /// (`CarAI::mRoutePos`), so its cars always look at the first two
 /// junctions of their route; the rebuild counts the position up, so that
 /// the car plans the turn at the junction it is in.
+///
+/// The route of the rebuild starts at the junction *ahead* of the car (the
+/// search of the engine starts at the junction of the segment the car is
+/// on), so the car has not passed the first junction of its route while it
+/// is still on the side it came from.  The rebuild compares the position
+/// of the car with the box of the junction to tell the two apart.
 fn advance_route(state: &mut TrafficState, finder: &RouteFinder, physics: &CarPhysics) {
     if state.route_idx < 0 {
         return;
@@ -1101,10 +1305,27 @@ fn advance_route(state: &mut TrafficState, finder: &RouteFinder, physics: &CarPh
     let y = physics.y.floor().clamp(0.0, 255.0) as u8;
     while state.route_pos + 1 < state.route.len() {
         let current = state.route[state.route_pos];
-        let inside = finder
-            .junction(current)
-            .is_some_and(|junction| junction.contains_point(x, y));
-        if inside {
+        let Some(junction) = finder.junction(current) else {
+            break;
+        };
+        if junction.contains_point(x, y) {
+            // The car is in the junction.
+            break;
+        }
+        // The car is between two junctions: the current one is the last
+        // junction the car has passed.
+        let next = state.route[state.route_pos + 1];
+        let direction = super::route::road_direction_of_arrow_direction(
+            finder.direction_to_junction(current, next),
+        );
+        let passed = match direction {
+            ROAD_UP => y < junction.min_y,
+            ROAD_DOWN => y > junction.max_y,
+            ROAD_RIGHT => x > junction.max_x,
+            ROAD_LEFT => x < junction.min_x,
+            _ => false,
+        };
+        if !passed {
             break;
         }
         state.route_pos += 1;
@@ -1131,8 +1352,6 @@ fn plan_turn_at_next_junction(state: &mut TrafficState, finder: &RouteFinder) {
         return;
     }
     let turn = finder.direction_to_junction(current, next);
-    state.turn_left = false;
-    state.turn_right = false;
     // The switch of the engine (`CarAI::PlanTurnAtNextJunction_447710`).
     //
     // The engine keeps the route in the order of
@@ -1144,8 +1363,17 @@ fn plan_turn_at_next_junction(state: &mut TrafficState, finder: &RouteFinder) {
     let next_direction = super::route::road_direction_of_arrow_direction(turn);
     if next_direction == 0 || next_direction == state.direction {
         // The route leads straight on.
+        //
+        // The engine clears the turn flags before the switch, but the
+        // ordinary traffic of the engine has no route at all: its turn is
+        // the random one of `ChooseRandomTurn_4537D0`, and the engine keeps
+        // it until a turn is over (`ClearSteeringIfTurning_4538B0`).  The
+        // rebuild keeps the random turn when the route leads straight on,
+        // so that the car may still turn where the road allows it.
         return;
     }
+    state.turn_left = false;
+    state.turn_right = false;
     // The direction to the right hand of the driver.
     let right = match state.direction {
         ROAD_UP => ROAD_RIGHT,
@@ -1267,7 +1495,7 @@ pub(in crate::renderer) fn traffic_inputs(
     };
 
     // 5. The arrows of the road (`CheckRoadAhead_448770`).
-    check_road_ahead(state, physics, z, map, rng);
+    check_road_ahead(state, physics, z, map, graph, rng);
 
     // 6. The steering (`ManageTrafficCarDirection_448CE0`).
     if let Some(steering) = manage_traffic_car_direction(state, physics, z, map, half_h) {
@@ -1470,6 +1698,131 @@ mod tests {
         assert!(
             off_road * 20 < ticks,
             "the cars stay on the road: {off_road} of {ticks} car ticks are off the road"
+        );
+    }
+
+    /// The map of the bonus stage `ste` and its road network.
+    fn ste_map() -> Option<(crate::map::GmpMap, crate::map::RouteGraph)> {
+        let data = std::fs::read(crate::test_data::data_file("ste.gmp")).ok()?;
+        let map = crate::map::parse_gmp(&data).ok()?;
+        let graph = crate::map::parse_route_graph(&data)?;
+        Some((map, graph))
+    }
+
+    /// The car of the traffic of the bonus stage (`ste.sty`, `nyc.gci`).
+    fn ste_car() -> Option<(crate::cars::ModelPhysics, crate::sty::StyCarInfo)> {
+        let sty_data = std::fs::read(crate::test_data::data_file("ste.sty")).ok()?;
+        let sty = crate::sty::StyFile::parse(&sty_data).ok()?;
+        let car_infos = sty.car_info()?;
+        let gci = std::fs::read(crate::test_data::data_file("nyc.gci")).ok()?;
+        let mut models = crate::cars::parse_gci(&gci).ok()?;
+        crate::cars::convert_mass(&mut models);
+        let model = models.iter().find(|m| m.model == 13)?.clone();
+        let info = car_infos.iter().find(|c| c.model == 13)?.clone();
+        Some((model, info))
+    }
+
+    /// The road of the bonus stage decides whether a turn is possible.
+    ///
+    /// The tiles (107,119) and (108,119) of `ste.gmp` carry the green
+    /// arrows "up and left", but the road does not go to the west there:
+    /// the tile (106,119) is the lane of the traffic that drives south and
+    /// the tile (105,119) is the second one.  A car that follows the arrow
+    /// alone crosses the lane of the oncoming traffic and turns back on it
+    /// at (105,119): it looks like a u-turn.
+    ///
+    /// The road to the east of the junction 112 at (107,113) is a real one:
+    /// the car may turn there.
+    #[test]
+    fn the_road_decides_if_a_turn_is_possible() {
+        let Some((map, graph)) = ste_map() else {
+            return; // The game data is not there.
+        };
+        // The stray arrow of (108,119): the road does not go to the west.
+        assert!(
+            !turn_is_possible(&graph, &map, 2.0, 108, 119, ROAD_LEFT),
+            "there is no road to the west at (108,119)"
+        );
+        assert!(
+            !turn_is_possible(&graph, &map, 2.0, 107, 119, ROAD_LEFT),
+            "there is no road to the west at (107,119)"
+        );
+        // The road to the north of the junction: the car may drive on.
+        assert!(
+            turn_is_possible(&graph, &map, 2.0, 108, 120, ROAD_UP),
+            "the road to the north continues"
+        );
+        // The junction 112 has a road to the east and none to the west.
+        assert!(
+            turn_is_possible(&graph, &map, 2.0, 107, 113, ROAD_RIGHT),
+            "the junction has a road to the east"
+        );
+        assert!(
+            !turn_is_possible(&graph, &map, 2.0, 107, 111, ROAD_LEFT),
+            "the junction has no road to the west"
+        );
+    }
+
+    /// The traffic of the bonus stage drives on at the stray arrow of
+    /// (107,119).
+    ///
+    /// The car has to drive north to the junction at (105,111)..(108,114)
+    /// and it may not drive back the way it came: the engine turns the car
+    /// west at the stray arrow and then south, so that it ends up in the
+    /// lane of the oncoming traffic.
+    #[test]
+    fn the_traffic_drives_on_at_the_stray_arrow_of_ste() {
+        let Some((map, graph)) = ste_map() else {
+            return; // The game data is not there.
+        };
+        let Some((model, info)) = ste_car() else {
+            return; // The game data is not there.
+        };
+        let half_w = info.w as f32 / 128.0;
+        let half_h = info.h as f32 / 128.0;
+        let mut physics = crate::cars::car_physics(&model, &info, false);
+        // The lane to the north of the road at x = 107..108.
+        physics.place(108.5, 122.0, 180.0);
+        physics.z = 2.0;
+        let mut state = TrafficState::new(ROAD_UP, 0.3, 0.0);
+        // The seed 2 makes the car plan the turn to the west that the
+        // stray arrow asks for.
+        let mut rng = PedRng(2);
+        let mut min_y = physics.y;
+        let mut min_x = physics.x;
+        for _ in 0..200 {
+            let input = traffic_inputs(
+                &mut state,
+                &mut physics,
+                2.0,
+                &map,
+                &graph,
+                &[],
+                &mut rng,
+                (95.0, 100.0, 120.0, 125.0),
+                half_w,
+                half_h,
+                0,
+            );
+            physics.forward_gas = input.forward_gas;
+            physics.foot_brake = input.foot_brake;
+            physics.backward_gas = false;
+            physics.coasting = input.coasting;
+            physics.hand_brake = input.hand_brake;
+            physics.turn_direction = input.turn_direction;
+            physics.step();
+            min_y = min_y.min(physics.y);
+            min_x = min_x.min(physics.x);
+        }
+        assert!(
+            min_y < 115.0,
+            "the car drives north to the junction: it stopped at y {:.2}",
+            min_y
+        );
+        assert!(
+            min_x > 107.0,
+            "the car does not cross the lane of the oncoming traffic: it drove to x {:.2}",
+            min_x
         );
     }
 

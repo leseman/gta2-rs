@@ -7339,12 +7339,18 @@ fn the_traffic_car_brakes_for_the_car_in_front() {
 ///
 /// The arrows of the block in front of the car say where it drives to
 /// (`CarAI::TrySetTargetDirectionFromArrows_447D40`).
+///
+/// The rebuild asks the road network before it turns: the lane the car
+/// turns into has to be there (`traffic/ai.rs`, `turn_is_possible`).  The
+/// road of the test therefore continues to the east.
 #[test]
 fn the_traffic_car_turns_where_the_road_asks_for_it() {
     // A road to the north that asks for the right at the tile (100, 118).
     let roads: Vec<(i32, i32, u8)> = (110..125)
         .map(|y| (100, y, BLOCK_ARROW_UP))
         .chain(std::iter::once((100, 118, BLOCK_ARROW_RIGHT)))
+        // The road to the east the car turns into.
+        .chain([(101, 118, BLOCK_ARROW_RIGHT), (102, 118, BLOCK_ARROW_RIGHT)])
         .collect();
     let map = traffic_map(&roads);
     let mut renderer = traffic_renderer();
