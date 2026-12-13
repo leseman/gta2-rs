@@ -89,7 +89,7 @@ cargo test --lib write_the_maps_of_the_areas -- --ignored
 
 - `area_map.rs`: the picture of the map has the size of the grid, a cell
   without any ground is black.
-- `game/tests.rs`: the pause menu offers the map, the screen of the map goes
+- `game/tests/frontend.rs`: the pause menu offers the map, the screen of the map goes
   back to the pause menu, the areas have the names of the districts, loading
   an area builds its map (the last one needs the data of the original game,
   so it is ignored).

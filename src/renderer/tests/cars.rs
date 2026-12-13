@@ -1,0 +1,1297 @@
+//! The tests of the cars: the driving, the damage, the fire and the wreck.
+
+use super::common::*;
+use crate::renderer::peds::PedKind;
+use crate::renderer::powerups::{PowerUp, POWERUP_DURATION};
+use crate::renderer::traffic::arrows::{ROAD_DOWN, ROAD_LEFT};
+use crate::renderer::traffic::CarKind;
+use crate::renderer::*;
+
+/// The parked cars that were destroyed are back after the death.
+///
+/// The engine leaves a burning wreck behind (`Car::TurnToWreck_4436A0`),
+/// but the level's parked cars are whole again when the player comes back
+/// from the hospital (`Car::RepairDamage_43D400`).
+#[test]
+fn the_destroyed_parked_cars_are_back_after_the_death() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    // The car is destroyed.
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+    assert_eq!(
+        renderer.parked_cars.len(),
+        1,
+        "the car stays in the world as a wreck"
+    );
+    assert!(
+        renderer.parked_cars[0].damage.is_destroyed(),
+        "the car is destroyed"
+    );
+
+    // The accident and the hospital.
+    renderer.player_mut().expect("player").take_damage(100);
+    renderer.respawn_player(&map);
+
+    assert_eq!(
+        renderer.parked_cars.len(),
+        1,
+        "the parked car is there again"
+    );
+    assert_eq!(
+        renderer.parked_cars[0].damage.damage, 0,
+        "the car has no damage again"
+    );
+    assert!(!renderer.parked_cars[0].is_wreck, "the car is not a wreck");
+}
+
+/// The traffic cars are not restored: the traffic brings new ones.
+#[test]
+fn the_destroyed_traffic_cars_are_not_restored() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), None);
+    let mut car = test_car(40.0, 40.0, 0.45, 0.45);
+    car.traffic = Some(crate::renderer::traffic::TrafficState::new(
+        ROAD_DOWN, 2.0, 0.0,
+    ));
+    car.traffic.as_mut().expect("the traffic state").speed = 1.0;
+    car.kind = CarKind::Recycled;
+    renderer.parked_cars.push(car);
+
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+    assert_eq!(
+        renderer.parked_cars.len(),
+        1,
+        "the traffic car stays in the world as a wreck"
+    );
+    assert!(
+        renderer.parked_cars[0].traffic.is_none(),
+        "the wreck does not drive any more"
+    );
+    renderer.player_mut().expect("player").take_damage(100);
+    renderer.respawn_player(&map);
+
+    assert!(
+        renderer.parked_cars.is_empty(),
+        "the traffic car stays gone"
+    );
+}
+
+/// The grace period after the respawn saves the player from the explosion
+/// of the car they get into.
+#[test]
+fn the_grace_period_after_the_respawn_saves_the_player_from_the_car_explosion() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+
+    renderer.player_mut().expect("player").take_damage(100);
+    renderer.respawn_player(&map);
+
+    // The player gets into a car and it explodes.
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+
+    let player = renderer.player().expect("player");
+    assert!(!player.is_dead(), "the player survives the explosion");
+    assert!(!player.in_car(), "the player is not in the car any more");
+}
+
+/// The world keeps running while the player sits in a car: the
+/// pedestrians walk and the tile animations play.
+///
+/// The engine updates the whole world on its 30 Hz logic tick, no matter
+/// what the player does.
+#[test]
+fn the_world_keeps_running_while_the_player_is_in_a_car() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(120.0, 120.0, 2.0, 0.0));
+    renderer.peds[0].state = 3; // the brisk walk, 1/32 tile per tick
+    renderer.peds[0].timer = 400;
+
+    // The player sits in a car.
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+
+    let start = (renderer.peds[0].x, renderer.peds[0].y);
+    for _ in 0..10 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+
+    let ped = &renderer.peds[0];
+    assert!(
+        (ped.x - start.0).abs() > 0.05 || (ped.y - start.1).abs() > 0.05,
+        "the ped should keep walking while the player is in the car, it is at ({}, {})",
+        ped.x,
+        ped.y
+    );
+    assert!(
+        renderer.player().expect("player").in_car(),
+        "the player is still in the car"
+    );
+}
+
+/// The player drives the car: the car moves, the ped sits in it and the
+/// camera follows it.
+#[test]
+fn the_player_drives_the_car() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..20 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    // The heading of the car is 0 (south), so it drives to the south.
+    assert!(car.y > 128.5, "the car drives to the south: {}", car.y);
+    let player = renderer.player_position().expect("player");
+    assert!(
+        (player[1] - car.y).abs() < 1e-4 && (player[0] - car.x).abs() < 1e-4,
+        "the player sits in the car: {player:?} vs ({}, {})",
+        car.x,
+        car.y
+    );
+    assert!(
+        (renderer.camera().center_y - car.y).abs() < 1e-4,
+        "the camera follows the car"
+    );
+}
+
+/// The car stops at a wall of the map.
+#[test]
+fn the_car_stops_at_a_wall() {
+    let mut map = walkable_flat_map();
+    // A wall on the south face of the tile (128, 129).
+    map.columns[129 * 256 + 128] = Some(crate::map::Column {
+        height: 3,
+        offset: 1,
+        block_ids: vec![1, 2],
+    });
+    map.blocks.push(BlockInfo {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0x0400,
+        lid: 0,
+        arrows: 0,
+        slope_type: 0x03,
+    });
+    let mut renderer = renderer_with_drivable_car();
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    assert!(car.y < 130.0, "the car stops at the wall: {}", car.y);
+}
+
+/// The car stops at another car.
+#[test]
+fn the_car_stops_at_another_car() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    // A car two tiles in front of the player's car.
+    renderer.parked_cars.push(test_car(128.5, 130.5, 0.25, 0.5));
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    assert!(
+        car.y < 130.0,
+        "the car stops in front of the other car: {}",
+        car.y
+    );
+}
+
+/// The down key is the reverse gear of a car that stands still.
+///
+/// `CarPhysics::HandleUserInputs_55A860`: while the car stands still, the
+/// brake is the reverse gear, so the car drives backwards.
+#[test]
+fn the_down_key_reverses_the_car() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    renderer.set_car_input(crate::cars::CarInput {
+        foot_brake: true,
+        ..Default::default()
+    });
+    for _ in 0..20 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    // The heading of the car is 0 (south), so it reverses to the north.
+    assert!(car.y < 128.5, "the car reverses to the north: {}", car.y);
+}
+
+/// The car steers: the left key turns the car to the east.
+#[test]
+fn the_player_steers_the_car() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        left: true,
+        ..Default::default()
+    });
+    for _ in 0..20 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    // The car drives to the south and turns to the east, so the angle grows
+    // (the angles grow counter-clockwise).
+    assert!(
+        car.rotation > 0.0 && car.rotation < 90.0,
+        "the car turns to the east: {}",
+        car.rotation
+    );
+    assert!(car.x > 128.5, "the car drives to the east: {}", car.x);
+}
+
+/// The camera moves away from a car that drives fast.
+///
+/// `Camera::ApplyCarVelocityCameraOffset_436200`: above the speed of 1.5
+/// (0.094 tiles per tick) the camera is raised by the speed of the car and
+/// moves in front of it, along its velocity.
+#[test]
+fn the_camera_moves_away_from_a_fast_car() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    let camera_height = renderer.camera().depth;
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    // The car needs a while to reach its top speed.
+    for _ in 0..60 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    let camera = renderer.camera();
+    assert!(
+        camera.depth > camera_height,
+        "the camera is higher when the car drives fast: {} -> {}",
+        camera_height,
+        camera.depth
+    );
+    // The car drives to the south, so the camera moves in front of it, to
+    // the south.
+    assert!(
+        camera.center_y > car.y,
+        "the camera is in front of the car: {} vs {}",
+        camera.center_y,
+        car.y
+    );
+    assert_eq!(camera.center_x, car.x, "the camera stays on the road");
+}
+
+/// A bullet that hits a car damages it.
+///
+/// The car is a flat sprite in the ground plane, the same way the
+/// pedestrians and the player are, so only the opaque pixels of its
+/// picture are solid.
+#[test]
+fn a_bullet_that_hits_a_car_damages_it() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(120.5, 120.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .parked_cars
+        .push(test_car(120.5, 123.5, 0.45, 0.45));
+
+    // The bullet flies south over the car.
+    let mut bullet = test_ped_bullet(120.5, 123.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.2;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(
+        renderer.parked_cars[0].damage.damage, 800,
+        "the car took the hit"
+    );
+    assert_eq!(renderer.bullet_count(), 0, "the bullet is gone");
+}
+
+/// The car catches fire at 16000 and burns bigger at 25000.
+///
+/// `Car::AccumulateDamage_43DA90` (reG2 `Source/Car.cpp:3689`).
+#[test]
+fn the_car_catches_fire_and_burns_bigger() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    // The damage of 15999 does not make the car burn.
+    renderer.damage_car(0, 15999);
+    assert_eq!(renderer.parked_cars[0].damage.level, 0, "the car is whole");
+    assert!(
+        renderer.parked_cars[0].fire.is_none(),
+        "the car does not burn"
+    );
+
+    // One more point of damage and the car catches fire.
+    renderer.damage_car(0, 1);
+    assert_eq!(
+        renderer.parked_cars[0].damage.level, 3,
+        "the car catches fire"
+    );
+    assert!(renderer.parked_cars[0].fire.is_some(), "the car burns");
+
+    // The damage of 25000 makes the car burn bigger.
+    renderer.damage_car(0, 25000 - 16000);
+    assert_eq!(
+        renderer.parked_cars[0].damage.level, 4,
+        "the car burns bigger"
+    );
+    assert!(
+        !renderer.parked_cars[0].damage.is_destroyed(),
+        "the car is not destroyed yet"
+    );
+}
+
+/// The car explodes at 32000 and becomes a wreck after 50 ticks.
+///
+/// `Car::HandleCarExplosion_43D840`, `Car::StartWreckCountdown_441380`
+/// and `Car::TurnToWreck_4436A0` (reG2 `Source/Car.cpp:3596`, `:4794` and
+/// `:4780`).
+#[test]
+fn the_exploded_car_becomes_a_wreck_after_fifty_ticks() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+    assert!(
+        !renderer.parked_cars[0].is_wreck,
+        "the car is still the car itself"
+    );
+    assert_eq!(
+        renderer.parked_cars[0].damage.wreck_countdown, 50,
+        "the car counts down to the wreck"
+    );
+
+    for _ in 0..49 {
+        renderer.count_down_wrecks();
+    }
+    assert!(
+        !renderer.parked_cars[0].is_wreck,
+        "the car is not a wreck yet"
+    );
+
+    renderer.count_down_wrecks();
+    assert!(renderer.parked_cars[0].is_wreck, "the car is a wreck");
+    assert!(renderer.parked_cars[0].fire.is_some(), "the wreck burns");
+    assert!(
+        !renderer.parked_cars[0].enterable,
+        "nobody can get into the wreck"
+    );
+}
+
+/// The anti strength of the model scales the damage of the car.
+///
+/// `Car::GetAntiStrength_43A1D0` (reG2 `Source/Car.cpp:2026`): the value
+/// comes from the `.gci` file of the city.  Most cars of `nyc.gci` have
+/// 1.0, the tank (the model 54) has 0.25.
+#[test]
+fn the_strong_car_takes_less_damage() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    // The rocket does 32000 (`Car::HandleCarHitByObject_43F130`).
+    let damage = crate::cars::damage::weapon_damage(
+        crate::weapons::bullet::ROCKET,
+        renderer.parked_cars[0].flags,
+        1,
+    );
+    assert_eq!(damage, 32000, "the rocket does 32000");
+
+    // The tank takes a quarter of the damage: 8000.
+    let mut tank = crate::cars::damage::CarDamage::new();
+    assert_eq!(tank.accumulate(damage, 0.25), 8000, "the tank is strong");
+    assert_eq!(tank.damage, 8000);
+    assert!(!tank.is_destroyed(), "the tank survives the rocket");
+}
+
+/// A crash marks the place of the car, so that the picture of the car shows
+/// the damage.
+///
+/// `Car::TryDamageArea_43D2C0` (reG2 `Source/Car.cpp:3520`) and
+/// `DamageAreaFlags::ApplyDamageDeltas_48F820` (reG2
+/// `Source/sprite.cpp:355`).
+#[test]
+fn a_crash_marks_the_place_of_the_car() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    // The crash into a wall: the impulse of 1 does 200 damage
+    // (`Car::ApplyImpactDamage_43D5D0`).
+    renderer.impact_damage_car(0, 1.0, Some(crate::cars::DamageArea::TopLeft));
+
+    assert_eq!(
+        renderer.parked_cars[0].damage.damage, 200,
+        "the crash does 200 damage"
+    );
+    assert!(
+        renderer.parked_cars[0].damage.areas & crate::cars::damage::area_bit::TOP_LEFT != 0,
+        "the place of the crash is marked"
+    );
+    assert!(
+        renderer.parked_cars[0].damage_sprite.is_some(),
+        "the picture of the car shows the damage"
+    );
+}
+
+/// A car that has the flag of the script takes no damage from a crash.
+///
+/// `car_flag::NoCollisionDamage` (0x8): the level script sets it
+/// (`ScriptThread.cpp:5679`).
+#[test]
+fn a_car_with_the_flag_takes_no_damage_from_a_crash() {
+    let mut renderer = test_renderer_with_sty();
+    let mut car = test_car(40.0, 40.0, 0.45, 0.45);
+    car.flags = crate::cars::damage::car_flag::NO_COLLISION_DAMAGE;
+    renderer.parked_cars.push(car);
+
+    renderer.impact_damage_car(0, 1.0, Some(crate::cars::DamageArea::TopLeft));
+
+    assert_eq!(
+        renderer.parked_cars[0].damage.damage, 0,
+        "the car takes no damage"
+    );
+    assert_eq!(
+        renderer.parked_cars[0].damage.areas, 0,
+        "the place of the crash is not marked"
+    );
+}
+
+/// The wreck has its own picture: the picture of the damaged car is gone.
+///
+/// `Car::TurnToWreck_4436A0` (reG2 `Source/Car.cpp:4780`) clears the
+/// damaged places of the car and swaps its sprite for the sprite of the
+/// wreck.
+#[test]
+fn the_wreck_has_its_own_picture() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    // The crash marks the place of the car: the picture of the car shows
+    // the damage.
+    renderer.impact_damage_car(0, 1.0, Some(crate::cars::DamageArea::TopLeft));
+    assert!(
+        renderer.parked_cars[0].damage_sprite.is_some(),
+        "the picture of the car shows the damage"
+    );
+
+    // The car explodes and becomes a wreck.
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+    for _ in 0..crate::cars::damage::WRECK_COUNTDOWN {
+        renderer.count_down_wrecks();
+    }
+    assert!(renderer.parked_cars[0].is_wreck, "the car is a wreck");
+    assert!(
+        renderer.parked_cars[0].damage_sprite.is_none(),
+        "the wreck has no picture of the damaged car"
+    );
+    assert_eq!(
+        renderer.parked_cars[0].damage.areas, 0,
+        "the wreck has no damaged places"
+    );
+}
+
+/// The picture of a repaired car is the picture of the whole car.
+///
+/// `Car::RepairDamage_43D400` (reG2 `Source/Car.cpp:3545`).  The engine
+/// only repairs a car when the script asks for it
+/// (`Car::RemoveAllDamage_43A600`) or when a police car rejoins the chase
+/// (`CarAI.cpp:2865`), so a car that is only damaged keeps its damage when
+/// the player comes back from the hospital.
+#[test]
+fn the_repaired_car_has_the_picture_of_the_whole_car() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    renderer.impact_damage_car(0, 1.0, Some(crate::cars::DamageArea::TopLeft));
+    assert!(
+        renderer.parked_cars[0].damage_sprite.is_some(),
+        "the picture of the car shows the damage"
+    );
+
+    // The car is only damaged: it keeps the damage.
+    renderer.restore_destroyed_cars();
+    assert!(
+        renderer.parked_cars[0].damage_sprite.is_some(),
+        "the damaged car keeps the picture of its damage"
+    );
+    assert_eq!(
+        renderer.parked_cars[0].damage.damage, 200,
+        "the damaged car keeps its damage"
+    );
+
+    // The car explodes: the parked cars of the level script are whole
+    // again when the player comes back from the hospital.
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+    renderer.restore_destroyed_cars();
+    assert!(
+        renderer.parked_cars[0].damage_sprite.is_none(),
+        "the repaired car has no picture of the damaged car"
+    );
+    assert_eq!(
+        renderer.parked_cars[0].damage.damage, 0,
+        "the repaired car is whole"
+    );
+}
+
+/// The dent of a crash shows in the corner of the picture that it hit.
+///
+/// The picture of a car in the style file is a view from above with the
+/// front of the car at the **bottom** of the picture and the right side of
+/// the car on the left, so the corners of the picture are the corners of
+/// the car upside down: a crash on the front left side of the car is the
+/// "BottomRight" area of the engine and the dent shows in the bottom
+/// right corner of the picture.
+#[test]
+fn the_dent_of_a_crash_is_in_the_corner_of_the_picture() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    // The car crashes into a wall on its front left side: the local x of
+    // the crash is positive (the left side of the car) and the local y is
+    // positive (its front).
+    let area = crate::cars::DamageArea::of_local_hit(1.0, 1.0);
+    renderer.impact_damage_car(0, 1.0, Some(area));
+    assert_ne!(
+        renderer.parked_cars[0].damage.areas & crate::cars::damage::area_bit::BOTTOM_RIGHT,
+        0,
+        "the corner of the picture is marked"
+    );
+
+    // The picture of the car shows the dent.
+    let damaged = renderer.parked_cars[0]
+        .damage_sprite
+        .as_ref()
+        .expect("the picture of the car shows the damage");
+    let info = renderer.car_info_of(13).expect("the model of the car");
+    let bases = renderer.sty_file.sprite_graphic_bases().expect("SPRB");
+    let index = info.sprite as usize + bases[0] as usize;
+    let whole = renderer
+        .sty_file
+        .parse_sprite(&renderer.pal_data, index, crate::sty::SpritePalette::Own)
+        .expect("the picture of the car");
+    let width = whole.width as usize;
+    let height = whole.height as usize;
+    let mut changed = 0;
+    let mut columns = 0;
+    for y in 0..height {
+        for x in 0..width {
+            let at = (y * width + x) * 4;
+            if damaged.pixels[at..at + 4] != whole.pixels[at..at + 4] {
+                changed += 1;
+                columns += x;
+                assert!(
+                    y * 2 >= height,
+                    "the dent is in the bottom half of the picture (row {y})"
+                );
+            }
+        }
+    }
+    assert!(changed > 0, "the picture of the car shows the dent");
+    assert!(
+        columns > changed * width / 2,
+        "the dent is in the right half of the picture"
+    );
+}
+
+/// The car of the player shows its damage.
+///
+/// The engine draws the deltas of the damaged places over the picture of
+/// the car itself (`DamageAreaFlags::ApplyDamageDeltas_48F820`, reG2
+/// `Source/sprite.cpp:355`), so the car of the player shows its dents
+/// while it drives.  The rebuild keeps the picture of the whole car and
+/// the picture of the damaged car apart, so the path that draws the car
+/// of the player has to use the damaged one.
+#[test]
+fn the_car_of_the_player_shows_the_damage() {
+    let map = hospital_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    // The player sits in the car.
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+
+    // The car crashes into a wall: the dent shows in the picture.
+    renderer.impact_damage_car(0, 1.0, Some(crate::cars::DamageArea::TopLeft));
+    let damaged = picture_colours(
+        &renderer.parked_cars[0]
+            .damage_sprite
+            .as_ref()
+            .expect("the picture of the damaged car")
+            .pixels,
+    );
+
+    // The car of the player is drawn with the damaged picture.
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0));
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        renderer.render_player(ui, screen);
+    });
+    let pictures = uploaded_pictures(&mut output);
+    assert!(
+        pictures.contains(&damaged),
+        "the car of the player is drawn with its damage"
+    );
+}
+
+/// The fire of the car of the player is drawn over its picture.
+///
+/// The fire is a sprite of its own in the world
+/// (`Car::SpawnDamageFireEffect_43B870`), so it is drawn over the picture
+/// of the car - the car of the player as well.
+#[test]
+fn the_fire_of_the_car_of_the_player_is_drawn() {
+    let map = hospital_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    // The player sits in the car.
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+
+    // The car burns.
+    renderer.damage_car_hit(
+        0,
+        crate::cars::damage::FIRE_DAMAGE as i32,
+        Some((50.0, 51.0)),
+    );
+    let fire = renderer.parked_cars[0]
+        .fire
+        .as_ref()
+        .expect("the car burns");
+    let flame = picture_colours(&fire.sprites[fire.frame].pixels);
+
+    // The flame of the car of the player is drawn.
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0));
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        renderer.render_player(ui, screen);
+    });
+    let pictures = uploaded_pictures(&mut output);
+    assert!(
+        pictures.contains(&flame),
+        "the fire of the car of the player is drawn"
+    );
+}
+
+/// The fire of a car sits at the place of the hit.
+///
+/// `Car::SpawnDamageFireEffect_43B870` (reG2 `Source/Car.cpp:2970`): the
+/// engine puts the fire at the middle between the place of the hit and the
+/// centre of the car, and it attaches the fire to the sprite of the car, so
+/// the place of the fire turns with the car.
+#[test]
+fn the_fire_of_the_car_sits_at_the_place_of_the_hit() {
+    let mut renderer = test_renderer_with_sty();
+    let mut car = test_car(40.0, 40.0, 0.45, 0.45);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+
+    // The bullet hits the front of the car: the fire sits half way between
+    // the hit and the centre of the car.
+    renderer.damage_car_hit(
+        0,
+        crate::cars::damage::FIRE_DAMAGE as i32,
+        Some((40.0, 41.0)),
+    );
+    let fire = renderer.parked_cars[0]
+        .fire
+        .as_ref()
+        .expect("the car burns");
+    assert!(
+        (fire.offset.0).abs() < 0.001,
+        "the fire is on the middle line of the car"
+    );
+    assert!(
+        (fire.offset.1 - 0.5).abs() < 0.001,
+        "the fire is half way between the hit and the centre"
+    );
+}
+
+/// The fire of a car that burns without a hit sits at the window of the car.
+///
+/// `Car::SpawnDamageFireEffect_43B870` (reG2 `Source/Car.cpp:2970`): the
+/// small flame sits at the rear window of the car, the big fire at the front
+/// window on the other side of the car.  Which side the fire is on depends
+/// on the fire cycle of the car manager
+/// (`gCarManager_6C->mFireEffectCycle`).
+#[test]
+fn the_fire_of_a_burning_car_sits_at_the_window() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+
+    // The small flame: the rear window of the car.
+    renderer.damage_car(0, crate::cars::damage::FIRE_DAMAGE as i32);
+    let fire = renderer.parked_cars[0]
+        .fire
+        .as_ref()
+        .expect("the car burns");
+    assert_eq!(fire.level, 1, "the small flame");
+
+    // The cycle moves on with every fire: the second fire of another car
+    // sits in the middle of the car.
+    renderer.parked_cars.push(test_car(60.0, 60.0, 0.45, 0.45));
+    renderer.damage_car(1, crate::cars::damage::FIRE_DAMAGE as i32);
+    let fire = renderer.parked_cars[1]
+        .fire
+        .as_ref()
+        .expect("the car burns");
+    assert_eq!(fire.level, 1, "the small flame");
+    assert_eq!(
+        fire.offset.0, 0.0,
+        "the fire of the second car sits in the middle of the car"
+    );
+}
+
+/// A car that takes too much damage explodes and becomes a wreck.
+///
+/// The engine leaves a burning wreck behind (`Car::HandleCarExplosion_43D840`
+/// and `Car::TurnToWreck_4436A0`).
+#[test]
+fn a_destroyed_car_explodes_and_becomes_a_wreck() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(120.5, 120.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .parked_cars
+        .push(test_car(120.5, 123.5, 0.45, 0.45));
+
+    // Forty machine gun bullets destroy the car (800 damage each,
+    // `Car::HandleCarHitByObject_43F130`).
+    for _ in 0..40 {
+        let mut bullet =
+            test_ped_bullet(120.5, 123.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+        bullet.speed = 0.2;
+        renderer.bullets.push(bullet);
+        renderer.update_bullets(&map);
+    }
+
+    assert_eq!(renderer.parked_cars.len(), 1, "the wreck is still there");
+    assert!(
+        renderer.parked_cars[0].damage.is_destroyed(),
+        "the car is destroyed"
+    );
+    assert_eq!(renderer.explosion_count(), 1, "the car exploded");
+    assert!(
+        !renderer.parked_cars[0].enterable,
+        "nobody can get into the wreck"
+    );
+}
+
+/// The explosion of the car kills the player that is inside it.
+///
+/// The car is the worst place to be when it goes up.
+#[test]
+fn the_explosion_of_the_car_kills_the_player_inside() {
+    let map = hospital_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    // The player sits in the car.
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+
+    // The car is destroyed.
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+
+    let player = renderer.player().expect("player");
+    assert!(player.is_dead(), "the player died with the car");
+    assert!(!player.in_car(), "the player is not in the car any more");
+    assert_eq!(
+        renderer.parked_cars.len(),
+        1,
+        "the wreck of the car is still there"
+    );
+
+    // The next tick takes the player to the hospital.
+    renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
+    let player = renderer.player().expect("player");
+    assert!(!player.is_dead(), "the player is alive again");
+    assert_eq!(player.health(), 100, "the player comes back healthy");
+    assert!(
+        (122..130).contains(&(player.x.floor() as i32))
+            && (91..100).contains(&(player.y.floor() as i32)),
+        "the player is at {},{} - outside the hospital",
+        player.x,
+        player.y
+    );
+}
+
+/// The invulnerability power-up saves the player from the explosion of the
+/// car they are in.
+///
+/// The scripting guide says the invincible character is safe from the
+/// bullets, the flames, the rockets and the explosions.
+#[test]
+fn the_invulnerability_powerup_saves_the_player_from_the_car_explosion() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    let player = renderer.player_mut().expect("player");
+    player.set_in_car(true, Some(0));
+    player
+        .powerups
+        .start(PowerUp::Invulnerability, POWERUP_DURATION);
+
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+
+    let player = renderer.player().expect("player");
+    assert!(!player.is_dead(), "the player survives the explosion");
+    assert!(!player.in_car(), "the player is not in the car any more");
+}
+
+/// The car index of the player stays when a car in front of it explodes.
+///
+/// The explosion leaves a wreck behind (`Car::HandleCarExplosion_43D840`),
+/// so the car does not leave the world and the index does not move.
+#[test]
+fn the_car_index_of_the_player_stays_when_a_car_in_front_explodes() {
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    // The player sits in the second car.
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(1));
+
+    // The first car is destroyed.
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+
+    let player = renderer.player().expect("player");
+    assert_eq!(player.car_index(), Some(1), "the car index stayed");
+    assert!(player.in_car(), "the player is still in the car");
+    assert!(
+        !player.is_dead(),
+        "the player is not in the car that exploded"
+    );
+}
+
+/// The car index of the player shifts when a car in front of it is gone.
+#[test]
+fn the_car_index_of_the_player_shifts_with_the_cars() {
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    // The player sits in the second car.
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(1));
+
+    // The first car leaves the world (a traffic car that goes out of the
+    // view).
+    renderer.remove_car(0);
+
+    let player = renderer.player().expect("player");
+    assert_eq!(player.car_index(), Some(0), "the car index moved");
+    assert!(player.in_car(), "the player is still in the car");
+}
+
+/// The player takes a car that drives away from its driver.
+///
+/// The engine gives the car to the player and the AI of the car is gone
+/// (`Car::AssignDriver` calls `Car::DeAllocateAI` when the new driver is
+/// the player, `Car.cpp:4345`), so the player has the full control of the
+/// car: the car keeps its speed and follows the keys of the player.
+#[test]
+fn the_player_takes_a_driving_car() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    // The value of the model in the `.gci` file is the score of a stolen
+    // car (`PlayerScoreTracker::AwardCarHijackedScore`).
+    renderer.set_model_physics(vec![handling_of(13)]);
+    // A traffic car that drives west in the middle of the lane.
+    let mut car = traffic_car(108.5, 121.5, 0.45, 0.45, ROAD_LEFT);
+    car.z = 2.0;
+    renderer.parked_cars.push(car);
+
+    // The traffic drives the car for a while.
+    for _ in 0..30 {
+        renderer.tick_traffic(&map);
+    }
+    let (x, y, speed, heading) = {
+        let car = &renderer.parked_cars[0];
+        let physics = car.physics.as_ref().expect("the physics of the car");
+        (car.x, car.y, physics.speed(), physics.theta)
+    };
+    assert!(speed > 0.01, "the car drives: {speed}");
+
+    // The player gets into the car.
+    renderer.set_player(x, y, 2.0, heading, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+
+    let car = &renderer.parked_cars[0];
+    assert!(car.traffic.is_none(), "the AI of the car is gone");
+    assert!(car.driver.is_none(), "the driver of the car is gone");
+    assert!(car.hijacked, "the car was taken from its driver");
+    let physics = car.physics.as_ref().expect("the physics of the car");
+    assert!(physics.player_driven, "the player drives the car");
+    assert!(
+        (physics.speed() - speed).abs() < 1e-5,
+        "the car keeps its speed: {} instead of {speed}",
+        physics.speed()
+    );
+    // The player gets the score of the car.
+    assert_eq!(
+        renderer.player().expect("player").score(),
+        50,
+        "the player gets the score of the stolen car"
+    );
+
+    // The keys of the player steer the car: the car leaves the lane of the
+    // road, because the lane keeping of the AI is gone.
+    renderer.set_car_input(crate::cars::CarInput {
+        right: true,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    assert!(car.traffic.is_none(), "the AI does not take the car back");
+    // The angle of the engine grows to the left, so the heading of the car
+    // falls when the driver turns to the right.
+    assert!(
+        car.rotation < heading - 5.0,
+        "the car turns to the right: {} instead of {heading}",
+        car.rotation
+    );
+}
+
+/// The driver of a car that the player took gets out and runs away.
+///
+/// The engine spawns a "run away guy" (`PedManager::SpawnRunAwayGuy`) with
+/// the occupation `ped_ocupation_enum::robbed_driver_10` and the threat
+/// reaction `threat_reaction_enum::run_away_3`.
+#[test]
+fn the_driver_of_a_stolen_car_runs_away() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    let mut car = traffic_car(108.5, 121.5, 0.45, 0.45, ROAD_LEFT);
+    car.z = 2.0;
+    renderer.parked_cars.push(car);
+    let (x, y) = (renderer.parked_cars[0].x, renderer.parked_cars[0].y);
+    renderer.set_player(x, y, 2.0, 270.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+
+    // The driver is out of the car.
+    assert_eq!(renderer.peds.len(), 1, "the driver gets out of the car");
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.kind, PedKind::RobbedDriver);
+    assert!(ped.flee_from.is_some(), "the driver runs away from the car");
+
+    // The driver runs away from the car.
+    for _ in 0..60 {
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+    let distance = ((ped.x - x).powi(2) + (ped.y - y).powi(2)).sqrt();
+    assert!(
+        distance > 1.0,
+        "the driver runs away from the car: {distance} tiles"
+    );
+}
+
+/// The player steps out of the door of the car.
+///
+/// `Ped::ExitCarStateMachine_46C250`: the pedestrian steps out of the first
+/// door it can reach and stands on the ground there.
+#[test]
+fn the_player_steps_out_of_the_door_of_the_car() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    // A car with two doors: 16 pixels to the left and to the right of the
+    // middle of the car and 3 pixels behind it (the model 0 of `wil.sty`).
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+
+    // The player gets into the car and leaves it again.
+    renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+    assert_eq!(renderer.toggle_car(&map), Some(false));
+
+    // The first door of the car is on its left side: the car drives to the
+    // south, so the door is to the east of the middle of the car.
+    let player = renderer.player().expect("the player");
+    assert!(
+        (player.x - (108.5 + 0.375)).abs() < 1e-4,
+        "the player stands at the door: x = {}",
+        player.x
+    );
+    assert!(
+        (player.y - (121.5 + 3.0 / 64.0)).abs() < 1e-4,
+        "the player stands at the door: y = {}",
+        player.y
+    );
+    assert_eq!(player.z, 2.0, "the player stands on the road");
+}
+
+/// The player may not get into a car whose door is behind a wall.
+///
+/// `Car::IsDoorAccessible_43AFE0`: a wall between the car and its door
+/// keeps the pedestrian away from the car.
+#[test]
+fn the_player_cannot_get_into_a_car_behind_a_wall() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    // The car stands at the east edge of its tile, so its left door is in
+    // the next tile.
+    let mut car = test_car(108.9, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+    renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
+
+    // Without a wall the player gets into the car.
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+
+    // A wall on the east side of the tile of the car keeps the player out.
+    let mut map = road_map();
+    map.blocks[2].right = 0x0400;
+    assert_eq!(renderer.toggle_car(&map), Some(false));
+    let player = renderer.player().expect("the player");
+    assert!(!player.in_car, "the player is not in the car");
+}
+
+/// The player may not leave a car that drives.
+///
+/// `Car::CanExitCar_43AF10`: the player may only leave a car that stands
+/// still (`CarPhysics::IsNearlyStopped_5636E0`).
+#[test]
+fn the_player_cannot_leave_a_car_that_drives() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+    renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+
+    // The car drives: the player stays in it.
+    renderer.set_model_physics(vec![handling_of(13)]);
+    let mut physics = renderer
+        .new_car_physics(13, true)
+        .expect("the physics of the car");
+    physics.place(108.5, 121.5, 0.0);
+    physics.linvel = (0.0, 0.2);
+    renderer.parked_cars[0].physics = Some(physics);
+    assert_eq!(renderer.toggle_car(&map), None);
+    assert!(
+        renderer.player().expect("the player").in_car,
+        "the player stays in the car"
+    );
+
+    // The car stands still: the player leaves it.
+    renderer.parked_cars[0]
+        .physics
+        .as_mut()
+        .expect("physics")
+        .linvel = (0.0, 0.0);
+    assert_eq!(renderer.toggle_car(&map), Some(false));
+    assert!(
+        !renderer.player().expect("the player").in_car,
+        "the player leaves the car"
+    );
+}
+
+/// The car slides downhill on a slope without any key pressed.
+#[test]
+fn the_car_slides_downhill_on_a_slope() {
+    let map = slope_map(SlopeDirection::North); // rises to the north
+    let mut renderer = renderer_with_drivable_car();
+    // The middle of a size-1 slope is half a tile up.
+    let car = &mut renderer.parked_cars[0];
+    car.x = 128.5;
+    car.y = 128.5;
+    car.z = 1.5; // lid at the middle of the slope
+    renderer.set_car_input(crate::cars::CarInput::none());
+    let start_y = renderer.parked_cars[0].y;
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    // `slope_northwards_1`: the slope falls to the south; the car slides
+    // south; it drives down the slope and its z follows the lid.
+    assert!(
+        car.y > start_y,
+        "the car slides to the south (+y): {} -> {}",
+        start_y,
+        car.y
+    );
+    assert!(car.z.is_finite());
+}
+
+/// The car falls when the ground drops away.
+#[test]
+fn the_car_falls_in_the_air() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    // The car hangs one tile above the pavement at z=2.0.
+    renderer.parked_cars[0].x = 128.5;
+    renderer.parked_cars[0].y = 128.5;
+    renderer.parked_cars[0].z = 3.0;
+    renderer.set_car_input(crate::cars::CarInput::none());
+    // The pavement at z=2.0; the car falls onto it.
+    let mut landed = false;
+    for _ in 0..120 {
+        renderer.update_world(&map, 1.0 / 30.0);
+        let z = renderer.parked_cars[0].z;
+        if (z - 2.0).abs() < 1e-3 {
+            landed = true;
+            break;
+        }
+    }
+    let z = renderer.parked_cars[0].z;
+    assert!(landed, "the car lands on the pavement at z=2.0: z={z}");
+}
+
+/// `query_car_surface` reads the slope direction, size and level.
+#[test]
+fn query_car_surface_reads_the_slope() {
+    let map = slope_map(SlopeDirection::South); // rises to the south
+                                                // A car on the middle of the slope at z=1.5.
+    let query = crate::renderer::car::query_car_surface(&map, 128.5, 128.5, 1.5);
+    assert_eq!(query.kind, crate::cars::slope::CarSurfaceType::SlopeSouth);
+    assert_eq!(query.gradient_size, 1);
+    assert_eq!(query.gradient_level, 0);
+}
+
+/// The player drives freely: arrow-steer assist does not hold a car
+/// the player drives to the roads or the arrow markers
+/// (`CarPhysics::ApplyArrowSteerAssist_5626F0` is for traffic with
+/// `mBf24::bArrowSteerAssist`, not the player-driven car).
+#[test]
+fn arrow_steer_assist_does_not_touch_a_car_the_player_drives() {
+    let map = arrow_road_map(0x01);
+    let mut renderer = renderer_with_drivable_car();
+    renderer.parked_cars[0].x = 128.5;
+    renderer.parked_cars[0].y = 128.5;
+    renderer.parked_cars[0].z = 2.0;
+    renderer.parked_cars[0].rotation = 80.0; // 10 degrees off east
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let rotation = renderer.parked_cars[0].rotation;
+    assert!(
+        (rotation - 90.0).abs() > 2.0,
+        "no lane correction onto the arrow: {rotation}"
+    );
+}
+
+/// No arrow-steer assist when the driver steers.
+#[test]
+fn arrow_steer_assist_leaves_a_car_the_driver_steers() {
+    let map = arrow_road_map(0x01);
+    let mut physics = test_car_physics();
+    physics.x = 128.5;
+    physics.y = 128.5;
+    physics.z = 2.0;
+    physics.theta = 80.0;
+    physics.pointing_angle = 0.1; // `mPointingAngRad != kFP16Zero`
+    physics.gas_pedal = 2.0;
+    physics.linvel = (0.01, 0.0);
+    let correction = crate::renderer::car::arrow_steer_ang_vel(&map, &physics, 64, true);
+    assert_eq!(correction, 0.0);
+}
+
+/// No arrow-steer assist when the gas is not pressed enough
+/// (`IsGasPedalPressedEnough`).
+#[test]
+fn arrow_steer_assist_needs_the_gas() {
+    let map = arrow_road_map(0x01);
+    let mut physics = test_car_physics();
+    physics.x = 128.5;
+    physics.y = 128.5;
+    physics.z = 2.0;
+    physics.theta = 80.0;
+    physics.pointing_angle = 0.0;
+    physics.gas_pedal = 1.0; // `mGasPedal < kFP16Two`
+    physics.linvel = (0.01, 0.0);
+    let correction = crate::renderer::car::arrow_steer_ang_vel(&map, &physics, 64, true);
+    assert_eq!(correction, 0.0);
+}
+
+/// `Car::CanBeEnteredByPed_445280`: an emergency driver keeps the player
+/// out; the medi-car is the exception; `mDoorLock` no car locked.
+#[test]
+fn can_be_entered_by_ped_emergency_driver_and_medi_car() {
+    use crate::renderer::traffic::{DriverPed, REACT_AS_EMERGENCY_1};
+
+    let mut car = test_car(0.0, 0.0, 0.4, 0.4);
+    // A parked car has no driver.
+    assert!(crate::renderer::car::can_be_entered_by_ped(&car));
+    // A traffic car has a dummy driver; a normal reaction lets the player
+    // in.
+    car.driver = Some(DriverPed::dummy_driver());
+    assert!(crate::renderer::car::can_be_entered_by_ped(&car));
+    // `mThreatReaction == react_as_emergency_1` keeps the player out.
+    car.driver.as_mut().expect("driver").threat_reaction = REACT_AS_EMERGENCY_1;
+    assert!(!crate::renderer::car::can_be_entered_by_ped(&car));
+    // `IsMediCar`: a medi-car is the exception.
+    car.model = crate::renderer::car::MEDICAR;
+    assert!(crate::renderer::car::can_be_entered_by_ped(&car));
+}
+
+/// `Car::IsEnterable_445360` `mIsMaxDamage`, `Car::IsCarInAir`.
+#[test]
+fn cannot_enter_a_wrecked_car_or_a_car_in_the_air() {
+    use crate::renderer::traffic::DriverPed;
+
+    let mut car = test_car(0.0, 0.0, 0.4, 0.4);
+    car.driver = Some(DriverPed::dummy_driver());
+    assert!(crate::renderer::car::can_be_entered_by_ped(&car));
+    // `mIsMaxDamage`.
+    car.damage.damage = crate::cars::damage::DESTROYED_DAMAGE;
+    assert!(!crate::renderer::car::can_be_entered_by_ped(&car));
+    // `mIsCarInAir`.
+    let mut car = test_car(0.0, 0.0, 0.4, 0.4);
+    car.driver = Some(DriverPed::dummy_driver());
+    let mut physics = test_car_physics();
+    physics.surface = crate::cars::slope::CarSurfaceType::Air;
+    car.physics = Some(physics);
+    assert!(!crate::renderer::car::can_be_entered_by_ped(&car));
+}

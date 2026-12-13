@@ -1,0 +1,1051 @@
+//! The tests of the weapons: the bullets and the power-ups.
+
+use super::common::*;
+use crate::renderer::combat::{
+    bullet_hit_ped, bullet_hits_wall, bullet_ped_damage, Bullet, BulletHit,
+};
+use crate::renderer::peds::{PedSpriteSet, PED_GRAPHIC_CIVILIAN};
+use crate::renderer::player::{PlayerDraw, PlayerFrame, GAME_TICK};
+use crate::renderer::powerups::{PowerUp, POWERUP_DURATION};
+use crate::renderer::*;
+
+/// A ped with a weapon shoots instead of punching.
+///
+/// `Char::CheckCollisionsAndUpdateAnim_54DD70` only uses the punch
+/// animation (`Char_Anim_state::Punching_4`) when the ped has no
+/// weapon; with a weapon it shows the shooting frame
+/// (`Char_Anim_state::Standing_2` -> `baseId + 139`).
+#[test]
+fn a_ped_with_a_weapon_shoots_instead_of_punching() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
+
+    // Without a weapon the ped punches.
+    renderer.update_player(
+        PlayerInput {
+            attack: true,
+            ..Default::default()
+        },
+        &map,
+        GAME_TICK,
+    );
+    assert!(
+        matches!(
+            renderer.player.as_ref().unwrap().draw,
+            PlayerDraw::Punch { .. }
+        ),
+        "without a weapon the ped punches"
+    );
+
+    // With a weapon it shoots.
+    let mut renderer = test_renderer();
+    renderer.set_player(10.0, 20.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .unwrap()
+        .weapons
+        .add_weapon_with_ammo(crate::weapons::WeaponType::Pistol, 10);
+    renderer.update_player(
+        PlayerInput {
+            attack: true,
+            ..Default::default()
+        },
+        &map,
+        GAME_TICK,
+    );
+    assert!(
+        matches!(
+            renderer.player.as_ref().unwrap().draw,
+            PlayerDraw::Fire { .. }
+        ),
+        "with a weapon the ped shoots"
+    );
+}
+
+/// The bullets stop at a wall, but they pass a fence.
+///
+/// The faces of the map blocks carry a wall bit (bit 10) and a bullet
+/// bit (bit 11); only the second one stops a bullet.
+#[test]
+fn the_bullets_stop_at_a_bullet_wall() {
+    let bullet = Bullet {
+        x: 10.5,
+        y: 20.5,
+        z: 2.0,
+        angle: 90.0,
+        speed: 0.2,
+        level: 1,
+        lifetime: 25,
+        model: 254,
+        origin_x: 10.5,
+        origin_y: 20.5,
+        sprite: StySprite {
+            width: 2,
+            height: 3,
+            pixels: vec![255; 2 * 3 * 4],
+        },
+        texture: None,
+        from_player: false,
+    };
+
+    // A wall that stops the bullets: the wall bit and the bullet bit.
+    let mut map = walkable_flat_map();
+    map.blocks[1].left = 0x0C00;
+    assert!(
+        bullet_hits_wall(&map, &bullet, 11.5, 20.5),
+        "the wall stops the bullet"
+    );
+
+    // A fence: the wall bit without the bullet bit.
+    let mut map = walkable_flat_map();
+    map.blocks[1].left = 0x0400;
+    assert!(
+        !bullet_hits_wall(&map, &bullet, 11.5, 20.5),
+        "the bullet passes the fence"
+    );
+
+    // The bullet stays in its tile.
+    let map = walkable_flat_map();
+    assert!(
+        !bullet_hits_wall(&map, &bullet, 10.9, 20.5),
+        "the bullet is still in the same tile"
+    );
+}
+
+/// A bullet shot along the y axis stops at the wall in front of it - the
+/// destination tile's top face (`wall_blocks_crossing` names the face the
+/// destination enters by `Top` when the move goes towards bigger y).
+#[test]
+fn the_bullet_shot_along_the_y_axis_stops_at_the_wall() {
+    let bullet = Bullet {
+        x: 10.5,
+        y: 20.5,
+        z: 2.0,
+        angle: 0.0,
+        speed: 1.0,
+        level: 1,
+        lifetime: 25,
+        model: 254,
+        origin_x: 10.5,
+        origin_y: 20.5,
+        sprite: StySprite {
+            width: 2,
+            height: 3,
+            pixels: vec![255; 2 * 3 * 4],
+        },
+        texture: None,
+        from_player: false,
+    };
+
+    // Moving towards bigger y: the destination's top face.
+    let mut map = walkable_flat_map();
+    map.blocks[1].top = 0x0C00;
+    assert!(
+        bullet_hits_wall(&map, &bullet, 10.5, 21.5),
+        "the wall in front of the bullet (top face) stops it"
+    );
+
+    // Moving towards smaller y: the destination's bottom face.
+    let mut map = walkable_flat_map();
+    map.blocks[1].bottom = 0x0C00;
+    assert!(
+        bullet_hits_wall(&map, &bullet, 10.5, 19.5),
+        "the wall in front of the bullet (bottom face) stops it"
+    );
+}
+
+/// The bullets fly over a half wall: `GetEffectiveBlock_4DFE60` returns
+/// air for a partial block (slope bits `0xD4..=0xF4`), whatever its
+/// faces say.
+#[test]
+fn the_bullets_fly_over_a_half_wall() {
+    let bullet = test_bullet(10.5, 20.5);
+    let mut map = walkable_flat_map();
+    set_block(
+        &mut map,
+        11,
+        20,
+        1,
+        BlockInfo {
+            left: 0x0C00,
+            right: 0x0C00,
+            top: 0x0C00,
+            bottom: 0x0C00,
+            lid: 0,
+            arrows: 0,
+            slope_type: 0xE0, // partial block
+        },
+    );
+    assert!(
+        !bullet_hits_wall(&map, &bullet, 11.5, 20.5),
+        "the half wall is air for the bullets"
+    );
+}
+
+/// A gradient slope lets the bullets fly along the ramp: the engine skips
+/// the faces across the gradient (`IsNorthOrSouthGradSlope_4634B0`), but
+/// the face of the tall edge still stops them.
+#[test]
+fn the_bullets_fly_along_a_slope() {
+    let bullet = test_bullet(10.5, 20.5);
+
+    // A slope that runs north-south: its east and west faces are open.
+    let mut map = walkable_flat_map();
+    set_block(&mut map, 11, 20, 1, slope_block(0x04));
+    assert!(
+        !bullet_hits_wall(&map, &bullet, 11.5, 20.5),
+        "the bullets fly along the ramp, not into its side"
+    );
+
+    // The tall edge of the same slope stops them.
+    let bullet = test_bullet(11.5, 19.5);
+    assert!(
+        bullet_hits_wall(&map, &bullet, 11.5, 20.5),
+        "the tall edge of the slope stops the bullets"
+    );
+}
+
+/// A diagonal wall is solid for the bullets: `GetEffectiveBlock_4DFE60`
+/// replaces it with a block whose four faces all collide.
+#[test]
+fn a_diagonal_wall_stops_the_bullets() {
+    let bullet = test_bullet(10.5, 20.5);
+    let mut map = walkable_flat_map();
+    set_block(
+        &mut map,
+        11,
+        20,
+        1,
+        BlockInfo {
+            left: 0,
+            right: 0,
+            top: 0,
+            bottom: 0,
+            lid: 0,
+            arrows: 0,
+            slope_type: 0xC4, // diagonal wall
+        },
+    );
+    assert!(
+        bullet_hits_wall(&map, &bullet, 11.5, 20.5),
+        "the diagonal wall stops the bullets on every face"
+    );
+}
+
+/// A wall counts from either side: the engine scans the bounding box, so
+/// the face of the block the bullet leaves is tested too.
+#[test]
+fn a_wall_stops_the_bullets_from_either_side() {
+    let bullet = test_bullet(10.5, 20.5);
+    let mut map = walkable_flat_map();
+    set_block(
+        &mut map,
+        10,
+        20,
+        1,
+        BlockInfo {
+            left: 1,
+            right: 0x0C00,
+            top: 3,
+            bottom: 4,
+            lid: 5,
+            arrows: 0,
+            slope_type: 0x02,
+        },
+    );
+    assert!(
+        bullet_hits_wall(&map, &bullet, 11.5, 20.5),
+        "the wall is drawn on the block the bullet leaves"
+    );
+}
+
+/// The bullets hit the real pedestrian sprites - not a box around them.
+///
+/// The pedestrian sprite of the game is about a quarter of a tile wide and
+/// only a part of it is opaque, so the hit area of the bullets is the
+/// picture of the pedestrian and nothing else.
+#[test]
+fn the_bullets_hit_the_real_ped_sprites() {
+    let data = match std::fs::read(crate::test_data::data_file("wil.sty")) {
+        Ok(data) => data,
+        Err(_) => return,
+    };
+    let sty = crate::sty::StyFile::parse(&data).unwrap();
+    let pal = sty.extract_palette_data();
+    let set = PedSpriteSet::load(&sty, &pal, PED_GRAPHIC_CIVILIAN, 27);
+    let frame = set.walk.first().expect("a walk frame");
+    let sprite = &frame.sprite;
+    let width = sprite.width as usize;
+    let height = sprite.height as usize;
+
+    // The first opaque pixel of the picture and the first transparent one.
+    let mut solid = None;
+    let mut empty = None;
+    for y in 0..height {
+        for x in 0..width {
+            let alpha = sprite.pixels[(y * width + x) * 4 + 3];
+            if alpha > 0 && solid.is_none() {
+                solid = Some((x, y));
+            }
+            if alpha == 0 && empty.is_none() {
+                empty = Some((x, y));
+            }
+        }
+    }
+    let (solid, empty) = (
+        solid.expect("an opaque pixel"),
+        empty.expect("a transparent pixel"),
+    );
+
+    // The world position of a pixel of the sprite: the sprite is centred on
+    // the pedestrian and one pixel is 1/64 of a tile.
+    let pixel_position = |px: usize, py: usize| -> (f32, f32) {
+        let lx = (px as f32 + 0.5) / 64.0 - width as f32 / 128.0;
+        let ly = (py as f32 + 0.5) / 64.0 - height as f32 / 128.0;
+        (10.0 + lx, 20.0 + ly)
+    };
+
+    let ped = test_ped(10.0, 20.0, 2.0, 0.0);
+    let (sx, sy) = pixel_position(solid.0, solid.1);
+    let bullet = test_ped_bullet(sx, sy, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    assert!(
+        bullet_hit_ped(&bullet, &ped, sprite, sx, sy).is_some(),
+        "the bullet goes through the solid pixel ({solid:?})"
+    );
+
+    let (ex, ey) = pixel_position(empty.0, empty.1);
+    let bullet = test_ped_bullet(ex, ey, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    assert!(
+        bullet_hit_ped(&bullet, &ped, sprite, ex, ey).is_none(),
+        "the bullet goes through the transparent pixel ({empty:?})"
+    );
+}
+
+/// A bullet that hits a ped damages it and is removed.
+///
+/// `Ped::HandlePedHitByObject_45D000`: non-player peds take 25 damage per
+/// bullet hit (50 for the pistol, damage_amplifier 2).
+#[test]
+fn a_bullet_that_hits_a_ped_damages_it() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    let sprite = test_ped_sprite_set(16, 18);
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), sprite);
+
+    // A machine gun bullet (model 254) at the ped's position does 25 damage.
+    let bullet = test_ped_bullet(128.5, 128.5, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    let ped_sprite = renderer.ped_sprite(&renderer.peds[0]).expect("the sprite");
+    let hit = bullet_hit_ped(&bullet, &renderer.peds[0], ped_sprite, 128.5, 128.7);
+    assert!(hit.is_some(), "the bullet should hit the ped");
+
+    // Apply damage directly to verify the amount.
+    let mut ped = renderer.peds[0].clone();
+    ped.take_damage(bullet_ped_damage(crate::weapons::bullet::MACHINE_GUN));
+    assert_eq!(ped.health, 100 - 25, "a machine gun bullet does 25 damage");
+
+    // A pistol bullet (model 265) does 50 damage.
+    ped.take_damage(bullet_ped_damage(crate::weapons::bullet::PISTOL));
+    assert_eq!(ped.health, 100 - 25 - 50, "a pistol bullet does 50 damage");
+}
+
+/// A bullet that passes beside a ped misses it.
+///
+/// The ped is a small sprite - a quarter of a tile across - and only its
+/// opaque pixels are solid.  The rebuild used to test the bullet against a
+/// box of 1.4 tiles around the ped, so every shot in the neighbourhood hit.
+#[test]
+fn a_bullet_that_passes_beside_a_ped_misses_it() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+    let ped = &renderer.peds[0];
+    let sprite = renderer.ped_sprite(ped).expect("the sprite");
+
+    // The sprite is 16x18 pixels, so 0.25 x 0.28 tiles: a bullet a fifth
+    // of a tile beside the ped passes it.
+    for offset in [0.2, 0.3, 0.5] {
+        let bullet = test_ped_bullet(
+            128.5 + offset,
+            128.5,
+            2.0,
+            0.0,
+            crate::weapons::bullet::MACHINE_GUN,
+        );
+        assert!(
+            bullet_hit_ped(&bullet, ped, sprite, 128.5 + offset, 128.7).is_none(),
+            "a bullet {offset} tiles beside the ped must miss it"
+        );
+    }
+}
+
+/// A bullet that flies over a ped hits it.
+///
+/// The bullets move a fifth of a tile per tick and the pedestrians are
+/// smaller than that, so the whole path of the bullet is swept against the
+/// sprite - not only the spot the bullet is on.
+#[test]
+fn a_fast_bullet_that_crosses_a_ped_hits_it() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+    let ped = &renderer.peds[0];
+    let sprite = renderer.ped_sprite(ped).expect("the sprite");
+
+    // The bullet starts north of the ped and ends south of it: its path
+    // crosses the sprite.
+    let bullet = test_ped_bullet(128.5, 128.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    assert!(
+        bullet_hit_ped(&bullet, ped, sprite, 128.5, 128.8).is_some(),
+        "the bullet flies over the ped and must hit it"
+    );
+}
+
+/// Only the opaque pixels of the ped are solid.
+///
+/// The transparent parts of the sprite - the space around the pedestrian -
+/// let the bullets through.
+#[test]
+fn only_the_opaque_pixels_of_the_ped_are_solid() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+
+    // A sprite of 16x16 pixels where only the left half is opaque.
+    let mut pixels = vec![0u8; 16 * 16 * 4];
+    for y in 0..16 {
+        for x in 0..8 {
+            let dst = (y * 16 + x) * 4;
+            pixels[dst] = 255;
+            pixels[dst + 1] = 255;
+            pixels[dst + 2] = 255;
+            pixels[dst + 3] = 255;
+        }
+    }
+    renderer.ped_sprites.insert(
+        (PED_GRAPHIC_CIVILIAN, 27),
+        PedSpriteSet {
+            walk: vec![PlayerFrame::new(StySprite {
+                width: 16,
+                height: 16,
+                pixels,
+            })],
+            run: Vec::new(),
+            standing: Vec::new(),
+        },
+    );
+    let ped = &renderer.peds[0];
+    let sprite = renderer.ped_sprite(ped).expect("the sprite");
+
+    // Through the solid half of the sprite.
+    let bullet = test_ped_bullet(128.44, 128.5, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    assert!(
+        bullet_hit_ped(&bullet, ped, sprite, 128.44, 128.7).is_some(),
+        "the bullet goes through the solid half"
+    );
+
+    // Through the transparent half of the sprite.
+    let bullet = test_ped_bullet(128.56, 128.5, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    assert!(
+        bullet_hit_ped(&bullet, ped, sprite, 128.56, 128.7).is_none(),
+        "the bullet goes through the transparent half"
+    );
+}
+
+/// The ped that is hit is the one the bullet flies over.
+#[test]
+fn the_bullet_hits_the_ped_it_flies_over() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(120.5, 120.5, 2.0, 0.0));
+    renderer.peds.push(test_ped(122.5, 120.5, 2.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+
+    // The bullet flies from the north over the second ped.
+    let bullet = test_ped_bullet(122.5, 120.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    assert!(
+        matches!(
+            renderer.bullet_hit(&bullet, 122.5, 120.8),
+            Some(BulletHit::Ped(1))
+        ),
+        "the second ped is in the way"
+    );
+}
+
+/// A bullet that flies over a pedestrian damages it and is gone.
+///
+/// The whole path of the bullet is tested, so the pedestrian is hit even
+/// when the bullet is already past it when the tick comes.
+#[test]
+fn a_bullet_damages_the_ped_it_flies_over() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 126.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+
+    // The bullet flies south over the pedestrian.
+    let mut bullet = test_ped_bullet(128.5, 128.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.2;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(renderer.peds[0].health, 75, "the pedestrian took the hit");
+    assert_eq!(renderer.bullet_count(), 0, "the bullet is gone");
+}
+
+/// A bullet that flies beside a pedestrian goes on.
+#[test]
+fn a_bullet_beside_a_ped_goes_on() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 126.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+
+    // The bullet flies south half a tile beside the pedestrian.
+    let mut bullet = test_ped_bullet(129.0, 128.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.2;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(renderer.peds[0].health, 100, "the pedestrian was not hit");
+    assert_eq!(renderer.bullet_count(), 1, "the bullet flies on");
+}
+
+/// A bullet that flies over the player damages it and is gone.
+///
+/// The player is a target like every pedestrian: the bullet has to cross
+/// the picture of the player.  A machine gun bullet does 25 damage, a
+/// pistol bullet 50 (`bullet_ped_damage`).
+#[test]
+fn a_bullet_that_flys_over_the_player_damages_it() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+
+    // The bullet flies south over the player.
+    let mut bullet = test_ped_bullet(128.5, 128.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.2;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        75,
+        "the player took the hit"
+    );
+    assert_eq!(renderer.bullet_count(), 0, "the bullet is gone");
+}
+
+/// The armour takes the damage of the bullet before the health does.
+///
+/// The armour is a pool in the rebuild (like in GTA San Andreas), so it
+/// absorbs the damage of the bullet first and the health takes the rest.
+#[test]
+fn the_armour_takes_the_damage_before_the_health() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.player_mut().expect("player").add_armour(20);
+
+    // A machine gun bullet does 25 damage: the armour takes 20 of it and
+    // the health the 5 that are left.
+    let mut bullet = test_ped_bullet(128.5, 128.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.2;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    let player = renderer.player().expect("player");
+    assert_eq!(player.armour(), 0, "the armour took the first hit");
+    assert_eq!(player.health(), 95, "the health took the rest");
+}
+
+/// The player is not hit by their own bullet.
+///
+/// The rocket launcher spawns its rocket on the spot of the player, so
+/// the player would shoot themselves in the back without this.
+#[test]
+fn the_player_is_not_hit_by_their_own_bullet() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+
+    // The bullet flies south over the player - but it is the player's own.
+    let mut bullet = test_ped_bullet(128.5, 128.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.2;
+    bullet.from_player = true;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        100,
+        "the player was not hit by their own bullet"
+    );
+    assert_eq!(renderer.bullet_count(), 1, "the bullet flies on");
+}
+
+/// A bullet that passes beside the player misses it.
+///
+/// The player is a small sprite - a quarter of a tile across - and only
+/// its opaque pixels are solid, the same way the pedestrians are hit.
+#[test]
+fn a_bullet_that_passes_beside_the_player_misses_it() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+
+    // The sprite of the player is 18x16 pixels, so 0.28 x 0.25 tiles: a
+    // bullet a fifth of a tile beside the player passes it.
+    let mut bullet = test_ped_bullet(128.7, 128.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.2;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        100,
+        "the bullet passed beside the player"
+    );
+    assert_eq!(renderer.bullet_count(), 1, "the bullet flies on");
+}
+
+/// The bullet takes the one it meets first.
+///
+/// A bullet that crosses a pedestrian and the player takes the one that
+/// is nearer to the spot the bullet started from.
+#[test]
+fn the_bullet_takes_the_one_it_meets_first() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // The pedestrian stands between the bullet and the player.
+    renderer.peds.push(test_ped(128.5, 128.0, 2.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+
+    // The bullet flies south and crosses both of them.
+    let mut bullet = test_ped_bullet(128.5, 127.7, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.8;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(renderer.peds[0].health, 75, "the pedestrian took the hit");
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        100,
+        "the pedestrian was in the way"
+    );
+    assert_eq!(renderer.bullet_count(), 0, "the bullet is gone");
+}
+
+/// The invulnerability power-up makes the player immune.
+#[test]
+fn the_invulnerability_powerup_makes_the_player_immune() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .start(PowerUp::Invulnerability, POWERUP_DURATION);
+
+    // The bullet flies south over the player.
+    let mut bullet = test_ped_bullet(128.5, 128.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.2;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        100,
+        "the player cannot be hurt"
+    );
+    assert_eq!(renderer.bullet_count(), 0, "the bullet is gone");
+}
+
+/// The double damage power-up doubles the damage of the bullets of the
+/// player.
+#[test]
+fn the_double_damage_powerup_doubles_the_damage_of_the_bullets() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.0, 2.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .start(PowerUp::DoubleDamage, POWERUP_DURATION);
+
+    // The bullet of the player flies south and crosses the pedestrian.
+    let mut bullet = test_ped_bullet(128.5, 127.7, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.8;
+    bullet.from_player = true;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(
+        renderer.peds[0].health, 50,
+        "the pedestrian took 50 damage instead of 25"
+    );
+}
+
+/// The double fire rate power-up halves the time the weapon needs before
+/// it fires again.
+#[test]
+fn the_double_fire_rate_powerup_halves_the_reload_timer() {
+    let map = walkable_flat_map();
+    let input = PlayerInput {
+        attack: true,
+        ..PlayerInput::default()
+    };
+
+    // Without the power-up the machine gun needs two ticks between the
+    // shots.
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    let player = renderer.player_mut().expect("player");
+    assert!(
+        player
+            .weapons
+            .add_weapon_with_ammo(crate::weapons::WeaponType::Smg, 5),
+        "the machine gun is picked up"
+    );
+    renderer.update_player(input, &map, 1.0 / 30.0);
+    let player = renderer.player().expect("player");
+    assert_eq!(
+        player.weapons.current().expect("the weapon").reload_timer(),
+        2,
+        "the weapon is reloading"
+    );
+
+    // With the double fire rate the reload is one tick shorter.
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    let player = renderer.player_mut().expect("player");
+    assert!(
+        player
+            .weapons
+            .add_weapon_with_ammo(crate::weapons::WeaponType::Smg, 5),
+        "the machine gun is picked up"
+    );
+    player
+        .powerups
+        .start(PowerUp::DoubleFireRate, POWERUP_DURATION);
+    renderer.update_player(input, &map, 1.0 / 30.0);
+    let player = renderer.player().expect("player");
+    assert_eq!(
+        player.weapons.current().expect("the weapon").reload_timer(),
+        1,
+        "the weapon reloads twice as fast"
+    );
+}
+
+/// The player collects the power-ups the level script places.
+///
+/// The power-ups are the objects 228 to 240; the model 235 is the double
+/// damage powerup (`COLLECT_35` in the official scripting guide).
+#[test]
+fn the_player_collects_the_powerups() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .script_objects
+        .push(test_script_object(235, 128.5, 128.5));
+
+    renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
+
+    let player = renderer.player().expect("player");
+    assert!(
+        player.powerups.is_active(PowerUp::DoubleDamage),
+        "the player has the double damage"
+    );
+    assert!(renderer.script_objects.is_empty(), "the power-up is gone");
+}
+
+/// A power-up wears off when its timer is over.
+#[test]
+fn a_powerup_wears_off() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .start(PowerUp::DoubleDamage, 0.05);
+
+    // The power-up lasts for a twentieth of a second, so it is over after
+    // the logic ticks of the update.
+    renderer.update_player(PlayerInput::default(), &map, 0.2);
+
+    assert!(
+        !renderer
+            .player()
+            .expect("player")
+            .powerups
+            .is_active(PowerUp::DoubleDamage),
+        "the power-up is over"
+    );
+}
+
+/// An infinite power-up never wears off.
+///
+/// This is what the cheat codes do: the player keeps the power-up for the
+/// rest of the game.
+#[test]
+fn an_infinite_powerup_never_wears_off() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .set_infinite(PowerUp::DoubleDamage);
+
+    // The clock of the game runs and the power-up is still there.
+    renderer.update_player(PlayerInput::default(), &map, 60.0);
+
+    assert!(
+        renderer
+            .player()
+            .expect("player")
+            .powerups
+            .is_active(PowerUp::DoubleDamage),
+        "the double damage never wears off"
+    );
+}
+
+/// The infinite invulnerability makes the player immune.
+#[test]
+fn the_infinite_invulnerability_makes_the_player_immune() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .set_infinite(PowerUp::Invulnerability);
+
+    // The bullet flies south over the player.
+    let mut bullet = test_ped_bullet(128.5, 128.2, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.2;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        100,
+        "the player cannot be hurt"
+    );
+    assert_eq!(renderer.bullet_count(), 0, "the bullet is gone");
+}
+
+/// The invulnerability keeps the player out of the water.
+///
+/// The health of the player does not change at all while the
+/// invulnerability lasts.
+#[test]
+fn the_invulnerability_keeps_the_player_out_of_the_water() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .set_infinite(PowerUp::Invulnerability);
+
+    renderer.player_mut().expect("player").drown();
+
+    assert_eq!(
+        renderer.player().expect("player").health(),
+        100,
+        "the player does not drown"
+    );
+}
+
+/// The infinite double damage doubles the damage of the bullets of the
+/// player.
+#[test]
+fn the_infinite_double_damage_doubles_the_damage_of_the_bullets() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.0, 2.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .set_infinite(PowerUp::DoubleDamage);
+
+    // The bullet of the player flies south and crosses the pedestrian.
+    let mut bullet = test_ped_bullet(128.5, 127.7, 2.0, 0.0, crate::weapons::bullet::MACHINE_GUN);
+    bullet.speed = 0.8;
+    bullet.from_player = true;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(
+        renderer.peds[0].health, 50,
+        "the pedestrian took 50 damage instead of 25"
+    );
+}
+
+/// A player that is killed by a bullet is taken to the hospital.
+///
+/// The death of the player is not a special case: the health goes to zero
+/// and the next tick takes the player to the hospital.
+#[test]
+fn a_player_killed_by_a_bullet_is_taken_to_the_hospital() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+
+    // Four pistol bullets are enough to kill the player.
+    for _ in 0..4 {
+        let mut bullet = test_ped_bullet(50.0, 49.7, 2.0, 0.0, crate::weapons::bullet::PISTOL);
+        bullet.speed = 0.2;
+        renderer.bullets.push(bullet);
+        renderer.update_bullets(&map);
+    }
+    assert!(
+        renderer.player().expect("player").is_dead(),
+        "the bullets killed the player"
+    );
+
+    // The next tick takes the player to the hospital.
+    renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
+    let player = renderer.player().expect("player");
+    assert!(!player.is_dead(), "the player is alive again");
+    assert_eq!(player.health(), 100, "the player comes back healthy");
+    assert!(
+        (122..130).contains(&(player.x.floor() as i32))
+            && (91..100).contains(&(player.y.floor() as i32)),
+        "the player is at {},{} - outside the hospital",
+        player.x,
+        player.y
+    );
+}
+
+/// Explosions - rocket, grenade, car - and a thrown molotov landing
+/// report a sound.
+#[test]
+fn an_explosion_is_reported() {
+    let mut renderer = test_renderer();
+    renderer.spawn_explosion(1.0, 1.0, 1.0);
+    assert!(renderer
+        .take_weapon_sounds()
+        .contains(&WeaponSound::Explosion));
+
+    let mut renderer = test_renderer();
+    renderer.spawn_fire(1.0, 1.0, 1.0);
+    assert!(
+        renderer
+            .take_weapon_sounds()
+            .contains(&WeaponSound::Explosion),
+        "a thrown molotov landing"
+    );
+}
+
+/// The electro gun makes a sound when it is pulled, although it
+/// shocks no shots.
+#[test]
+fn the_electro_gun_makes_a_sound() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(10.5, 10.5, 2.0, 0.0, PlayerSprites::default(), None);
+    if let Some(player) = renderer.player.as_mut() {
+        player
+            .weapons
+            .set_ammo_rounds(crate::weapons::WeaponType::ElectroGun, 30);
+        player
+            .weapons
+            .set_current_index(crate::weapons::WeaponType::ElectroGun.index() as i16);
+    }
+    renderer.update_player(
+        PlayerInput {
+            attack: true,
+            ..PlayerInput::default()
+        },
+        &map,
+        GAME_TICK,
+    );
+    let sounds = renderer.take_weapon_sounds();
+    assert!(
+        sounds.contains(&WeaponSound::Fire(crate::weapons::WeaponType::ElectroGun)),
+        "the electro gun was pulled: {sounds:?}"
+    );
+}
+
+/// A flame thrower shot shows a flame; the `flamethrower_bullet_195`
+/// object has no sprite of its own, the flames are the flame sprites of
+/// the explosions.  The flame shot stays in the air long enough to be
+/// seen.
+#[test]
+fn a_flamethrower_shot_shows_a_flame() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.spawn_bullet(
+        &crate::weapons::Shot {
+            model: crate::weapons::bullet::FLAMETHROWER,
+            angle: 0.0,
+            muzzle: 0.0,
+        },
+        10.0,
+        10.0,
+        2.0,
+    );
+    let flame = renderer.explosion_sprite(96).expect("a flame sprite");
+    let Some(bullet) = renderer.bullets.first() else {
+        panic!("the flame shot was not spawned");
+    };
+    assert!(bullet.sprite.width > 0 && bullet.sprite.height > 0);
+    assert!(
+        bullet.sprite.pixels.chunks(4).any(|pixel| pixel[3] > 0),
+        "the flame has pixels"
+    );
+    assert!(bullet.lifetime > 1, "it stays in the air");
+    assert!(bullet.speed > 0.0);
+    // The flame sprite is the one of the flames, not the sprite of
+    // another object.
+    assert_eq!(bullet.sprite.width, flame.width);
+    assert_eq!(bullet.sprite.height, flame.height);
+}

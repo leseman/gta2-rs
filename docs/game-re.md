@@ -850,7 +850,7 @@ onto the pavement of the joint block (z = 4).  Tests: seven unit tests in
 `src/map.rs` (step up, wall on the target above, wall below the step up,
 lower step of a slope, the top step without a level above the target, a
 step up without a target and the ramp of the bonus stage) and one against
-the real `lorne2h` map in `src/renderer/tests.rs`.
+the real `lorne2h` map in `src/map/tests.rs`.
 
 ## 19. Tile animations (the `ANIM` chunk) **[implemented in gta2-manager-rs]**
 
@@ -3625,7 +3625,7 @@ of the rest):
   `SmoothApproachClamped_4F75D0`);
 * the route finder is a port of the engine's `RouteFinder`: the junction
   graph comes from the `RGEN` chunk of the map file
-  (`src/map.rs::parse_route_graph`), the search keeps the quirks of the
+  (`src/map/parse.rs::parse_route_graph`), the search keeps the quirks of the
   engine (the cost is the cost of the parent plus the length of the link
   plus the distance to the destination, a junction is marked as visited
   when it enters the open list, the neighbours are tried in the order north,
@@ -4615,7 +4615,7 @@ The user found the gap: the damage of the car of the player was only visible
 while the player was out of the car, and the fire of the car was hidden
 behind a second picture of the car.  The regressions are
 `the_car_of_the_player_shows_the_damage` and
-`the_fire_of_the_car_of_the_player_is_drawn` in `src/renderer/tests.rs`.
+`the_fire_of_the_car_of_the_player_is_drawn` in `src/renderer/tests/cars.rs`.
 
 The gaps: the blast damage of an explosion on the cars around it
 (`Object_5C`), the damage of the script (`miss2_0x11C`) and the repair of the

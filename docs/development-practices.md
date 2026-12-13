@@ -30,7 +30,7 @@ src/
 │   ├── mixer.rs         # The mixer of the sound effects (rodio; SFX only, music/radio separate)
 │   ├── paths.rs         # Finding the game data (the game-root probe)
 │   ├── fonts.rs         # The font of the game and the fallback fonts
-│   └── tests.rs         # Game unit tests (156)
+│   └── tests/           # Game unit tests, split by topic (`common`, `frontend`, `intro`, ...)
 ├── renderer.rs          # MapRenderer: the struct, the public API, the world tick
 ├── renderer/
 │   ├── mesh.rs          # Tile geometry, sprite decoding, the block mesh
@@ -42,8 +42,9 @@ src/
 │   ├── powerups.rs      # The power-ups the player collects
 │   ├── lighting.rs      # Face shading and the light grid
 │   ├── hud.rs           # Heads-up display
-│   └── tests.rs         # Renderer unit tests (169)
+│   └── tests/           # Renderer unit tests, split by topic (`common`, `mesh`, `cars`, ...)
 ├── map.rs               # Map/collision logic
+├── map/                 # `block` (the blocks, the faces, the slopes) + `parse` (the chunk parsers) + `tests`
 ├── objects.rs           # Game objects
 ├── radio.rs             # Radio stations as continuous broadcasts (transmitters)
 ├── weapons.rs           # Weapon system
@@ -77,6 +78,24 @@ mod tests;
 For a non-root module (`src/renderer.rs`, `src/game.rs`) the `foo.rs` + `foo/`
 convention applies and plain `mod tests;` finds `src/renderer/tests.rs` and
 `src/game/tests.rs`.
+
+A file of tests that grows past a thousand lines is split into a folder of
+files by topic: `src/renderer/tests/` holds `common.rs` (the helpers the
+other files share) and one file per topic (`mesh.rs`, `player.rs`, `cars.rs`,
+`traffic.rs`, ...), and `src/game/tests/` holds `common.rs` and one file per
+topic (`frontend.rs`, `settings.rs`, `radio.rs`, ...).  The parent folder
+holds the `mod` declarations and the list of the files in its documentation.
+
+The helpers of a test file are shared with the other test files of the same
+folder, so they are `pub(super)` there and the other files reach them with
+`use super::common::*;`.  The helpers that the other modules of the game
+use (`game_root` and `Frame`) are re-exported by the parent:
+
+```rust
+// in game/tests/mod.rs
+pub(in crate::game) use common::game_root;
+pub(in crate::game) use common::Frame;
+```
 
 ### Visibility Across Submodules
 
@@ -237,8 +256,8 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 
 ### Testing
 - Run `cargo test` after every change
-- **520 tests should pass** (all in the library: 298 engine + 222 game) - all of
-  them, there are no known failures
+- **654 tests should pass** (all in the library: the engine tests and the
+  game tests) - all of them, there are no known failures
 - Add tests for new modules when possible
 
 ### Dependencies
@@ -303,6 +322,14 @@ keep `cargo test` at 268 passing.
       which makes it testable.
 - [ ] **Phase E** - New work, not a split: the mission script VM
       (`src/script_vm.rs`) and the traffic lights (inside `src/traffic.rs`)
+- [x] **Phase F** - Split the three files that had grown too large:
+      `src/renderer/tests.rs` (8946 lines) became `src/renderer/tests/`
+      (eleven files by topic), `src/game/tests.rs` (4485 lines) became
+      `src/game/tests/` (eight files by topic) and `src/map.rs` (3165 lines)
+      became `src/map.rs` + `src/map/block.rs` (the blocks, the faces and
+      the slopes) + `src/map/parse.rs` (the chunk parsers) +
+      `src/map/tests.rs`.  No behaviour change: every moved item is the
+      same text and the test count stays at 654.
 
 ### New Work (after the phases)
 - The cheat codes became a system of their own: `game/cheats.rs` holds the
@@ -315,5 +342,5 @@ keep `cargo test` at 268 passing.
 
 ---
 
-*Last updated: 2026-12-08*
+*Last updated: 2026-12-13*
 *Related: Radio station display bug fix, game module extraction (Phase C)*

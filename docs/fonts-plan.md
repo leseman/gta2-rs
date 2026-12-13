@@ -458,7 +458,7 @@ also the fallback for the characters the bitmap font does not have.
   palette for every colour of the roll (blue `[59,167,247]`, red
   `[183,35,35]`, white `[255,255,255]`, cyan `[0,230,218]`, green
   `[7,230,0]`).
-- `game/tests.rs`: a headless 640x480 frame paints the menu with the bitmap
+- `game/tests/frontend.rs`: a headless 640x480 frame paints the menu with the bitmap
   font of the style file (the textures are named `sty_font_...`), the selected
   entry is drawn with the red font (`sty_font_5_...`), the menu of the save
   slots fits into the window, and every front end screen uses the bitmap font

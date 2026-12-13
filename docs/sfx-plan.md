@@ -245,7 +245,7 @@ The style of an area has the same name as the bank of the sounds of its
 city (`wil.sty` and `wil.sdt`), so the style says which bank belongs to the
 area.  The rebuild already knows this: `MapSelection::sound_bank()`
 (`game/state.rs`) turns the style of the area into the bank of its sounds,
-and the test `every_area_has_a_bank_of_sounds` (`game/tests.rs`) says it for
+and the test `every_area_has_a_bank_of_sounds` (`game/tests/audio.rs`) says it for
 all three areas and all nine bonus stages.
 
 ### The names of the sounds

@@ -331,7 +331,7 @@ What Phase 0 did:
   they are too far away from the player;
 - the cars that are removed shift the index of the player and of the radio
   stations;
-- nine new tests in `src/renderer/tests.rs` and one in `src/game/tests.rs`.
+- nine new tests in `src/renderer/tests/` and one in `src/game/tests/`.
 
 ### Phase 1 — Data completeness **[mostly done]**
 
@@ -687,7 +687,7 @@ writes the fields of the physics itself.
   545 vertical segments and three counts), the engine reads it while it loads
   the map (`Map_0x370::load_rgen_4E94A0` -> `RouteFinder::Load_RGEN_588B30`)
   and there is **no separate `.rgen` file** in an official installation.
-  `src/map.rs::parse_route_graph` reads it and `src/renderer/traffic/route.rs`
+  `src/map/parse.rs::parse_route_graph` reads it and `src/renderer/traffic/route.rs`
   ports the search of `RouteFinder` (`InitSearch_589480`,
   `InitSearchWithDirection_5895C0`, `ExpandNode_5899C0`,
   `ExpandNodeUnlessOffScreen_589BB0`, `SearchToDest_589E20`,
@@ -1244,7 +1244,7 @@ decompiled sources; what is left is:
    the chunk (0x4426 bytes) and the engine reads it while it loads the map
    (`Map_0x370::load_rgen_4E94A0` -> `RouteFinder::Load_RGEN_588B30`).
    **Decision:** the rebuild reads the chunk
-   (`src/map.rs::parse_route_graph`) and ports the search of `RouteFinder`
+   (`src/map/parse.rs::parse_route_graph`) and ports the search of `RouteFinder`
    (`src/renderer/traffic/route.rs`).  The three counts of the chunk are the
    number of the junctions (`wil.gmp`: 312), of the horizontal segments
    (366) and of the vertical segments (365); the engine walks the fixed array

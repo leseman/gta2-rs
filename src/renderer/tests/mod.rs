@@ -1,0 +1,32 @@
+//! The tests of the map renderer.
+//!
+//! The tests are split into files by topic, so that no file grows too
+//! large:
+//!
+//! * `common.rs` - the helpers the test files share: the renderers of the
+//!   tests, the maps of the tests and the cars and peds of the tests.
+//! * `mesh.rs` - the mesh of the map: the blocks, the faces, the slopes and
+//!   the light.
+//! * `player.rs` - the player: the movement, the mouse and the punch.
+//! * `jump.rs` - the jump and the fall of the player.
+//! * `death.rs` - the death of the player, the hospital and the respawn.
+//! * `hud.rs` - the head up display and the look of the player.
+//! * `peds.rs` - the peds of the streets.
+//! * `cars.rs` - the cars: the driving, the damage, the fire and the wreck.
+//! * `combat.rs` - the weapons: the bullets and the power-ups.
+//! * `world.rs` - the world around the player: the water, the sea and the
+//!   ramps.
+//! * `traffic.rs` - the traffic: the spawner, the driving and the cap of
+//!   the cars.
+
+mod cars;
+mod combat;
+mod common;
+mod death;
+mod hud;
+mod jump;
+mod mesh;
+mod peds;
+mod player;
+mod traffic;
+mod world;
