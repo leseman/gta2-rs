@@ -20,6 +20,7 @@ src/
 │   ├── app.rs           # GameApp: the state, its construction, the eframe::App impl
 │   ├── state.rs         # Settings, player slots, high scores and the plain types
 │   ├── menu.rs          # The front end: title, player, options, credits, results
+│   ├── menu/            # `setup` (the sound, the language, the display, the controls) + `area` + `save` + `intro`
 │   ├── gameplay.rs      # Starting an area and drawing the running game
 │   ├── area_map.rs      # The flat map of the area in the pause menu
 │   ├── cheats.rs        # The typed cheat codes
@@ -322,6 +323,16 @@ keep `cargo test` at 268 passing.
       which makes it testable.
 - [ ] **Phase E** - New work, not a split: the mission script VM
       (`src/script_vm.rs`) and the traffic lights (inside `src/traffic.rs`)
+- [x] **Phase G** - Split `src/game/menu.rs` (2526 lines) into
+      `src/game/menu.rs` (the framework: the entries of a menu, the drawing
+      of a menu and the screens that lead to the other ones),
+      `src/game/menu/setup.rs` (the sound, the language, the display and the
+      controls), `src/game/menu/area.rs` (the screen that picks the area),
+      `src/game/menu/save.rs` (the save slots and the questions about them)
+      and `src/game/menu/intro.rs` (the intro movie, the high scores, the
+      name of the player and the credits).  The one `impl GameApp` block
+      became five.  No behaviour change: every moved method is the same
+      text and the test count stays at 654.
 - [x] **Phase F** - Split the three files that had grown too large:
       `src/renderer/tests.rs` (8946 lines) became `src/renderer/tests/`
       (eleven files by topic), `src/game/tests.rs` (4485 lines) became

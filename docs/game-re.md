@@ -4800,7 +4800,7 @@ the red of the menus belongs to the selected entry of a menu (font 5).
 
 `src/game/credits.rs` parses the entry of the GXT file with the semantics of
 the engine, `src/sty_font.rs` can draw a glyph with another physical palette
-(`TextStyle::with_palette`), and `src/game/menu.rs` draws the roll with the
+(`TextStyle::with_palette`), and `src/game/menu/intro.rs` draws the roll with the
 font 9 and the palette of the colour of every line.  The font of the roll is
 18 pixels high and the engine gives every empty line 20 points, so a line of
 the roll is 20 points high.  Like the engine, the rebuild ignores the space
