@@ -203,6 +203,49 @@ fn the_car_stops_at_a_wall() {
     assert!(car.y < 130.0, "the car stops at the wall: {}", car.y);
 }
 
+/// The car drives up to the wall and stops in front of it.
+///
+/// The engine sweeps the movement of the car
+/// (`CarPhysics::SweepTestMovementForCollision_55C3B0`,
+/// `CarPhysics::BinarySearchCollisionTime_55C560`): the car stops just
+/// before the collision and does not jump back to the place it came from.
+#[test]
+fn the_car_drives_up_to_the_wall() {
+    let mut map = walkable_flat_map();
+    // A wall on the south face of the tile (128, 129).
+    map.columns[129 * 256 + 128] = Some(crate::map::Column {
+        height: 3,
+        offset: 1,
+        block_ids: vec![1, 2],
+    });
+    map.blocks.push(BlockInfo {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0x0400,
+        lid: 0,
+        arrows: 0,
+        slope_type: 0x03,
+    });
+    let mut renderer = renderer_with_drivable_car();
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    // The nose of the car (half a tile in front of its centre) stops at the
+    // line of the wall, at y = 130.
+    assert!(car.y > 129.4, "the car drives up to the wall: {}", car.y);
+    assert!(
+        car.y < 130.0,
+        "the car stops in front of the wall: {}",
+        car.y
+    );
+}
+
 /// The car stops at another car.
 #[test]
 fn the_car_stops_at_another_car() {
@@ -218,6 +261,38 @@ fn the_car_stops_at_another_car() {
         renderer.update_world(&map, 1.0 / 30.0);
     }
     let car = &renderer.parked_cars[0];
+    assert!(
+        car.y < 130.0,
+        "the car stops in front of the other car: {}",
+        car.y
+    );
+}
+
+/// The car drives up to the other car and stops in front of it.
+///
+/// The sweep of the engine (`CarPhysics::SweepTestMovementForCollision_55C3B0`)
+/// leaves the car just before the collision: the nose of the car stops at
+/// the back of the other car.
+#[test]
+fn the_car_drives_up_to_the_other_car() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    // A car two tiles in front of the player's car.
+    renderer.parked_cars.push(test_car(128.5, 130.5, 0.25, 0.5));
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    // The back of the other car is at y = 130.
+    assert!(
+        car.y > 129.4,
+        "the car drives up to the other car: {}",
+        car.y
+    );
     assert!(
         car.y < 130.0,
         "the car stops in front of the other car: {}",

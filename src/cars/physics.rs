@@ -820,9 +820,22 @@ impl CarPhysics {
 
     /// `CarPhysics::ApplyMovementStep_560F20`: the car moves.
     fn apply_movement_step(&mut self) {
-        self.theta = (self.theta + self.ang_vel.to_degrees()).rem_euclid(360.0);
-        self.x += self.linvel.0;
-        self.y += self.linvel.1;
+        self.apply_movement_step_scaled(1.0);
+    }
+
+    /// `CarPhysics::ApplyMovementStep_560F20` with a time scale.
+    ///
+    /// The engine moves the car by a part of the step of the tick when it
+    /// sweeps the movement for a collision
+    /// (`CarPhysics::SweepTestMovementForCollision_55C3B0`): the time
+    /// scale is the part of the step the car makes.  The movement of the
+    /// car is linear - the velocity of the car and its rotation - so a
+    /// part of the movement is the part of the distance and the part of
+    /// the turn.
+    pub fn apply_movement_step_scaled(&mut self, time_scale: f32) {
+        self.theta = (self.theta + self.ang_vel.to_degrees() * time_scale).rem_euclid(360.0);
+        self.x += self.linvel.0 * time_scale;
+        self.y += self.linvel.1 * time_scale;
     }
 }
 

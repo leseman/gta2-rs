@@ -14,9 +14,10 @@ use super::arrows::*;
 use super::*;
 use crate::cars::CarPhysics;
 use crate::renderer::car::{
-    arrow_steer_ang_vel, car_collision_blocks, crash_damage_area, crash_impulse,
-    process_ground_collision_and_surface_type, update_z_after_move, Blocked, CarBox,
+    arrow_steer_ang_vel, crash_damage_area, crash_impulse,
+    process_ground_collision_and_surface_type, update_z_after_move, CarBox,
 };
+use crate::renderer::car_sweep::sweep_movement;
 
 /// How far a traffic car may be from the player before it is gone.
 pub(in crate::renderer) const TRAFFIC_DESPAWN_DISTANCE: f32 = 32.0;
@@ -229,29 +230,25 @@ impl MapRenderer {
             //    walls are the walls of the level the car is in after the
             //    move.
             update_z_after_move(map, &mut physics);
-            let new = CarBox {
-                x: physics.x,
-                y: physics.y,
-                angle: physics.theta,
-                z: physics.z,
-                half_w,
-                half_h,
-            };
 
             // 6. The collision with the map and with the other cars.
-            let blocked = car_collision_blocks(parked_cars, map, index, old, new);
-            if blocked != Blocked::Nothing {
+            //
+            // The engine sweeps the movement of the car: it moves the car
+            // in small steps and tests every step
+            // (`CarPhysics::SweepTestMovementForCollision_55C3B0`), so a
+            // car that drives fast does not drive through a thin obstacle.
+            let blocked = sweep_movement(parked_cars, map, index, &mut physics, old);
+            if let Some(blocked) = blocked {
                 // The impulse of the crash, with the velocity the car had
                 // before it stopped (`CarPhysics::HandleWorldCollision_55FD00`,
                 // `CarPhysics::HandleCarCollision_55FF20`).
                 let impulse = crash_impulse(&physics, blocked, parked_cars);
                 // The place of the car that the crash hit.
                 let area = crash_damage_area(&physics, blocked, impulse);
-                // The car stops where it was
-                // (`CarPhysics::ProcessCollisionAndClampVelocity_55F280`).
-                physics.x = old.x;
-                physics.y = old.y;
-                physics.z = old.z;
+                // The car stops where it is: the engine leaves it just
+                // before the collision (`CarPhysics::
+                // ReplayAndDispatchCollision_55D290`) and takes the speed
+                // away (`CarPhysics::ProcessCollisionAndClampVelocity_55F280`).
                 physics.linvel = (0.0, 0.0);
                 physics.ang_vel = 0.0;
                 // The crash does damage: the impulse times 200
@@ -263,7 +260,7 @@ impl MapRenderer {
                     crashes.push((index, impulse, area));
                     // The other car of the crash takes the same damage
                     // (`CarPhysics::HandleCarCollision_55FF20`).
-                    if let Blocked::Car(other) = blocked {
+                    if let crate::renderer::car::Blocked::Car(other) = blocked {
                         crashes.push((other, impulse, None));
                     }
                 }

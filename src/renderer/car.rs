@@ -21,6 +21,7 @@ use crate::cars::slope::{
 };
 use crate::cars::CarPhysics;
 use crate::renderer::car_collision::car_wall_blocks;
+use crate::renderer::car_sweep::sweep_movement;
 use crate::renderer::peds::{emergency_occupant, ped_ground};
 use crate::sty::door_info;
 
@@ -649,29 +650,22 @@ impl MapRenderer {
         // tests the collision (`CarPhysics::ApplyMovementStep_2895` ->
         // `UpdateZPhysics_55AD90` -> `SweepTestMovementForCollision_55C3B0`),
         // so the walls are the walls of the level the car is in **after**
-        // the move.
+        // the move.  The engine sweeps the movement: it moves the car in
+        // small steps and tests every step, so a car that drives fast
+        // does not drive through a thin obstacle.
         update_z_after_move(map, &mut physics);
-        let new = CarBox {
-            x: physics.x,
-            y: physics.y,
-            angle: physics.theta,
-            z: physics.z,
-            half_w,
-            half_h,
-        };
-        let blocked = car_collision_blocks(&self.parked_cars, map, index, old, new);
-        if blocked != Blocked::Nothing {
+        let blocked = sweep_movement(&self.parked_cars, map, index, &mut physics, old);
+        if let Some(blocked) = blocked {
             // The impulse of the crash, with the velocity the car had
             // before it stopped (`CarPhysics::HandleWorldCollision_55FD00`,
             // `CarPhysics::HandleCarCollision_55FF20`).
             let impulse = crash_impulse(&physics, blocked, &self.parked_cars);
             // The place of the car that the crash hit.
             let area = crash_damage_area(&physics, blocked, impulse);
-            // The car stops where it was (`CarPhysics::
+            // The car stops where it is: the engine leaves it just before
+            // the collision (`CarPhysics::ReplayAndDispatchCollision_55D290`)
+            // and takes the speed away (`CarPhysics::
             // ProcessCollisionAndClampVelocity_55F280`).
-            physics.x = old.x;
-            physics.y = old.y;
-            physics.z = old.z;
             physics.linvel = (0.0, 0.0);
             physics.ang_vel = 0.0;
             // The crash does damage: the impulse times 200

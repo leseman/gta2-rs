@@ -4728,6 +4728,120 @@ The deviations from the engine are listed in `docs/cars-traffic-plan.md`
 `the_road_decides_if_a_turn_is_possible` and
 `the_traffic_drives_on_at_the_stray_arrow_of_ste`.
 
+### 37.19 The sweep of the movement of a car
+
+The engine does not move a car in one go and ask afterwards whether it hit
+something.  The movement of the tick is a **sweep**: the car is moved in
+small steps, the collision is tested after every step, and the car is left
+just before the collision.
+
+**The loop of the movement.**  `CarPhysics::StepMovementAndCollisions_55E470`
+(reG2 `Source/CarPhysics.cpp:1926`):
+
+```cpp
+while (sRemainingTimeStep >= kFP16Eighth)
+{
+    gCollisionTarget.Reset();
+    this->mZVel = 0;
+    save_physics_state();
+    ApplyMovementStep(kFpOne_6FE210);
+    UpdateTrailerPhysicsFromTowingCar();
+    if (SweepTestMovementForCollision(&hit_step, &no_hit_step))
+    {
+        bCollided = true;
+        ...
+        BinarySearchCollisionTime(hit_step, no_hit_step);
+        ReplayAndDispatchCollision(hit_step, no_hit_step);
+    }
+    sRemainingTimeStep = (sRemainingTimeStep * (kFpOne_6FE210 - no_hit_step));
+    ...
+}
+```
+
+The state of the car is saved before the movement
+(`save_physics_state`), so the sweep can put the car back and move it
+again.  `ApplyMovementStep_560F20` (`:2895`) moves the car by a **part** of
+the step of the tick - the parameter is the time scale - and it updates the
+height of the car as well (`SyncZWithTrailer` -> `UpdateZPhysics_55AD90`).
+
+**How many steps the sweep needs.**  `CarPhysics::ComputeRequiredSweepSteps_55A6A0`
+(`:795`):
+
+```cpp
+Fix16 steps = MaxByValue_55A6A0((Fix16::Max3_55EEE0(Fix16::Abs(sSavedCm1.x - sCm1.x),
+                                                      Fix16::Abs(sSavedCm1.y - sCm1.y),
+                                                      Fix16::Abs(sSavedCp3 - sCp3)) /
+                                  mpCar->GetMinDimension(),
+                              Ang16::NormalizeAngleDeltaScaled(sTheta, sSavedTheta, kAng45_6FE058));
+```
+
+The car moves at most its own smallest dimension in one step
+(`Car::GetMinDimension_43A5B0`, `Source/Car.cpp:2150`: the smaller of the
+width and the length of the `CARI` footprint) and turns at most 45 degrees
+in one step (`Ang16::NormalizeAngleDeltaScaled_405B60`, `Source/ang16.cpp:43`).
+
+**The sweep itself.**  `CarPhysics::SweepTestMovementForCollision_55C3B0`
+(`:1485`): the steps are `1 / steps` of the movement; every step puts the
+car back to the saved state, moves it by the part of the movement and asks
+`CarPhysics::TestCollision_55C150` (`:1460`):
+
+```cpp
+if (!pCarSprite->CheckSpriteMovementRegion() && !pCarSprite->QuerySpriteCollision(sprite_types_enum::none_0))
+```
+
+- the walls of the map: `Sprite::CheckSpriteMovementRegion_5A2500` ->
+  `Map_0x370::IsMovementRegionBlocked_4E4460` ->
+  `Map_0x370::IsTileBlockedForSprite_4E1E00`;
+- the other sprites of the world: `Sprite::QuerySpriteCollision` ->
+  `SpriteGrid::CheckRectForCollisions_477F60` (`Source/SpriteGrid.cpp:285`).
+  The grid asks the bounding rectangle of the sprite first
+  (`Fix16_Rect::AABB_Intersects`) and then the shapes themselves with the
+  separating axis theorem (`Sprite::IntersectsRectSAT`,
+  `Source/SpriteGrid.cpp:713`), so two cars are compared with their
+  **rotated** shapes.
+
+**The moment of the collision.**  `CarPhysics::BinarySearchCollisionTime_55C560`
+(`:1536`) makes three steps of bisection between the last free part of the
+movement and the first part that hit something.  Then
+`CarPhysics::ReplayAndDispatchCollision_55D290` (`:1694`) puts the car at
+the last free part of the movement and hands the collision over to
+`CarPhysics::DispatchCollision_55CA70` (`:1648`), which applies the
+response: the impulse of the crash
+(`CarPhysics::ComputeCollisionImpulse_55F3B0`, `:2229`), the damage
+(`Car::ApplyImpactDamage_43D5D0`) and the sound of the crash
+(`gCollisionSoundQueue->AddCollision`).
+
+#### What the rebuild does with it
+
+The rebuild sweeps the movement of the car the same way
+(`src/renderer/car_sweep.rs`):
+
+- `required_sweep_steps` is `ComputeRequiredSweepSteps` (the distance of
+  the movement and the turn of the car, against the smallest dimension of
+  the car);
+- `sweep_movement` is `SweepTestMovementForCollision` with the three steps
+  of bisection of `BinarySearchCollisionTime`; the car is left at the last
+  free part of the movement;
+- the collision itself is the one of the rebuild: the collision shape of
+  the car against the walls of the map (`renderer/car_collision.rs`) and
+  the rotated boxes of the cars against each other (the separating axis
+  theorem, like `Sprite::IntersectsRectSAT`).
+
+The deviations from the engine:
+
+- the height of the car is not updated in every step of the sweep.  The
+  engine updates it in every movement step (`ApplyMovementStep` ->
+  `SyncZWithTrailer` -> `UpdateZPhysics`); the rebuild updates it once,
+  after the whole movement, and uses that height for every step of the
+  sweep;
+- the **response** to the collision is not ported: the engine computes the
+  impulse of the crash, takes the speed along the normal of the collision
+  away, nudges the car and turns it (`CarPhysics::ApplyTurningForce_55F020`);
+  the rebuild stops the car where it is.
+
+The regressions are `the_car_drives_up_to_the_wall` and
+`the_car_drives_up_to_the_other_car` in `src/renderer/tests/cars.rs`.
+
 ## 38. The credits roll **[implemented in gta2-rs]**
 
 The roll of the credits is not hard-coded in the original game: it is read
