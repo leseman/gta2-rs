@@ -5223,16 +5223,45 @@ ped to the car:
 - the ped walks while the car is more than a tile away
   (`kFpOne_678798`) and gives up when the car is more than four tiles
   away (`kFpFour`, `Ped.cpp:9800`);
+- the ped **runs into the car**: the collision with the car stops it, and
+  the animation of getting in starts when the ped is **at the car**
+  (`kFpFiveThirtySeconds` = 5/32 of a tile away from the middle of the
+  car, `Ped.cpp:9831`).  The ped does not stop a tile away from the car
+  and jump to the door;
 - the ped walks with the **run** speed: the state machine calls
-  `UseRunOrJumpSpeed` (`Ped.cpp:9852`), which is `gRunOrJumpSpeed_6FD7D0`
-  = 4/64 of a tile per logic tick;
-- the ped turns towards the car and walks along its facing; the rebuild
-  turns it with the turn rate of the player (`kMaxTurnSpeed_6FE700` = 48
-  `Ang16` = 12 degrees per logic tick);
+  `UseRunOrJumpSpeed` (`Ped.cpp:9852`), which sets the velocity to
+  `gRunOrJumpSpeed_6FD7D0` = 4/64 of a tile per logic tick **at once** -
+  there is no ramp on this path (`Char::UpdateFleeOrRunning_5504F0`,
+  `char.cpp:4809`);
+- the ped **snaps its rotation** to the direction of the car and walks along
+  it in the same tick: a ped that is going to enter a car skips the turn
+  rate limiter of `Char::GetNextRotationToward_550F60`
+  (`IsPedGoingToEnterCar` -> `bSnapRotation`, `char.cpp:4835-4838` and
+  `4909-4912`).  The angle is the one of the move target
+  (`Ped::UpdateFacingAngle`, `Ped.cpp:3690`).  So the ped does not curve
+  towards the car, it turns to it at once and runs straight to it;
+- the ped shows the **run** art while it walks: the animation follows the
+  velocity (`Char::CheckCollisionsAndUpdateAnim_54DD70`, `char.cpp:3339`),
+  and the run speed is above the limit of the walk art
+  (`k_CollisionRepulsionSpeed_6FD7BC` = 1/32 of a tile per tick);
+- a ped that **waits at the door of a car that drives** keeps the run speed
+  and the run art (`Char::UpdateEnteringCar_551A00`, `char.cpp:5451`): it
+  runs on the spot until the car stands still;
+- the engine's ped walks a **path**: `Ped::UpdateMovementTowardsTarget`
+  (`Ped.cpp:6885`) asks the pathfinder for the tiles of the way
+  (`PathFinder::ComputePath`) and walks from tile centre to tile centre;
 - the **door has to be free**: `Ped::FindUsableCarDoor_467090`
   (`Ped.cpp:6793`) only accepts a door of a car that drives slower than
   `kFpPoint2` (0.2 of a tile per logic tick) and that a pedestrian can
   reach (`Car::IsDoorAccessible_43AFE0`);
+- a movement key **cancels the walk**: `Player::DoPedControlInputs_566C80`
+  (`Source/Player.cpp:1560`) calls `Ped::CancelEnterCarObjective_45C5C0`
+  (`Ped.cpp:1402`) when the player presses a direction, so the player has
+  the control of the ped again.  The animation of the ped is not cancelled
+  by that - the objective is only cancelled while the ped still walks;
+- the **camera** follows the ped while it walks to the car and the **car**
+  while the ped climbs in or out of it (`Camera::UpdateFollowPedCamera_436540`,
+  `Source/Camera.cpp:664`);
 - the car the player gets into is the **nearest car in front** of the ped:
   `CarManager::GetNearestFrontVehicle_445210` (`Source/Car.cpp:976`) moves
   the ped half a tile forward and looks for the nearest car in the sprite
@@ -5318,13 +5347,23 @@ frame is 1 (getting in) or 0 (getting out) and the door opens at once.
   (`CarTransition`, `CarAnimState`): the car, the door of the car, the frame
   of the animation and the ticks it has been shown;
 - the **walk to the door** is `MapRenderer::service_player_walk_to_car`: the
-  ped turns towards the car at the turn rate of the engine, runs to it with
-  the run speed of the engine, waits at the door of a car that drives and
-  gives up when the car is more than four tiles away or when the ped cannot
-  move any more;
+  ped **snaps its rotation** to the direction of the car and runs straight
+  to it with the run speed of the engine
+  (`Char::UpdateFleeOrRunning_5504F0`: `bSnapRotation` for a ped that is
+  going to enter a car).  The ped runs **into the car** - the collision
+  with the car stops it - and the animation of getting in starts when the
+  ped is at the car (`kFpFiveThirtySeconds` = 5/32 of a tile away from the
+  middle of the car).  A ped that waits at the door of a car that drives
+  keeps the run art, and the ped gives up when the car is more than four
+  tiles away or when the ped cannot move any more;
+- a movement key **cancels the walk** (`Player::DoPedControlInputs_566C80` ->
+  `Ped::CancelEnterCarObjective_45C5C0`), so the player has the control of
+  the ped again;
 - the car the player gets into is `MapRenderer::car_near`: the nearest car
   in front of the ped within four tiles
   (`CarManager::GetNearestFrontVehicle_445210`);
+- the camera follows the ped while it walks to the car and the **car** while
+  the ped climbs in or out (`Camera::UpdateFollowPedCamera_436540`);
 - the animation itself is `MapRenderer::service_player_car_transition`: it
   runs on the logic tick of the game, moves the ped to the place of the
   phase of the frame, draws the art of the frame, opens the door of the car
@@ -5344,7 +5383,8 @@ The deviations from the engine:
   no path;
 - a ped that waits at the door of a car that **drives** waits there until
   the car stands still; the engine's ped gives up on the car at once
-  (`Ped::FindUsableCarDoor_467090`);
+  (`Ped::FindUsableCarDoor_467090`) and does not run to a car that drives
+  too fast at all;
 - a car that drives away from its **driver** is taken at once: the rebuild
   does not make the ped chase a car that drives faster than it can run
   (`gRunOrJumpSpeed_6FD7D0` = 4/64 of a tile per logic tick);
@@ -5356,6 +5396,9 @@ The deviations from the engine:
 - the ped of the door (`Car_Door::set_ped`) is not kept.
 
 The regressions are `the_ped_walks_to_the_door_of_the_car`,
+`the_ped_runs_up_to_the_car_before_it_climbs_in`,
+`the_ped_faces_the_car_when_it_walks_to_it`,
+`the_player_can_walk_away_while_the_ped_walks_to_the_car`,
 `the_ped_waits_at_the_door_of_a_car_that_drives`,
 `the_player_cannot_get_into_a_car_that_is_too_far_away`,
 `the_ped_gives_up_on_a_car_that_drives_away`,

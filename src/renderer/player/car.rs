@@ -18,7 +18,6 @@
 //! been shown.  The renderer moves the ped and draws it
 //! (`MapRenderer::service_player_car_transition`).
 
-use super::mesh::angle_difference;
 use super::peds::{angle_between, PED_HALF_SIZE};
 use super::*;
 
@@ -83,9 +82,12 @@ const ENTER_CLIMB_FRAME: u8 = 4;
 
 /// The distance at which the ped is at the door of the car, in tiles.
 ///
-/// `Ped::EnterCarStateMachine_46BDC0`: the ped walks towards the car
-/// while the car is more than a tile away (`kFpOne_678798`).
-pub(in crate::renderer) const CAR_ENTER_DISTANCE: f32 = 1.0;
+/// `Ped::EnterCarStateMachine_46BDC0` (reG2 `Source/Ped.cpp:9831`): the
+/// ped starts the animation of getting into the car when it is
+/// `kFpFiveThirtySeconds` = 5/32 of a tile away from the middle of the
+/// car.  The ped runs into the car - the collision with the car stops it
+/// - so it is at the door of the car when it touches it.
+pub(in crate::renderer) const CAR_ENTER_DISTANCE: f32 = 5.0 / 32.0;
 
 /// The distance at which the ped gives up on the car, in tiles.
 ///
@@ -426,7 +428,7 @@ impl MapRenderer {
         let Some(player) = self.player.as_ref() else {
             return;
         };
-        let (px, py, pz, angle) = (player.x, player.y, player.z, player.angle);
+        let (px, py, pz) = (player.x, player.y, player.z);
         let distance = car_distance(px, py, car_x, car_y);
         // The ped gives up when the car is too far away.
         if distance > CAR_ENTER_RANGE {
@@ -451,8 +453,18 @@ impl MapRenderer {
             // door of a car that drives cannot be used
             // (`Ped::FindUsableCarDoor_467090`: the car has to go slow
             // enough).
+            //
+            // `Char::UpdateEnteringCar_551A00` (reG2 `Source/char.cpp:5451`):
+            // the ped that waits at the door of a car keeps the run speed
+            // of the engine (`UseRunOrJumpSpeed`) and the run art, so it
+            // runs on the spot while the car drives.  Its rotation is the
+            // direction of the car (`Ped::UpdateFacingAngle`).
             if let Some(player) = self.player.as_mut() {
-                player.speed = 0.0;
+                player.speed = PLAYER_WALK_SPEED;
+                player.angle = angle_between((px, py), (car_x, car_y));
+                if !matches!(player.anim, PlayerAnim::Running(_)) {
+                    player.anim = PlayerAnim::Running(FrameAnim::new());
+                }
                 player.car_transition = Some(CarTransition::Walking {
                     car_index,
                     door_index,
@@ -462,15 +474,20 @@ impl MapRenderer {
             }
             return;
         }
-        // The ped turns towards the car and runs to it
-        // (`Ped::UpdateMovementTowardsTarget`: the engine's ped uses the
-        // run speed - `UseRunOrJumpSpeed`).
-        let target = angle_between((px, py), (car_x, car_y));
-        let turn = angle_difference(target, angle).clamp(
-            -PLAYER_TURN_SPEED * GAME_TICK,
-            PLAYER_TURN_SPEED * GAME_TICK,
-        );
-        let new_angle = (angle + turn).rem_euclid(360.0);
+        // The ped faces the car and runs to it.
+        //
+        // `Char::UpdateFleeOrRunning_5504F0` (reG2 `Source/char.cpp:4835`):
+        // a ped that is going to enter a car snaps its rotation to the
+        // direction of its target (`IsPedGoingToEnterCar` -> `bSnapRotation`)
+        // and walks along it in the same tick - the turn rate limiter of
+        // `Char::GetNextRotationToward_550F60` is not used.  The target is
+        // the middle of the car (`Ped::UpdateFacingAngle`, reG2
+        // `Source/Ped.cpp:3690`).
+        //
+        // The engine's ped runs at the run speed (`UseRunOrJumpSpeed`: the
+        // velocity is set to `gRunOrJumpSpeed_6FD7D0` at once, there is no
+        // ramp), so the ped runs to the car in a straight line.
+        let new_angle = angle_between((px, py), (car_x, car_y));
         let (sin, cos) = new_angle.to_radians().sin_cos();
         let step = PLAYER_WALK_SPEED * GAME_TICK;
         let (x, y) = try_move(map, &self.parked_cars, px, py, pz, sin * step, cos * step);
@@ -492,6 +509,15 @@ impl MapRenderer {
             player.z = z;
             player.angle = new_angle;
             player.speed = PLAYER_WALK_SPEED;
+            // The animation follows the velocity in the same tick: the
+            // engine calls `Char::CheckCollisionsAndUpdateAnim_54DD70`
+            // after the movement in `Char::Update_54DDA0`
+            // (`char.cpp:614`), and the run speed is above the limit of the
+            // walk art (`k_CollisionRepulsionSpeed_6FD7BC` = 1/32 of a
+            // tile per tick), so the ped runs.
+            if !matches!(player.anim, PlayerAnim::Running(_)) {
+                player.anim = PlayerAnim::Running(FrameAnim::new());
+            }
             player.car_transition = Some(CarTransition::Walking {
                 car_index,
                 door_index,
@@ -643,6 +669,34 @@ impl MapRenderer {
                     player.car_transition = None;
                 }
             }
+        }
+    }
+
+    /// The camera while the ped is at the door of a car.
+    ///
+    /// `Camera::UpdateFollowPedCamera_436540` (reG2 `Source/Camera.cpp:664`):
+    /// the camera follows the ped while it walks to the door of the car, and
+    /// the car while the ped climbs in or out of it.
+    pub(in crate::renderer) fn follow_the_car_transition(&mut self) {
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        match player.car_transition {
+            Some(CarTransition::Walking { .. }) => {
+                let (x, y, z) = (player.x, player.y, player.z);
+                self.camera.follow_subject(x, y, z);
+            }
+            Some(CarTransition::Entering(anim)) | Some(CarTransition::Exiting(anim)) => {
+                let Some(car) = self.parked_cars.get(anim.car_index) else {
+                    return;
+                };
+                let velocity = car
+                    .physics
+                    .as_ref()
+                    .map_or((0.0, 0.0), |physics| physics.linvel);
+                self.camera.follow_car(car.x, car.y, car.z, velocity);
+            }
+            None => {}
         }
     }
 

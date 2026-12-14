@@ -3,7 +3,7 @@
 use super::common::*;
 use crate::renderer::car::CarBox;
 use crate::renderer::peds::PedKind;
-use crate::renderer::player::{PlayerDraw, GAME_TICK};
+use crate::renderer::player::{PlayerAnim, PlayerDraw, GAME_TICK};
 use crate::renderer::powerups::{PowerUp, POWERUP_DURATION};
 use crate::renderer::traffic::arrows::{ROAD_DOWN, ROAD_LEFT};
 use crate::renderer::traffic::CarKind;
@@ -1511,6 +1511,128 @@ fn the_ped_walks_to_the_door_of_the_car() {
     let player = renderer.player().expect("the player");
     assert!(player.in_car, "the ped climbed into the car");
     assert_eq!(player.car_index(), Some(0), "the ped is in this car");
+}
+
+/// The ped runs up to the car before it climbs into it.
+///
+/// `Ped::EnterCarStateMachine_46BDC0` (reG2 `Source/Ped.cpp:9831`): the
+/// ped starts the animation of getting into the car when it is at the
+/// car (`kFpFiveThirtySeconds` = 5/32 of a tile away from the middle of
+/// the car).  The ped runs into the car - the collision with the car
+/// stops it - so it does not stop a tile away from the car and jump to
+/// the door.
+#[test]
+fn the_ped_runs_up_to_the_car_before_it_climbs_in() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+
+    // The player is two tiles north of the car and faces it.
+    renderer.set_player(108.5, 119.5, 2.0, 0.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+
+    // The ped runs to the car.  The place of the ped is the one it has
+    // when the animation of getting into the car starts.
+    let mut at_the_door = renderer.player().expect("the player").y;
+    for _ in 0..60 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        let player = renderer.player().expect("the player");
+        if player.anim == PlayerAnim::EnteringCar {
+            at_the_door = player.y;
+            break;
+        }
+    }
+    assert!(
+        (at_the_door - 121.5).abs() < 0.75,
+        "the ped is at the car when the animation starts: y = {at_the_door}"
+    );
+}
+
+/// The ped faces the car at once when it walks to it.
+///
+/// `Char::UpdateFleeOrRunning_5504F0` (reG2 `Source/char.cpp:4835`): a
+/// ped that is going to enter a car snaps its rotation to the direction
+/// of its target (`IsPedGoingToEnterCar` -> `bSnapRotation`) and walks
+/// along it in the same tick - the turn rate limiter of
+/// `Char::GetNextRotationToward_550F60` is not used.  The target is the
+/// middle of the car (`Ped::UpdateFacingAngle`, reG2 `Source/Ped.cpp:3690`).
+#[test]
+fn the_ped_faces_the_car_when_it_walks_to_it() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+
+    // The player is two tiles north of the car and faces north - away from
+    // the car.
+    renderer.set_player(108.5, 119.5, 2.0, 180.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+
+    // The first tick: the ped faces the car (south) and runs to it.
+    renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+    let player = renderer.player().expect("the player");
+    assert!(
+        player.angle.abs() < 1.0,
+        "the ped faces the car at once: angle = {}",
+        player.angle
+    );
+    assert!(
+        player.y > 119.5,
+        "the ped runs to the car: y = {}",
+        player.y
+    );
+}
+
+/// The player can walk away while the ped walks to the door of the car.
+///
+/// `Player::DoPedControlInputs_566C80` (reG2 `Source/Player.cpp:1560`): a
+/// movement key cancels the objective of the ped, so the player has the
+/// control of the ped again.  `Ped::CancelEnterCarObjective_45C5C0` (reG2
+/// `Source/Ped.cpp:1402`) leaves the animation of the ped alone.
+#[test]
+fn the_player_can_walk_away_while_the_ped_walks_to_the_car() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+
+    // The player is two tiles north of the car and faces it.
+    renderer.set_player(108.5, 119.5, 2.0, 0.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+    assert!(
+        renderer
+            .player()
+            .expect("the player")
+            .car_transition
+            .is_some(),
+        "the ped walks to the door of the car"
+    );
+
+    // The player walks away: the walk to the car is over.
+    let input = PlayerInput {
+        forward: true,
+        ..Default::default()
+    };
+    renderer.update_player(input, &map, GAME_TICK);
+    assert!(
+        renderer
+            .player()
+            .expect("the player")
+            .car_transition
+            .is_none(),
+        "the ped does not walk to the car any more"
+    );
+    assert!(
+        !renderer.player().expect("the player").in_car,
+        "the ped is not in the car"
+    );
 }
 
 /// The ped waits at the door of a car that drives.

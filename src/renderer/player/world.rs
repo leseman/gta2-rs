@@ -212,15 +212,31 @@ impl MapRenderer {
             .as_ref()
             .is_some_and(|player| player.car_transition.is_some())
         {
-            self.tick_world(gmp_map, dt, true);
-            // The camera follows the ped that walks to the door of the car
-            // (`Camera::UpdateFollowPedCamera_436540`).
-            let (x, y, z) = match self.player.as_ref() {
-                Some(player) => (player.x, player.y, player.z),
-                None => return,
-            };
-            self.camera.follow_subject(x, y, z);
-            return;
+            // `Player::DoPedControlInputs_566C80` (reG2 `Source/Player.cpp:1560`):
+            // a movement key cancels the objective of the ped, so the player
+            // can walk away while the ped walks to the door of the car.
+            // `Ped::CancelEnterCarObjective_45C5C0` (reG2 `Source/Ped.cpp:1402`)
+            // leaves the animation of the ped alone: it only cancels the walk
+            // to the car.
+            let walking = matches!(
+                self.player
+                    .as_ref()
+                    .and_then(|player| player.car_transition),
+                Some(CarTransition::Walking { .. })
+            );
+            if walking
+                && (input.forward || input.backward || input.strafe_left || input.strafe_right)
+            {
+                self.cancel_player_car_transition();
+            } else {
+                self.tick_world(gmp_map, dt, true);
+                // The camera follows the ped while it walks to the door of
+                // the car, and the car while the ped climbs in or out
+                // (`Camera::UpdateFollowPedCamera_436540`: the camera
+                // follows the car the ped is getting into).
+                self.follow_the_car_transition();
+                return;
+            }
         }
 
         // `Player::HandleControls_5668D0`: the attack button makes the ped
