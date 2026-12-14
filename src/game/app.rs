@@ -705,6 +705,85 @@ impl GameApp {
             false
         }
     }
+
+    /// The music and the sounds of the game follow the screen and the state
+    /// of the game.
+    ///
+    /// The city ambience and the radio of the car play while the game runs.
+    /// A menu over the running game pauses the world: the ambience, the
+    /// radio and the engine of the car of the player stop there, and they
+    /// come back when the player resumes the game.
+    pub(super) fn update_the_music(&mut self, track: MusicTrack) {
+        match track {
+            MusicTrack::Menu => {
+                self.stop_credits_music();
+                self.stop_ambient_music();
+                self.stop_car_radio();
+                if self.screen == Screen::AudioSetup {
+                    // Preview the selected radio station instead of the menu
+                    // music while the audio screen is open.
+                    self.start_radio_preview();
+                } else {
+                    self.stop_radio_preview();
+                    // Restarts afplay if it has exited (looping).
+                    self.start_menu_music();
+                }
+            }
+            MusicTrack::Credits => {
+                // Credits music replaces the menu track; never play both.
+                self.stop_menu_music();
+                self.stop_ambient_music();
+                self.stop_radio_preview();
+                self.stop_car_radio();
+                self.start_credits_music();
+            }
+            MusicTrack::Ambient => {
+                // The game is running: the city ambience replaces all
+                // frontend music, but while the player is driving the car
+                // radio takes over.
+                self.stop_menu_music();
+                self.stop_credits_music();
+                self.stop_radio_preview();
+                if self.current_car_index().is_some() {
+                    self.stop_ambient_music();
+                    // Restarts afplay if it has exited (looping).
+                    self.start_car_radio();
+                } else {
+                    // On foot: no radio, just the city ambience.
+                    self.stop_car_radio();
+                    self.start_ambient_music();
+                }
+            }
+            MusicTrack::Paused => {
+                // The game is paused behind the menu: the world is silent.
+                // The city ambience and the radio of the car come back when
+                // the player resumes the game.
+                self.stop_menu_music();
+                self.stop_credits_music();
+                self.stop_ambient_music();
+                // The engine of the car of the player stops as well: the
+                // world is silent while the game is paused.
+                self.silence_engine_sound();
+                // The transmitter of the station stops as well, so the radio
+                // does not jump ahead while the game is paused.
+                self.car_radio.pause();
+                self.stop_car_radio();
+                if self.screen == Screen::AudioSetup {
+                    // The audio screen still previews the radio station.
+                    self.start_radio_preview();
+                } else {
+                    self.stop_radio_preview();
+                }
+            }
+            MusicTrack::None => {
+                self.stop_menu_music();
+                self.stop_credits_music();
+                self.stop_ambient_music();
+                self.stop_radio_preview();
+                self.stop_car_radio();
+            }
+        }
+    }
 }
 
 impl eframe::App for GameApp {
@@ -777,72 +856,11 @@ impl eframe::App for GameApp {
         // Both stop when the game starts or while a movie plays.  QuitConfirm
         // is a game overlay, not a menu screen, so the menu music stops.
         // The menus of a running game keep the music of the game.
-        match music_track(self.screen, self.movie.playing, self.game_active) {
-            MusicTrack::Menu => {
-                self.stop_credits_music();
-                self.stop_ambient_music();
-                self.stop_car_radio();
-                if self.screen == Screen::AudioSetup {
-                    // Preview the selected radio station instead of the menu
-                    // music while the audio screen is open.
-                    self.start_radio_preview();
-                } else {
-                    self.stop_radio_preview();
-                    // Restarts afplay if it has exited (looping).
-                    self.start_menu_music();
-                }
-            }
-            MusicTrack::Credits => {
-                // Credits music replaces the menu track; never play both.
-                self.stop_menu_music();
-                self.stop_ambient_music();
-                self.stop_radio_preview();
-                self.stop_car_radio();
-                self.start_credits_music();
-            }
-            MusicTrack::Ambient => {
-                // The game is running: the city ambience replaces all
-                // frontend music, but while the player is driving the car
-                // radio takes over.
-                self.stop_menu_music();
-                self.stop_credits_music();
-                self.stop_radio_preview();
-                if self.current_car_index().is_some() {
-                    self.stop_ambient_music();
-                    // Restarts afplay if it has exited (looping).
-                    self.start_car_radio();
-                } else {
-                    // On foot: no radio, just the city ambience.
-                    self.stop_car_radio();
-                    self.start_ambient_music();
-                }
-            }
-            MusicTrack::Paused => {
-                // The game is paused behind the menu: the world is silent.
-                // The city ambience and the radio of the car come back when
-                // the player resumes the game.
-                self.stop_menu_music();
-                self.stop_credits_music();
-                self.stop_ambient_music();
-                // The transmitter of the station stops as well, so the radio
-                // does not jump ahead while the game is paused.
-                self.car_radio.pause();
-                self.stop_car_radio();
-                if self.screen == Screen::AudioSetup {
-                    // The audio screen still previews the radio station.
-                    self.start_radio_preview();
-                } else {
-                    self.stop_radio_preview();
-                }
-            }
-            MusicTrack::None => {
-                self.stop_menu_music();
-                self.stop_credits_music();
-                self.stop_ambient_music();
-                self.stop_radio_preview();
-                self.stop_car_radio();
-            }
-        }
+        self.update_the_music(music_track(
+            self.screen,
+            self.movie.playing,
+            self.game_active,
+        ));
 
         // The front end has no margin, so the whole window is the 640x480
         // design space of the front end and the pictures of the background

@@ -1,6 +1,7 @@
 //! The tests of the sound of the game and of the files of the install.
 
 use super::common::*;
+use crate::cars::engine::{EngineSample, EngineSound};
 use crate::game::*;
 
 #[test]
@@ -116,4 +117,68 @@ fn every_area_has_a_bank_of_sounds() {
             "bonus stage {stage}"
         );
     }
+}
+
+/// The engine of the car of the player is silent while the game is paused.
+///
+/// A menu over the running game pauses the world: the city ambience and the
+/// radio of the car stop there too, so the engine of the car stops as well
+/// (`MusicTrack::Paused`).  The loop starts again when the player resumes
+/// the game.
+#[test]
+fn the_engine_of_the_car_is_silent_while_the_game_is_paused() {
+    let mut app = test_app();
+    app.game_root = game_root();
+
+    // The player drives a car: the engine of the car makes a sound.
+    let sound = EngineSound {
+        sample: EngineSample::Saloon,
+        rate: 12000,
+        volume: 40,
+    };
+    app.update_engine_sound(Some(sound));
+    assert!(
+        app.engine_voice.is_some(),
+        "the engine of the car makes a sound"
+    );
+
+    // The player opens the menu of the running game: the world is silent.
+    app.update_the_music(MusicTrack::Paused);
+    assert!(
+        app.engine_voice.is_none(),
+        "the engine of the car is silent while the game is paused"
+    );
+
+    // The player resumes the game: the engine of the car makes a sound again.
+    app.update_engine_sound(Some(sound));
+    assert!(
+        app.engine_voice.is_some(),
+        "the engine of the car makes a sound again"
+    );
+}
+
+/// The engine of the car stops when the player leaves the car.
+///
+/// The engine of the original game keeps running when the player leaves the
+/// car, but the rebuild plays the sound of the engine only while the player
+/// drives the car.
+#[test]
+fn the_engine_of_the_car_stops_when_the_player_leaves_the_car() {
+    let mut app = test_app();
+    app.game_root = game_root();
+
+    let sound = EngineSound {
+        sample: EngineSample::Saloon,
+        rate: 12000,
+        volume: 40,
+    };
+    app.update_engine_sound(Some(sound));
+    assert!(app.engine_voice.is_some());
+
+    // The player leaves the car: there is no engine sound any more.
+    app.update_engine_sound(None);
+    assert!(
+        app.engine_voice.is_none(),
+        "the engine of the car stops when the player leaves the car"
+    );
 }

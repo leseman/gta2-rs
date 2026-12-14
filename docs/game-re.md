@@ -5536,6 +5536,68 @@ and `the_sound_of_the_engine_stops_when_the_player_leaves_the_car` (in
 `src/renderer/tests/cars.rs`), and the loop of the mixer in
 `src/game/mixer.rs`.
 
+### 37.24 The pitch of the engine: the rate of the samples
+
+The rate of the engine (`mRate`) is an **absolute rate in Hz**, not a factor:
+the engine hands the rate to the sound driver and the driver plays the
+sample of the bank at that rate.  The samples of the banks are 22050 Hz
+(`cSampleManager::SdtEntry::mPlayBackRate`), so the pitch of the sound of the
+engine is `mRate / 22050` times the pitch of the sample itself.
+
+The reG2 port shows the same thing: the 3D path hands the rate to
+`InitialiseChannel3D` and `SetChannel3DFrequency` (`cSampleManager.cpp:633`
+and `:680`, called from `sound_obj.cpp:4628`), and the compatibility layer
+sets `AL_PITCH = playback_rate / s->mRate` (`port/compat/src/miles3d.cpp:572`),
+so the effective rate of the playback is the rate that was asked for.
+
+**The bug.**  The loop of the mixer of the rebuild (`LoopedSamples` in
+`src/game/mixer.rs`) resamples the samples of the bank itself: it reads them
+at the rate of the device and moves its position by `step()` frames of the
+source for every frame that is played.  The position is counted in frames of
+the **source** (22050 Hz), while one frame that is played lasts `1 /
+device_rate` of a second, so the source has to be read at `speed *
+sample_rate` frames per second and
+
+    step = speed * sample_rate / device_rate
+
+The rebuild had the ratio the other way round
+(`speed * device_rate / sample_rate`), so the source was read at
+`speed * device_rate² / sample_rate²` frames per second: on a device at
+48000 Hz and with the samples of the bank at 22050 Hz that is **4.74 times
+too fast**, which is about **2.24 octaves too high**.  On a device at the
+rate of the samples (22050 Hz) the two formulas are the same, so the test
+that came with the mixer could not see the bug.
+
+The sound does not go through the resampler of rodio: the source tells rodio
+that its rate is the rate of the device (`LoopedSamples::sample_rate`), so
+the mixer of rodio passes the samples through unchanged
+(`rodio::source::UniformSourceIterator` with the same rate on both sides,
+`rodio::src/source/uniform.rs:38`) and the rebuild does the resampling
+itself.
+
+The regressions are `the_sound_is_read_at_the_rate_of_its_samples_on_any_device`
+and `the_pitch_of_a_looped_sound_is_the_pitch_that_was_asked_for` (in
+`src/game/mixer.rs`).  The second one measures the pitch of a tone of 100 Hz
+in the samples of the bank, on devices at 22050, 44100 and 48000 Hz: with the
+old formula the tone is heard at 400 Hz on a device at 44100 Hz.
+
+### 37.25 The engine is silent while the game is paused
+
+A menu over the running game pauses the world: the city ambience and the
+radio of the car stop there too (`MusicTrack::Paused` in
+`src/game/audio.rs`), so the engine of the car of the player has to stop as
+well.  The rebuild kept the loop of the engine playing behind the menu.
+
+The fix stops the voice of the engine and forgets it
+(`GameApp::silence_engine_sound` in `src/game/audio.rs`); the loop starts
+again when the player resumes the game, because the renderer tells the game
+the sound of the engine on every logic tick and the voice is missing then
+(`GameApp::update_engine_sound`).
+
+The regressions are `the_engine_of_the_car_is_silent_while_the_game_is_paused`
+and `the_engine_of_the_car_stops_when_the_player_leaves_the_car` (in
+`src/game/tests/audio.rs`).
+
 ## 38. The credits roll **[implemented in gta2-rs]**
 
 The roll of the credits is not hard-coded in the original game: it is read

@@ -87,7 +87,7 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 699 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 703 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -140,7 +140,7 @@ The phases below add their files to the same place:
 | Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. The driver of a car that the player took is a real pedestrian that runs away (`PedManager::SpawnRunAwayGuy`); in an emergency vehicle it is the crew of that vehicle (a cop, a fireman or a paramedic, `PedKind::Emergency`). `PedKind::CarThief` exists but its objective is not implemented. |
 | Car radio | Partial | `game/audio.rs`, `cars/models.rs` | The radio of the car of the player is a station of the game; the emergency vehicles play the emergency channel 101 (`GTAudio\101A.wav`) and cannot change it (`IsPoliceOrServiceVehicle_57F090`, `ChooseRadioEmitterForVehicle_57E6C0`); the radio of the other cars is not modelled. |
 | Traffic lights | Missing | only static `LGHT` lights in `map.rs:1460-1492` | The engine has `TrafficLights` (reG2 `Source/TrafficLights.cpp`); no game-side light state/phase.  The manager cheat `skip_traffic_lights` is known (`manager-re.md:912`). |
-| Engine audio | Partial | `cars/engine.rs`, `game/mixer.rs`, `game/audio.rs`, `docs/game-re.md` §37.23 | The sound of the engine of the car of the player is the engine's sound (`sound_obj::HandleCarEngineSound_4157C0`): the engine starts with the accelerator (`Car::UpdateEngineStatus_441520`), the sound is the one of the model of the car (`samp_idx_for_model_417AC0`) and its pitch and loudness follow the speed of the car (`Type_1_6_InitCarEngineOrDamageSound_416260`); the loop points of the sound come from the bank (`cSampleManager::SdtEntry`).  The sound of the cars of the traffic (`HandleAICarEngineSound`), the sound of the engine that starts (`HandleCarEngineStartSound`), the sound of the damage of the car (`HandleCarDamageSound`) and the sound of the tyres (`HandleCarTireScrubSound`) are missing. |
+| Engine audio | Partial | `cars/engine.rs`, `game/mixer.rs`, `game/audio.rs`, `docs/game-re.md` §37.23 | The sound of the engine of the car of the player is the engine's sound (`sound_obj::HandleCarEngineSound_4157C0`): the engine starts with the accelerator (`Car::UpdateEngineStatus_441520`), the sound is the one of the model of the car (`samp_idx_for_model_417AC0`) and its pitch and loudness follow the speed of the car (`Type_1_6_InitCarEngineOrDamageSound_416260`); the loop points of the sound come from the bank (`cSampleManager::SdtEntry`).  The rate of the engine is an absolute rate in Hz, so the pitch of the sound is the rate divided by the rate of the samples of the bank (`docs/game-re.md` §37.24), and the engine is silent while the game is paused (§37.25).  The sound of the cars of the traffic (`HandleAICarEngineSound`), the sound of the engine that starts (`HandleCarEngineStartSound`), the sound of the damage of the car (`HandleCarDamageSound`) and the sound of the tyres (`HandleCarTireScrubSound`) are missing. |
 | Save/persistence | Deliberately omitted | `gameplay.rs:478-480`, `player/life.rs` | Saves restore progress, not player/car world state. |
 
 ## Defects worth fixing before adding features
@@ -463,6 +463,20 @@ The first ten defects were found by the review of the traffic; the ones with a
     `Type_10_HandleCarSkidSound`) is a different sound and a separate item.
     The engine sound of the car of the player is in (`docs/game-re.md`
     §37.23).
+
+26. **[fixed] The pitch of the engine was too high, and the engine kept
+    playing while the game was paused.**
+    The rate of the engine (`mRate`) is an absolute rate in Hz, and the
+    samples of the banks are 22050 Hz, so the pitch of the sound of the
+    engine is `mRate / 22050` times the pitch of the sample itself (the
+    reG2 port sets `AL_PITCH = playback_rate / s->mRate`,
+    `port/compat/src/miles3d.cpp:572`).  The loop of the mixer read the
+    samples of the source at `speed * device_rate² / sample_rate²` frames
+    per second instead of `speed * sample_rate`, so on a device at 48000 Hz
+    the engine was played 4.74 times too fast (about 2.24 octaves too
+    high).  The engine also kept playing behind the menus of the running
+    game, where the world is silent.  The fixes are in `src/game/mixer.rs`
+    and `src/game/audio.rs`; see `docs/game-re.md` §37.24 and §37.25.
 
 ## Phased plan
 

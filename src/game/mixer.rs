@@ -343,9 +343,20 @@ impl LoopedSamples {
     ///
     /// The sound is read faster when its pitch is higher, so the pitch of
     /// the sound follows the speed of the car.
+    ///
+    /// The position is counted in frames of the *source* (the samples of the
+    /// bank), while one frame that is played lasts `1 / device_rate` of a
+    /// second.  So the source is read at `speed * sample_rate` frames per
+    /// second, and the number of the frames of the source that are read for
+    /// one frame that is played is `speed * sample_rate / device_rate`.
+    ///
+    /// The rate of the engine is an absolute rate in Hz
+    /// (`sound_obj::Type_1_6_InitCarEngineOrDamageSound_416260`) and the
+    /// samples of the bank are 22050 Hz, so the pitch of the sound of the
+    /// engine is `rate / 22050` times its own pitch.
     fn step(&self) -> f64 {
         let speed = self.controls.speed().max(0.0) as f64;
-        speed * self.device_rate as f64 / self.sample_rate as f64
+        speed * self.sample_rate as f64 / self.device_rate as f64
     }
 }
 
@@ -535,5 +546,150 @@ mod tests {
         // that is played.
         controls.set_speed(2.0);
         assert!((source.step() - 2.0).abs() < 1e-6);
+    }
+
+    /// The sound is read at the rate of its samples, whatever the rate of
+    /// the device is.
+    ///
+    /// The position of the source is counted in frames of the source, and
+    /// one frame that is played lasts `1 / device_rate` of a second.  So the
+    /// source is read at `speed * sample_rate` frames per second and the
+    /// number of the frames of the source that are read for one frame that
+    /// is played is `speed * sample_rate / device_rate`.
+    ///
+    /// With the ratio the other way round the sound is played
+    /// `(device_rate / sample_rate)²` times too fast: on a device at 48000
+    /// Hz and with the samples of the bank at 22050 Hz that is 4.74 times
+    /// too fast, so the sound of the engine of a car has a much too high
+    /// pitch.
+    #[test]
+    fn the_sound_is_read_at_the_rate_of_its_samples_on_any_device() {
+        let controls = Arc::new(LoopControls::new(1.0));
+        let source = LoopedSamples::new(
+            vec![0.0, 0.0],
+            NonZero::new(CHANNELS).unwrap(),
+            NonZero::new(22050).unwrap(),
+            48000,
+            None,
+            None,
+            controls.clone(),
+        );
+        // The sound is played at the rate of its samples: 22050 frames of
+        // the source per second, and 48000 frames are played per second.
+        assert!(
+            (source.step() - 22050.0 / 48000.0).abs() < 1e-9,
+            "the sound is read at {} frames per played frame",
+            source.step()
+        );
+        // The source is read at `step * device_rate` frames per second, and
+        // that has to be the rate of the samples of the source.
+        assert!(
+            (source.step() * 48000.0 - 22050.0).abs() < 1e-6,
+            "the sound is read at {} frames per second",
+            source.step() * 48000.0
+        );
+        // A higher pitch reads the source faster.
+        controls.set_speed(2.0);
+        assert!(
+            (source.step() * 48000.0 - 44100.0).abs() < 1e-6,
+            "the sound is read at {} frames per second",
+            source.step() * 48000.0
+        );
+    }
+
+    /// The pitch of a sound is the pitch that was asked for.
+    ///
+    /// The device pulls the frames of the source at the rate of the device,
+    /// one sample at a time (the channels of a frame follow each other),
+    /// and the source resamples itself: it reads the samples of the bank at
+    /// the rate that was asked for.
+    ///
+    /// The sound of the engine of a car is played at an absolute rate in Hz
+    /// (`sound_obj::Type_1_6_InitCarEngineOrDamageSound_416260`), and the
+    /// samples of the bank are 22050 Hz.  So a tone of 100 Hz in the bank
+    /// has to be heard as a tone of 100 Hz when the engine asks for 22050 Hz,
+    /// as a tone of 200 Hz when it asks for 44100 Hz, and so on.
+    ///
+    /// With the ratio the other way round the tone is heard
+    /// `(device_rate / sample_rate)²` times too high: on a device at 48000
+    /// Hz and with the samples of the bank at 22050 Hz that is 4.74 times
+    /// too high, so the sound of the engine of a car has a much too high
+    /// pitch.
+    #[test]
+    fn the_pitch_of_a_looped_sound_is_the_pitch_that_was_asked_for() {
+        // The rate of the samples of the bank.
+        let sample_rate: u32 = 22050;
+        // The tone in the samples of the bank: 100 Hz.
+        let tone: f64 = 100.0;
+        // One second of the sound of the bank.
+        let frames = sample_rate as usize;
+        let mut data = Vec::with_capacity(frames * usize::from(CHANNELS));
+        for frame in 0..frames {
+            let value = (2.0 * std::f32::consts::PI * tone as f32 * frame as f32
+                / sample_rate as f32)
+                .sin();
+            data.push(value);
+            data.push(value);
+        }
+        for device_rate in [22050u32, 44100, 48000] {
+            let controls = Arc::new(LoopControls::new(1.0));
+            let mut source = LoopedSamples::new(
+                data.clone(),
+                NonZero::new(CHANNELS).unwrap(),
+                NonZero::new(sample_rate).unwrap(),
+                device_rate,
+                None,
+                None,
+                controls.clone(),
+            );
+            // The engine asks for a rate in Hz; the speed is the factor of
+            // the rate of the samples of the sound
+            // (`LoopVoice::set_rate`).
+            for rate in [sample_rate, 2 * sample_rate, sample_rate / 2] {
+                controls.set_speed(rate as f32 / sample_rate as f32);
+                // The device pulls the samples at the rate of the device:
+                // the channels of a frame follow each other, so a frame is
+                // pulled as two samples.
+                let mut played = Vec::with_capacity(device_rate as usize);
+                for _ in 0..device_rate {
+                    let left = source.next().expect("the sound plays");
+                    let _right = source.next().expect("the sound plays");
+                    played.push(left);
+                }
+                let heard = tone_of(&played, device_rate);
+                let wanted = tone * rate as f64 / sample_rate as f64;
+                assert!(
+                    (heard - wanted).abs() < 2.0,
+                    "a tone of {tone} Hz asked at {rate} Hz is heard as {heard} Hz \
+                     instead of {wanted} Hz on a device at {device_rate} Hz"
+                );
+            }
+        }
+    }
+
+    /// The pitch of a tone (Hz), measured by its zero crossings.
+    ///
+    /// The tone is a sine, so it has one upward zero crossing per period;
+    /// the crossings are counted between the first and the last one, so the
+    /// measure does not depend on where the tone starts.
+    fn tone_of(frames: &[f32], rate: u32) -> f64 {
+        let mut crossings = Vec::new();
+        let mut previous = frames[0] as f64;
+        for (index, &value) in frames.iter().enumerate().skip(1) {
+            let value = value as f64;
+            if previous < 0.0 && value >= 0.0 {
+                // The crossing lies between the two samples.
+                let at = index as f64 - 1.0 - previous / (value - previous);
+                crossings.push(at);
+            }
+            previous = value;
+        }
+        assert!(
+            crossings.len() > 2,
+            "the tone has to cross zero more than twice"
+        );
+        let first = crossings[0];
+        let last = crossings[crossings.len() - 1];
+        (crossings.len() - 1) as f64 * rate as f64 / (last - first)
     }
 }

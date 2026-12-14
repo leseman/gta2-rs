@@ -263,7 +263,7 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 
 ### Testing
 - Run `cargo test` after every change
-- **699 tests should pass** (all in the library: the engine tests and the
+- **703 tests should pass** (all in the library: the engine tests and the
   game tests) - all of them, there are no known failures
 - Add tests for new modules when possible
 

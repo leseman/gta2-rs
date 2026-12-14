@@ -1151,6 +1151,21 @@ impl GameApp {
         }
     }
 
+    /// The sound of the engine of the car of the player stops while the game
+    /// is paused.
+    ///
+    /// The world is silent behind a menu: the city ambience and the radio of
+    /// the car stop there too (`MusicTrack::Paused`), so the engine of the
+    /// car stops as well.  The loop starts again when the player resumes the
+    /// game.
+    pub(super) fn silence_engine_sound(&mut self) {
+        if let Some(engine) = self.engine_voice.take() {
+            if let Some(voice) = engine.voice {
+                voice.stop();
+            }
+        }
+    }
+
     /// The loudness of the sound of the engine (0..=1).
     ///
     /// The engine of the original game plays the sound of the engine at the
