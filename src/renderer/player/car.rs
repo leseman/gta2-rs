@@ -389,9 +389,10 @@ impl MapRenderer {
     /// The ped walks to the door of the car.
     ///
     /// `Ped::EnterCarStateMachine_46BDC0`: the engine's ped walks towards
-    /// the car while the car is more than a tile away, and it climbs into
-    /// the car when it is at the door.  The ped gives up when the car is
-    /// more than four tiles away (`kFpFour`).
+    /// the car while the car is more than a tile away, it runs into the car
+    /// and it climbs into the car when it is at the door
+    /// (`kFpFiveThirtySeconds`).  The ped gives up when the car is more than
+    /// four tiles away (`kFpFour`).
     ///
     /// The walk of the rebuild is straight: the engine's ped uses a
     /// pathfinder (`Ped::UpdateMovementTowardsTarget`), the rebuild walks
