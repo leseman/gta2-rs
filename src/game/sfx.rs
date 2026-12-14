@@ -12,9 +12,14 @@
 //! 1. the offset of the sound in the data file (bytes),
 //! 2. the length of the sound (bytes),
 //! 3. the sample rate (Hz),
-//! 4. the loop start (bytes from the beginning of the sound, 0 = none),
-//! 5. the loop end (bytes, 0 = the end of the sound),
-//! 6. always `0xffffffff`.
+//! 4. the distance the start of the sound is moved by at random (bytes),
+//! 5. the start of the loop of the sound (bytes from its beginning,
+//!    0 = the beginning of the sound),
+//! 6. the end of the loop of the sound (bytes from its beginning,
+//!    always `0xffffffff` = the end of the sound).
+//!
+//! The record is the engine's `cSampleManager::SdtEntry` (reG2
+//! `Source/cSampleManager.hpp:6`).
 //!
 //! The data file holds the samples back to back, without any headers.  They
 //! are mono: almost all of them are signed 16 bit little endian PCM, while
@@ -479,9 +484,9 @@ mod tests {
             data.extend_from_slice(&offset.to_le_bytes());
             data.extend_from_slice(&size.to_le_bytes());
             data.extend_from_slice(&rate.to_le_bytes());
+            data.extend_from_slice(&0u32.to_le_bytes()); // random displacement
             data.extend_from_slice(&0u32.to_le_bytes()); // loop start
-            data.extend_from_slice(&0u32.to_le_bytes()); // loop end
-            data.extend_from_slice(&TRAILING_SENTINEL.to_le_bytes());
+            data.extend_from_slice(&LOOP_END_SENTINEL.to_le_bytes());
         }
         data
     }
@@ -496,11 +501,32 @@ mod tests {
         assert_eq!(entries[0].offset, 0);
         assert_eq!(entries[0].size, 100);
         assert_eq!(entries[0].sample_rate, 22050);
-        assert_eq!(entries[0].trailing, TRAILING_SENTINEL);
+        assert_eq!(entries[0].loop_end, LOOP_END_SENTINEL);
         assert!(!entries[0].has_loop());
         assert_eq!(entries[1].offset, 100);
         assert_eq!(entries[1].size, 200);
         assert_eq!(entries[1].sample_rate, 5500);
+    }
+
+    /// The records of the index file are the records of the engine
+    /// (`cSampleManager::SdtEntry`): the fourth field is the distance the
+    /// start of the sound is moved by at random and the fifth field is the
+    /// start of the loop of the sound.
+    #[test]
+    fn the_fields_of_a_record_are_the_ones_of_the_engine() {
+        let mut data = Vec::new();
+        for field in [0u32, 100, 22050, 700, 5378, LOOP_END_SENTINEL] {
+            data.extend_from_slice(&field.to_le_bytes());
+        }
+        let entries = parse_sdt(&data).expect("the index file is read");
+        let entry = entries[0];
+        assert_eq!(entry.offset, 0);
+        assert_eq!(entry.size, 100);
+        assert_eq!(entry.sample_rate, 22050);
+        assert_eq!(entry.random_displacement, 700);
+        assert_eq!(entry.loop_start, 5378);
+        assert_eq!(entry.loop_end, LOOP_END_SENTINEL);
+        assert!(entry.has_loop());
     }
 
     /// An index file that is not a whole number of records is refused.
@@ -771,6 +797,8 @@ mod tests {
         let sample = Sample {
             pcm: vec![0, 256, -256],
             sample_rate: 22050,
+            loop_start: None,
+            loop_end: None,
         };
         let wav = wav_bytes(&sample);
         assert_eq!(&wav[0..4], b"RIFF");
@@ -811,6 +839,36 @@ mod tests {
                 sound.original_name()
             );
         }
+    }
+
+    /// The loop points of a sound are the loop points of the engine.
+    ///
+    /// The loop start of 0 is the beginning of the sound and the loop end of
+    /// `-1` is its end, so a sound without loop points of its own loops over
+    /// its whole length.
+    #[test]
+    fn the_loop_points_of_a_sound_are_read() {
+        let mut data = Vec::new();
+        for field in [0u32, 400, 22050, 0, 100, LOOP_END_SENTINEL] {
+            data.extend_from_slice(&field.to_le_bytes());
+        }
+        let bank = SoundBank {
+            entries: parse_sdt(&data).expect("the index file is read"),
+            raw: vec![0u8; 400],
+        };
+        let sample = bank.sample(0).expect("the sound is decoded");
+        // The loop start of 100 bytes is the 50th sample of the sound.
+        assert_eq!(sample.loop_start, Some(50));
+        assert_eq!(sample.loop_end, None, "the loop reaches to the end");
+        // A sound without loop points of its own loops over its whole length.
+        let data = sdt_bytes(&[(0, 4, 22050)]);
+        let bank = SoundBank {
+            entries: parse_sdt(&data).expect("the index file is read"),
+            raw: vec![0u8; 4],
+        };
+        let sample = bank.sample(0).expect("the sound is decoded");
+        assert_eq!(sample.loop_start, None);
+        assert_eq!(sample.loop_end, None);
     }
 
     /// The sound of the bank is the sound that was extracted to a WAV file.

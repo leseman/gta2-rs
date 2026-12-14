@@ -645,6 +645,9 @@ impl MapRenderer {
     /// engine (`CarPhysics::ProcessCarPhysicsStateMachine_562FE0`).
     pub(in crate::renderer) fn drive_player_car(&mut self, map: &GmpMap) {
         let Some((index, _)) = self.player_car() else {
+            // The player does not drive a car: the engine of a car makes no
+            // sound then.
+            self.engine_sound = None;
             return;
         };
         // The car gets its physics when the player gets into it.
@@ -741,10 +744,27 @@ impl MapRenderer {
             // The car may have exploded: it is gone then and the player is
             // out of it (`Car::HandleCarExplosion_43D840`).
             if self.player.as_ref().and_then(|player| player.car_index()) != Some(index) {
+                self.engine_sound = None;
                 return;
             }
         }
         let height = physics.z;
+
+        // The engine of the car: its state and its sound.
+        //
+        // `Car::UpdateEngineStatus_441520`: the engine of a car that stands
+        // still is off; the accelerator (or the reverse gear) starts it and
+        // it runs on the next tick.
+        let model = self.parked_cars[index].model;
+        let status = {
+            let status = &mut self.parked_cars[index].engine_status;
+            status.update(physics.forward_gas || physics.backward_gas);
+            *status
+        };
+        // `sound_obj::HandleCarEngineSound_4157C0`: the sound of the engine
+        // of the car is a loop; its pitch and its loudness follow the speed
+        // of the car.
+        self.engine_sound = crate::cars::engine::engine_sound(&physics, model, status);
 
         // The velocity of the car decides how far the camera moves away
         // from it (`Camera::ApplyCarVelocityCameraOffset_436200`).

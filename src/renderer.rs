@@ -320,6 +320,13 @@ pub struct MapRenderer {
     pub(in crate::renderer) footsteps: Vec<Footstep>,
     /// The sounds of weapons and attacks since `take_weapon_sounds`.
     pub(in crate::renderer) weapon_sounds: Vec<WeaponSound>,
+    /// The sound of the engine of the car of the player.
+    ///
+    /// The sound of the engine is a loop: it plays while the engine of the
+    /// car runs, and its pitch and its loudness follow the speed of the car
+    /// (`sound_obj::HandleCarEngineSound_4157C0`).  It is `None` when the
+    /// engine of the car does not run.
+    pub(in crate::renderer) engine_sound: Option<crate::cars::engine::EngineSound>,
     /// The inputs of the driver of the car of the player.
     ///
     /// The gameplay reads the keys of the player every frame and stores them
@@ -389,6 +396,7 @@ impl MapRenderer {
             radio_station_name: None,
             footsteps: Vec::new(),
             weapon_sounds: Vec::new(),
+            engine_sound: None,
             car_input: crate::cars::CarInput::none(),
             frame_dt: 1.0 / 60.0,
         })
@@ -587,6 +595,8 @@ impl MapRenderer {
                 ),
                 // The physics is built when somebody drives the car.
                 physics: None,
+                // `Car::Car_4395B0`: the engine of a new car is off.
+                engine_status: crate::cars::engine::EngineStatus::new(),
             });
         }
     }
@@ -644,6 +654,7 @@ impl MapRenderer {
             is_wreck: false,
             doors: crate::cars::doors::CarDoors::new(0),
             physics: None,
+            engine_status: crate::cars::engine::EngineStatus::new(),
         });
     }
 
@@ -1092,6 +1103,16 @@ impl MapRenderer {
         std::mem::take(&mut self.weapon_sounds)
     }
 
+    /// The sound of the engine of the car of the player.
+    ///
+    /// The sound of the engine is a loop: it plays while the engine of the
+    /// car runs, and its pitch and its loudness follow the speed of the car
+    /// (`sound_obj::HandleCarEngineSound_4157C0`).  It is `None` when the
+    /// engine of the car does not run - the sound stops then.
+    pub fn engine_sound(&self) -> Option<crate::cars::engine::EngineSound> {
+        self.engine_sound
+    }
+
     /// The world's 30 Hz logic tick.
     ///
     /// The engine updates the whole world on its logic tick, no matter what
@@ -1431,6 +1452,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         radio_station_name: None,
         footsteps: Vec::new(),
         weapon_sounds: Vec::new(),
+        engine_sound: None,
         car_input: crate::cars::CarInput::none(),
         frame_dt: 1.0 / 60.0,
     }

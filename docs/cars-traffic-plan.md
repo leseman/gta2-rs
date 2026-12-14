@@ -81,12 +81,13 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The traffic still has no scheduled, rendered or controllable driver peds.
   Traffic spawning attaches a lightweight `DriverPed` record; it is not a full
   in-car `Ped`.
-- Real driver peds, traffic lights, trailers, the chase AI and engine audio
-  are missing.
+- Real driver peds, traffic lights, trailers, the chase AI and the engine
+  audio of the cars of the traffic are missing (the engine of the car of the
+  player is in, `docs/game-re.md` §37.23).
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 678 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 699 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -112,6 +113,7 @@ The phases below add their files to the same place:
 | 3 | `src/cars/player.rs` | the controls of the player behind the wheel |
 | 3 | `src/cars/doors.rs` | the doors of the cars: the offsets of the `CARI` section and the place of a door in the world |
 | 3 | `src/cars/door_alignment.rs` | the place of a ped at the door of a car (`CarDoorAlignmentSolver`) |
+| 3 | `src/cars/engine.rs` | the state of the engine of a car (`car_engine_status`) and the sound of the engine of the car of the player |
 | 3 | `src/renderer/car.rs` | the car of the player: the physics on the logic tick, the collision with the map and with the other cars, the camera |
 | 3 | `src/renderer/car_collision.rs` | the collision of a car with the walls of the map: the region of the car, the faces of the blocks and the rules of the slopes |
 | 4 | `src/renderer/traffic/ai.rs` | the AI of the traffic: the arrows of the road, the lane keeping, the obstacles in the way and the speed control |
@@ -133,12 +135,12 @@ The phases below add their files to the same place:
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; the two counters of the engine (`mRecycledCars`, `mProtoRecycledCars`), the five cases of `MakeTrafficForCurrCamera` and the fallback `SpawnTrafficCarFacing` are in; the police cars of the engine (`TryBeginRoadblock`, the police crews) are not. |
 | Traffic AI | Partial | `traffic/ai.rs`, `traffic/route.rs`, `traffic/drive.rs` | The port of `CarAI` drives the traffic with the physics of the car: the arrows of the road, the lane keeping, the obstacles in the way, the speed control and the turns at the junctions are in; the chase state machine, the traffic lights, the lane change (`DetectCarAhead_44D1D0`), the roadblock objects and the ped reactions are not. |
-| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `cars/slope.rs`, `renderer/car.rs`, `renderer/car_collision.rs`, `renderer/car_sweep.rs`, `renderer/car_response.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step), the slopes and the height of the car (`UpdateZPhysics`, `HandleGravityOnSlope`, `mSurfaceType`, `mAirZVel`, `mZVel`); the collision with the map is the engine's test of the collision shape of the car against the faces of the blocks (`IsTileBlockedForSprite_4E1E00`), the movement is swept and the crash gives the car the impulse of the crash (`ComputeCollisionImpulse_55F3B0`), so a car slides along a wall; the trailers and the engine sound are missing.  The car drives under a deck and through a tunnel, as the engine does: the engine does not know whether the block under the car has a lid tile. |
+| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `cars/slope.rs`, `renderer/car.rs`, `renderer/car_collision.rs`, `renderer/car_sweep.rs`, `renderer/car_response.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step), the slopes and the height of the car (`UpdateZPhysics`, `HandleGravityOnSlope`, `mSurfaceType`, `mAirZVel`, `mZVel`); the collision with the map is the engine's test of the collision shape of the car against the faces of the blocks (`IsTileBlockedForSprite_4E1E00`), the movement is swept and the crash gives the car the impulse of the crash (`ComputeCollisionImpulse_55F3B0`), so a car slides along a wall; the sound of the engine of the car follows the speed of the car (`docs/game-re.md` §37.23), the trailers are missing.  The car drives under a deck and through a tunnel, as the engine does: the engine does not know whether the block under the car has a lid tile. |
 | Damage/destruction | Implemented (core) | `src/cars/damage.rs`, `renderer/traffic.rs`, `renderer/combat.rs`, `renderer/mesh.rs`, `docs/game-re.md` §37.14 | The damage scale of the engine (0..32000), the anti strength of the model, the thresholds of the fire (16000, 25000), the explosion (32000), the wreck after 50 ticks, the death of the people inside the car, the fire of the car and the damage deltas of the style file are in.  The blast damage of the explosion on the cars around it (`Object_5C`), the damage of the script (`miss2_0x11C`) and the repair of the cars by the script (`Car::RemoveAllDamage_43A600`) are not. |
 | Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. The driver of a car that the player took is a real pedestrian that runs away (`PedManager::SpawnRunAwayGuy`); in an emergency vehicle it is the crew of that vehicle (a cop, a fireman or a paramedic, `PedKind::Emergency`). `PedKind::CarThief` exists but its objective is not implemented. |
 | Car radio | Partial | `game/audio.rs`, `cars/models.rs` | The radio of the car of the player is a station of the game; the emergency vehicles play the emergency channel 101 (`GTAudio\101A.wav`) and cannot change it (`IsPoliceOrServiceVehicle_57F090`, `ChooseRadioEmitterForVehicle_57E6C0`); the radio of the other cars is not modelled. |
 | Traffic lights | Missing | only static `LGHT` lights in `map.rs:1460-1492` | The engine has `TrafficLights` (reG2 `Source/TrafficLights.cpp`); no game-side light state/phase.  The manager cheat `skip_traffic_lights` is known (`manager-re.md:912`). |
-| Engine audio | Missing | `game/audio.rs` has radio only | No engine sound tied to car state/speed. |
+| Engine audio | Partial | `cars/engine.rs`, `game/mixer.rs`, `game/audio.rs`, `docs/game-re.md` §37.23 | The sound of the engine of the car of the player is the engine's sound (`sound_obj::HandleCarEngineSound_4157C0`): the engine starts with the accelerator (`Car::UpdateEngineStatus_441520`), the sound is the one of the model of the car (`samp_idx_for_model_417AC0`) and its pitch and loudness follow the speed of the car (`Type_1_6_InitCarEngineOrDamageSound_416260`); the loop points of the sound come from the bank (`cSampleManager::SdtEntry`).  The sound of the cars of the traffic (`HandleAICarEngineSound`), the sound of the engine that starts (`HandleCarEngineStartSound`), the sound of the damage of the car (`HandleCarDamageSound`) and the sound of the tyres (`HandleCarTireScrubSound`) are missing. |
 | Save/persistence | Deliberately omitted | `gameplay.rs:478-480`, `player/life.rs` | Saves restore progress, not player/car world state. |
 
 ## Defects worth fixing before adding features
@@ -443,6 +445,24 @@ The first ten defects were found by the review of the traffic; the ones with a
     `the_ped_runs_up_to_the_car_before_it_climbs_in`,
     `the_ped_faces_the_car_when_it_walks_to_it` and
     `the_player_can_walk_away_while_the_ped_walks_to_the_car`.
+
+25. **[fixed] The plan named the wrong function as the source of the engine
+    sound.**
+    The phase named `ShowSpeedRevsDamage_5597B0` (reG2
+    `Source/CarPhysics.cpp:332`) as the engine sound of the car.  That
+    function is the **debug display** of the speed, the gear, the pedals and
+    the damage of the car on the HUD (`gHud_2B00->mTexts.DisplayText`), and
+    it is called from `Player::ShowDebugInfo` (`Source/Player.cpp:1677`)
+    when the cheat `bDo_show_instruments` is on.  It makes no sound.
+    The sound of the engine of the car is
+    `sound_obj::HandleCarEngineSound_4157C0` (the loudness) and
+    `sound_obj::Type_1_6_InitCarEngineOrDamageSound_416260` (the pitch), reG2
+    `Source/sound_obj.cpp:2050` and `:2140`, and the state of the engine is
+    `Car::UpdateEngineStatus_441520` (reG2 `Source/Car.cpp:4885`).  The
+    sound of the **tyres** (`HandleCarTireScrubSound`,
+    `Type_10_HandleCarSkidSound`) is a different sound and a separate item.
+    The engine sound of the car of the player is in (`docs/game-re.md`
+    §37.23).
 
 ## Phased plan
 
@@ -773,9 +793,32 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
   from its driver is taken at once (the ped would not catch a car that
   drives faster than it can run).
 
+* The **sound of the engine of the car of the player** (`src/cars/engine.rs`,
+  `src/renderer/car.rs`, `src/game/audio.rs`, `src/game/mixer.rs`): the
+  engine of a car has a state (`car_engine_status`) and the state machine of
+  the engine (`Car::UpdateEngineStatus_441520`) starts it with the
+  accelerator and runs it on the next tick.  The sound of the engine is a
+  **loop** whose pitch and loudness follow the speed of the car
+  (`sound_obj::HandleCarEngineSound_4157C0` and
+  `sound_obj::Type_1_6_InitCarEngineOrDamageSound_416260`); the sound is
+  the one of the model of the car
+  (`sound_obj::samp_idx_for_model_417AC0`) and the numbers of the engine are
+  the ones of the model (`gCarInfo_48->mMaxSpeed`, `mGear2Speed`,
+  `mGear3Speed`), so the damage of the car does not change the sound.  A car
+  in the air has its pitch doubled (`Car::IsCarInAir_43A3C0`).  The mixer
+  plays the loop (`SoundMixer::start_loop_mono`) and the loop points of the
+  sound come from the bank of the city - the record of the index file is the
+  record of the engine (`cSampleManager::SdtEntry`: the offset, the length,
+  the rate, the random displacement, the start of the loop and the end of the
+  loop).  **Rebuild simplifications:** the sound is played in the middle (no
+  panning, no distance), the engine of a car that nobody drives makes no
+  sound (the original game keeps the engine of an abandoned car running), the
+  sound of the engine that starts, the sound of the damage of the car and
+  the sound of the tyres (`HandleCarTireScrubSound`) are not ported.  See
+  `docs/game-re.md` §37.23.
+
 **What is still missing** (the rest of the phase):
 
-* the engine sound (`ShowSpeedRevsDamage_5597B0`);
 * the trailers (`CarManager::SpawnCabAndTrailer`);
 * the traffic uses the same physics (`Car::InitCarAIControl_440590`), see
   Phase 4.
@@ -830,7 +873,13 @@ The original sources of the phase:
 4. **Gears.** `mGear1Multiplier`, `mGear2Multiplier`, `mGear3Multiplier`,
    `mGear2Speed`, `mGear3Speed`, `mMaxSpeed`, `mHalfThrust`, `mFithThrust`,
    `mMaxThrustWithTurbo`, `mTurbo`, `IsTurboActive`, `mIsBackwardGasOn`,
-   `mIsCoasting`, `mIsHandBrakeOn`; `ShowSpeedRevsDamage_5597B0`.
+   `mIsCoasting`, `mIsHandBrakeOn`.
+   (`ShowSpeedRevsDamage_5597B0` is **not** part of this: it is the debug
+   display of the speed, the gear, the pedals and the damage of the car on
+   the HUD - `Player::ShowDebugInfo`, reG2 `Source/Player.cpp:1677`.  The
+   sound of the engine is `sound_obj::HandleCarEngineSound_4157C0` and
+   `sound_obj::Type_1_6_InitCarEngineOrDamageSound_416260`, reG2
+   `Source/sound_obj.cpp:2050` and `:2140`.)
 5. **Map collision + z/slope.** `SpriteGrid::CheckRectForCollisions_477F60`,
    `Sprite::CheckSpriteMovementRegion_5A2500`, `IsMovementRegionBlocked`,
    `SpriteHitsBlockFacesInArea`, the collision sweep, and the slope handling
@@ -1442,6 +1491,11 @@ Original sources checked: reG2 `Source/sound_obj.cpp`, `Source/sampManager.cpp`,
   `mIsBackwardGasOn`, `mScale` and the distance; the sample is played at
   `mRate` 8000 with `mSpeedMultiplier`, `mEmittingVolume` and the 3D
   position.
+  **The engine of the driven car is in the rebuild** (Phase 3, `docs/game-re.md`
+  §37.23): the state of the engine, the sound of the model of the car, the
+  pitch and the loudness that follow the speed of the car, and the loop of
+  the mixer that plays it.  The engine of the cars of the traffic, the start
+  of the engine, the skid and the other car sounds are not.
 - The other car sounds: the collisions
   (`SelectCarCarCollisionSound_412D40` and the object/ped/wall/floor
   variants), the tyre scrub, the horn (`Car::TryHonkHorn_4416D0`), the door

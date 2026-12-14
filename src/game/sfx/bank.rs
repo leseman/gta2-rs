@@ -11,36 +11,50 @@ use std::path::Path;
 const SDT_RECORD_SIZE: usize = 24;
 
 /// The value the sixth field of every record of the banks of GTA2 has.
-pub(in crate::game) const TRAILING_SENTINEL: u32 = 0xFFFF_FFFF;
+///
+/// The sixth field is the **loop end** of the sound (`mLoopEnd` of the
+/// engine's `cSampleManager::SdtEntry`, reG2 `Source/cSampleManager.hpp:6`);
+/// it is `-1` in every record of the banks of the original game, which means
+/// "the loop reaches to the end of the sound".
+pub(in crate::game) const LOOP_END_SENTINEL: u32 = 0xFFFF_FFFF;
 
 /// The sample rate of the 8 bit unsigned samples of GTA2 (the cop radio).
 const U8_SAMPLE_RATE: u32 = 5500;
 
 /// One record of the index file of a bank.
+///
+/// The record is the engine's `cSampleManager::SdtEntry` (reG2
+/// `Source/cSampleManager.hpp:6`): the offset of the sound, its length, its
+/// rate, the distance its start is moved by at random, the start of its loop
+/// and the end of its loop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::game) struct SampleEntry {
-    /// The offset of the sound in the data file (bytes).
+    /// `mOffset`: the offset of the sound in the data file (bytes).
     pub(in crate::game) offset: u32,
-    /// The length of the sound (bytes).
+    /// `mSampleLength`: the length of the sound (bytes).
     pub(in crate::game) size: u32,
-    /// The sample rate of the sound (Hz).
+    /// `mPlayBackRate`: the sample rate of the sound (Hz).
     pub(in crate::game) sample_rate: u32,
-    /// The loop start of the sound (bytes from its beginning, 0 = none).
+    /// `mRandomDisplacement`: how far the start of the sound is moved at
+    /// random (bytes).
+    pub(in crate::game) random_displacement: u32,
+    /// `mLoopStart`: the start of the loop of the sound (bytes from its
+    /// beginning, 0 = the beginning of the sound).
     pub(in crate::game) loop_start: u32,
-    /// The loop end of the sound (bytes, 0 = the end of the sound).
+    /// `mLoopEnd`: the end of the loop of the sound (bytes from its
+    /// beginning, `0xffffffff` = the end of the sound).
     pub(in crate::game) loop_end: u32,
-    /// The sixth field of the record; `0xffffffff` in the banks of GTA2.
-    pub(in crate::game) trailing: u32,
 }
 
 impl SampleEntry {
-    /// Whether the sound is a looped one.
+    /// Whether the loop of the sound does not cover the whole sound.
     ///
-    /// The sounds of the city are looped; the rebuild does not play them
-    /// yet, so the loop points are only read for now.
+    /// The sounds of the city are looped: the engine asks the sample
+    /// manager for the loop points of the sound when it plays it in a loop
+    /// (`cSampleManager::GetLoopStart`, `GetLoopEnd`).
     #[allow(dead_code)]
     pub(in crate::game) fn has_loop(&self) -> bool {
-        self.loop_start != 0 || self.loop_end != 0
+        self.loop_start != 0
     }
 }
 
@@ -51,6 +65,12 @@ pub(in crate::game) struct Sample {
     pub(in crate::game) pcm: Vec<i16>,
     /// The sample rate (Hz).
     pub(in crate::game) sample_rate: u32,
+    /// The start of the loop of the sound, in samples; `None` = the
+    /// beginning of the sound.
+    pub(in crate::game) loop_start: Option<usize>,
+    /// The end of the loop of the sound, in samples; `None` = the end of
+    /// the sound.
+    pub(in crate::game) loop_end: Option<usize>,
 }
 
 /// A sound bank of the original game: the index file and the samples.
@@ -71,9 +91,10 @@ impl SoundBank {
         let index = std::fs::read(index_path)
             .map_err(|e| format!("cannot read {}: {e}", index_path.display()))?;
         let entries = parse_sdt(&index)?;
-        // The sixth field of every record of the banks of the original game
-        // is `0xffffffff`; a file without it is not one of them.
-        if entries.is_empty() || entries.iter().any(|e| e.trailing != TRAILING_SENTINEL) {
+        // The loop end of every record of the banks of the original game is
+        // `-1` ("the loop reaches to the end of the sound"); a file without
+        // it is not one of them.
+        if entries.is_empty() || entries.iter().any(|e| e.loop_end != LOOP_END_SENTINEL) {
             return Err(format!(
                 "{} is not a sound bank of the original game",
                 index_path.display()
@@ -94,6 +115,10 @@ impl SoundBank {
     ///
     /// The 8 bit unsigned samples (the cop radio) are widened to 16 bit, so
     /// every sound of a bank comes out the same way.
+    ///
+    /// The loop points of the sound are the loop points of the engine
+    /// (`mLoopStart`, `mLoopEnd`); they are counted in bytes there and in
+    /// samples here.
     pub(in crate::game) fn sample(&self, index: usize) -> Result<Sample, String> {
         let entry = self
             .entries
@@ -111,21 +136,36 @@ impl SoundBank {
             ));
         }
         let bytes = &self.raw[start..end];
-        let pcm = if entry.sample_rate == U8_SAMPLE_RATE {
+        let (pcm, bytes_per_sample) = if entry.sample_rate == U8_SAMPLE_RATE {
             // Unsigned 8 bit PCM, silence at 128.
-            bytes.iter().map(|&b| ((b as i16) - 128) << 8).collect()
+            (bytes.iter().map(|&b| ((b as i16) - 128) << 8).collect(), 1)
         } else {
             if bytes.len() % 2 != 0 {
                 return Err(format!("the sound {index} has an odd length"));
             }
-            bytes
-                .chunks_exact(2)
-                .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
-                .collect()
+            (
+                bytes
+                    .chunks_exact(2)
+                    .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+                    .collect(),
+                2,
+            )
+        };
+        // The loop points of the sound, in samples.  The loop start of 0 is
+        // the beginning of the sound and the loop end of `-1` is its end.
+        let loop_start = match entry.loop_start {
+            0 => None,
+            bytes => Some((bytes / bytes_per_sample) as usize),
+        };
+        let loop_end = match entry.loop_end {
+            LOOP_END_SENTINEL => None,
+            bytes => Some((bytes / bytes_per_sample) as usize),
         };
         Ok(Sample {
             pcm,
             sample_rate: entry.sample_rate,
+            loop_start,
+            loop_end,
         })
     }
 }
@@ -151,9 +191,9 @@ pub(in crate::game) fn parse_sdt(data: &[u8]) -> Result<Vec<SampleEntry>, String
             offset: field(0),
             size: field(1),
             sample_rate: field(2),
-            loop_start: field(3),
-            loop_end: field(4),
-            trailing: field(5),
+            random_displacement: field(3),
+            loop_start: field(4),
+            loop_end: field(5),
         });
     }
     Ok(entries)

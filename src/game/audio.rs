@@ -22,6 +22,18 @@ pub(super) enum MusicTrack {
     Paused,
 }
 
+/// The loop of the engine of the car of the player.
+///
+/// The sound of the engine of a car is a loop: it plays while the engine of
+/// the car runs (`sound_obj::HandleCarEngineSound_4157C0`, reG2
+/// `Source/sound_obj.cpp:2050`).
+pub(super) struct EngineVoice {
+    /// The voice that plays the sound; `None` when there is no audio device.
+    voice: Option<LoopVoice>,
+    /// The number of the sound of the bank that it plays.
+    entry: u8,
+}
+
 /// In-game radio stations (GTAudio 1.wav–11.wav). Switchable with [ and ].
 /// Includes a "Radio off" option (no music). Playback is not active yet
 /// (requires car radio implementation); these are definitions and selection.
@@ -1067,6 +1079,87 @@ impl GameApp {
                 play_wav(&path, self.settings.sfx_vol);
             }
         }
+    }
+
+    /// The sound of the engine of the car of the player.
+    ///
+    /// The sound of the engine is a loop: it plays while the engine of the
+    /// car runs, and its pitch and its loudness follow the speed of the car
+    /// (`sound_obj::HandleCarEngineSound_4157C0` and
+    /// `sound_obj::Type_1_6_InitCarEngineOrDamageSound_416260`).
+    ///
+    /// The sound comes from the bank of the city the player is in (`wil`,
+    /// `ste` or `bil`); the banks of the cities share their numbers, so the
+    /// same sound is the same sound in every city.  The volume is
+    /// `settings.sfx_vol` - music and radio have `settings.cd_vol`.
+    ///
+    /// `None` means that the engine of the car does not run: the sound
+    /// stops then.
+    pub(super) fn update_engine_sound(&mut self, sound: Option<crate::cars::engine::EngineSound>) {
+        let Some(sound) = sound else {
+            // The engine of the car does not run: the sound stops.
+            if let Some(engine) = self.engine_voice.take() {
+                if let Some(voice) = engine.voice {
+                    voice.stop();
+                }
+            }
+            return;
+        };
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        let entry = sound.sample.entry();
+        // The sound of the engine of the model of the car: when the player
+        // takes another car, the sound of the new car plays.  The sample is
+        // only read when the sound changes, so a game without an audio
+        // device does not read it again and again.
+        let restart = self
+            .engine_voice
+            .as_ref()
+            .is_none_or(|engine| engine.entry != entry);
+        if restart {
+            if let Some(engine) = self.engine_voice.take() {
+                if let Some(voice) = engine.voice {
+                    voice.stop();
+                }
+            }
+            let played = PlayedSound::City {
+                bank,
+                entry: entry as usize,
+            };
+            let Some(sample) = self.sfx.sample_of(&self.game_root, played) else {
+                return;
+            };
+            let gain = self.engine_gain(sound.volume);
+            let voice = self.mixer.start_loop_mono(
+                &sample.pcm,
+                sample.sample_rate,
+                gain,
+                0.0,
+                sample.loop_start,
+                sample.loop_end,
+            );
+            self.engine_voice = Some(EngineVoice { voice, entry });
+        }
+        // The pitch and the loudness of the sound follow the speed of the
+        // car (`sound_obj::Type_1_6_InitCarEngineOrDamageSound_416260`).
+        if let Some(engine) = &self.engine_voice {
+            if let Some(voice) = &engine.voice {
+                voice.set_rate(sound.rate);
+                voice.set_gain(self.engine_gain(sound.volume));
+            }
+        }
+    }
+
+    /// The loudness of the sound of the engine (0..=1).
+    ///
+    /// The engine of the original game plays the sound of the engine at the
+    /// volume of the sound (`mnEmittingVolume`, 0..63) and the volume of
+    /// the sound effects of the settings (`mSfxVol`, 0..127) - the sound
+    /// manager doubles the volume of the sound and hands it to the sound
+    /// driver (`sound_obj.cpp:4656`).
+    fn engine_gain(&self, volume: u8) -> f32 {
+        (volume.min(63) as f32 / 63.0) * sfx_volume(&self.settings)
     }
 
     /// Play a sound effect by the name of its WAV file.

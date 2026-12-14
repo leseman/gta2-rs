@@ -870,6 +870,9 @@ impl MapRenderer {
                 car_info.as_ref().map(|c| c.num_doors as usize).unwrap_or(0),
             ),
             physics: Some(physics),
+            // `StartEngine_426E00`: the engine of a car of the traffic runs
+            // from the start.
+            engine_status: crate::cars::engine::EngineStatus::On,
         });
         true
     }

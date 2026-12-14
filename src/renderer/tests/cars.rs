@@ -174,6 +174,99 @@ fn the_player_drives_the_car() {
     );
 }
 
+/// The engine of the car of the player starts with the accelerator and its
+/// sound follows the speed of the car.
+///
+/// `Car::UpdateEngineStatus_441520` (reG2 `Source/Car.cpp:4885`): the
+/// engine of a car that stands still is off, the accelerator starts it and
+/// it runs on the next tick.  `sound_obj::HandleCarEngineSound_4157C0` (reG2
+/// `Source/sound_obj.cpp:2050`): the sound of the engine is a loop whose
+/// pitch and loudness follow the speed of the car.
+#[test]
+fn the_sound_of_the_engine_follows_the_speed_of_the_car() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    // The engine of the car is off: it makes no sound.
+    renderer.set_car_input(crate::cars::CarInput::none());
+    renderer.update_world(&map, 1.0 / 30.0);
+    assert!(
+        renderer.engine_sound().is_none(),
+        "the engine of a car that stands still is off"
+    );
+
+    // The accelerator starts the engine; it runs on the next tick.
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    renderer.update_world(&map, 1.0 / 30.0);
+    assert!(
+        renderer.engine_sound().is_none(),
+        "the engine is starting, it does not run yet"
+    );
+    renderer.update_world(&map, 1.0 / 30.0);
+    let sound = renderer
+        .engine_sound()
+        .expect("the engine of the car runs and makes a sound");
+    // The sound of the engine of the model of the car: the model 13 is the
+    // DART, a compact car (`sound_obj::samp_idx_for_model_417AC0`).
+    assert_eq!(
+        sound.sample,
+        crate::cars::engine::EngineSample::Compact,
+        "the sound of the engine follows the model of the car"
+    );
+
+    // The car drives: the engine gets louder and its pitch goes up.
+    for _ in 0..20 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let driving = renderer
+        .engine_sound()
+        .expect("the engine of the car runs and makes a sound");
+    assert!(
+        driving.rate > sound.rate,
+        "the pitch of the engine goes up: {} vs {}",
+        driving.rate,
+        sound.rate
+    );
+    assert!(
+        driving.volume > sound.volume,
+        "the engine gets louder: {} vs {}",
+        driving.volume,
+        sound.volume
+    );
+}
+
+/// The sound of the engine stops when the player leaves the car.
+///
+/// The engine of the original game keeps running when the player leaves the
+/// car, but the rebuild does not play the sound of a car that nobody drives
+/// yet (the sound of the cars of the traffic is a separate item).
+#[test]
+fn the_sound_of_the_engine_stops_when_the_player_leaves_the_car() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..5 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    assert!(
+        renderer.engine_sound().is_some(),
+        "the engine of the car of the player makes a sound"
+    );
+    // The player leaves the car.
+    renderer.set_car_input(crate::cars::CarInput::none());
+    renderer.toggle_car(&map);
+    renderer.update_world(&map, 1.0 / 30.0);
+    assert!(
+        renderer.engine_sound().is_none(),
+        "the engine of the car makes no sound when nobody drives it"
+    );
+}
+
 /// The car stops at a wall of the map.
 #[test]
 fn the_car_stops_at_a_wall() {

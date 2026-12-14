@@ -343,6 +343,7 @@ text_speed = 3
         menu_font: None,
         sfx: SfxPlayer::new(),
         mixer: SoundMixer::new(),
+        engine_voice: None,
         player_slots: vec![],
         selected_slot: 0,
         areas: vec![],

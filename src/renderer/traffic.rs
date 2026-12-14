@@ -395,6 +395,13 @@ pub(super) struct ParkedCarSprite {
     /// a delta sprite of the style file that is drawn over the picture of
     /// the car (`Car_Door::Service_439DA0`, `Car::ServiceDoors_441B00`).
     pub(super) doors: crate::cars::doors::CarDoors,
+    /// The state of the engine of the car (`Car::mEngineStatus`).
+    ///
+    /// The engine of a car that stands still is off; the accelerator (or
+    /// the reverse gear) starts it and it runs on the next tick
+    /// (`Car::UpdateEngineStatus_441520`).  The engine of a car of the
+    /// traffic runs from the start (`Car::StartEngine_426E00`).
+    pub(super) engine_status: crate::cars::engine::EngineStatus,
 }
 
 impl ParkedCarSprite {

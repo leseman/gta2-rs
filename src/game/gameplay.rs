@@ -528,6 +528,9 @@ impl GameApp {
         // The sounds of weapons and attacks: which weapon was fired, a
         // punch that hit.
         let mut weapon_sounds = Vec::new();
+        // The sound of the engine of the car of the player: it is a loop
+        // that plays while the engine of the car runs.
+        let mut engine_sound = None;
         let dt = self.frame_dt;
         // Set when the player enters or leaves a car this frame.  The radio
         // is started or stopped below, once the renderer borrow is released.
@@ -593,6 +596,7 @@ impl GameApp {
                 left_car = !in_car_now && was_in_car;
                 footsteps = renderer.take_footsteps();
                 weapon_sounds = renderer.take_weapon_sounds();
+                engine_sound = renderer.engine_sound();
             }
         }
 
@@ -610,6 +614,10 @@ impl GameApp {
         // The car radio takes over from the city ambience while the player
         // is driving, and the ambience comes back when they get out.
         self.on_car_state_change(entered_car, left_car);
+
+        // The engine of the car of the player: the sound is a loop that
+        // plays while the engine runs.
+        self.update_engine_sound(engine_sound);
 
         for step in footsteps {
             if let Some(sound) = footstep_sound(step.surface, step.variant) {

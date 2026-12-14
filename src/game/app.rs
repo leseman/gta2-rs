@@ -138,6 +138,12 @@ pub struct GameApp {
     /// `settings.cd_vol`.  Without an audio device sounds are played
     /// another way or not at all.
     pub(super) mixer: SoundMixer,
+    /// The voice of the engine of the car of the player.
+    ///
+    /// The sound of the engine is a loop: it plays while the engine of the
+    /// car runs, and its pitch and its loudness follow the speed of the car
+    /// (`sound_obj::HandleCarEngineSound_4157C0`).
+    pub(super) engine_voice: Option<EngineVoice>,
     /// The pictures of the front end, read once and then kept.
     pub(super) frontend_textures: FrontendTextures,
     /// The path that was typed on the "find the game" screen.
@@ -377,6 +383,7 @@ impl GameApp {
             menu_font: None,
             sfx: SfxPlayer::new(),
             mixer: SoundMixer::new(),
+            engine_voice: None,
             player_slots,
             selected_slot: 0,
             areas,

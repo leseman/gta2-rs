@@ -422,6 +422,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         radio_station_name: None,
         footsteps: Vec::new(),
         weapon_sounds: Vec::new(),
+        engine_sound: None,
         car_input: crate::cars::CarInput::none(),
         frame_dt: 1.0 / 60.0,
     }
@@ -565,6 +566,7 @@ pub(super) fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSpr
         is_wreck: false,
         doors: crate::cars::doors::CarDoors::new(2),
         physics: None,
+        engine_status: crate::cars::engine::EngineStatus::new(),
     }
 }
 

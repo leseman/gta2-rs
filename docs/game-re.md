@@ -5409,6 +5409,133 @@ The regressions are `the_ped_walks_to_the_door_of_the_car`,
 `src/renderer/tests/cars.rs`), and the places of the ped in
 `src/cars/door_alignment.rs`.
 
+### 37.23 The sound of the engine of the car
+
+The sound of the engine of the car of the player is the sound of the original
+game: a **loop** that plays while the engine of the car runs and whose pitch
+and loudness follow the speed of the car.
+
+**The state of the engine.**  Every car of the original game has an engine
+with a state (`car_engine_status`, reG2 `Source/Car.hpp:60`), and
+`Car::UpdateEngineStatus_441520` (reG2 `Source/Car.cpp:4885`) moves it on
+every logic tick:
+
+- a new car has its engine **off** (`off_1`, `Car.cpp:6666`);
+- the accelerator or the reverse gear starts it (`starting_4`,
+  `CarPhysics::IsAccelerationOrReverseOn` = `mIsForwardGasOn ||
+  mIsBackwardGasOn`);
+- on the next tick the engine **runs** (`on_3`) and the headlights come on;
+- a car that is destroyed (`destroying_5`) ends with a destroyed engine
+  (`destroyed_6`), a car that is crushed (`crushed_7`) stays crushed.
+
+The engine of the cars of the traffic runs from the start
+(`Car::StartEngine_426E00`).
+
+**The sound.**  `sound_obj::HandleCarEngineSound_4157C0` (reG2
+`Source/sound_obj.cpp:2050`) queues the sound of the engine of every car that
+is within 36 tiles, and `sound_obj::Type_1_6_InitCarEngineOrDamageSound_416260`
+(reG2 `Source/sound_obj.cpp:2140`) computes its pitch; the sound manager
+updates the sample that plays (`sound_obj.cpp:4432-4499`, `AdjustPlaybackRate`
+at `:4065`), so there is one voice per car.
+
+- the **sound** is the one of the model of the car
+  (`sound_obj::samp_idx_for_model_417AC0`, reG2 `Source/sound_obj.cpp:2439`):
+  the compact cars have the sound 4, the sports cars the sound 5, the saloons
+  the sound 6, the vans and the pickups the sound 7, the trucks and the buses
+  the sound 8 and every other car the sound 3.  A car that is scaled (a toy
+  car) has the sound 9;
+- the **pitch** (`mRate`) follows the accelerator while the car stands still
+  (`round(22000 * gas / 5) + 8000`) and the gears of the car while it drives
+  (`round(16000 * speed / gear2) + 12000`, `round(16000 * (speed - gear2) /
+  (gear3 - gear2)) + 14600`, `round((speed - gear3) / (max - gear3) * 8000) +
+  16000`); a tank and a car in reverse have a plain pitch
+  (`round(16000 * speed / max) + 12000`);
+- the **loudness** (`mnEmittingVolume`, 0..63) follows the accelerator and the
+  gears in the same way (`round(35 * gas / 5) + 25`, ...); a car without a top
+  speed is quiet (20);
+- the numbers of the engine are the ones of the **model**
+  (`gCarInfo_48->mMaxSpeed`, `mGear2Speed`, `mGear3Speed`), so the damage of
+  the car does not change the sound of its engine;
+- a car **in the air** has its pitch doubled (`Car::IsCarInAir_43A3C0`,
+  `mSurfaceType == air_surface_6`);
+- the sound manager hands the volume of the sound and the volume of the sound
+  effects of the settings to the sound driver
+  (`(emittingVol * mSfxVol) >> 7`, `sound_obj.cpp:4659`).
+
+**The sound of the tyres is not the sound of the engine.**  The skidding of
+the tyres is a **different** sound: `sound_obj::HandleCarTireScrubSound` (reG2
+`Source/sound_obj.cpp:2999`) and `sound_obj::Type_10_HandleCarSkidSound`
+(`:3084`) play the sound 22 (`SFX_SKIDDING_ROAD_1`) when the wheels are locked
+(`mDriveWheelsLockedQ`) or when the car skids (`mFrontSkid` / `mRearSkid` over
+`mSkidThreshhold1/2`), and the pitch of that sound depends on the surface
+under the car (`mBlockSpec`).  The rebuild has the skids and the limits, but
+not the locked wheels and not the surface group of the block, so the sound of
+the tyres is a separate item.
+
+**The note of the plan.**  The plan of the traffic
+(`docs/cars-traffic-plan.md`) named `ShowSpeedRevsDamage_5597B0` (reG2
+`Source/CarPhysics.cpp:332`) as the source of the engine sound.  That is the
+**debug display** of the speed, the gear, the pedals and the damage of the
+car: it draws them on the HUD (`gHud_2B00->mTexts.DisplayText`) and it is
+called from `Player::ShowDebugInfo` (`Source/Player.cpp:1677`) when the cheat
+`bDo_show_instruments` is on.  It has nothing to do with the sound.
+
+#### What the rebuild does with it
+
+- the state of the engine is `src/cars/engine.rs` (`EngineStatus`): the state
+  machine of `Car::UpdateEngineStatus_441520`, one state per car
+  (`ParkedCarSprite::engine_status`);
+- the sound of the engine is `src/cars/engine.rs` (`engine_sound`,
+  `engine_rate`, `engine_volume`): the formulas of the engine, the sound of
+  the model of the car (`EngineSample::of_model`) and the numbers of the model
+  of the car (`ModelPhysics::max_speed`, `gear2_speed`, `gear3_speed`);
+- the renderer tells the game the sound of the engine of the car of the player
+  (`MapRenderer::engine_sound`): the state of the engine and the sound are
+  updated in `MapRenderer::drive_player_car`, on the logic tick of the game;
+- the game plays the sound (`GameApp::update_engine_sound` in
+  `src/game/audio.rs`): the sample comes from the bank of the city
+  (`SfxPlayer::sample_of`), the loop is a voice of the mixer
+  (`SoundMixer::start_loop_mono`, `LoopVoice`), its pitch follows the rate of
+  the engine (`LoopVoice::set_rate`: the rate of the engine divided by the
+  rate of the samples) and its loudness the volume of the engine
+  (`LoopVoice::set_gain`: the volume of the engine (0..63) divided by 63,
+  times the volume of the sound effects of the settings);
+- the **loop points** of the sound come from the bank: the record of the
+  index file of a bank is the record of the engine
+  (`cSampleManager::SdtEntry`, reG2 `Source/cSampleManager.hpp:6`): the
+  offset of the sound, its length, its rate, the distance its start is moved
+  by at random, the start of its loop and the end of its loop (`-1` = the end
+  of the sound).  The rebuild reads the fields in that order now
+  (`src/game/sfx/bank.rs`); the sounds of the engines (3 to 9) loop over their
+  whole length.
+
+The deviations from the engine:
+
+- the sound of the engine of the car of the player is played **in the middle**
+  (no panning, no distance): the sound of the original game is a sound of the
+  world (`mbIs2D = false`), it is panned and made quieter with the distance
+  to the car (`ComputePan`, `ComputeEmittingVolume`);
+- the engine of a car that **nobody drives** makes no sound: in the original
+  game the engine of a car keeps running when the player leaves it (the state
+  of the engine stays `on_3`), and the sound of the cars of the traffic is a
+  separate item (`sound_obj::HandleAICarEngineSound`, reG2
+  `Source/sound_obj.cpp:2820`, the sound 0);
+- the sound of the engine that **starts** (`HandleCarEngineStartSound`,
+  `sound_obj.cpp:2956`, the sounds 1 and 2), the sound of the **damage** of
+  the car (`HandleCarDamageSound`, `:2350`, the sound 21) and the sound of the
+  **tyres** are not ported.
+
+The regressions are `the_engine_of_a_car_starts_with_the_accelerator`,
+`the_engine_makes_no_sound_while_it_is_off`,
+`the_sound_of_the_engine_follows_the_model_of_the_car`,
+`the_pitch_of_the_engine_follows_the_accelerator`,
+`the_pitch_of_the_engine_follows_the_gears`,
+`the_pitch_of_the_engine_of_a_car_in_the_air_is_doubled` (in
+`src/cars/engine.rs`), `the_sound_of_the_engine_follows_the_speed_of_the_car`
+and `the_sound_of_the_engine_stops_when_the_player_leaves_the_car` (in
+`src/renderer/tests/cars.rs`), and the loop of the mixer in
+`src/game/mixer.rs`.
+
 ## 38. The credits roll **[implemented in gta2-rs]**
 
 The roll of the credits is not hard-coded in the original game: it is read

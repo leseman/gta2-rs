@@ -15,6 +15,7 @@
 pub mod damage;
 pub mod door_alignment;
 pub mod doors;
+pub mod engine;
 pub mod models;
 pub mod physics;
 pub mod player;
