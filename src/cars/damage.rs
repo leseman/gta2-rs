@@ -88,6 +88,14 @@ pub mod area_bit {
     pub const BACK_RIGHT_BRAKE_LIGHT: u32 = 1 << 5;
     /// `FrontRightHeadlight_6`.
     pub const FRONT_RIGHT_HEADLIGHT: u32 = 1 << 6;
+    /// `BottomRightDoor1_7`: the first frame of the door 0.
+    pub const BOTTOM_RIGHT_DOOR1: u32 = 1 << 7;
+    /// `BottomRightDoor2_8`: the second frame of the door 0.
+    pub const BOTTOM_RIGHT_DOOR2: u32 = 1 << 8;
+    /// `BottomRightDoor3_9`: the third frame of the door 0.
+    pub const BOTTOM_RIGHT_DOOR3: u32 = 1 << 9;
+    /// `BottomRightDoor4_10`: the fourth frame of the door 0.
+    pub const BOTTOM_RIGHT_DOOR4: u32 = 1 << 10;
     /// `TopRightDoor1_11`.
     pub const TOP_RIGHT_DOOR1: u32 = 1 << 11;
     /// `TopRightDoor2_12`.

@@ -550,6 +550,7 @@ pub(super) fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSpr
         flags: 0,
         fire: None,
         is_wreck: false,
+        doors: crate::cars::doors::CarDoors::new(2),
         physics: None,
     }
 }

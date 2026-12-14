@@ -433,6 +433,47 @@ impl MapRenderer {
         self.car_door_positions(index).get(door_index).copied()
     }
 
+    /// One tick of the doors of a car (`Car::ServiceDoors_441B00`).
+    ///
+    /// The doors of the car write their animation frame into the delta mask
+    /// of the car (`Car::mDamagedAreas`): the frame of an open door is a
+    /// delta sprite of the style file that is drawn over the picture of the
+    /// car (`Car_Door::AnimateOpening_439CD0`).  The picture of the car is
+    /// rebuilt when the mask changes.
+    pub(in crate::renderer) fn service_car_doors(&mut self, index: usize) {
+        let Some(car) = self.parked_cars.get_mut(index) else {
+            return;
+        };
+        let mut mask = car.damage.areas;
+        car.doors.service(&mut mask);
+        if mask == car.damage.areas {
+            return;
+        }
+        car.damage.areas = mask;
+        self.rebuild_damage_sprite(index);
+    }
+
+    /// The doors of every car of the world (`Car::ServiceDoorsLightsAndHorn_4426D0`).
+    ///
+    /// The engine services the doors of every car of the world on the logic
+    /// tick, so a door that opens closes again on its own.
+    pub(in crate::renderer) fn service_all_car_doors(&mut self) {
+        for index in 0..self.parked_cars.len() {
+            self.service_car_doors(index);
+        }
+    }
+
+    /// The door of a car opens (`Car_Door::Open_439E60`).
+    ///
+    /// The engine opens the door of the ped that gets into a car
+    /// (`Char::UpdateAnimState_546360`, the `Entering_Car_6` animation) and
+    /// closes it again when the ped is inside the car.
+    pub(in crate::renderer) fn open_car_door(&mut self, index: usize, door_index: usize) {
+        if let Some(car) = self.parked_cars.get_mut(index) {
+            car.doors.open(door_index);
+        }
+    }
+
     /// Can a pedestrian reach the door of a car?
     ///
     /// `Car::IsDoorAccessible_43AFE0`: the door has to be in the tile of

@@ -865,6 +865,10 @@ impl MapRenderer {
             flags: 0,
             fire: None,
             is_wreck: false,
+            // `Car::InitDoors_441A70`: the doors of the car are closed.
+            doors: crate::cars::doors::CarDoors::new(
+                car_info.as_ref().map(|c| c.num_doors as usize).unwrap_or(0),
+            ),
             physics: Some(physics),
         });
         true

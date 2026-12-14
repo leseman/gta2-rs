@@ -1282,6 +1282,88 @@ fn the_player_steps_out_of_the_door_of_the_car() {
     assert_eq!(player.z, 2.0, "the player stands on the road");
 }
 
+/// The door of the car opens when the player gets into it.
+///
+/// `Char::UpdateAnimState_546360` (reG2 `Source/char.cpp:1167`): the
+/// `Entering_Car_6` animation opens the door of the ped that gets into the
+/// car.  The door closes again when the ped is inside the car
+/// (`Car_Door::Service_439DA0`).
+#[test]
+fn the_door_of_the_car_opens_when_the_player_gets_in() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    // A car with two doors: 16 pixels to the left and to the right of the
+    // middle of the car and 3 pixels behind it (the model 0 of `wil.sty`).
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+
+    // The player gets into the car.
+    renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+    assert_eq!(
+        renderer.parked_cars[0].doors.state(0),
+        crate::cars::doors::DoorState::Opening,
+        "the door of the car opens"
+    );
+
+    // The door waits four ticks and then shows its first frame: the frame
+    // of the door is in the mask of the deltas of the car
+    // (`Car::mDamagedAreas`).
+    renderer.service_all_car_doors();
+    assert_eq!(
+        renderer.parked_cars[0].damage.areas, 0,
+        "the door waits for its first frame"
+    );
+    for _ in 0..4 {
+        renderer.service_all_car_doors();
+    }
+    assert_eq!(
+        renderer.parked_cars[0].damage.areas,
+        crate::cars::damage::area_bit::BOTTOM_RIGHT_DOOR1,
+        "the first frame of the door is shown"
+    );
+
+    // The door closes again: the ped is inside the car.
+    for _ in 0..20 {
+        renderer.service_all_car_doors();
+    }
+    assert_eq!(
+        renderer.parked_cars[0].doors.state(0),
+        crate::cars::doors::DoorState::Closed,
+        "the door closes again"
+    );
+    assert_eq!(
+        renderer.parked_cars[0].damage.areas, 0,
+        "the closed door is not in the mask any more"
+    );
+}
+
+/// The picture of the car shows the open door.
+///
+/// `Car_Door::AnimateOpening_439CD0` writes the frame of the door into the
+/// mask of the deltas of the car, and `DamageAreaFlags::ApplyDamageDeltas_48F820`
+/// (reG2 `Source/sprite.cpp:355`) draws the delta of the door over the
+/// picture of the car.
+#[test]
+fn the_picture_of_the_car_shows_the_open_door() {
+    let mut renderer = test_renderer_with_sty();
+    let mut car = test_car(40.0, 40.0, 0.45, 0.45);
+    car.doors = crate::cars::doors::CarDoors::new(2);
+    renderer.parked_cars.push(car);
+
+    // The door of the car opens.
+    renderer.open_car_door(0, 0);
+    for _ in 0..5 {
+        renderer.service_all_car_doors();
+    }
+    assert!(
+        renderer.parked_cars[0].damage_sprite.is_some(),
+        "the picture of the car shows the open door"
+    );
+}
+
 /// The player may not get into a car whose door is behind a wall.
 ///
 /// `Car::IsDoorAccessible_43AFE0`: a wall between the car and its door

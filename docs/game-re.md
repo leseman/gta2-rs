@@ -3040,11 +3040,11 @@ away from that driver: see §37.7.
   `CARI` `w`/`h` footprint.
 * The enter key gets the player into the nearest car and out of it again;
   a trailer (the container) cannot be entered.  The doors of the car decide
-  where the player steps out (§37.9).
+  where the player steps out (§37.9), and the door of the car opens when the
+  player gets into it (§37.21).
 
 Not implemented yet: the animation of the ped that walks to the door of the
-car, the damage and the deltas, the engine sound, the trailers of the truck
-cabs and the traffic cars.
+car, the engine sound, the trailers of the truck cabs and the traffic cars.
 
 ## 36. Collision, pushing and the jump **[reworked in gta2-manager-rs]**
 
@@ -3841,7 +3841,8 @@ The differences to the engine:
 
 * the rebuild does not walk the player to the door: it puts the player into
   the car at once (the animation of the ped that walks to the door is not
-  implemented);
+  implemented).  The door of the car opens when the player gets into it and
+  closes again when the player is inside the car (§37.21);
 * the check of the door uses the walls of the map and the other cars, not the
   full `IsRectBlockedByMap` port;
 * a car whose model is not in the `CARI` section (a style file without car
@@ -5045,6 +5046,157 @@ The deviations from the engine:
 The regressions are `the_car_slides_along_the_wall`,
 `two_cars_push_each_other_away` and `the_car_pushes_the_other_car_away` in
 `src/renderer/tests/cars.rs`.
+
+### 37.21 The doors of a car
+
+Every door of a car is a small state machine of its own (`Car_Door`, reG2
+`Source/Car_10.hpp`): the door opens in four animation frames and closes
+again in four ticks.  The frames of the door are **delta sprites** of the
+style file, so the open door is drawn over the picture of the car.
+
+**The state machine.**  `Car_Door::Service_439DA0` (reG2
+`Source/Car_10.cpp:61`) runs on the logic tick of every car of the world
+(`Car::ServiceDoors_441B00`, `Car.cpp:5176`):
+
+```cpp
+switch (mState)
+{
+    case car_door_state::opening_2:
+        AnimateOpening(pDeltaMask);
+        break;
+    case car_door_state::closing_3:
+        AnimateClosing(pDeltaMask);
+        break;
+    case car_door_state::close_requested_5:
+        mState = car_door_state::about_to_close_4;
+        break;
+    case car_door_state::about_to_close_4:
+        mState = car_door_state::closing_3;
+        break;
+    case car_door_state::open_1:
+        if (mStayOpenTimer > 0)
+        {
+            mStayOpenTimer--;
+        }
+        else
+        {
+            Close();
+        }
+        break;
+    default:
+        break;
+}
+```
+
+- the states are `car_door_state` (`Source/car_door_state.hpp`): `inactive_0`
+  (the car has no such door), `open_1`, `opening_2`, `closing_3`,
+  `about_to_close_4`, `close_requested_5` and `closed_6`;
+- `Car_Door::Init_439E40` puts a door that the car has into the state
+  `closed_6`; the doors the car does not have are reset to `inactive_0`
+  (`Car::InitDoors_441A70`).  The number of the doors is in the `CARI`
+  section of the style file;
+- `Car_Door::Open_439E60` starts the opening (with a delay of four ticks
+  before the first frame) and keeps a door that is open open for another 50
+  ticks (`mStayOpenTimer`);
+- `Car_Door::Close_439EA0` asks the door to close; the door waits two ticks
+  (`close_requested_5` -> `about_to_close_4` -> `closing_3`) and then closes
+  in four ticks, one frame per tick (`Car_Door::AnimateClosing_439D40`);
+- `Car::OpenAllDoors_43B380` and `Car::CloseAllDoors_43B3D0` open and close
+  every door of the car (the engine uses them for the buses and the trains,
+  `PublicTransport.cpp:363`).
+
+**The frames of the door.**  `Car_Door::AnimateOpening_439CD0`
+(`Source/Car_10.cpp:14`) shows the four frames of the door, every frame for
+three ticks (`mFrameDelay` = 2 after the first frame, the delay of four
+ticks before it):
+
+```cpp
+if (mFrameDelay == 0)
+{
+    if (mAnimationFrame != 0)
+    {
+        *pDeltaMask &= ~(1 << (mFirstDeltaIdx + mAnimationFrame - 1));
+    }
+    *pDeltaMask |= 1 << (mAnimationFrame + mFirstDeltaIdx);
+    mFrameDelay = 2;
+    mAnimationFrame++;
+}
+```
+
+The frame of the door is a bit of the **mask of the deltas** of the car
+(`Car::mDamagedAreas`): the same mask that holds the dents of the car, the
+broken lights and the popup headlights.  The deltas of the style file
+(`DELX`/`DELS`) are drawn over the picture of the car with this mask
+(`DamageAreaFlags::ApplyDamageDeltas_48F820`, reG2 `Source/sprite.cpp:355`),
+so the door of a car is drawn like a dent.
+
+The first delta of every door is `kDoorFirstDeltaIdx_61A808`
+(`Source/Car_10.cpp:5`):
+
+| door | deltas | the bits of the mask |
+|---|---|---|
+| 0 | 7 to 10 | `CarDeltaBitsEnum::BottomRightDoor1_7` to `BottomRightDoor4_10` |
+| 1 | 24 to 27 | `BottomLeftDoor1_24` to `BottomLeftDoor4_27` |
+| 2 | 11 to 14 | `TopRightDoor1_11` to `TopRightDoor4_14` |
+| 3 | 28 to 31 | `TopLeftDoor1_28` to `TopLeftDoor4_31` |
+
+**When does a door open?**  The door of the ped that gets into a car opens
+at the start of the entering animation (`Char::UpdateAnimState_546360`, reG2
+`Source/char.cpp:1167`):
+
+```cpp
+else if (mFrameTimer == 5 && mAnimationFrame == 0)
+{
+    Car_Door* pDoor = mTargetCar->GetDoor(mpPed->get_target_car_door());
+    if (!mFlagsBf.bDoorOffsetLarge)
+    {
+        pDoor->Open();
+        pDoor->set_ped(mpPed);
+    }
+}
+```
+
+The door closes again when the ped is inside the car - not by a `Close()`
+of the ped, but by the door itself: a door that is open and whose timer is
+over asks to close (`Car_Door::Service_439DA0`).  A door of a car with a
+door offset of a whole tile (`Car::IsDoorOffsetLarge_43B540`, the door in
+the middle of the car) opens when the ped gets out of the car as well
+(`char.cpp:1220`); for every other car the ped steps out of a closed door.
+
+#### What the rebuild does with it
+
+The state machine is in `src/cars/doors.rs` (`CarDoor`, `CarDoors`,
+`DoorState`), the service of the doors in `src/renderer/car.rs`
+(`MapRenderer::service_car_doors`):
+
+- `CarDoor::service` is `Car_Door::Service` with
+  `Car_Door::AnimateOpening` and `Car_Door::AnimateClosing`: the frame of
+  the door is a bit of the mask of the deltas of the car
+  (`CarDamage::areas`);
+- `MapRenderer::service_car_doors` is `Car::ServiceDoors`: the picture of
+  the car is rebuilt when the mask changes
+  (`MapRenderer::rebuild_damage_sprite`, `DamageAreaFlags::ApplyDamageDeltas`);
+- the door of the player opens when the player gets into the car
+  (`MapRenderer::open_car_door`).
+
+The deviations from the engine:
+
+- the **animation of the ped** is missing: the engine's ped walks to the
+  door of the car (`Ped::EnterCarStateMachine_46BDC0`), opens the door and
+  climbs into the car (`Char_Anim_state::Entering_Car_6`,
+  `CarDoorAlignmentSolver`); the rebuild puts the player into the car at
+  once, so the door opens and closes without the ped;
+- the ped of the door (`Car_Door::set_ped`) is not kept: it has no effect
+  on the animation of the door;
+- the door of the ped is not opened when the ped gets out of the car (the
+  engine opens it only for a car with a door offset of a whole tile).
+
+The regressions are `the_door_of_a_car_opens_in_four_frames`,
+`the_door_of_a_car_closes_again`,
+`a_door_that_is_opened_again_stays_open` (in `src/cars/doors.rs`),
+`the_door_of_the_car_opens_when_the_player_gets_in` and
+`the_picture_of_the_car_shows_the_open_door` (in
+`src/renderer/tests/cars.rs`).
 
 ## 38. The credits roll **[implemented in gta2-rs]**
 

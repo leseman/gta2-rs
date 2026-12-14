@@ -41,7 +41,9 @@ Traffic is a **partial implementation**, not an engine-faithful one:
   holds the place of every door, the player steps out of the door of the car
   (`Ped::ExitCarStateMachine_46C250`), a car whose doors are all blocked
   cannot be entered (`Car::IsDoorAccessible_43AFE0`) and the player may not
-  leave a car that drives (`Car::CanExitCar_43AF10`).
+  leave a car that drives (`Car::CanExitCar_43AF10`).  The door of the car
+  opens when the player gets into it and closes again on its own
+  (`Car_Door::Service_439DA0`, `docs/game-re.md` §37.21).
 - The **emergency vehicles** have the emergency radio (the channel 101,
   `GTAudio\101A.wav`) instead of a radio station
   (`sound_obj::IsPoliceOrServiceVehicle_57F090`,
@@ -77,7 +79,7 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 663 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 669 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -119,7 +121,7 @@ The phases below add their files to the same place:
 | Script parked cars | Partial | `scr.rs`, `renderer.rs` | The scripted trailer field `mTrailerId` at offset `0x1E` is parsed; cab+trailer spawning is missing. |
 | Base sprite + remap rendering | Implemented | `mesh.rs:613-657`, `player/render.rs`, `sty/deltas.rs`, `sty/sprites.rs` | The dents, the doors and the broken lights of a damaged car are drawn: the deltas of the style file (`DELX`/`DELS`) are merged into the picture of the car (`DamageAreaFlags::ApplyDamageDeltas_48F820`). |
 | Car collision footprint | Implemented | `renderer/car_collision.rs`, `renderer/car.rs`, `renderer/car_sweep.rs`, `renderer/car_response.rs`, `peds.rs`, `docs/game-re.md:2819-2830` | The cars use the rotated box of the `CARI` footprint against the faces of the map (`Map_0x370::IsTileBlockedForSprite_4E1E00`) and against each other (the separating axis theorem, `Sprite::IntersectsRectSAT`); the movement of a car is swept (`CarPhysics::SweepTestMovementForCollision_55C3B0`), so a car stops just before the collision instead of jumping back, and the crash gives the car the impulse of the crash (`CarPhysics::ComputeCollisionImpulse_55F3B0`), so a car slides along a wall and two cars push each other away (`CarPhysics::HandleWorldCollision_55FD00`, `CarPhysics::HandleCarCollision_55FF20`).  The sound of the crash (`CollisionSoundQueue`) and the crash into a ped or an object (`CarPhysics::ProcessPedImpact`, `HandleObjectCollision_5606C0`) are not ported. |
-| Enter/exit | Partial | `renderer.rs`, `cars/doors.rs`, `renderer/car.rs` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; the doors of the car are used for the exit (`Car::GetDoorWorldPosition_43b5a0`, `Ped::ExitCarStateMachine_46C250`), a car whose doors are all blocked cannot be entered (`Car::IsDoorAccessible_43AFE0`) and the player may not leave a car that drives (`Car::CanExitCar_43AF10`); `Car::CanBeEnteredByPed` (`can_be_entered_by_ped`, called from `toggle_car`): an emergency driver (`mThreatReaction` `react_as_emergency_1`) keeps the player out unless `Car::IsMediCar`; `Car::IsDoorLockedForPed` (`mDoorLock`) cannot refuse a car - no `mDoorLock` in the rebuild; `mIsMaxDamage` (`ParkedCarSprite::health == 0`, `Car::IsEnterable`), `mIsCarInAir` (`mSurfaceType == air_surface_6`, `Car::IsCarInAir`), `mIsTrailerInfo`, `mHasSpriteZoom`, `mIsDeactivated`, train checks; `mHasSpriteZoom`, `mIsDeactivated`, train checks not ported.  The player takes a car away from its driver (`hijack_car`): the AI of the car is gone, the car keeps its speed and the driver gets out of a door and runs away. |
+| Enter/exit | Partial | `renderer.rs`, `cars/doors.rs`, `renderer/car.rs` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; the doors of the car are used for the exit (`Car::GetDoorWorldPosition_43b5a0`, `Ped::ExitCarStateMachine_46C250`), the door of the car opens when the player gets into it and closes again on its own (`Car_Door::Service_439DA0`, `docs/game-re.md` §37.21), a car whose doors are all blocked cannot be entered (`Car::IsDoorAccessible_43AFE0`) and the player may not leave a car that drives (`Car::CanExitCar_43AF10`); `Car::CanBeEnteredByPed` (`can_be_entered_by_ped`, called from `toggle_car`): an emergency driver (`mThreatReaction` `react_as_emergency_1`) keeps the player out unless `Car::IsMediCar`; `Car::IsDoorLockedForPed` (`mDoorLock`) cannot refuse a car - no `mDoorLock` in the rebuild; `mIsMaxDamage` (`ParkedCarSprite::health == 0`, `Car::IsEnterable`), `mIsCarInAir` (`mSurfaceType == air_surface_6`, `Car::IsCarInAir`), `mIsTrailerInfo`, `mHasSpriteZoom`, `mIsDeactivated`, train checks; `mHasSpriteZoom`, `mIsDeactivated`, train checks not ported.  The animation of the ped that walks to the door of the car (`Ped::EnterCarStateMachine_46BDC0`, `Char_Anim_state::Entering_Car_6`) is missing.  The player takes a car away from its driver (`hijack_car`): the AI of the car is gone, the car keeps its speed and the driver gets out of a door and runs away. |
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; the two counters of the engine (`mRecycledCars`, `mProtoRecycledCars`), the five cases of `MakeTrafficForCurrCamera` and the fallback `SpawnTrafficCarFacing` are in; the police cars of the engine (`TryBeginRoadblock`, the police crews) are not. |
 | Traffic AI | Partial | `traffic/ai.rs`, `traffic/route.rs`, `traffic/drive.rs` | The port of `CarAI` drives the traffic with the physics of the car: the arrows of the road, the lane keeping, the obstacles in the way, the speed control and the turns at the junctions are in; the chase state machine, the traffic lights, the lane change (`DetectCarAhead_44D1D0`), the roadblock objects and the ped reactions are not. |
@@ -336,6 +338,31 @@ The first ten defects were found by the review of the traffic; the ones with a
     `src/renderer/car_sweep.rs`; the regressions are
     `the_car_slides_along_the_wall`, `two_cars_push_each_other_away` and
     `the_car_pushes_the_other_car_away` in `src/renderer/tests/cars.rs`.
+
+22. **[fixed] The doors of the cars never open.**
+    The rebuild knew the place of every door of every car model
+    (`CARI`, `Car::GetDoorWorldPosition_43b5a0`) and used it to decide where
+    the player steps out of the car, but the door itself was a picture that
+    never changed: the player got into a car and the door of the car stood
+    shut.
+    The engine gives every door its own state machine (`Car_Door`, reG2
+    `Source/Car_10.cpp`): the door opens in four animation frames, every
+    frame for three ticks, and closes again in four ticks, one frame per
+    tick.  Every frame is a delta sprite of the style file
+    (`DELX`/`DELS`) that is drawn over the picture of the car: the frame of
+    the door is a bit of the mask of the deltas of the car
+    (`Car::mDamagedAreas`), so the door of a car and the dents of a car are
+    drawn the same way (`DamageAreaFlags::ApplyDamageDeltas_48F820`).  The
+    door of the player opens when the player gets into the car
+    (`Char::UpdateAnimState_546360`, the `Entering_Car_6` animation) and
+    closes again when the player is inside the car
+    (`Car_Door::Service_439DA0`).
+    The state machine is in `src/cars/doors.rs`, the service of the doors in
+    `src/renderer/car.rs`; the regressions are
+    `the_door_of_a_car_opens_in_four_frames`,
+    `the_door_of_a_car_closes_again`,
+    `the_door_of_the_car_opens_when_the_player_gets_in` and
+    `the_picture_of_the_car_shows_the_open_door`.
 
 ## Phased plan
 
@@ -602,12 +629,28 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
   into a car whose doors are all blocked
   (`Car::IsDoorAccessible_43AFE0`) and may not leave a car that drives
   (`Car::CanExitCar_43AF10`).
+* The **doors of the car open and close** (`src/cars/doors.rs`,
+  `src/renderer/car.rs`): every door of a car is a small state machine
+  (`Car_Door`, reG2 `Source/Car_10.cpp`): the door opens in four animation
+  frames, every frame for three ticks, and closes again in four ticks, one
+  frame per tick.  Every frame is a **delta sprite** of the style file
+  (`DELX`/`DELS`) that is drawn over the picture of the car: the frame of
+  the door is a bit of the mask of the deltas of the car
+  (`Car::mDamagedAreas`), so the door of a car and the dents of a car are
+  drawn the same way (`DamageAreaFlags::ApplyDamageDeltas_48F820`).  The
+  door of the player opens when the player gets into the car
+  (`Char::UpdateAnimState_546360`, the `Entering_Car_6` animation) and
+  closes again when the player is inside the car
+  (`Car_Door::Service_439DA0`).
 
 **What is still missing** (the rest of the phase):
 
-* the animation of the ped that walks to the door of the car and the doors
-  that open (`Car::OpenAllDoors`, the `DELX` deltas of the style file), the
-  engine sound (`ShowSpeedRevsDamage_5597B0`);
+* the animation of the ped that walks to the door of the car and gets in
+  (`Ped::EnterCarStateMachine_46BDC0`, `Char_Anim_state::Entering_Car_6`,
+  `CarDoorAlignmentSolver`): the rebuild puts the player into the car at
+  once, so the door opens and closes without the ped that climbs into the
+  car;
+* the engine sound (`ShowSpeedRevsDamage_5597B0`);
 * the trailers (`CarManager::SpawnCabAndTrailer`);
 * the traffic uses the same physics (`Car::InitCarAIControl_440590`), see
   Phase 4.
@@ -689,11 +732,11 @@ The original sources of the phase:
    through the door (`Ped::ExitCarStateMachine_46C250`), the exit of the
    driver of a stolen car (`Ped::PullDriverOutOfCarStateMachine_46B2F0`) and
    the rule that the player may not leave a car that drives
-   (`Car::CanExitCar_43AF10`).
-   **Missing:** the animation of the ped that walks to the door, the doors
-   that open and their pictures (the `DELX` deltas), the passenger, the
-   inside-car rendering and `GetNearestFrontVehicle` (the rebuild uses a
-   square around the player).
+   (`Car::CanExitCar_43AF10`), the state machine of the doors and their
+   pictures (`Car_Door`, `Car::ServiceDoors_441B00`, the `DELX` deltas).
+   **Missing:** the animation of the ped that walks to the door, the
+   passenger, the inside-car rendering and `GetNearestFrontVehicle` (the
+   rebuild uses a square around the player).
    **The camera of the original game moves away from the car when the car
    drives fast**: `Camera::ApplyCarVelocityCameraOffset_436200` takes the
    velocity of the car (`GetLinearVelocity() * kFpSixteen`) and, above the

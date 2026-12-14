@@ -389,6 +389,12 @@ pub(super) struct ParkedCarSprite {
     ///
     /// A wreck has the picture of the wreck model of its car and it burns.
     pub(super) is_wreck: bool,
+    /// The doors of the car (`Car::mDoors`).
+    ///
+    /// The doors open and close in four animation frames, and every frame is
+    /// a delta sprite of the style file that is drawn over the picture of
+    /// the car (`Car_Door::Service_439DA0`, `Car::ServiceDoors_441B00`).
+    pub(super) doors: crate::cars::doors::CarDoors,
 }
 
 impl ParkedCarSprite {

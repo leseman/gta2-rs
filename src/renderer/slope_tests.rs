@@ -70,6 +70,7 @@ fn ste_car(x: f32, y: f32, z: f32, rotation: f32) -> ParkedCarSprite {
         flags: 0,
         fire: None,
         is_wreck: false,
+        doors: crate::cars::doors::CarDoors::new(2),
         physics: None,
     }
 }

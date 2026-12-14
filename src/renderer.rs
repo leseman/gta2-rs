@@ -578,6 +578,10 @@ impl MapRenderer {
                 flags: 0,
                 fire: None,
                 is_wreck: false,
+                // `Car::InitDoors_441A70`: the doors of the car are closed.
+                doors: crate::cars::doors::CarDoors::new(
+                    car_info.as_ref().map(|c| c.num_doors as usize).unwrap_or(0),
+                ),
                 // The physics is built when somebody drives the car.
                 physics: None,
             });
@@ -635,6 +639,7 @@ impl MapRenderer {
             flags: 0,
             fire: None,
             is_wreck: false,
+            doors: crate::cars::doors::CarDoors::new(0),
             physics: None,
         });
     }
@@ -739,7 +744,8 @@ impl MapRenderer {
             // to get into the car (`Ped::FindUsableCarDoor_467090`).  A car
             // whose model has no doors in the `CARI` section is entered as
             // before.
-            if self.car_has_doors(car_index) && self.usable_car_door(map, car_index).is_none() {
+            let usable_door = self.usable_car_door(map, car_index);
+            if self.car_has_doors(car_index) && usable_door.is_none() {
                 return None;
             }
             // `Car::CanBeEnteredByPed_445280`: an emergency driver keeps
@@ -770,6 +776,14 @@ impl MapRenderer {
                 player.z = z;
                 player.angle = angle;
                 player.set_in_car(true, Some(car_index));
+            }
+            // The door of the ped opens when the ped gets into the car
+            // (`Char::UpdateAnimState_546360`, the `Entering_Car_6`
+            // animation opens the door of the ped).  The engine closes the
+            // door again when the ped is inside the car; the door closes
+            // itself when it is open (`Car_Door::Service_439DA0`).
+            if let Some(door) = usable_door {
+                self.open_car_door(car_index, door);
             }
             Some(true)
         }
@@ -1180,6 +1194,10 @@ impl MapRenderer {
             self.drive_player_car(gmp_map);
             self.tick_peds(gmp_map);
             self.tick_traffic(gmp_map);
+            // The doors of the cars are serviced on the logic tick
+            // (`Car::ServiceDoorsLightsAndHorn_4426D0`), so a door that
+            // opens closes again on its own.
+            self.service_all_car_doors();
 
             // The power-ups wear off: their timers run down with the clock
             // of the game.  The timers run while the player is in a car as
