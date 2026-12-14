@@ -216,6 +216,13 @@ pub(in crate::renderer) fn update_z_after_move(map: &GmpMap, physics: &mut CarPh
 /// that stands still (`Car::CanExitCar_43AF10`).
 pub(in crate::renderer) const CAR_NEARLY_STOPPED: f32 = 3.0 / 16.0;
 
+/// The speed under which a pedestrian may get into a car (`kFpPoint2`).
+///
+/// `Ped::FindUsableCarDoor_467090`: the door of a car can only be used
+/// when the car drives slower than `kFpPoint2` (a fifth of a tile per
+/// logic tick).
+pub(in crate::renderer) const CAR_ENTER_SPEED: f32 = 0.2;
+
 impl MapRenderer {
     /// The inputs of the driver of the car of the player.
     ///

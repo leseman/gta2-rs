@@ -129,7 +129,7 @@ The phases below add their files to the same place:
 | Script parked cars | Partial | `scr.rs`, `renderer.rs` | The scripted trailer field `mTrailerId` at offset `0x1E` is parsed; cab+trailer spawning is missing. |
 | Base sprite + remap rendering | Implemented | `mesh.rs:613-657`, `player/render.rs`, `sty/deltas.rs`, `sty/sprites.rs` | The dents, the doors and the broken lights of a damaged car are drawn: the deltas of the style file (`DELX`/`DELS`) are merged into the picture of the car (`DamageAreaFlags::ApplyDamageDeltas_48F820`). |
 | Car collision footprint | Implemented | `renderer/car_collision.rs`, `renderer/car.rs`, `renderer/car_sweep.rs`, `renderer/car_response.rs`, `peds.rs`, `docs/game-re.md:2819-2830` | The cars use the rotated box of the `CARI` footprint against the faces of the map (`Map_0x370::IsTileBlockedForSprite_4E1E00`) and against each other (the separating axis theorem, `Sprite::IntersectsRectSAT`); the movement of a car is swept (`CarPhysics::SweepTestMovementForCollision_55C3B0`), so a car stops just before the collision instead of jumping back, and the crash gives the car the impulse of the crash (`CarPhysics::ComputeCollisionImpulse_55F3B0`), so a car slides along a wall and two cars push each other away (`CarPhysics::HandleWorldCollision_55FD00`, `CarPhysics::HandleCarCollision_55FF20`).  The sound of the crash (`CollisionSoundQueue`) and the crash into a ped or an object (`CarPhysics::ProcessPedImpact`, `HandleObjectCollision_5606C0`) are not ported. |
-| Enter/exit | Partial | `renderer.rs`, `cars/doors.rs`, `cars/door_alignment.rs`, `renderer/car.rs`, `renderer/player/car.rs` | `car_near` is a ±0.8 AABB, not nearest-in-front; the **animation of the ped at the door of the car is the engine's animation** (`Char_Anim_state::Entering_Car_6` and `Char_Anim_state::Exiting_Car_7` with `CarDoorAlignmentSolver`, reG2 `Source/Ped.cpp:214`): the ped walks to the door, climbs into the car, the door opens in the tick of the engine and closes at the end of the animation of getting out (`docs/game-re.md` §37.22) - the **walk to the door** is missing, because the rebuild's `car_near` finds the car within ±0.8 tiles; the doors of the car are used for the exit (`Car::GetDoorWorldPosition_43b5a0`, `Ped::ExitCarStateMachine_46C250`), a car whose doors are all blocked cannot be entered (`Car::IsDoorAccessible_43AFE0`) and the player may not leave a car that drives (`Car::CanExitCar_43AF10`); `Car::CanBeEnteredByPed` (`can_be_entered_by_ped`, called from `toggle_car`): an emergency driver (`mThreatReaction` `react_as_emergency_1`) keeps the player out unless `Car::IsMediCar`; `Car::IsDoorLockedForPed` (`mDoorLock`) cannot refuse a car - no `mDoorLock` in the rebuild; `mIsMaxDamage` (`ParkedCarSprite::health == 0`, `Car::IsEnterable`), `mIsCarInAir` (`mSurfaceType == air_surface_6`, `Car::IsCarInAir`), `mIsTrailerInfo`, `mHasSpriteZoom`, `mIsDeactivated`, train checks; `mHasSpriteZoom`, `mIsDeactivated`, train checks not ported.  The player takes a car away from its driver (`hijack_car`): the AI of the car is gone, the car keeps its speed and the driver gets out of a door and runs away. |
+| Enter/exit | Partial | `renderer.rs`, `cars/doors.rs`, `cars/door_alignment.rs`, `renderer/car.rs`, `renderer/player/car.rs` | `car_near` is the nearest car in front of the ped within four tiles (`CarManager::GetNearestFrontVehicle_445210`; the rebuild has no sprite grid); the **animation of the ped at the door of the car is the engine's animation** (`Char_Anim_state::Entering_Car_6` and `Char_Anim_state::Exiting_Car_7` with `CarDoorAlignmentSolver`, reG2 `Source/Ped.cpp:214`): the ped walks to the door, climbs into the car, the door opens in the tick of the engine and closes at the end of the animation of getting out (`docs/game-re.md` §37.22); the **walk to the door** is the engine's walk too (`Ped::EnterCarStateMachine_46BDC0`): the ped runs to the car with the run speed of the engine, the distance is the one of a square (`gDistanceToTarget`), the ped gives up when the car is more than four tiles away (`kFpFour`) and the door of a car that drives cannot be used (`Ped::FindUsableCarDoor_467090`, `kFpPoint2`), so the ped waits at the door of such a car - the walk of the rebuild is straight (the engine's ped uses a pathfinder) and a car that drives away from its driver is taken at once; the doors of the car are used for the exit (`Car::GetDoorWorldPosition_43b5a0`, `Ped::ExitCarStateMachine_46C250`), a car whose doors are all blocked cannot be entered (`Car::IsDoorAccessible_43AFE0`) and the player may not leave a car that drives (`Car::CanExitCar_43AF10`); `Car::CanBeEnteredByPed` (`can_be_entered_by_ped`, called from `toggle_car`): an emergency driver (`mThreatReaction` `react_as_emergency_1`) keeps the player out unless `Car::IsMediCar`; `Car::IsDoorLockedForPed` (`mDoorLock`) cannot refuse a car - no `mDoorLock` in the rebuild; `mIsMaxDamage` (`ParkedCarSprite::health == 0`, `Car::IsEnterable`), `mIsCarInAir` (`mSurfaceType == air_surface_6`, `Car::IsCarInAir`), `mIsTrailerInfo`, `mHasSpriteZoom`, `mIsDeactivated`, train checks; `mHasSpriteZoom`, `mIsDeactivated`, train checks not ported.  The player takes a car away from its driver (`hijack_car`): the AI of the car is gone, the car keeps its speed and the driver gets out of a door and runs away. |
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; the two counters of the engine (`mRecycledCars`, `mProtoRecycledCars`), the five cases of `MakeTrafficForCurrCamera` and the fallback `SpawnTrafficCarFacing` are in; the police cars of the engine (`TryBeginRoadblock`, the police crews) are not. |
 | Traffic AI | Partial | `traffic/ai.rs`, `traffic/route.rs`, `traffic/drive.rs` | The port of `CarAI` drives the traffic with the physics of the car: the arrows of the road, the lane keeping, the obstacles in the way, the speed control and the turns at the junctions are in; the chase state machine, the traffic lights, the lane change (`DetectCarAhead_44D1D0`), the roadblock objects and the ped reactions are not. |
@@ -389,11 +389,19 @@ The first ten defects were found by the review of the traffic; the ones with a
     opens in the fifth tick of the first frame of the animation
     (`char.cpp:1167`) and closes at the end of the animation of getting out
     (`char.cpp:1356`).
-    The **walk to the door** is still missing: the engine's ped walks to the
-    door when the car is more than a tile away
-    (`Ped::EnterCarStateMachine_46BDC0`), the rebuild's `car_near` finds the
-    car within ±0.8 tiles, so the ped is already at the door when the
-    animation starts.  The regressions are
+    The **walk to the door** is the engine's walk as well
+    (`Ped::EnterCarStateMachine_46BDC0`): the ped runs to the car while the
+    car is more than a tile away, it waits at the door of a car that drives
+    (`Ped::FindUsableCarDoor_467090`: the door of a car that drives cannot
+    be used) and it gives up when the car is more than four tiles away
+    (`kFpFour`).  The car the player gets into is the nearest car in front
+    of the ped (`CarManager::GetNearestFrontVehicle_445210`).
+    The walk is in `MapRenderer::service_player_walk_to_car`, the search for
+    the car in `MapRenderer::car_near`.  The regressions are
+    `the_ped_walks_to_the_door_of_the_car`,
+    `the_ped_waits_at_the_door_of_a_car_that_drives`,
+    `the_player_cannot_get_into_a_car_that_is_too_far_away`,
+    `the_ped_gives_up_on_a_car_that_drives_away`,
     `the_ped_climbs_into_the_car`,
     `the_ped_climbs_out_of_the_car`,
     `the_player_cannot_get_into_the_car_while_the_ped_climbs_in` and
@@ -695,13 +703,30 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
   the door in the middle of a car (the offset of a whole tile to the side,
   `Car::IsDoorOffsetLarge_43B540`) has its own variant of the animation
   (`docs/game-re.md` §37.22).
+* The **ped walks to the door of the car** before it climbs in
+  (`src/renderer/player/car.rs`, `src/renderer.rs`): the engine's ped walks
+  towards the car while the car is more than a tile away, and it climbs
+  into the car when it is at the door
+  (`Ped::EnterCarStateMachine_46BDC0`).  The walk is the engine's walk: the
+  target is the middle of the car, the distance is the one of a square
+  (`gDistanceToTarget` = the bigger of the two distances on the axes), the
+  ped runs to the car with the run speed of the engine
+  (`gRunOrJumpSpeed_6FD7D0` = 4/64 of a tile per logic tick) and turns
+  towards it at the turn rate of the player (`kMaxTurnSpeed_6FE700`), the
+  ped gives up when the car is more than four tiles away (`kFpFour`) and the
+  door of a car that drives
+  cannot be used (`Ped::FindUsableCarDoor_467090`: `kFpPoint2`), so the ped
+  waits at the door of such a car.  The car the player gets into is the
+  nearest car in front of the ped within four tiles
+  (`CarManager::GetNearestFrontVehicle_445210`).
+  **Rebuild simplifications:** the walk is straight (the engine's ped uses
+  a pathfinder, `Ped::UpdateMovementTowardsTarget`), a ped that cannot
+  move any more gives up on the car, and a car that drives away from its
+  driver is taken at once (the ped would not catch a car that drives faster
+  than it can run).
 
 **What is still missing** (the rest of the phase):
 
-* the **walk to the door** of the car (`Ped::EnterCarStateMachine_46BDC0`):
-  the engine's ped walks to the door of a car that is more than a tile away
-  (and that stands still); the rebuild's `car_near` finds the car within
-  ±0.8 tiles, so the ped is already at the door when the animation starts;
 * the engine sound (`ShowSpeedRevsDamage_5597B0`);
 * the trailers (`CarManager::SpawnCabAndTrailer`);
 * the traffic uses the same physics (`Car::InitCarAIControl_440590`), see
@@ -790,9 +815,9 @@ The original sources of the phase:
    (`CarDoorAlignmentSolver`, `Char_Anim_state::Entering_Car_6`,
    `Char_Anim_state::Exiting_Car_7`, `src/cars/door_alignment.rs`,
    `src/renderer/player/car.rs`).
-   **Missing:** the walk of the ped to the door, the passenger, the
-   inside-car rendering and `GetNearestFrontVehicle` (the rebuild uses a
-   square around the player).
+   **Missing:** the passenger, the inside-car rendering and the pathfinder
+   of the walk to the door (`Ped::UpdateMovementTowardsTarget`; the rebuild
+   walks straight to the car).
    **The camera of the original game moves away from the car when the car
    drives fast**: `Camera::ApplyCarVelocityCameraOffset_436200` takes the
    velocity of the car (`GetLinearVelocity() * kFpSixteen`) and, above the

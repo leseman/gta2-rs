@@ -58,7 +58,7 @@ mod powerups;
 mod traffic;
 
 pub use self::camera::MapCamera;
-use self::car::{can_be_entered_by_ped, CAR_NEARLY_STOPPED};
+use self::car::{can_be_entered_by_ped, CAR_ENTER_SPEED, CAR_NEARLY_STOPPED};
 use self::combat::{Bullet, Explosion, ThrownObject, WeaponIcon};
 use self::lighting::LightGrid;
 pub use self::mesh::TileTextureCache;
@@ -67,7 +67,10 @@ pub use self::peds::DummyLook;
 use self::peds::{
     camera_view_bounds, cars_block_move_index, Ped, PedRng, PedSpriteSet, PED_HALF_SIZE,
 };
-use self::player::{fall_step, CarTransition, FrameAnim, PlayerAnim, GAME_TICK};
+use self::player::{
+    car_distance, fall_step, CarAnimState, CarTransition, FrameAnim, PlayerAnim,
+    CAR_ENTER_DISTANCE, CAR_ENTER_RANGE, GAME_TICK, PLAYER_WALK_SPEED,
+};
 pub use self::player::{FallState, Player, PlayerSprites, MAX_SCORE};
 use self::powerups::POWERUP_DURATION;
 pub use self::powerups::{PowerUp, PowerUps};
@@ -650,25 +653,40 @@ impl MapRenderer {
         self.clock = (self.clock + dt).rem_euclid(24.0 * 60.0);
     }
 
-    /// Find a parked car near the given position, if any.
+    /// Find the car the player gets into, if any.
+    ///
+    /// `CarManager::GetNearestFrontVehicle_445210`: the engine looks for
+    /// the nearest car in front of the ped - the search starts half a tile
+    /// in front of the ped (`Ang16::PolarToCartesian_41FC20`) and spirals
+    /// out through the sprite grid.  The rebuild looks for the nearest car
+    /// within four tiles of the ped: the engine's ped gives up on a car
+    /// that is further away (`Ped::EnterCarStateMachine_46BDC0`, `kFpFour`).
     ///
     /// Returns the index of the car into [`MapRenderer::parked_cars`], or
-    /// `None` if no car is close enough (within 0.8 tiles).  A trailer (the
-    /// container) is never returned: the engine does not let the player enter
-    /// it (`Car::IsEnterable_445360`).
-    pub fn car_near(&self, x: f32, y: f32, z: f32) -> Option<usize> {
-        self.parked_cars.iter().enumerate().find_map(|(i, car)| {
-            if car.enterable
-                && (x - car.x).abs() < 0.8
-                && (y - car.y).abs() < 0.8
-                && z >= car.z
-                && z < car.z + 1.0
-            {
-                Some(i)
-            } else {
-                None
-            }
-        })
+    /// `None` if no car is close enough.  A trailer (the container) is
+    /// never returned: the engine does not let the player enter it
+    /// (`Car::IsEnterable_445360`).
+    pub fn car_near(&self, x: f32, y: f32, z: f32, facing: f32) -> Option<usize> {
+        // The point the search of the engine starts at: half a tile in
+        // front of the ped.
+        let (sin, cos) = facing.to_radians().sin_cos();
+        let (sx, sy) = (x + sin * 0.5, y + cos * 0.5);
+        self.parked_cars
+            .iter()
+            .enumerate()
+            .filter(|(_, car)| {
+                car.enterable
+                    && z >= car.z
+                    && z < car.z + 1.0
+                    && car_distance(x, y, car.x, car.y) <= CAR_ENTER_RANGE
+            })
+            // The nearest car to that point is the car of the engine.
+            .min_by(|(_, a), (_, b)| {
+                let da = (a.x - sx).powi(2) + (a.y - sy).powi(2);
+                let db = (b.x - sx).powi(2) + (b.y - sy).powi(2);
+                da.total_cmp(&db)
+            })
+            .map(|(index, _)| index)
     }
 
     /// Get into the car next to the player, or leave the car.
@@ -735,7 +753,8 @@ impl MapRenderer {
                     // (`Char_Anim_state::Exiting_Car_7`).
                     Some(door) => {
                         player.anim = PlayerAnim::ExitingCar;
-                        player.car_transition = Some(CarTransition::exiting(index, door));
+                        player.car_transition =
+                            Some(CarTransition::Exiting(CarAnimState::exiting(index, door)));
                     }
                     // A car without a door in the `CARI` section: the ped
                     // steps out next to the car, as before.
@@ -744,12 +763,14 @@ impl MapRenderer {
             }
             Some(false)
         } else {
-            // Get into the car: the ped climbs in through a door of the car
-            // (`Char_Anim_state::Entering_Car_6`).
-            let Some((px, py, pz)) = self.player.as_ref().map(|p| (p.x, p.y, p.z)) else {
+            // Get into the car: the ped walks to the door of the car and
+            // climbs in through it (`Ped::EnterCarStateMachine_46BDC0`,
+            // `Char_Anim_state::Entering_Car_6`).
+            let Some((px, py, pz, facing)) = self.player.as_ref().map(|p| (p.x, p.y, p.z, p.angle))
+            else {
                 return None;
             };
-            let Some(car_index) = self.car_near(px, py, pz) else {
+            let Some(car_index) = self.car_near(px, py, pz, facing) else {
                 return None;
             };
             let Some(car) = self.parked_cars.get(car_index) else {
@@ -788,12 +809,33 @@ impl MapRenderer {
             }
             if let Some(player) = self.player.as_mut() {
                 match usable_door {
-                    // The ped climbs into the car
-                    // (`Char_Anim_state::Entering_Car_6`).
+                    // The ped walks to the door of the car and climbs into
+                    // it (`Char_Anim_state::Entering_Car_6`).
                     Some(door) => {
-                        player.anim = PlayerAnim::EnteringCar;
-                        player.car_transition =
-                            Some(CarTransition::entering(car_index, door, hijacked));
+                        // The ped walks to the door of the car when the car
+                        // is more than a tile away (`Ped::
+                        // EnterCarStateMachine_46BDC0`).  A car that drives
+                        // away from its driver is taken at once: the ped
+                        // would not catch a car that drives faster than it
+                        // can run (`gRunOrJumpSpeed_6FD7D0`).
+                        let distance = car_distance(px, py, x, y);
+                        if !hijacked && distance > CAR_ENTER_DISTANCE {
+                            player.anim = PlayerAnim::Running(FrameAnim::new());
+                            player.speed = PLAYER_WALK_SPEED;
+                            player.attacking = false;
+                            player.attack_edge = false;
+                            player.car_transition = Some(CarTransition::Walking {
+                                car_index,
+                                door_index: door,
+                                hijack: false,
+                                stuck: 0,
+                            });
+                        } else {
+                            player.anim = PlayerAnim::EnteringCar;
+                            player.car_transition = Some(CarTransition::Entering(
+                                CarAnimState::entering(car_index, door, hijacked),
+                            ));
+                        }
                     }
                     // A car without a door in the `CARI` section: the ped
                     // sits in it at once, as before.

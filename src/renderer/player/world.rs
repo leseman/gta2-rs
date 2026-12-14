@@ -175,6 +175,9 @@ impl MapRenderer {
         let (x, y, angle) = (player.x, player.y, player.angle);
         let (x, y) = gmp_map.restart_point(x, y).unwrap_or((x, y));
         let z = gmp_map.ground_z(x, y).unwrap_or(0.0);
+        // The ped that walks to the door of a car does not walk into the
+        // hospital: the walk to the car is over.
+        self.cancel_player_car_transition();
         let Some(player) = self.player.as_mut() else {
             return false;
         };
@@ -199,9 +202,10 @@ impl MapRenderer {
         // there, so the rest of the tick works with a living player again.
         self.respawn_player(gmp_map);
 
-        // The ped at the door of a car owns the ped: while it climbs into
-        // a car or out of it, the engine's ped does not walk, does not
-        // shoot and does not jump.  The renderer moves the ped and draws it
+        // The ped at the door of a car owns the ped: while it walks to the
+        // door of the car, while it climbs into a car or out of it, the
+        // engine's ped does not walk, does not shoot and does not jump.
+        // The renderer moves the ped and draws it
         // (`MapRenderer::service_player_car_transition`).
         if self
             .player
@@ -209,6 +213,13 @@ impl MapRenderer {
             .is_some_and(|player| player.car_transition.is_some())
         {
             self.tick_world(gmp_map, dt, true);
+            // The camera follows the ped that walks to the door of the car
+            // (`Camera::UpdateFollowPedCamera_436540`).
+            let (x, y, z) = match self.player.as_ref() {
+                Some(player) => (player.x, player.y, player.z),
+                None => return,
+            };
+            self.camera.follow_subject(x, y, z);
             return;
         }
 

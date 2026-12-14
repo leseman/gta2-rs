@@ -1,4 +1,5 @@
-//! The ped at the door of a car: the animation of getting in and out.
+//! The ped at the door of a car: the walk to the door and the animation of
+//! getting in and out of the car.
 //!
 //! The engine's ped does not jump into a car: it walks to the door, opens
 //! the door and climbs in (`Char_Anim_state::Entering_Car_6`), and it
@@ -7,11 +8,18 @@
 //! the world with `CarDoorAlignmentSolver` (reG2 `Source/Ped.cpp:214`),
 //! and both have their own art in the sprite set of the ped.
 //!
-//! This module holds the state of that animation: the car, the door of the
-//! car, the frame of the animation and the ticks it has been shown.  The
-//! renderer moves the ped and draws it
+//! The walk to the door comes before the animation: the engine's ped runs
+//! to the car while the car is more than a tile away
+//! (`Ped::EnterCarStateMachine_46BDC0`), and it climbs into the car when it
+//! is at the door.
+//!
+//! This module holds the state of the walk and of the animation: the car,
+//! the door of the car, the frame of the animation and the ticks it has
+//! been shown.  The renderer moves the ped and draws it
 //! (`MapRenderer::service_player_car_transition`).
 
+use super::mesh::angle_difference;
+use super::peds::{angle_between, PED_HALF_SIZE};
 use super::*;
 
 /// The kind of the animation of the ped at the door of a car.
@@ -21,6 +29,26 @@ pub(in crate::renderer) enum CarAnim {
     Entering,
     /// The ped climbs out of the car (`Char_Anim_state::Exiting_Car_7`).
     Exiting,
+}
+
+/// The state of the animation of the ped at the door of a car.
+///
+/// `Char::field_68_animation_frame` and `Char::field_70_frame_timer`: the
+/// frame of the animation and the ticks it has been shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::renderer) struct CarAnimState {
+    /// The index of the car in the list of the parked cars.
+    pub(in crate::renderer) car_index: usize,
+    /// The door of the car the ped uses (`mTargetCarDoor`).
+    pub(in crate::renderer) door_index: usize,
+    /// The kind of the animation.
+    pub(in crate::renderer) anim: CarAnim,
+    /// The frames of the animation.
+    frames: &'static [u8],
+    /// The place in the list of the frames of the animation.
+    pub(in crate::renderer) step: usize,
+    /// The ticks spent in the current frame (`field_70_frame_timer`).
+    pub(in crate::renderer) timer: u32,
 }
 
 /// The frames of the animation of the ped that climbs into a car.
@@ -53,27 +81,83 @@ const LAST_FRAME: u8 = 8;
 /// frames 0 to 3 and climbs into the car in the frames 4 to 7.
 const ENTER_CLIMB_FRAME: u8 = 4;
 
-/// The car the ped is getting into or out of.
+/// The distance at which the ped is at the door of the car, in tiles.
 ///
-/// `Char::mTargetCar` and `Ped::mTargetCarDoor` with the animation of the
-/// ped at the door of the car.
+/// `Ped::EnterCarStateMachine_46BDC0`: the ped walks towards the car
+/// while the car is more than a tile away (`kFpOne_678798`).
+pub(in crate::renderer) const CAR_ENTER_DISTANCE: f32 = 1.0;
+
+/// The distance at which the ped gives up on the car, in tiles.
+///
+/// `Ped::EnterCarStateMachine_46BDC0`: the ped fails its objective when
+/// the car is more than four tiles away (`kFpFour`).
+pub(in crate::renderer) const CAR_ENTER_RANGE: f32 = 4.0;
+
+/// The ticks the ped may stand still before it gives up on the car.
+///
+/// The engine's ped uses a pathfinder (`Ped::UpdateMovementTowardsTarget`)
+/// and gives up when it finds no path.  The rebuild walks straight to the
+/// car, so the ped gives up when it cannot move any more.
+pub(in crate::renderer) const CAR_WALK_STUCK_TICKS: u32 = 30;
+
+/// The distance of the ped to the car, in tiles.
+///
+/// `gDistanceToTarget`: the engine measures the distance to its target as
+/// the bigger of the two distances on the axes (`Fix16::Max`), so the
+/// distance is the one of a square and not the one of a circle.
+pub(in crate::renderer) fn car_distance(px: f32, py: f32, car_x: f32, car_y: f32) -> f32 {
+    (px - car_x).abs().max((py - car_y).abs())
+}
+
+/// Does the ped touch the car?
+///
+/// The engine's ped stops walking when it collides with a sprite
+/// (`Ped::EnterCarStateMachine_46BDC0`: the ped only walks while it does
+/// not collide with the car), so a ped that touches the car is at its
+/// door.
+fn ped_touches_car(px: f32, py: f32, pz: f32, car: &ParkedCarSprite) -> bool {
+    (px - car.x).abs() < car.half_w + PED_HALF_SIZE
+        && (py - car.y).abs() < car.half_h + PED_HALF_SIZE
+        && pz >= car.z
+        && pz < car.z + 1.0
+}
+
+/// The transition of the ped at the door of a car.
+///
+/// The engine's ped walks to the door of the car
+/// (`Ped::EnterCarStateMachine_46BDC0`) and then climbs into the car
+/// (`Char_Anim_state::Entering_Car_6`) or out of it
+/// (`Char_Anim_state::Exiting_Car_7`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::renderer) struct CarTransition {
-    /// The index of the car in the list of the parked cars.
-    pub(in crate::renderer) car_index: usize,
-    /// The door of the car the ped uses (`mTargetCarDoor`).
-    pub(in crate::renderer) door_index: usize,
-    /// The kind of the animation.
-    pub(in crate::renderer) anim: CarAnim,
-    /// The frames of the animation.
-    frames: &'static [u8],
-    /// The place in the list of the frames of the animation.
-    pub(in crate::renderer) step: usize,
-    /// The ticks spent in the current frame (`field_70_frame_timer`).
-    pub(in crate::renderer) timer: u32,
+pub(in crate::renderer) enum CarTransition {
+    /// The ped walks to the door of the car.
+    Walking {
+        /// The index of the car in the list of the parked cars.
+        car_index: usize,
+        /// The door of the car the ped uses (`mTargetCarDoor`).
+        door_index: usize,
+        /// The car has a driver that the ped takes away from it.
+        hijack: bool,
+        /// The ticks the ped walked without moving.
+        stuck: u32,
+    },
+    /// The ped climbs into the car.
+    Entering(CarAnimState),
+    /// The ped climbs out of the car.
+    Exiting(CarAnimState),
 }
 
 impl CarTransition {
+    /// The transition of the animation of the ped at the door of a car.
+    fn animation(anim: CarAnimState) -> Self {
+        match anim.anim {
+            CarAnim::Entering => CarTransition::Entering(anim),
+            CarAnim::Exiting => CarTransition::Exiting(anim),
+        }
+    }
+}
+
+impl CarAnimState {
     /// The ped climbs into the car.
     ///
     /// A car that has a driver is taken away from it: the ped pulls the
@@ -274,24 +358,161 @@ impl MapRenderer {
         ))
     }
 
+    /// The walk of the ped to the door of the car and the animation of the
+    /// ped at the door.
+    ///
+    /// `Ped::EnterCarStateMachine_46BDC0` walks the ped to the car,
+    /// `Char_Anim_state::Entering_Car_6` and `Char_Anim_state::Exiting_Car_7`
+    /// with `CarDoorAlignmentSolver` put the ped at the door of the car:
+    /// the door opens and the ped climbs in - or out of the car.
+    ///
+    /// The animation runs on the logic tick of the game, like every other
+    /// animation of the ped.
+    pub(in crate::renderer) fn service_player_car_transition(&mut self, map: &GmpMap) {
+        let Some(transition) = self.player.as_ref().and_then(|p| p.car_transition) else {
+            return;
+        };
+        match transition {
+            CarTransition::Walking {
+                car_index,
+                door_index,
+                hijack,
+                stuck,
+            } => self.service_player_walk_to_car(car_index, door_index, hijack, stuck, map),
+            CarTransition::Entering(anim) => self.service_player_car_anim(anim, map),
+            CarTransition::Exiting(anim) => self.service_player_car_anim(anim, map),
+        }
+    }
+
+    /// The ped walks to the door of the car.
+    ///
+    /// `Ped::EnterCarStateMachine_46BDC0`: the engine's ped walks towards
+    /// the car while the car is more than a tile away, and it climbs into
+    /// the car when it is at the door.  The ped gives up when the car is
+    /// more than four tiles away (`kFpFour`).
+    ///
+    /// The walk of the rebuild is straight: the engine's ped uses a
+    /// pathfinder (`Ped::UpdateMovementTowardsTarget`), the rebuild walks
+    /// towards the car and lets the walls of the map stop it.  A ped that
+    /// cannot move any more gives up as well - the engine's ped gives up
+    /// when its pathfinder finds no path.
+    fn service_player_walk_to_car(
+        &mut self,
+        car_index: usize,
+        door_index: usize,
+        hijack: bool,
+        stuck: u32,
+        map: &GmpMap,
+    ) {
+        let Some(car) = self.parked_cars.get(car_index) else {
+            // The car is gone: the ped stands where it is.
+            self.cancel_player_car_transition();
+            return;
+        };
+        if self.car_door_info(car_index, door_index).is_none() {
+            self.cancel_player_car_transition();
+            return;
+        }
+        // `Ped::FindUsableCarDoor_467090`: the engine looks for the door
+        // of the car again on every tick of the walk, and the ped gives up
+        // when the door is not free any more.
+        if !self.door_is_accessible(map, car_index, door_index) {
+            self.cancel_player_car_transition();
+            return;
+        }
+        let (car_x, car_y) = (car.x, car.y);
+        // `Car::GetVelocity`: the speed of the car in tiles per logic tick.
+        let car_speed = car.physics.as_ref().map_or(0.0, |physics| physics.speed());
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        let (px, py, pz, angle) = (player.x, player.y, player.z, player.angle);
+        let distance = car_distance(px, py, car_x, car_y);
+        // The ped gives up when the car is too far away.
+        if distance > CAR_ENTER_RANGE {
+            self.cancel_player_car_transition();
+            return;
+        }
+        // The ped is at the door of the car.
+        let at_the_door = distance <= CAR_ENTER_DISTANCE || ped_touches_car(px, py, pz, car);
+        if at_the_door {
+            if car_speed < CAR_ENTER_SPEED {
+                // The car stands still: the ped climbs into the car.
+                if let Some(player) = self.player.as_mut() {
+                    player.anim = PlayerAnim::EnteringCar;
+                    player.speed = 0.0;
+                    player.car_transition = Some(CarTransition::Entering(CarAnimState::entering(
+                        car_index, door_index, hijack,
+                    )));
+                }
+                return;
+            }
+            // The car drives: the ped waits at the door of the car.  The
+            // door of a car that drives cannot be used
+            // (`Ped::FindUsableCarDoor_467090`: the car has to go slow
+            // enough).
+            if let Some(player) = self.player.as_mut() {
+                player.speed = 0.0;
+                player.car_transition = Some(CarTransition::Walking {
+                    car_index,
+                    door_index,
+                    hijack,
+                    stuck: 0,
+                });
+            }
+            return;
+        }
+        // The ped turns towards the car and runs to it
+        // (`Ped::UpdateMovementTowardsTarget`: the engine's ped uses the
+        // run speed - `UseRunOrJumpSpeed`).
+        let target = angle_between((px, py), (car_x, car_y));
+        let turn = angle_difference(target, angle).clamp(
+            -PLAYER_TURN_SPEED * GAME_TICK,
+            PLAYER_TURN_SPEED * GAME_TICK,
+        );
+        let new_angle = (angle + turn).rem_euclid(360.0);
+        let (sin, cos) = new_angle.to_radians().sin_cos();
+        let step = PLAYER_WALK_SPEED * GAME_TICK;
+        let (x, y) = try_move(map, &self.parked_cars, px, py, pz, sin * step, cos * step);
+        // The feet follow the ground (`Char::ManageZCoordAndSlopes_548590`).
+        let z = map.ground_z_near(x, y, pz).unwrap_or(pz);
+        // The ped that cannot move any more gives up on the car.
+        let stuck = if (x - px).abs() < 1e-6 && (y - py).abs() < 1e-6 {
+            stuck + 1
+        } else {
+            0
+        };
+        if stuck > CAR_WALK_STUCK_TICKS {
+            self.cancel_player_car_transition();
+            return;
+        }
+        if let Some(player) = self.player.as_mut() {
+            player.x = x;
+            player.y = y;
+            player.z = z;
+            player.angle = new_angle;
+            player.speed = PLAYER_WALK_SPEED;
+            player.car_transition = Some(CarTransition::Walking {
+                car_index,
+                door_index,
+                hijack,
+                stuck,
+            });
+        }
+    }
+
     /// The animation of the ped at the door of a car.
     ///
     /// `Char_Anim_state::Entering_Car_6` and `Char_Anim_state::Exiting_Car_7`
     /// with `CarDoorAlignmentSolver`: the ped is placed at the door of the
     /// car, the door opens and the ped climbs in - or out of the car.
-    ///
-    /// The animation runs on the logic tick of the game, like every other
-    /// animation of the ped.
-    pub(in crate::renderer) fn service_player_car_transition(&mut self, map: &GmpMap) {
-        let Some(mut transition) = self.player.as_ref().and_then(|p| p.car_transition) else {
-            return;
-        };
-        let Some(car) = self.parked_cars.get(transition.car_index) else {
+    fn service_player_car_anim(&mut self, mut anim: CarAnimState, map: &GmpMap) {
+        let Some(car) = self.parked_cars.get(anim.car_index) else {
             // The car is gone: the ped stands where it is.
             self.cancel_player_car_transition();
             return;
         };
-        let Some(door) = self.car_door_info(transition.car_index, transition.door_index) else {
+        let Some(door) = self.car_door_info(anim.car_index, anim.door_index) else {
             self.cancel_player_car_transition();
             return;
         };
@@ -306,20 +527,20 @@ impl MapRenderer {
         let door_large = crate::cars::door_alignment::door_offset_is_large(&door);
         // The frame timer is bumped at the top of the engine's animation
         // update (`Char::UpdateAnimState_546360`).
-        transition.begin_tick();
+        anim.begin_tick();
         // The frame 8 is the end of the animation: the ped is in the car or
         // it stands on the ground.
-        if transition.is_finished() {
+        if anim.is_finished() {
             self.finish_player_car_transition(
-                transition,
+                anim,
                 door_large,
                 (car_x, car_y, car_z, car_rotation),
             );
             return;
         }
-        let entering = transition.anim == CarAnim::Entering;
-        let frame = transition.frame();
-        let timer = transition.timer;
+        let entering = anim.anim == CarAnim::Entering;
+        let frame = anim.frame();
+        let timer = anim.timer;
         // The door of the car.
         //
         // `Char_Anim_state::Entering_Car_6`: the door of a car with a door
@@ -329,10 +550,10 @@ impl MapRenderer {
         // door in the middle of it opens while the ped climbs out of it.
         if door_large {
             if frame == 0 {
-                self.open_car_door(transition.car_index, transition.door_index);
+                self.open_car_door(anim.car_index, anim.door_index);
             }
         } else if entering && frame == 0 && timer == 5 {
-            self.open_car_door(transition.car_index, transition.door_index);
+            self.open_car_door(anim.car_index, anim.door_index);
         }
         // `Char_Anim_state::Entering_Car_6`: a ped that gets into a car
         // whose door is already open climbs into the car at once.
@@ -340,20 +561,19 @@ impl MapRenderer {
             && !door_large
             && frame == 0
             && timer == 1
-            && self.car_door_is_active(transition.car_index, transition.door_index)
+            && self.car_door_is_active(anim.car_index, anim.door_index)
         {
-            transition.skip_to_climb();
+            anim.skip_to_climb();
         }
         // The place of the ped and the art it shows.
-        let phase = transition.phase(door_large);
-        let Some((x, y, angle)) =
-            self.ped_at_car_door(transition.car_index, transition.door_index, phase)
+        let phase = anim.phase(door_large);
+        let Some((x, y, angle)) = self.ped_at_car_door(anim.car_index, anim.door_index, phase)
         else {
             self.cancel_player_car_transition();
             return;
         };
-        let sprite = transition.sprite(door_large);
-        let draw = match transition.anim {
+        let sprite = anim.sprite(door_large);
+        let draw = match anim.anim {
             CarAnim::Entering => PlayerDraw::EnterCar { frame: sprite },
             CarAnim::Exiting => PlayerDraw::ExitCar { frame: sprite },
         };
@@ -372,9 +592,9 @@ impl MapRenderer {
             player.draw = draw;
         }
         // The frame advances when the timer is past the delay of the frame.
-        transition.advance(door_large);
+        anim.advance(door_large);
         if let Some(player) = self.player.as_mut() {
-            player.car_transition = Some(transition);
+            player.car_transition = Some(CarTransition::animation(anim));
         }
     }
 
@@ -393,19 +613,19 @@ impl MapRenderer {
     /// and closes the door of the car.
     fn finish_player_car_transition(
         &mut self,
-        transition: CarTransition,
+        anim: CarAnimState,
         door_large: bool,
         car: (f32, f32, f32, f32),
     ) {
         let (car_x, car_y, car_z, car_rotation) = car;
-        match transition.anim {
+        match anim.anim {
             CarAnim::Entering => {
                 if let Some(player) = self.player.as_mut() {
                     player.x = car_x;
                     player.y = car_y;
                     player.z = car_z;
                     player.angle = car_rotation;
-                    player.set_in_car(true, Some(transition.car_index));
+                    player.set_in_car(true, Some(anim.car_index));
                     player.anim = PlayerAnim::Standing(FrameAnim::new());
                     player.car_transition = None;
                 }
@@ -416,7 +636,7 @@ impl MapRenderer {
                 // the door - but only when the door is not in the middle
                 // of the car).
                 if !door_large {
-                    self.close_car_door(transition.car_index, transition.door_index);
+                    self.close_car_door(anim.car_index, anim.door_index);
                 }
                 if let Some(player) = self.player.as_mut() {
                     player.anim = PlayerAnim::Standing(FrameAnim::new());
@@ -428,9 +648,10 @@ impl MapRenderer {
 
     /// The animation of the ped at the door of a car is over before it
     /// could finish: the ped stands where it is.
-    fn cancel_player_car_transition(&mut self) {
+    pub(in crate::renderer) fn cancel_player_car_transition(&mut self) {
         if let Some(player) = self.player.as_mut() {
             player.anim = PlayerAnim::Standing(FrameAnim::new());
+            player.speed = 0.0;
             player.car_transition = None;
         }
     }

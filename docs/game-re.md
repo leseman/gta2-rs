@@ -5210,6 +5210,34 @@ climbs out of the car again when it leaves it
 world with `CarDoorAlignmentSolver` (reG2 `Source/Ped.cpp:214`), and both
 have their own art in the sprite set of the ped.
 
+**The walk to the door.**  The walk comes before the animation:
+`Ped::EnterCarStateMachine_46BDC0` (reG2 `Source/Ped.cpp:9773`) is the
+state machine of the objective `enter_car_as_driver_35`, and it walks the
+ped to the car:
+
+- the target of the walk is the **middle of the car** (`Ped.cpp:5232`:
+  `mMoveTargetX/Y` is the place of the sprite of the car);
+- the distance to the target is `gDistanceToTarget`: the **bigger** of the
+  two distances on the axes (`Fix16::Max`, `Ped.cpp:5261`), so the distance
+  is the one of a square and not the one of a circle;
+- the ped walks while the car is more than a tile away
+  (`kFpOne_678798`) and gives up when the car is more than four tiles
+  away (`kFpFour`, `Ped.cpp:9800`);
+- the ped walks with the **run** speed: the state machine calls
+  `UseRunOrJumpSpeed` (`Ped.cpp:9852`), which is `gRunOrJumpSpeed_6FD7D0`
+  = 4/64 of a tile per logic tick;
+- the ped turns towards the car and walks along its facing; the rebuild
+  turns it with the turn rate of the player (`kMaxTurnSpeed_6FE700` = 48
+  `Ang16` = 12 degrees per logic tick);
+- the **door has to be free**: `Ped::FindUsableCarDoor_467090`
+  (`Ped.cpp:6793`) only accepts a door of a car that drives slower than
+  `kFpPoint2` (0.2 of a tile per logic tick) and that a pedestrian can
+  reach (`Car::IsDoorAccessible_43AFE0`);
+- the car the player gets into is the **nearest car in front** of the ped:
+  `CarManager::GetNearestFrontVehicle_445210` (`Source/Car.cpp:976`) moves
+  the ped half a tile forward and looks for the nearest car in the sprite
+  grid.
+
 **The place of the ped.**  `CarDoorAlignmentSolver` works in the frame of
 the car: it takes the offset of the door out of the `CARI` section, moves it
 to the side of the car (the same way `Car::GetDoorWorldPosition_43b5a0`
@@ -5287,8 +5315,16 @@ frame is 1 (getting in) or 0 (getting out) and the door opens at once.
   `CarDoorAlignmentSolver` with the conventions of the rebuild (the angles
   in degrees, the offsets in 1/64 of a tile);
 - the state of the animation is `src/renderer/player/car.rs`
-  (`CarTransition`, `CarAnim`): the car, the door of the car, the frame of
-  the animation and the ticks it has been shown;
+  (`CarTransition`, `CarAnimState`): the car, the door of the car, the frame
+  of the animation and the ticks it has been shown;
+- the **walk to the door** is `MapRenderer::service_player_walk_to_car`: the
+  ped turns towards the car at the turn rate of the engine, runs to it with
+  the run speed of the engine, waits at the door of a car that drives and
+  gives up when the car is more than four tiles away or when the ped cannot
+  move any more;
+- the car the player gets into is `MapRenderer::car_near`: the nearest car
+  in front of the ped within four tiles
+  (`CarManager::GetNearestFrontVehicle_445210`);
 - the animation itself is `MapRenderer::service_player_car_transition`: it
   runs on the logic tick of the game, moves the ped to the place of the
   phase of the frame, draws the art of the frame, opens the door of the car
@@ -5301,11 +5337,17 @@ frame is 1 (getting in) or 0 (getting out) and the door opens at once.
 
 The deviations from the engine:
 
-- the **walk to the door** is missing: the engine's ped walks to the door of
-  the car when the car is more than a tile away
-  (`Ped::EnterCarStateMachine_46BDC0`, the car has to stand still), the
-  rebuild's `car_near` finds the car within ±0.8 tiles, so the ped is
-  already at the door when the animation starts;
+- the **walk to the door is straight**: the engine's ped uses a pathfinder
+  (`Ped::UpdateMovementTowardsTarget`), the rebuild walks towards the car
+  and lets the walls of the map stop it.  A ped that cannot move any more
+  gives up on the car - the engine's ped gives up when its pathfinder finds
+  no path;
+- a ped that waits at the door of a car that **drives** waits there until
+  the car stands still; the engine's ped gives up on the car at once
+  (`Ped::FindUsableCarDoor_467090`);
+- a car that drives away from its **driver** is taken at once: the rebuild
+  does not make the ped chase a car that drives faster than it can run
+  (`gRunOrJumpSpeed_6FD7D0` = 4/64 of a tile per logic tick);
 - the driver of a car that the player takes is pulled out of the car at the
   **start** of the animation and not in the frame 9: the car of the traffic
   would drive away for the half second of the carjacking and leave the
@@ -5313,7 +5355,11 @@ The deviations from the engine:
   all the same;
 - the ped of the door (`Car_Door::set_ped`) is not kept.
 
-The regressions are `the_ped_climbs_into_the_car`,
+The regressions are `the_ped_walks_to_the_door_of_the_car`,
+`the_ped_waits_at_the_door_of_a_car_that_drives`,
+`the_player_cannot_get_into_a_car_that_is_too_far_away`,
+`the_ped_gives_up_on_a_car_that_drives_away`,
+`the_ped_climbs_into_the_car`,
 `the_ped_climbs_out_of_the_car`,
 `the_player_cannot_get_into_the_car_while_the_ped_climbs_in` and
 `the_ped_climbs_into_a_car_whose_door_is_open` (in

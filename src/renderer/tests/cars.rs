@@ -3,7 +3,7 @@
 use super::common::*;
 use crate::renderer::car::CarBox;
 use crate::renderer::peds::PedKind;
-use crate::renderer::player::PlayerDraw;
+use crate::renderer::player::{PlayerDraw, GAME_TICK};
 use crate::renderer::powerups::{PowerUp, POWERUP_DURATION};
 use crate::renderer::traffic::arrows::{ROAD_DOWN, ROAD_LEFT};
 use crate::renderer::traffic::CarKind;
@@ -1453,6 +1453,181 @@ fn the_ped_climbs_into_the_car() {
     let player = renderer.player().expect("the player");
     assert!(player.in_car, "the ped is in the car");
     assert_eq!(player.car_index(), Some(0), "the ped is in this car");
+}
+
+/// The ped walks to the door of the car before it climbs into it.
+///
+/// `Ped::EnterCarStateMachine_46BDC0`: the engine's ped walks towards the
+/// car while the car is more than a tile away, and it climbs into the car
+/// when it is at the door.  The ped runs to the car
+/// (`Ped::UseRunOrJumpSpeed`: the run speed of the engine is 4/64 of a
+/// tile per logic tick).
+#[test]
+fn the_ped_walks_to_the_door_of_the_car() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    // A car with two doors: 16 pixels to the left and to the right of the
+    // middle of the car and 3 pixels behind it (the model 0 of `wil.sty`).
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+
+    // The player is two tiles north of the car and faces it.
+    renderer.set_player(108.5, 119.5, 2.0, 0.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+    // The ped is not in the car yet: it walks to the door first.
+    assert!(
+        !renderer.player().expect("the player").in_car,
+        "the ped walks to the door of the car"
+    );
+
+    // The ped walks towards the car.
+    let start = renderer.player().expect("the player").y;
+    for _ in 0..10 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+    }
+    let player = renderer.player().expect("the player");
+    assert!(
+        player.y > start,
+        "the ped walks to the car: {start} instead of {}",
+        player.y
+    );
+    // The ped runs to the car (`Ped::UseRunOrJumpSpeed`).
+    assert!(
+        matches!(player.draw, PlayerDraw::Run { .. }),
+        "the ped runs to the car: {:?}",
+        player.draw
+    );
+    assert!(!player.in_car, "the ped is not in the car yet");
+
+    // The ped walks to the door and climbs into the car.
+    for _ in 0..60 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        if renderer.player().expect("the player").in_car {
+            break;
+        }
+    }
+    let player = renderer.player().expect("the player");
+    assert!(player.in_car, "the ped climbed into the car");
+    assert_eq!(player.car_index(), Some(0), "the ped is in this car");
+}
+
+/// The ped waits at the door of a car that drives.
+///
+/// `Ped::FindUsableCarDoor_467090`: the door of a car can only be used
+/// when the car drives slower than `kFpPoint2` (a fifth of a tile per
+/// logic tick).  The ped waits at the door until the car stands still.
+#[test]
+fn the_ped_waits_at_the_door_of_a_car_that_drives() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    // The car drives: its door cannot be used.
+    let mut physics = test_car_physics();
+    physics.linvel = (0.0, 0.25);
+    car.physics = Some(physics);
+    renderer.parked_cars.push(car);
+
+    // The player is two tiles north of the car and faces it.
+    renderer.set_player(108.5, 119.5, 2.0, 0.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+
+    // The ped walks to the door of the car and waits there.
+    for _ in 0..40 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+    }
+    let player = renderer.player().expect("the player");
+    assert!(!player.in_car, "the ped waits at the door of the car");
+    assert!(
+        (player.y - 121.5).abs() <= 1.0,
+        "the ped is at the door of the car: y = {}",
+        player.y
+    );
+
+    // The car stands still: the ped climbs into it.
+    renderer.parked_cars[0]
+        .physics
+        .as_mut()
+        .expect("physics")
+        .linvel = (0.0, 0.0);
+    for _ in 0..60 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        if renderer.player().expect("the player").in_car {
+            break;
+        }
+    }
+    assert!(
+        renderer.player().expect("the player").in_car,
+        "the ped climbed into the car"
+    );
+}
+
+/// The player cannot get into a car that is too far away.
+///
+/// `Ped::EnterCarStateMachine_46BDC0`: the ped gives up on a car that is
+/// more than four tiles away (`kFpFour`).
+#[test]
+fn the_player_cannot_get_into_a_car_that_is_too_far_away() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 126.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+
+    // The player is five tiles north of the car.
+    renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
+    assert_eq!(
+        renderer.toggle_car(&map),
+        None,
+        "the car is too far away for the player"
+    );
+    assert!(
+        !renderer.player().expect("the player").in_car,
+        "the player is not in the car"
+    );
+}
+
+/// The ped gives up on a car that drives away.
+///
+/// `Ped::EnterCarStateMachine_46BDC0`: the ped fails its objective when
+/// the car is more than four tiles away (`kFpFour`), so the player has the
+/// control of the ped again.
+#[test]
+fn the_ped_gives_up_on_a_car_that_drives_away() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+
+    // The player is two tiles north of the car and faces it.
+    renderer.set_player(108.5, 119.5, 2.0, 0.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+
+    // The car drives away while the ped walks to it.
+    for _ in 0..5 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+    }
+    renderer.parked_cars[0].x = 113.0;
+    renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+
+    assert!(
+        renderer
+            .player()
+            .expect("the player")
+            .car_transition
+            .is_none(),
+        "the ped gives up on the car"
+    );
+    assert!(
+        !renderer.player().expect("the player").in_car,
+        "the ped is not in the car"
+    );
 }
 
 /// The ped climbs out of the car.
