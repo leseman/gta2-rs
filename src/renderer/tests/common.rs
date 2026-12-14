@@ -195,6 +195,19 @@ pub(super) fn jumping_player_sprites() -> PlayerSprites {
         punch_move: (0..8).map(|_| frame(20, 24)).collect(),
         jump: (0..8).map(|_| frame(20, 20)).collect(),
         fall: (0..17).map(|_| frame(14, 10)).collect(),
+        car_door: (0..37).map(|_| frame(18, 16)).collect(),
+    }
+}
+
+/// Run the animation of the ped at the door of a car to its end.
+///
+/// The ped climbs into a car and out of it in its own time
+/// (`Char_Anim_state::Entering_Car_6` and `Char_Anim_state::Exiting_Car_7`),
+/// so a test has to let the animation play before the ped is in the car or
+/// back on the ground.
+pub(super) fn run_car_transition(renderer: &mut MapRenderer, map: &GmpMap) {
+    for _ in 0..60 {
+        renderer.service_player_car_transition(map);
     }
 }
 

@@ -152,6 +152,15 @@ pub(in crate::renderer) enum PlayerAnim {
     Jumping(JumpAnim),
     /// `Char_Anim_state::Normal_Fall_11`.
     Falling(FallAnim),
+    /// `Char_Anim_state::Entering_Car_6`.
+    ///
+    /// The ped climbs into a car.  The renderer moves the ped and draws it
+    /// (`MapRenderer::service_player_car_transition`).
+    EnteringCar,
+    /// `Char_Anim_state::Exiting_Car_7`.
+    ///
+    /// The ped climbs out of a car.
+    ExitingCar,
 }
 
 /// The frame counter of the simple animations (standing, walking, running).
@@ -271,6 +280,16 @@ pub(in crate::renderer) enum PlayerDraw {
         /// Index into the moving punch frame list.
         frame: usize,
     },
+    /// A frame of the ped that climbs into a car.
+    EnterCar {
+        /// Index into the frame list of the ped at the door.
+        frame: usize,
+    },
+    /// A frame of the ped that climbs out of a car.
+    ExitCar {
+        /// Index into the frame list of the ped at the door.
+        frame: usize,
+    },
 }
 
 impl Player {
@@ -328,6 +347,10 @@ impl Player {
         // The jump and the fall own their animation.
         match self.anim {
             PlayerAnim::Jumping(_) | PlayerAnim::Falling(_) => {}
+            // The ped at the door of a car owns its animation: the renderer
+            // moves it and picks its frame (`MapRenderer::
+            // service_player_car_transition`).
+            PlayerAnim::EnteringCar | PlayerAnim::ExitingCar => {}
             // Running, walking or standing - the state follows the
             // velocity.  The engine shares its frame counter between the
             // states, so the animation continues where it left off.
@@ -542,6 +565,10 @@ impl Player {
                 }
                 self.anim = PlayerAnim::Falling(fall);
             }
+            // The ped at the door of a car: the renderer picks the frame
+            // and the place of the ped (`MapRenderer::
+            // service_player_car_transition`).
+            PlayerAnim::EnteringCar | PlayerAnim::ExitingCar => {}
         }
     }
 
@@ -558,6 +585,8 @@ impl Player {
             PlayerDraw::Fire { frame } => self.fire.get_mut(frame).map(|f| (f, 1.0)),
             PlayerDraw::Punch { frame } => self.punch.get_mut(frame).map(|f| (f, 1.0)),
             PlayerDraw::PunchMove { frame } => self.punch_move.get_mut(frame).map(|f| (f, 1.0)),
+            PlayerDraw::EnterCar { frame } => self.car_door.get_mut(frame).map(|f| (f, 1.0)),
+            PlayerDraw::ExitCar { frame } => self.car_door.get_mut(frame).map(|f| (f, 1.0)),
         }
     }
 
@@ -578,6 +607,8 @@ impl Player {
             PlayerDraw::Fire { frame } => self.fire.get(frame).map(|f| &f.sprite),
             PlayerDraw::Punch { frame } => self.punch.get(frame).map(|f| &f.sprite),
             PlayerDraw::PunchMove { frame } => self.punch_move.get(frame).map(|f| &f.sprite),
+            PlayerDraw::EnterCar { frame } => self.car_door.get(frame).map(|f| &f.sprite),
+            PlayerDraw::ExitCar { frame } => self.car_door.get(frame).map(|f| &f.sprite),
         }
     }
 }

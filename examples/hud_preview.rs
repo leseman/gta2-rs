@@ -72,6 +72,7 @@ impl App {
             punch_move: frames(281, 8),
             jump: frames(174, 8),
             fall: frames(239, 17),
+            car_door: frames(158, 37),
         };
         let [x, y, z] = start.position(&map);
         renderer.set_player(x, y, z, start.rotation, sprites, Some(&map));

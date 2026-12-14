@@ -10,6 +10,8 @@
 //!   constants and the weapons it holds.
 //! * `player/anim.rs` - the animation: the frames, the states and the
 //!   timers of the animations.
+//! * `player/car.rs` - the animation of the ped at the door of a car: the
+//!   ped that climbs into a car and the ped that climbs out of it.
 //! * `player/movement.rs` - the movement: the speeds, the collision with
 //!   the world and the fall.
 //! * `player/life.rs` - the life of the player: the health, the armour,
@@ -19,12 +21,14 @@
 //! * `player/render.rs` - the drawing of the player.
 
 mod anim;
+mod car;
 mod life;
 mod movement;
 mod render;
 mod world;
 
 pub(in crate::renderer) use anim::*;
+pub(in crate::renderer) use car::*;
 pub(in crate::renderer) use movement::*;
 
 use super::combat::Throw;
@@ -125,6 +129,17 @@ pub struct PlayerSprites {
     /// `baseId + 81 + frame`, so the fall frames are the local ped sprites
     /// 239..=255.
     pub fall: Vec<StySprite>,
+    /// The frames of the ped at the door of a car, in the order of the
+    /// animation.
+    ///
+    /// `Char_Anim_state::Entering_Car_6` shows the sprites
+    /// `baseId + 24 + frame` and `baseId + 28 + frame`,
+    /// `Char_Anim_state::Exiting_Car_7` shows the sprites
+    /// `baseId + 36 - frame` and then `baseId + 24 + frame`: the art of the
+    /// ped at the door is the local ped sprites 182..=194.  The whole range
+    /// from the base of the ped is loaded, because a door in the middle of
+    /// the car uses the walking art of the ped (`baseId + frame`).
+    pub car_door: Vec<StySprite>,
 }
 
 /// The player character: a single top-down ped sprite drawn flat on the
@@ -159,6 +174,9 @@ pub struct Player {
     pub(super) jump: Vec<PlayerFrame>,
     /// The fall frames, in animation order.
     pub(super) fall_frames: Vec<PlayerFrame>,
+    /// The frames of the ped at the door of a car, in the order of the
+    /// animation.
+    pub(super) car_door: Vec<PlayerFrame>,
     /// The current animation state.
     pub(super) anim: PlayerAnim,
     /// What to draw right now.
@@ -229,6 +247,12 @@ pub struct Player {
     pub(super) in_car: bool,
     /// The index of the parked car the ped is inside (`None` when not in a car).
     pub(super) car_index: Option<usize>,
+    /// The car the ped is getting into or out of.
+    ///
+    /// The ped is at the door of the car while the animation plays
+    /// (`Char_Anim_state::Entering_Car_6` and
+    /// `Char_Anim_state::Exiting_Car_7`).
+    pub(super) car_transition: Option<CarTransition>,
 }
 
 /// The physics of a fall (`Char::field_90_fall_speed` and
@@ -293,6 +317,7 @@ impl Player {
                 .collect(),
             jump: sprites.jump.into_iter().map(PlayerFrame::new).collect(),
             fall_frames: sprites.fall.into_iter().map(PlayerFrame::new).collect(),
+            car_door: sprites.car_door.into_iter().map(PlayerFrame::new).collect(),
             anim: PlayerAnim::Standing(FrameAnim::new()),
             draw: PlayerDraw::Standing { frame: 0 },
             step: None,
@@ -314,6 +339,7 @@ impl Player {
             fall_start_z: 0.0,
             in_car: false,
             car_index: None,
+            car_transition: None,
         }
     }
 

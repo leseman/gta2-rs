@@ -119,6 +119,15 @@ impl CarDoor {
         self.state
     }
 
+    /// `Car_Door::IsStateActive`: the door is neither inactive nor closed.
+    ///
+    /// The engine uses this to know whether the door of a car is in the
+    /// way: a ped that gets into a car whose door is already open climbs
+    /// into the car at once (`Char_Anim_state::Entering_Car_6`).
+    pub fn is_active(&self) -> bool {
+        !matches!(self.state, DoorState::Inactive | DoorState::Closed)
+    }
+
     /// `Car_Door::Open_439E60`: the door opens.
     ///
     /// A door that is open already stays open for another
@@ -233,6 +242,11 @@ impl CarDoors {
             .get(index)
             .map(CarDoor::state)
             .unwrap_or(DoorState::Inactive)
+    }
+
+    /// `Car_Door::IsStateActive`: the door is neither inactive nor closed.
+    pub fn is_active(&self, index: usize) -> bool {
+        self.doors.get(index).is_some_and(CarDoor::is_active)
     }
 
     /// `Car_Door::Open_439E60`: the door opens.

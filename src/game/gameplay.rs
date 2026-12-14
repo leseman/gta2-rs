@@ -102,6 +102,23 @@ pub(super) const PLAYER_FALL_PED: usize = 239;
 /// Number of frames in the fall animation.
 pub(super) const PLAYER_FALL_FRAMES: usize = 17;
 
+/// The first local ped sprite of the ped at the door of a car.
+///
+/// `Char_Anim_state::Entering_Car_6` shows `baseId + 24 + frame` and
+/// `baseId + 28 + frame`, `Char_Anim_state::Exiting_Car_7` shows
+/// `baseId + 36 - frame` and then `baseId + 24 + frame`: the art of the ped
+/// at the door of a car is 158 + 24 ..= 158 + 36 = 182..=194.
+///
+/// A door whose offset is a whole tile to the side is a door in the middle
+/// of the car: the ped climbs through it with the walking art of the ped
+/// (`baseId + frame`, 158..=165, `Car::IsDoorOffsetLarge_43B540`).  The
+/// whole range from the base of the ped is loaded, so that the offset of
+/// the sprite is also its place in the sprite set.
+pub(super) const PLAYER_CAR_DOOR_PED: usize = 158;
+
+/// The number of sprites of the ped at the door of a car.
+pub(super) const PLAYER_CAR_DOOR_FRAMES: usize = 37;
+
 /// Default ped remap used by the player (`player_2`), per `SCRCMD_PLAYER_PED`.
 pub(super) const PLAYER_REMAP: u8 = 25;
 
@@ -185,6 +202,7 @@ pub(super) fn load_map(
                 let punch_move = frames(PLAYER_PUNCH_MOVE_PED, PLAYER_PUNCH_FRAMES);
                 let jump = frames(PLAYER_JUMP_PED, PLAYER_JUMP_FRAMES);
                 let fall = frames(PLAYER_FALL_PED, PLAYER_FALL_FRAMES);
+                let car_door = frames(PLAYER_CAR_DOOR_PED, PLAYER_CAR_DOOR_FRAMES);
                 PlayerSprites {
                     standing,
                     walk,
@@ -196,6 +214,7 @@ pub(super) fn load_map(
                     punch_move,
                     jump,
                     fall,
+                    car_door,
                 }
             })
             .unwrap_or_default()
@@ -512,6 +531,11 @@ impl GameApp {
         let dt = self.frame_dt;
         // Set when the player enters or leaves a car this frame.  The radio
         // is started or stopped below, once the renderer borrow is released.
+        //
+        // The ped does not sit in the car right away: it climbs into the car
+        // and out of it (`Char_Anim_state::Entering_Car_6` and
+        // `Char_Anim_state::Exiting_Car_7`), so the radio follows the state
+        // of the ped and not the key press.
         let mut entered_car = false;
         let mut left_car = false;
         let lighting_mode = self.settings.lighting_mode;
@@ -533,12 +557,9 @@ impl GameApp {
 
                 // Car entry/exit: press Enter near a parked car to enter it;
                 // press again to exit.
+                let was_in_car = renderer.player().is_some_and(|p| p.in_car());
                 if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    match renderer.toggle_car(gmp_map) {
-                        Some(true) => entered_car = true,
-                        Some(false) => left_car = true,
-                        None => {}
-                    }
+                    renderer.toggle_car(gmp_map);
                 }
 
                 // The world keeps running while the player sits in the car:
@@ -563,6 +584,13 @@ impl GameApp {
                 } else {
                     renderer.update_player(player_input, gmp_map, dt);
                 }
+                // The ped climbs into the car and out of it: the radio of
+                // the car belongs to the ped while it sits in the car.  The
+                // state is read after the world tick: the ped sits in the
+                // car at the end of the animation of getting in.
+                let in_car_now = renderer.player().is_some_and(|p| p.in_car());
+                entered_car = in_car_now && !was_in_car;
+                left_car = !in_car_now && was_in_car;
                 footsteps = renderer.take_footsteps();
                 weapon_sounds = renderer.take_weapon_sounds();
             }

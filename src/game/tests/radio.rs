@@ -441,6 +441,18 @@ fn the_real_level_plays_the_car_radio() {
     // Getting in reports the transition and starts the radio.
     let entered = renderer.toggle_car(&gmp_map);
     assert_eq!(entered, Some(true));
+    // The ped climbs into the car first (`Char_Anim_state::Entering_Car_6`):
+    // the radio starts when the ped sits in the car.
+    for _ in 0..60 {
+        renderer.update_player(PlayerInput::default(), &gmp_map, 1.0 / 30.0);
+        if renderer.player().is_some_and(|p| p.in_car()) {
+            break;
+        }
+    }
+    assert!(
+        renderer.player().is_some_and(|p| p.in_car()),
+        "the player is in the car"
+    );
     app.map_renderer = Some(renderer);
     // Pin the station of the car to the last one before "Radio off", so the
     // cycle below always lands on "Radio off".  The station a car is given

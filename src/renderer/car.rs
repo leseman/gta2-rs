@@ -474,6 +474,17 @@ impl MapRenderer {
         }
     }
 
+    /// The door of a car closes (`Car_Door::Close_439EA0`).
+    ///
+    /// The engine closes the door of the car when the ped that got out of
+    /// it stands on the ground again (`Char::UpdateAnimState_546360`, the
+    /// last frame of the `Exiting_Car_7` animation).
+    pub(in crate::renderer) fn close_car_door(&mut self, index: usize, door_index: usize) {
+        if let Some(car) = self.parked_cars.get_mut(index) {
+            car.doors.close(door_index);
+        }
+    }
+
     /// Can a pedestrian reach the door of a car?
     ///
     /// `Car::IsDoorAccessible_43AFE0`: the door has to be in the tile of

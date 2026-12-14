@@ -199,6 +199,19 @@ impl MapRenderer {
         // there, so the rest of the tick works with a living player again.
         self.respawn_player(gmp_map);
 
+        // The ped at the door of a car owns the ped: while it climbs into
+        // a car or out of it, the engine's ped does not walk, does not
+        // shoot and does not jump.  The renderer moves the ped and draws it
+        // (`MapRenderer::service_player_car_transition`).
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.car_transition.is_some())
+        {
+            self.tick_world(gmp_map, dt, true);
+            return;
+        }
+
         // `Player::HandleControls_5668D0`: the attack button makes the ped
         // attack.  Without a weapon that is a punch
         // (`Char_Anim_state::Punching_4`); the engine only punches on the

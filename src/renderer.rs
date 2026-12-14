@@ -67,7 +67,7 @@ pub use self::peds::DummyLook;
 use self::peds::{
     camera_view_bounds, cars_block_move_index, Ped, PedRng, PedSpriteSet, PED_HALF_SIZE,
 };
-use self::player::{fall_step, GAME_TICK};
+use self::player::{fall_step, CarTransition, FrameAnim, PlayerAnim, GAME_TICK};
 pub use self::player::{FallState, Player, PlayerSprites, MAX_SCORE};
 use self::powerups::POWERUP_DURATION;
 pub use self::powerups::{PowerUp, PowerUps};
@@ -675,62 +675,77 @@ impl MapRenderer {
     ///
     /// The engine's `Player::HandleControls_5668D0` uses the enter key to
     /// get into the nearest car in front of the ped and to leave it again.
-    /// The ped moves into the car when it gets in - so the camera follows
-    /// the car - and steps out of it when it leaves.
+    /// The ped does not jump into the car: the animation of the ped at the
+    /// door of the car plays first (`Char_Anim_state::Entering_Car_6` and
+    /// `Char_Anim_state::Exiting_Car_7`), and the renderer moves the ped
+    /// while the animation plays
+    /// (`MapRenderer::service_player_car_transition`).
     ///
     /// A car that drives by itself has a driver: the player takes it away
     /// from the driver and has the full control of it (see
     /// [`MapRenderer::hijack_car`]).
     ///
-    /// Returns `Some(true)` when the player got into a car, `Some(false)`
-    /// when they got out, and `None` when nothing changed (no car nearby or
-    /// no player).
+    /// Returns `Some(true)` when the player starts to get into a car,
+    /// `Some(false)` when they start to get out, and `None` when nothing
+    /// changed (no car nearby or no player).
     pub fn toggle_car(&mut self, map: &GmpMap) -> Option<bool> {
+        // The ped is at the door of a car: the animation of the ped has the
+        // player until it is over (`Char_Anim_state::Entering_Car_6` and
+        // `Char_Anim_state::Exiting_Car_7`), so the enter key does nothing.
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.car_transition.is_some())
+        {
+            return None;
+        }
         let in_car = self.player.as_ref().is_some_and(Player::in_car);
         if in_car {
             // Leave the car: the ped steps out of a door of the car.
             let car_index = self.player.as_ref().and_then(|player| player.car_index());
-            let (x, y, z, angle) = match car_index
-                .and_then(|index| self.parked_cars.get(index))
-                .map(|car| (car_index.unwrap(), car))
-            {
-                Some((index, car)) => {
-                    // `Car::CanExitCar_43AF10`: the player may only leave a
-                    // car that stands still.
-                    let moving = car
-                        .physics
-                        .as_ref()
-                        .is_some_and(|physics| physics.speed() >= CAR_NEARLY_STOPPED);
-                    if moving {
-                        return None;
-                    }
-                    // `Ped::ExitCarStateMachine_46C250`: the ped steps out of
-                    // a door of the car.
-                    let (x, y, z) = self
-                        .car_exit_position(map, index)
-                        .unwrap_or((car.x, car.y, car.z));
-                    (x, y, z, car.rotation)
-                }
-                None => match self.player.as_ref() {
-                    Some(player) => (player.x, player.y, player.z, player.angle),
-                    None => return None,
-                },
-            };
-            // The car stands still when nobody drives it.
-            if let Some(index) = car_index {
-                self.stop_car(index);
+            let index = car_index?;
+            let car = self.parked_cars.get(index)?;
+            // `Car::CanExitCar_43AF10`: the player may only leave a car that
+            // stands still.
+            let moving = car
+                .physics
+                .as_ref()
+                .is_some_and(|physics| physics.speed() >= CAR_NEARLY_STOPPED);
+            if moving {
+                return None;
             }
+            let (car_x, car_y, car_z, car_rotation) = (car.x, car.y, car.z, car.rotation);
+            // The car stands still when nobody drives it.
+            self.stop_car(index);
+            // `Ped::ExitCarStateMachine_46C250`: the ped steps out of a door
+            // of the car.
+            let door = self.usable_car_door(map, index);
+            let (x, y, z) = self
+                .car_exit_position(map, index)
+                .unwrap_or((car_x, car_y, car_z));
+            let angle = car_rotation;
             if let Some(player) = self.player.as_mut() {
                 player.x = x;
                 player.y = y;
                 player.z = z;
                 player.angle = angle;
                 player.set_in_car(false, None);
+                match door {
+                    // The ped climbs out of the car
+                    // (`Char_Anim_state::Exiting_Car_7`).
+                    Some(door) => {
+                        player.anim = PlayerAnim::ExitingCar;
+                        player.car_transition = Some(CarTransition::exiting(index, door));
+                    }
+                    // A car without a door in the `CARI` section: the ped
+                    // steps out next to the car, as before.
+                    None => player.anim = PlayerAnim::Standing(FrameAnim::new()),
+                }
             }
             Some(false)
         } else {
-            // Get into the car: the ped sits in it, so it moves to the car
-            // and turns the way the car points.
+            // Get into the car: the ped climbs in through a door of the car
+            // (`Char_Anim_state::Entering_Car_6`).
             let Some((px, py, pz)) = self.player.as_ref().map(|p| (p.x, p.y, p.z)) else {
                 return None;
             };
@@ -758,7 +773,8 @@ impl MapRenderer {
             // away from the driver (`Ped::EnterCarStateMachine`, the
             // animation frame 9 of `char.cpp:1051`).  The AI of the car is
             // gone and the player has the full control of it.
-            if self.hijack_car(car_index, map) {
+            let hijacked = self.hijack_car(car_index, map);
+            if hijacked {
                 // `PlayerScoreTracker::AwardCarHijackedScore`: the score of
                 // a stolen car is the value of its model in the `.gci` file.
                 let value = self
@@ -771,19 +787,24 @@ impl MapRenderer {
                 }
             }
             if let Some(player) = self.player.as_mut() {
-                player.x = x;
-                player.y = y;
-                player.z = z;
-                player.angle = angle;
-                player.set_in_car(true, Some(car_index));
-            }
-            // The door of the ped opens when the ped gets into the car
-            // (`Char::UpdateAnimState_546360`, the `Entering_Car_6`
-            // animation opens the door of the ped).  The engine closes the
-            // door again when the ped is inside the car; the door closes
-            // itself when it is open (`Car_Door::Service_439DA0`).
-            if let Some(door) = usable_door {
-                self.open_car_door(car_index, door);
+                match usable_door {
+                    // The ped climbs into the car
+                    // (`Char_Anim_state::Entering_Car_6`).
+                    Some(door) => {
+                        player.anim = PlayerAnim::EnteringCar;
+                        player.car_transition =
+                            Some(CarTransition::entering(car_index, door, hijacked));
+                    }
+                    // A car without a door in the `CARI` section: the ped
+                    // sits in it at once, as before.
+                    None => {
+                        player.x = x;
+                        player.y = y;
+                        player.z = z;
+                        player.angle = angle;
+                        player.set_in_car(true, Some(car_index));
+                    }
+                }
             }
             Some(true)
         }
@@ -1152,6 +1173,11 @@ impl MapRenderer {
                     let surface = self.surface_group(gmp_map, x, y, z);
                     self.footsteps.push(Footstep { surface, variant });
                 }
+                // The ped at the door of a car: the animation of the ped
+                // that climbs into a car and the one that climbs out of it
+                // (`Char_Anim_state::Entering_Car_6` and
+                // `Char_Anim_state::Exiting_Car_7`).
+                self.service_player_car_transition(gmp_map);
             }
             // The shots leave the ped at its muzzle (`Weapon::pistol_5DD860`).
             for shot in &shots {

@@ -3,6 +3,7 @@
 use super::common::*;
 use crate::renderer::car::CarBox;
 use crate::renderer::peds::PedKind;
+use crate::renderer::player::PlayerDraw;
 use crate::renderer::powerups::{PowerUp, POWERUP_DURATION};
 use crate::renderer::traffic::arrows::{ROAD_DOWN, ROAD_LEFT};
 use crate::renderer::traffic::CarKind;
@@ -1249,7 +1250,10 @@ fn the_driver_of_a_stolen_car_runs_away() {
 /// The player steps out of the door of the car.
 ///
 /// `Ped::ExitCarStateMachine_46C250`: the pedestrian steps out of the first
-/// door it can reach and stands on the ground there.
+/// door it can reach and stands on the ground there.  The engine's ped
+/// climbs out of the door (`Char_Anim_state::Exiting_Car_7`) and walks a
+/// little away from the car; the place of the ped is the one of
+/// `CarDoorAlignmentSolver` (reG2 `Source/Ped.cpp:214`).
 #[test]
 fn the_player_steps_out_of_the_door_of_the_car() {
     let map = road_map();
@@ -1264,18 +1268,23 @@ fn the_player_steps_out_of_the_door_of_the_car() {
     // The player gets into the car and leaves it again.
     renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
     assert_eq!(renderer.toggle_car(&map), Some(true));
+    run_car_transition(&mut renderer, &map);
     assert_eq!(renderer.toggle_car(&map), Some(false));
+    run_car_transition(&mut renderer, &map);
 
     // The first door of the car is on its left side: the car drives to the
-    // south, so the door is to the east of the middle of the car.
+    // south, so the door is to the east of the middle of the car.  The ped
+    // stands a little away from the door: the last frame of the animation
+    // is the phase 3 of `CarDoorAlignmentSolver`, which is 0.05 further to
+    // the side and 0.1 behind the door.
     let player = renderer.player().expect("the player");
     assert!(
-        (player.x - (108.5 + 0.375)).abs() < 1e-4,
+        (player.x - (108.5 + 0.5)).abs() < 1e-4,
         "the player stands at the door: x = {}",
         player.x
     );
     assert!(
-        (player.y - (121.5 + 3.0 / 64.0)).abs() < 1e-4,
+        (player.y - (121.5 + 3.0 / 64.0 - 0.1)).abs() < 1e-4,
         "the player stands at the door: y = {}",
         player.y
     );
@@ -1302,6 +1311,18 @@ fn the_door_of_the_car_opens_when_the_player_gets_in() {
     // The player gets into the car.
     renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
     assert_eq!(renderer.toggle_car(&map), Some(true));
+    // The ped climbs into the car (`Char_Anim_state::Entering_Car_6`): the
+    // door of the ped opens in the fifth tick of the first frame of the
+    // animation (`Char::UpdateAnimState_546360`).
+    for _ in 0..4 {
+        renderer.service_player_car_transition(&map);
+    }
+    assert_eq!(
+        renderer.parked_cars[0].doors.state(0),
+        crate::cars::doors::DoorState::Closed,
+        "the door waits for the ped"
+    );
+    renderer.service_player_car_transition(&map);
     assert_eq!(
         renderer.parked_cars[0].doors.state(0),
         crate::cars::doors::DoorState::Opening,
@@ -1364,6 +1385,194 @@ fn the_picture_of_the_car_shows_the_open_door() {
     );
 }
 
+/// The ped climbs into the car.
+///
+/// `Char_Anim_state::Entering_Car_6` (reG2 `Source/char.cpp:923`): the ped
+/// walks to the door of the car in the frames 0 to 3, climbs into the car
+/// in the frames 4 to 7 and sits behind the wheel in the frame 8.  The art
+/// of the ped is the art of the door: `baseId + 24 + frame` in the frames
+/// 0 to 3 and `baseId + 28 + frame` in the frames 4 to 7.
+#[test]
+fn the_ped_climbs_into_the_car() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    // A car with two doors: 16 pixels to the left and to the right of the
+    // middle of the car and 3 pixels behind it (the model 0 of `wil.sty`).
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+
+    renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+    // The ped is not in the car yet: it climbs in first.
+    assert!(
+        !renderer.player().expect("the player").in_car,
+        "the ped climbs into the car"
+    );
+
+    // The art of the animation and the place of the ped.
+    let mut art = Vec::new();
+    let mut places = Vec::new();
+    for _ in 0..26 {
+        renderer.service_player_car_transition(&map);
+        let player = renderer.player().expect("the player");
+        match player.draw {
+            PlayerDraw::EnterCar { frame } => art.push(frame),
+            other => panic!("the ped shows the wrong art: {other:?}"),
+        }
+        places.push((player.x, player.y));
+    }
+    // The frames of the animation and how long they are shown: the frame
+    // limit of the engine (`frame_limit` in `Char::UpdateAnimState_546360`)
+    // plus one tick.
+    assert_eq!(
+        art,
+        vec![
+            24, 24, 24, 24, 24, 24, // the frame 0 (the limit is 5)
+            25, 25, 25, 25, // the frame 1 (the limit is 3)
+            26, 26, 26, 26, // the frame 2
+            27, 27, 27, 27, // the frame 3
+            32, 32, // the frame 4 (the limit is 1)
+            33, 33, // the frame 5
+            34, 34, // the frame 6
+            35, 35, // the frame 7
+        ],
+        "the art of the ped at the door"
+    );
+    // The ped walks to the door of the car
+    // (`CarDoorAlignmentSolver`, reG2 `Source/Ped.cpp:214`): the first
+    // frames move it towards the door.
+    assert!(
+        places[6].0 > places[0].0 && places[10].0 > places[6].0,
+        "the ped walks to the door: {places:?}"
+    );
+
+    // The next tick: the ped sits behind the wheel.
+    renderer.service_player_car_transition(&map);
+    let player = renderer.player().expect("the player");
+    assert!(player.in_car, "the ped is in the car");
+    assert_eq!(player.car_index(), Some(0), "the ped is in this car");
+}
+
+/// The ped climbs out of the car.
+///
+/// `Char_Anim_state::Exiting_Car_7` (reG2 `Source/char.cpp:1211`): the ped
+/// climbs out of the car in the frames 0 to 3 and walks away from it in the
+/// frames 4 to 7; the art of the ped is `baseId + 36 - frame` and then
+/// `baseId + 24 + frame`.  The door of the car closes at the end of the
+/// animation.
+#[test]
+fn the_ped_climbs_out_of_the_car() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+
+    // The player gets into the car and leaves it again.
+    renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+    run_car_transition(&mut renderer, &map);
+    assert_eq!(renderer.toggle_car(&map), Some(false));
+
+    // The art of the animation.
+    let mut art = Vec::new();
+    for _ in 0..24 {
+        renderer.service_player_car_transition(&map);
+        let player = renderer.player().expect("the player");
+        match player.draw {
+            PlayerDraw::ExitCar { frame } => art.push(frame),
+            other => panic!("the ped shows the wrong art: {other:?}"),
+        }
+    }
+    assert_eq!(
+        art,
+        vec![
+            36, 36, 36, 36, // the frame 0 (the limit is 3)
+            35, 35, 35, 35, // the frame 1
+            34, 34, 34, 34, // the frame 2
+            33, 33, 33, 33, // the frame 3
+            28, 28, // the frame 4 (the limit is 1)
+            29, 29, // the frame 5
+            30, 30, // the frame 6
+            31, 31, // the frame 7
+        ],
+        "the art of the ped at the door"
+    );
+
+    // The next tick: the ped stands on the ground and the door of the car
+    // is closed.
+    renderer.service_player_car_transition(&map);
+    let player = renderer.player().expect("the player");
+    assert!(!player.in_car, "the ped is on the ground");
+    assert_eq!(
+        renderer.parked_cars[0].doors.state(0),
+        crate::cars::doors::DoorState::CloseRequested,
+        "the door of the car closes"
+    );
+}
+
+/// The enter key does nothing while the ped climbs into the car.
+///
+/// The animation of the ped at the door of the car has the player until it
+/// is over (`Char_Anim_state::Entering_Car_6`): the engine does not let the
+/// ped get into a car while it is already getting into one.
+#[test]
+fn the_player_cannot_get_into_the_car_while_the_ped_climbs_in() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+    renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
+
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+    // The ped is at the door: the enter key does nothing.
+    assert_eq!(renderer.toggle_car(&map), None);
+    assert!(
+        !renderer.player().expect("the player").in_car,
+        "the ped is still climbing into the car"
+    );
+
+    // When the animation is over, the ped is in the car and the enter key
+    // makes it climb out again.
+    run_car_transition(&mut renderer, &map);
+    assert!(renderer.player().expect("the player").in_car);
+    assert_eq!(renderer.toggle_car(&map), Some(false));
+}
+
+/// A ped that gets into a car whose door is already open climbs in at once.
+///
+/// `Char_Anim_state::Entering_Car_6` (reG2 `Source/char.cpp:942`): a ped
+/// that gets into a car whose door is open does not walk to the door - it
+/// climbs into the car in the frame 4.
+#[test]
+fn the_ped_climbs_into_a_car_whose_door_is_open() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = sty_with_car_doors(13, &[(16, 3), (-16, 3)]);
+    let mut car = test_car(108.5, 121.5, 0.25, 0.5);
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+    renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
+
+    // The door of the car is open already.
+    renderer.open_car_door(0, 0);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+
+    // The first tick: the ped climbs into the car at once.
+    renderer.service_player_car_transition(&map);
+    let player = renderer.player().expect("the player");
+    assert!(
+        matches!(player.draw, PlayerDraw::EnterCar { frame: 32 }),
+        "the ped climbs into the car: {:?}",
+        player.draw
+    );
+}
+
 /// The player may not get into a car whose door is behind a wall.
 ///
 /// `Car::IsDoorAccessible_43AFE0`: a wall between the car and its door
@@ -1382,6 +1591,11 @@ fn the_player_cannot_get_into_a_car_behind_a_wall() {
 
     // Without a wall the player gets into the car.
     assert_eq!(renderer.toggle_car(&map), Some(true));
+    run_car_transition(&mut renderer, &map);
+    assert!(
+        renderer.player().expect("the player").in_car,
+        "the player is in the car"
+    );
 
     // A wall on the east side of the tile of the car keeps the player out.
     let mut map = road_map();
@@ -1405,6 +1619,11 @@ fn the_player_cannot_leave_a_car_that_drives() {
     renderer.parked_cars.push(car);
     renderer.set_player(108.5, 121.5, 2.0, 0.0, jumping_player_sprites(), None);
     assert_eq!(renderer.toggle_car(&map), Some(true));
+    run_car_transition(&mut renderer, &map);
+    assert!(
+        renderer.player().expect("the player").in_car,
+        "the player is in the car"
+    );
 
     // The car drives: the player stays in it.
     renderer.set_model_physics(vec![handling_of(13)]);

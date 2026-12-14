@@ -3040,11 +3040,12 @@ away from that driver: see §37.7.
   `CARI` `w`/`h` footprint.
 * The enter key gets the player into the nearest car and out of it again;
   a trailer (the container) cannot be entered.  The doors of the car decide
-  where the player steps out (§37.9), and the door of the car opens when the
-  player gets into it (§37.21).
+  where the player steps out (§37.9), the ped climbs into the car and out of
+  it (§37.22) and the door of the car opens when the player gets into it
+  (§37.21).
 
-Not implemented yet: the animation of the ped that walks to the door of the
-car, the engine sound, the trailers of the truck cabs and the traffic cars.
+Not implemented yet: the walk of the ped to the door of the car, the engine
+sound, the trailers of the truck cabs and the traffic cars.
 
 ## 36. Collision, pushing and the jump **[reworked in gta2-manager-rs]**
 
@@ -3840,9 +3841,10 @@ The rebuild has the doors of the cars (`src/cars/doors.rs`):
 The differences to the engine:
 
 * the rebuild does not walk the player to the door: it puts the player into
-  the car at once (the animation of the ped that walks to the door is not
-  implemented).  The door of the car opens when the player gets into it and
-  closes again when the player is inside the car (§37.21);
+  the car at once (the walk of the ped to the door is not implemented, the
+  animation of the ped at the door of the car is, §37.22).  The door of the
+  car opens when the player gets into it and closes again when the player is
+  inside the car (§37.21);
 * the check of the door uses the walls of the map and the other cars, not the
   full `IsRectBlockedByMap` port;
 * a car whose model is not in the `CARI` section (a style file without car
@@ -5181,11 +5183,12 @@ The state machine is in `src/cars/doors.rs` (`CarDoor`, `CarDoors`,
 
 The deviations from the engine:
 
-- the **animation of the ped** is missing: the engine's ped walks to the
-  door of the car (`Ped::EnterCarStateMachine_46BDC0`), opens the door and
-  climbs into the car (`Char_Anim_state::Entering_Car_6`,
-  `CarDoorAlignmentSolver`); the rebuild puts the player into the car at
-  once, so the door opens and closes without the ped;
+- the **animation of the ped** was missing at first: the engine's ped walks
+  to the door of the car (`Ped::EnterCarStateMachine_46BDC0`), opens the door
+  and climbs into the car (`Char_Anim_state::Entering_Car_6`,
+  `CarDoorAlignmentSolver`); the rebuild put the player into the car at
+  once, so the door opened and closed without the ped.  The animation of the
+  ped is in the rebuild now, see §37.22;
 - the ped of the door (`Car_Door::set_ped`) is not kept: it has no effect
   on the animation of the door;
 - the door of the ped is not opened when the ped gets out of the car (the
@@ -5197,6 +5200,125 @@ The regressions are `the_door_of_a_car_opens_in_four_frames`,
 `the_door_of_the_car_opens_when_the_player_gets_in` and
 `the_picture_of_the_car_shows_the_open_door` (in
 `src/renderer/tests/cars.rs`).
+
+### 37.22 The ped at the door of a car
+
+The engine's ped does not jump into a car: it walks to the door, opens the
+door and climbs into the car (`Char_Anim_state::Entering_Car_6`), and it
+climbs out of the car again when it leaves it
+(`Char_Anim_state::Exiting_Car_7`).  Both animations put the ped in the
+world with `CarDoorAlignmentSolver` (reG2 `Source/Ped.cpp:214`), and both
+have their own art in the sprite set of the ped.
+
+**The place of the ped.**  `CarDoorAlignmentSolver` works in the frame of
+the car: it takes the offset of the door out of the `CARI` section, moves it
+to the side of the car (the same way `Car::GetDoorWorldPosition_43b5a0`
+does) and shifts it by the amount that the phase of the animation needs.
+At the end the vector is turned with the heading of the car
+(`Ang16::RotateVector_41FC90`) and the place of the car is added to it.
+
+- the distance of the ped from its centre is `gCharB4_WorldCollisionOffset`
+  = 0.2 tiles;
+- the doors 0 and 2 are on the left side of the car, the doors 1 and 3 on its
+  right side;
+- a door whose offset is a whole tile to the side is a door **in the middle**
+  of the car: the engine brings it back to the middle of the car and
+  remembers that the offset was past the tile
+  (`Car::IsDoorOffsetLarge_43B540`);
+- the phase 99 is the ped that is pulled out of a car
+  (`Char_Anim_state::Getting_pulled_out_of_car_8`).
+
+**The animation of getting in.**  `Char_Anim_state::Entering_Car_6` (reG2
+`Source/char.cpp:923`) has nine frames, and the frame timer is bumped at
+the top of `Char::UpdateAnimState_546360` (`char.cpp:698`) and the frame
+advances at its end, when the timer is past the limit of the frame
+(`mFrameTimer > frame_limit`):
+
+| frame | the phase (the place of the ped) | the sprite | the ticks |
+|---|---|---|---|
+| 0 | 0 | `baseId + 24 + frame` | 6 (the limit is 5) |
+| 1 to 3 | the frame | `baseId + 24 + frame` | 4 (the limit is 3) |
+| 4 to 7 | the frame | `baseId + 28 + frame` | 2 (the limit is 1) |
+| 8 | - | - | the ped sits behind the wheel |
+
+- the **door opens** in the fifth tick of the first frame
+  (`mFrameTimer == 5 && mAnimationFrame == 0`, `char.cpp:1167`);
+- a ped that gets into a car whose door is **already open** does not walk to
+  the door: it climbs into the car in the frame 4
+  (`mFrameTimer == 1 && pDoor->IsStateActive()`, `char.cpp:942`);
+- the **carjacking** is a part of the same animation: the frames 9 to 12
+  pull the driver out of the car (`char.cpp:1031`, the sprite
+  `baseId + 19 + frame`, the limit is 2), and the animation continues in the
+  frame 4 (`mAnimationFrame == 13` -> `4`, `char.cpp:1162`);
+- the height of the ped is the ground **above** the height of the car
+  (`Map_0x370::FindGroundZAboveCoord_4E4E50`, `Source/map_0x370.cpp:2661`),
+  which is the height of the car itself when the ground below the ped is a
+  block and not a slope.
+
+**The animation of getting out.**  `Char_Anim_state::Exiting_Car_7` (reG2
+`Source/char.cpp:1211`):
+
+| frame | the phase (the place of the ped) | the sprite | the ticks |
+|---|---|---|---|
+| 0 | 7 | `baseId + 36 - frame` | 4 (the limit is 3) |
+| 1 | 6 | `baseId + 35` | 4 |
+| 2 | 5 | `baseId + 34` | 4 |
+| 3 | 4 | `baseId + 33` | 4 |
+| 4 to 7 | 0 to 3 | `baseId + 24 + frame` | 2 (the limit is 1) |
+| 8 | - | - | the ped is on the ground, the door closes |
+
+The door of an ordinary car is **not** opened while the ped gets out: it is
+closed at the end of the animation (`char.cpp:1356`).  Only the door of a
+car with a door in the middle of it opens (and stays open), because the ped
+climbs through it (`char.cpp:1220`).
+
+**A door in the middle of the car.**  When the offset of the door is a
+whole tile to the side (`Car::IsDoorOffsetLarge_43B540`), the engine uses
+another variant of both animations: the ped climbs through the door in the
+middle of the car, the entering animation uses the phases 7 to 4
+(`7 - mAnimationFrame`), the exiting one the phases 0 to 7 (the frame), the
+sprite is `baseId + frame` (the walking art of the ped), the limit of the
+frame is 1 (getting in) or 0 (getting out) and the door opens at once.
+
+#### What the rebuild does with it
+
+- the place of the ped is `src/cars/door_alignment.rs`
+  (`door_alignment`, `door_offset_is_large`): a port of
+  `CarDoorAlignmentSolver` with the conventions of the rebuild (the angles
+  in degrees, the offsets in 1/64 of a tile);
+- the state of the animation is `src/renderer/player/car.rs`
+  (`CarTransition`, `CarAnim`): the car, the door of the car, the frame of
+  the animation and the ticks it has been shown;
+- the animation itself is `MapRenderer::service_player_car_transition`: it
+  runs on the logic tick of the game, moves the ped to the place of the
+  phase of the frame, draws the art of the frame, opens the door of the car
+  in the fifth tick of the first frame and closes it at the end of the
+  animation of getting out;
+- the art of the ped at the door is in the sprite set of the player
+  (`gameplay.rs`: `PLAYER_CAR_DOOR_PED`, the whole range from the base of
+  the ped, because the variant for a door in the middle of the car uses the
+  walking art).
+
+The deviations from the engine:
+
+- the **walk to the door** is missing: the engine's ped walks to the door of
+  the car when the car is more than a tile away
+  (`Ped::EnterCarStateMachine_46BDC0`, the car has to stand still), the
+  rebuild's `car_near` finds the car within ±0.8 tiles, so the ped is
+  already at the door when the animation starts;
+- the driver of a car that the player takes is pulled out of the car at the
+  **start** of the animation and not in the frame 9: the car of the traffic
+  would drive away for the half second of the carjacking and leave the
+  player behind.  The art of the carjacking (the frames 9 to 12) is played
+  all the same;
+- the ped of the door (`Car_Door::set_ped`) is not kept.
+
+The regressions are `the_ped_climbs_into_the_car`,
+`the_ped_climbs_out_of_the_car`,
+`the_player_cannot_get_into_the_car_while_the_ped_climbs_in` and
+`the_ped_climbs_into_a_car_whose_door_is_open` (in
+`src/renderer/tests/cars.rs`), and the places of the ped in
+`src/cars/door_alignment.rs`.
 
 ## 38. The credits roll **[implemented in gta2-rs]**
 
