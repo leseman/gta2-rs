@@ -4819,9 +4819,11 @@ The rebuild sweeps the movement of the car the same way
 - `required_sweep_steps` is `ComputeRequiredSweepSteps` (the distance of
   the movement and the turn of the car, against the smallest dimension of
   the car);
-- `sweep_movement` is `SweepTestMovementForCollision` with the three steps
-  of bisection of `BinarySearchCollisionTime`; the car is left at the last
-  free part of the movement;
+- `move_and_collide` is `StepMovementAndCollisions` with the loop of
+  `ProcessCollisionAndClampVelocity` around it; `sweep_test` is
+  `SweepTestMovementForCollision` with the three steps of bisection of
+  `BinarySearchCollisionTime`; the car is left at the last free part of the
+  movement and the crash is dispatched there (see §37.20);
 - the collision itself is the one of the rebuild: the collision shape of
   the car against the walls of the map (`renderer/car_collision.rs`) and
   the rotated boxes of the cars against each other (the separating axis
@@ -4834,13 +4836,215 @@ The deviations from the engine:
   `SyncZWithTrailer` -> `UpdateZPhysics`); the rebuild updates it once,
   after the whole movement, and uses that height for every step of the
   sweep;
-- the **response** to the collision is not ported: the engine computes the
-  impulse of the crash, takes the speed along the normal of the collision
-  away, nudges the car and turns it (`CarPhysics::ApplyTurningForce_55F020`);
-  the rebuild stops the car where it is.
+- the distance of the sweep does not count the change of the height
+  (`Fix16::Abs(sSavedCp3 - sCp3)` in `ComputeRequiredSweepSteps`).
 
 The regressions are `the_car_drives_up_to_the_wall` and
 `the_car_drives_up_to_the_other_car` in `src/renderer/tests/cars.rs`.
+
+### 37.20 The response of a car to a collision
+
+A car that hits something does not stop dead in the engine: the crash gives
+the car the **impulse** of the crash and the car drives on with the rest of
+the tick.  A car that hits a wall at an angle keeps its speed along the wall
+and slides along it; two cars that hit each other push each other away.
+
+**The loop of the tick.**  `CarPhysics::ProcessCollisionAndClampVelocity_55F280`
+(reG2 `Source/CarPhysics.cpp:2152`):
+
+```cpp
+while (1)
+{
+    sRemainingTimeStep = kFpOne_6FE210;
+    stepResult = StepMovementAndCollisions();
+    const char_type prevStepResult = stepResult;
+
+    if (movementApplied)
+    {
+        if (sRemainingTimeStep == kFpOne_6FE210)
+        {
+            this->mLinvel1.reset();
+            this->mAngVelRad = kFP16Zero_6FE20C;
+        }
+        break;
+    }
+
+    this->mSbw = 0;
+
+    if (sRemainingTimeStep != kFpOne_6FE210 || !stepResult)
+    {
+        break;
+    }
+
+    if (IsAccelerationOrReverseOn())
+    {
+        movementApplied = ApplyMovementCommand();
+        if (movementApplied)
+        {
+            UpdateLinearAndAngularAccel();
+            IntegrateAndClampVelocities();
+            continue;
+        }
+    }
+
+    stepResult = prevStepResult;
+    break;
+}
+```
+
+- the movement of the tick is done in `StepMovementAndCollisions` (§37.19);
+  the part of the movement that was free is taken off the time of the tick
+  (`sRemainingTimeStep = sRemainingTimeStep * (1 - no_hit_step)`), so the car
+  drives on with the rest of the tick;
+- at most two crashes are dispatched in a tick (`max_hits` in
+  `StepMovementAndCollisions`);
+- a car that cannot move at all (the remaining time of the tick is still 1)
+  and that drives (`IsAccelerationOrReverseOn_55A180`) gets the command of
+  the engine (`CarPhysics::ApplyMovementCommand_55F240`, `:2132`): a car
+  that hit a wall is **nudged** away from it
+  (`CarPhysics::ApplyVerticalEdgeNudge_55EC30`, `:2003`,
+  `CarPhysics::ApplyHorizontalEdgeNudge_55EF20`, `:2051`) and the movement
+  is tried again, a car that hit another car is **turned** away from it
+  (`CarPhysics::ApplyTurningForce_55F020`, `:2094`) and the tick ends.
+
+**The normal and the point of the crash.**  The crash is dispatched by
+`CarPhysics::DispatchCollision_55CA70` (`:1648`):
+
+- a **wall**: `CarPhysics::HandleMapBoundaryCollisionY_55C5C0` (`:1556`) and
+  `CarPhysics::HandleMapBoundaryCollisionX_55C820` (`:1602`).  The normal of
+  the crash is the axis of the face of the wall, from the wall to the car
+  (`sCollisionNormal.SetXY(Fix16(0), mCp1.y - gCollisionTarget.mHsegY)`),
+  the point of the crash is the corner of the shape of the car that is
+  nearest to the face (`Sprite::GetNearestHorizontalEdgeToCoordinate_5A0A70`,
+  `Source/sprite.cpp:1761`, `Sprite::GetNearestVerticalEdgeToCoordinate_5A1030`,
+  `:1854`).  When the shape of the car crosses the face, the point of the
+  crash is the end of the face that is nearest to the car and the normal is
+  a unit vector away from the wall;
+- **another car**: `Sprite::FindCollisionIntersectionPoint_5A2710`
+  (`Source/sprite.cpp:2265`): the corners of the shape of one car that lie
+  inside the shape of the other car are the point of the crash - one corner
+  is the point of the crash, two corners are the middle between them; when
+  no corner of a car lies inside the other car, the point of the crash is
+  the middle between the two cars.  The normal of the crash is the centre of
+  mass of the car minus the point of the crash
+  (`sCollisionNormal = ThisCoM - CollisionIntersectionPoint`).
+
+**The impulse of the crash.**  `CarPhysics::ComputeCollisionImpulse_55F3B0`
+(`:2229`):
+
+```cpp
+if (RelativeVelocity.IsNull() || DistToCollision_ByRef.IsNull())
+{
+    return kZeroPoint;
+}
+
+Fix16 OwnerMassFactor = kFpOne_6FE210 / OwnerMass;
+DistOrthogonalToCollision = (CollisionIntersectPoint - CoM_related).Rotate90CCW();
+DirectionFromCoM_to_Collision = DistToCollision_ByRef.NormalizeSafe();
+
+Fix16 VelocityFactor = -(kFpOne_6FE210 + offset) * DotProduct(RelativeVelocity, DirectionFromCoM_to_Collision);
+
+Fix16 MassFactor;
+if (TargetMass == kFP16MinusOne) // infinite mass
+{
+    MassFactor = DotProduct(DirectionFromCoM_to_Collision, DirectionFromCoM_to_Collision) * OwnerMassFactor
+        + SquareFix16(DotProduct(DistOrthogonalToCollision, DirectionFromCoM_to_Collision)) / OwnerMomOfInertia;
+}
+else
+{
+    Fix16 TargetMassFactor = kFpOne_6FE210 / TargetMass;
+    Fix16_Point TargetOrthogonal = (CollisionIntersectPoint - TargetCoM).Rotate90CCW();
+
+    MassFactor = (DotProduct(DirectionFromCoM_to_Collision, DirectionFromCoM_to_Collision)
+                      .Multiply(OwnerMassFactor.Add(TargetMassFactor))
+                      .Add(SquareFix16(DotProduct(DistOrthogonalToCollision, DirectionFromCoM_to_Collision))
+                                   .Divide(OwnerMomOfInertia)))
+                  .Add(SquareFix16(DotProduct(TargetOrthogonal, DirectionFromCoM_to_Collision)).Divide(TargetMomOfInertia));
+}
+
+Fix16 ImpulseScale = VelocityFactor.Divide(MassFactor);
+Impulse = DirectionFromCoM_to_Collision.Multiply(ImpulseScale);
+```
+
+- the bounce of the crash is the last parameter (`offset`): 0.25 for a wall
+  (`kFP16Quarter_6FE1A8`, `CarPhysics::HandleWorldCollision_55FD00`, `:2485`)
+  and 0.5 for another car (`kFP16Half_6FE0D0`,
+  `CarPhysics::HandleCarCollision_55FF20`, `:2530`);
+- a wall has an infinite mass (`kFP16MinusOne`): only the car moves;
+- the moment of inertia of the car is in the impulse, so a crash at the side
+  of the car turns it as well.
+
+**The impulse is given to the car.**
+`CarPhysics::ApplyImpactForcesAndDamage_55FA60` (`:2399`):
+
+- the impulse is only applied when it is strong enough:
+  `ImpulseIntensity / CalculateMass() > kFpPoint01_6FE37C`;
+- the impulse is a force on the point of the crash
+  (`CarPhysics::ApplyForceWithTrailerRedirect_55F740` ->
+  `CarPhysics::ApplyForceAndIntegrate_55F7A0` ->
+  `CarPhysics::ApplyForceAtPoint_55F930`): the force is added to
+  `mForceAccum`, the torque around the centre of mass to `mTorqueAccum`, and
+  the velocities are integrated (`UpdateLinearAndAngularAccel_560EB0`,
+  `IntegrateAndClampVelocities_5610B0`);
+- the handbrake of a car that is not driven by the player is released
+  (`ClearHandBrake_421260`);
+- the other car of the crash gets the impulse the other way round
+  (`ImpulseForce.Negated()`), so the two cars push each other away.
+
+**The nudge of a car that cannot move.**
+`CarPhysics::ApplyVerticalEdgeNudge_55EC30` and
+`CarPhysics::ApplyHorizontalEdgeNudge_55EF20` push the car away from the
+wall (`ApplyForceScaledByMass_55F9A0` with `kFpOne64th` of the normal of the
+crash) and turn it by one degree (`ApplyAngularImpulse_55F970` with
+`kAngFix16OneDegree`), away from the wall, depending on the heading of the
+car (a car that drives backwards is nudged as if it drove forwards).
+`CarPhysics::ApplyTurningForce_55F020` pushes the car away from the other
+car and turns it away from it: the force is `kAiWallTurnForce` and the
+torque `kAiWallTurnTorque` for the traffic and `kPlayerWallTurnForce` and
+`kPlayerWallTurnTorque` for the car of the player.
+
+#### What the rebuild does with it
+
+The response is in `src/renderer/car_response.rs`, the loop of the tick in
+`src/renderer/car_sweep.rs`:
+
+- `wall_crash` is `HandleMapBoundaryCollisionY` / `HandleMapBoundaryCollisionX`
+  with `HandleWorldCollision`: the normal and the point of the crash come
+  from `renderer::car_collision::wall_contact`
+  (`Sprite::GetNearestHorizontalEdgeToCoordinate` /
+  `Sprite::GetNearestVerticalEdgeToCoordinate`), the relative velocity is the
+  velocity of the point of the car (`CarPhysics::
+  ComputeRelativePointVelocity_561130`, `CarPhysics::point_velocity`);
+- `car_crash` is `HandleCarCollision`: the point of the crash comes from
+  `renderer::car_collision::car_contact`
+  (`Sprite::FindCollisionIntersectionPoint`), the normal is the centre of
+  mass of the car minus the point of the crash and the other car gets the
+  impulse the other way round;
+- `compute_impulse` is `ComputeCollisionImpulse`;
+- `apply_impact` is `ApplyImpactForcesAndDamage` (the impulse is applied to
+  the car at the point of the crash, `CarPhysics::apply_impulse_at`, and the
+  handbrake of a car that is not driven by the player is released);
+- `apply_movement_command` is `ApplyMovementCommand` with
+  `horizontal_edge_nudge`, `vertical_edge_nudge` and `turning_force`;
+- `move_and_collide` is the loop of `ProcessCollisionAndClampVelocity` around
+  the loop of `StepMovementAndCollisions`: the remaining time of the tick, the
+  two crashes of a tick, the nudge of a car that cannot move and the retry.
+
+The deviations from the engine:
+
+- the crash into a **ped** or an **object** (`CarPhysics::ProcessPedImpact`,
+  `CarPhysics::HandleObjectCollision_5606C0`) is not ported: the rebuild
+  only knows walls and cars;
+- the sound of the crash (`gCollisionSoundQueue->AddCollision`) is missing;
+- the crush of cars (`SetCrushFlag`), the `mSbw` flag, the bounce of a car
+  in the air (`mAirZVel`) and the trailers are not modelled;
+- the impulse is applied to the car of the player and to the other car of the
+  crash, but a car without physics (a parked car of the map) does not move:
+  the rebuild has no physics for a parked car.
+
+The regressions are `the_car_slides_along_the_wall`,
+`two_cars_push_each_other_away` and `the_car_pushes_the_other_car_away` in
+`src/renderer/tests/cars.rs`.
 
 ## 38. The credits roll **[implemented in gta2-rs]**
 

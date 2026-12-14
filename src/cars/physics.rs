@@ -503,28 +503,38 @@ impl CarPhysics {
     /// One step of the simulation (`CarPhysics::
     /// ProcessCarPhysicsStateMachine_562FE0`, state 2).
     pub fn step(&mut self) {
-        self.update_steering_angle();
-        self.apply_inputs_and_integrate_physics();
-        self.stabilize_velocity_at_speed();
-        self.enforce_gear_sensitive_max_speed();
+        self.step_forces();
         self.apply_movement_step();
     }
 
-    /// `CarPhysics::ProcessCarPhysicsStateMachine_562FE0`, state 2, with
-    /// `CarPhysics::ApplyArrowSteerAssist_5626F0`: like [`CarPhysics::step`]
-    /// but `arrow_steer_ang_vel` - which reads the map and returns the
-    /// correction to `mAngVelRad`, `gArrowSteerAngVel` - runs after the
-    /// forces are integrated and before the movement.
-    pub fn step_with_arrow_steer_assist(&mut self, arrow_steer_ang_vel: impl FnOnce(&Self) -> f32) {
+    /// The forces of the step of the simulation, without the movement.
+    ///
+    /// The engine moves the car in `CarPhysics::
+    /// ProcessCollisionAndClampVelocity_55F280`, after the forces are
+    /// integrated, so that the response to a collision can use the rest of
+    /// the tick.  These are the steps of the engine that come before the
+    /// movement: `UpdateSteeringAngle_562560`,
+    /// `ApplyInputsAndIntegratePhysics_562F30`,
+    /// `StabilizeVelocityAtSpeed_562910` and
+    /// `EnforceGearSensitiveMaxSpeed_562D00`.
+    pub fn step_forces(&mut self) {
         self.update_steering_angle();
         self.apply_inputs_and_integrate_physics();
         self.stabilize_velocity_at_speed();
         self.enforce_gear_sensitive_max_speed();
+    }
+
+    /// The forces of the step of the simulation, without the movement, with
+    /// the arrow-steer assist of the traffic.
+    pub fn step_forces_with_arrow_steer_assist(
+        &mut self,
+        arrow_steer_ang_vel: impl FnOnce(&Self) -> f32,
+    ) {
+        self.step_forces();
         let correction = arrow_steer_ang_vel(self);
         if correction != 0.0 {
             self.ang_vel += correction;
         }
-        self.apply_movement_step();
     }
 
     /// `CarPhysics::UpdateSteeringAngle_562560`.
@@ -819,7 +829,14 @@ impl CarPhysics {
     }
 
     /// `CarPhysics::ApplyMovementStep_560F20`: the car moves.
-    fn apply_movement_step(&mut self) {
+    ///
+    /// The engine moves the car in `CarPhysics::
+    /// ProcessCollisionAndClampVelocity_55F280`, after the forces are
+    /// integrated, so that the crash of the car can use the rest of the
+    /// tick.  The caller moves the car here and lets the sweep of the
+    /// movement (`renderer::car_sweep`) find the place where the car hits
+    /// something.
+    pub fn apply_movement_step(&mut self) {
         self.apply_movement_step_scaled(1.0);
     }
 
@@ -836,6 +853,63 @@ impl CarPhysics {
         self.theta = (self.theta + self.ang_vel.to_degrees() * time_scale).rem_euclid(360.0);
         self.x += self.linvel.0 * time_scale;
         self.y += self.linvel.1 * time_scale;
+    }
+
+    /// `CarPhysics::ComputeRelativePointVelocity_561130`: the velocity of a
+    /// point of the car, in tiles per logic tick.
+    ///
+    /// The point is a point in the world.  The velocity of the point is the
+    /// velocity of the car and the velocity of the turn of the car around
+    /// its centre of mass.
+    pub fn point_velocity(&self, point: (f32, f32)) -> (f32, f32) {
+        // The point in the frame of the car, without the offset of the
+        // centre of mass.
+        let local = rotate_vector((point.0 - self.x, point.1 - self.y), -self.theta);
+        let local = (
+            local.0 - self.info.center_of_mass_offset.0,
+            local.1 - self.info.center_of_mass_offset.1,
+        );
+        // The place of the point after the turn of the car.
+        let turned = rotate_vector(local, self.theta + self.ang_vel.to_degrees());
+        let moved = (
+            turned.0 + self.x + self.linvel.0,
+            turned.1 + self.y + self.linvel.1,
+        );
+        (moved.0 - point.0, moved.1 - point.1)
+    }
+
+    /// `CarPhysics::ApplyForceAndIntegrate_55F7A0`: the force of the crash
+    /// on the point of the car that hit, integrated into the velocities.
+    ///
+    /// The point is a point in the world (`CarPhysics::ApplyForceAtPoint`
+    /// with `bRotate == 0`): a force away from the centre of the car turns
+    /// the car as well.
+    pub fn apply_impulse_at(&mut self, point: (f32, f32), impulse: (f32, f32)) {
+        self.force_accum.0 += impulse.0;
+        self.force_accum.1 += impulse.1;
+        let cross_a = (point.1 - self.y) * impulse.0;
+        let cross_b = (point.0 - self.x) * impulse.1;
+        self.torque_accum += cross_b - cross_a;
+        self.update_linear_and_angular_accel();
+        self.integrate_and_clamp_velocities();
+    }
+
+    /// `CarPhysics::ApplyForceScaledByMass_55F9A0` and
+    /// `CarPhysics::ApplyAngularImpulse_55F970`: the nudge of the engine.
+    ///
+    /// The force is scaled with the mass of the car, so the change of the
+    /// velocity of the car is the force itself; the angular impulse changes
+    /// the turn of the car by the impulse.  The normal is the direction of
+    /// the nudge (a unit vector).
+    pub fn apply_nudge(&mut self, normal: (f32, f32), force: f32, turn: f32) {
+        let mass = self.model.mass;
+        self.force_accum.0 += normal.0 * force * mass;
+        self.force_accum.1 += normal.1 * force * mass;
+        // `mTorqueAccum -= (mMomentOfInertia * impulse)`: the angular
+        // acceleration of the car is the impulse itself.
+        self.torque_accum -= self.info.moment_of_inertia * turn;
+        self.update_linear_and_angular_accel();
+        self.integrate_and_clamp_velocities();
     }
 }
 

@@ -40,6 +40,7 @@ src/
 │   ├── car.rs           # The car of the player: the drive, the crash and the damage
 │   ├── car_collision.rs # The collision shape of the car against the walls of the map
 │   ├── car_sweep.rs     # The sweep of the movement of a car (the collision of the engine)
+│   ├── car_response.rs  # The response of a car to a collision (the impulse of the crash)
 │   ├── peds.rs          # Pedestrian population
 │   ├── traffic.rs       # Traffic cars: the types, the damage and the tick
 │   ├── traffic/         # `arrows` (the road arrows) + `spawn` (the spawner) + `drive` (the driving)

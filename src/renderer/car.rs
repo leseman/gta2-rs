@@ -20,8 +20,9 @@ use crate::cars::slope::{
     CarSurface, CarSurfaceType, ZQuery, FALL_SPEED_LIMIT, K_FP_ONE, K_MAX_Z, ONE_64TH,
 };
 use crate::cars::CarPhysics;
-use crate::renderer::car_collision::car_wall_blocks;
-use crate::renderer::car_sweep::sweep_movement;
+use crate::renderer::car_collision::{car_wall_face, Face};
+use crate::renderer::car_response::Crash;
+use crate::renderer::car_sweep::move_and_collide;
 use crate::renderer::peds::{emergency_occupant, ped_ground};
 use crate::sty::door_info;
 
@@ -642,7 +643,12 @@ impl MapRenderer {
         // hold it).  The traffic (`renderer::traffic::drive`) uses
         // `CarPhysics::step`; `arrow_steer_ang_vel` is retained for
         // traffic-car arrow-steer, not applied to a car the player drives.
-        physics.step();
+        //
+        // The engine moves the car after the forces are integrated, in
+        // `CarPhysics::ProcessCollisionAndClampVelocity_55F280`, so that
+        // the crash of the car can use the rest of the tick.
+        physics.step_forces();
+        physics.apply_movement_step();
 
         // The collision with the map and with the other cars.
         //
@@ -654,20 +660,22 @@ impl MapRenderer {
         // small steps and tests every step, so a car that drives fast
         // does not drive through a thin obstacle.
         update_z_after_move(map, &mut physics);
-        let blocked = sweep_movement(&self.parked_cars, map, index, &mut physics, old);
-        if let Some(blocked) = blocked {
+        let mut crashes = Vec::new();
+        move_and_collide(
+            &mut self.parked_cars,
+            map,
+            index,
+            &mut physics,
+            old,
+            &mut crashes,
+        );
+        for crash in &crashes {
             // The impulse of the crash, with the velocity the car had
             // before it stopped (`CarPhysics::HandleWorldCollision_55FD00`,
             // `CarPhysics::HandleCarCollision_55FF20`).
-            let impulse = crash_impulse(&physics, blocked, &self.parked_cars);
+            let impulse = crash.intensity();
             // The place of the car that the crash hit.
-            let area = crash_damage_area(&physics, blocked, impulse);
-            // The car stops where it is: the engine leaves it just before
-            // the collision (`CarPhysics::ReplayAndDispatchCollision_55D290`)
-            // and takes the speed away (`CarPhysics::
-            // ProcessCollisionAndClampVelocity_55F280`).
-            physics.linvel = (0.0, 0.0);
-            physics.ang_vel = 0.0;
+            let area = crash_damage_area(&physics, crash);
             // The crash does damage: the impulse times 200
             // (`Car::ApplyImpactDamage_43D5D0`).
             self.impact_damage_car(index, impulse, area);
@@ -702,26 +710,6 @@ impl MapRenderer {
         }
         // The camera of a fast car is higher and in front of the car.
         self.camera.follow_car(car.x, car.y, car.z, velocity);
-    }
-
-    /// Is the car blocked by a wall or by another car?
-    ///
-    /// `old` is the place of the car before the step, `new` the place after
-    /// it.  The corners of the collision shape of the car are checked
-    /// against the walls of the map, and the box of the car against the
-    /// boxes of the other cars.
-    ///
-    /// The traffic uses the same check (`CarPhysics::
-    /// ProcessCollisionAndClampVelocity_55F280`), so it lives here and not
-    /// in the module of the player's car.
-    pub(in crate::renderer) fn car_collision_blocks(
-        &self,
-        map: &GmpMap,
-        index: usize,
-        old: CarBox,
-        new: CarBox,
-    ) -> Blocked {
-        car_collision_blocks(&self.parked_cars, map, index, old, new)
     }
 }
 
@@ -833,37 +821,42 @@ pub(in crate::renderer) fn arrow_steer_ang_vel(
 /// (`CarPhysics::HandleCarCollision_55FF20`, `CarPhysics.cpp:2530`).  Both
 /// of them do damage: the impulse of the crash is the damage of the car
 /// (`Car::ApplyImpactDamage_43D5D0`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::renderer) enum Blocked {
-    /// The car drove on.
-    Nothing,
     /// A wall of the map stopped the car.
-    Wall,
+    ///
+    /// The face of the wall is the collision target of the engine
+    /// (`gCollisionTarget`): the response of the car depends on it.
+    Wall(Face),
     /// Another car stopped the car (the index of the car).
     Car(usize),
 }
 
-/// Is the car blocked by a wall or by another car?
+/// What does the car hit at its place?
 ///
-/// The traffic uses the same check as the car of the player, so the check
-/// is a free function: the traffic moves the cars one after the other and
-/// needs the cars of the world while it changes them.
+/// `CarPhysics::TestCollision_55C150`: the walls of the map
+/// (`Sprite::CheckSpriteMovementRegion_5A2500`) and the other sprites of
+/// the world (`Sprite::QuerySpriteCollision`).
+///
+/// The traffic uses the same check (`CarPhysics::
+/// ProcessCollisionAndClampVelocity_55F280`), so it lives here and not
+/// in the module of the player's car.
 ///
 /// The walls of the map are tested against the collision shape of the car
 /// (`renderer::car_collision`: `Sprite::CheckSpriteMovementRegion_5A2500`),
 /// the other cars against the boxes of their footprints.
-pub(in crate::renderer) fn car_collision_blocks(
+pub(in crate::renderer) fn collision_at(
     cars: &[ParkedCarSprite],
     map: &GmpMap,
     index: usize,
-    old: CarBox,
-    new: CarBox,
-) -> Blocked {
+    old: &CarBox,
+    new: &CarBox,
+) -> Option<Blocked> {
     // The walls of the map: the collision shape of the car against the
     // faces of the blocks (`Map_0x370::IsTileBlockedForSprite_4E1E00`).
     // The engine tests the car at its new place and at its new height.
-    if car_wall_blocks(map, &new, new.z, is_z_on_ground(map, new.x, new.y, new.z)) {
-        return Blocked::Wall;
+    if let Some(face) = car_wall_face(map, new, new.z, is_z_on_ground(map, new.x, new.y, new.z)) {
+        return Some(Blocked::Wall(face));
     }
     // The other cars: the box of the car against the box of the other
     // car.  The engine uses the rotated shapes of the sprites
@@ -885,55 +878,11 @@ pub(in crate::renderer) fn car_collision_blocks(
             half_h: other.half_h,
         };
         // The car is only stopped when it drives into the other car.
-        if !boxes_overlap(&old, &other_box) && boxes_overlap(&new, &other_box) {
-            return Blocked::Car(i);
+        if !boxes_overlap(old, &other_box) && boxes_overlap(new, &other_box) {
+            return Some(Blocked::Car(i));
         }
     }
-    Blocked::Nothing
-}
-
-/// The impulse of the crash of a car.
-///
-/// `CarPhysics::ComputeCollisionImpulse_55F3B0` (reG2
-/// `Source/CarPhysics.cpp:2229`): the impulse of the crash is the speed of
-/// the crash times the mass of the car and the bounce of the crash (0.25).
-/// The terms of the rotation are left out, because the rebuild does not
-/// turn a car in a crash.
-///
-/// The impulse is the damage of the crash: `Car::ApplyImpactDamage_43D5D0`
-/// multiplies it by 200.
-pub(in crate::renderer) fn crash_impulse(
-    physics: &CarPhysics,
-    blocked: Blocked,
-    cars: &[ParkedCarSprite],
-) -> f32 {
-    match blocked {
-        Blocked::Nothing => 0.0,
-        // A wall has an infinite mass (`kFP16MinusOne`).
-        Blocked::Wall => crate::cars::damage::wall_impulse(physics.speed(), physics.model.mass),
-        Blocked::Car(other) => {
-            let Some(other_car) = cars.get(other) else {
-                return 0.0;
-            };
-            let other_physics = other_car.physics.as_ref();
-            let other_velocity = other_physics.map(|p| p.linvel).unwrap_or((0.0, 0.0));
-            // The line between the two cars: the speed of the crash is the
-            // speed of the two cars towards each other.
-            let dx = physics.x - other_car.x;
-            let dy = physics.y - other_car.y;
-            let length = (dx * dx + dy * dy).sqrt();
-            if length < 1e-6 {
-                return 0.0;
-            }
-            let (nx, ny) = (dx / length, dy / length);
-            let relative = (physics.linvel.0 - other_velocity.0) * nx
-                + (physics.linvel.1 - other_velocity.1) * ny;
-            let other_mass = other_physics
-                .map(|p| p.model.mass)
-                .unwrap_or(physics.model.mass);
-            crate::cars::damage::car_impulse(relative, physics.model.mass, other_mass)
-        }
-    }
+    None
 }
 
 /// The speed a car needs to mark the place of a crash into a wall.
@@ -958,19 +907,17 @@ pub(in crate::renderer) const CAR_COLLISION_MIN_DAMAGE: f32 = 0.3;
 /// the crash is bigger than 0.3.
 pub(in crate::renderer) fn crash_damage_area(
     physics: &CarPhysics,
-    blocked: Blocked,
-    impulse: f32,
+    crash: &Crash,
 ) -> Option<crate::cars::DamageArea> {
-    match blocked {
-        Blocked::Nothing => None,
-        Blocked::Wall => {
+    match crash.blocked {
+        Blocked::Wall(_) => {
             if physics.speed() <= FAST_CAR_MIN_VELOCITY {
                 return None;
             }
             Some(area_of_velocity(physics))
         }
         Blocked::Car(_) => {
-            if impulse <= CAR_COLLISION_MIN_DAMAGE {
+            if crash.intensity() <= CAR_COLLISION_MIN_DAMAGE {
                 return None;
             }
             Some(area_of_velocity(physics))

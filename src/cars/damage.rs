@@ -472,32 +472,6 @@ pub fn weapon_damage(model: u16, flags: u16, multiplier: i32) -> i32 {
     damage * multiplier
 }
 
-/// The impulse of a crash into a wall.
-///
-/// `CarPhysics::ComputeCollisionImpulse_55F3B0` (reG2
-/// `Source/CarPhysics.cpp:2229`) with the mass of the wall as an infinite
-/// mass and the terms of the rotation left out: the impulse of a head-on
-/// crash is `(1 + 0.25) * speed * mass`.  The 0.25 is the
-/// `kFP16Quarter_6FE1A8` of the engine, the bounce of the crash.
-pub fn wall_impulse(speed: f32, mass: f32) -> f32 {
-    if speed <= 0.0 {
-        return 0.0;
-    }
-    1.25 * speed * mass
-}
-
-/// The impulse of a crash between two cars.
-///
-/// `CarPhysics::ComputeCollisionImpulse_55F3B0` with the terms of the
-/// rotation left out: the impulse of two cars that drive into each other is
-/// `(1 + 0.25) * speed / (1 / mass1 + 1 / mass2)`.
-pub fn car_impulse(speed: f32, mass1: f32, mass2: f32) -> f32 {
-    if speed <= 0.0 || mass1 <= 0.0 || mass2 <= 0.0 {
-        return 0.0;
-    }
-    1.25 * speed / (1.0 / mass1 + 1.0 / mass2)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

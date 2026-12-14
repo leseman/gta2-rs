@@ -35,6 +35,39 @@ use super::car::CarBox;
 /// The four corners of the collision shape of a car, in world coordinates.
 type Corners = [(f32, f32); 4];
 
+/// The face of a block of the map that a car hit.
+///
+/// The engine's collision target (`gCollisionTarget`): the type of the
+/// collision tells the response of the car (`CarPhysics::
+/// ApplyMovementCommand_55F240`) and the normal of the crash
+/// (`CarPhysics::HandleMapBoundaryCollisionY_55C5C0`,
+/// `CarPhysics::HandleMapBoundaryCollisionX_55C820`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::renderer) enum Face {
+    /// A horizontal face: the line `y` between `x_min` and `x_max`.
+    ///
+    /// The engine's `collision_target_type::horizontal_edge_1`.
+    Horizontal {
+        /// The line of the face.
+        y: f32,
+        /// The start of the face.
+        x_min: f32,
+        /// The end of the face.
+        x_max: f32,
+    },
+    /// A vertical face: the line `x` between `y_min` and `y_max`.
+    ///
+    /// The engine's `collision_target_type::vertical_edge_2`.
+    Vertical {
+        /// The line of the face.
+        x: f32,
+        /// The start of the face.
+        y_min: f32,
+        /// The end of the face.
+        y_max: f32,
+    },
+}
+
 /// The levels of the four neighbours of the tile the car is in.
 ///
 /// The engine keeps them in the statics `sNorthTileZ`, `sSouthTileZ`,
@@ -59,16 +92,46 @@ struct NeighbourLevels {
 /// (`CarPhysics::ApplyMovementStep_2895` -> `UpdateZPhysics_55AD90`).
 /// `on_ground` is `Map_0x370::IsZOnGround_4E4DB0` at the new place: a car
 /// in the air is tested against every wall of the area around it.
-pub(in crate::renderer) fn car_wall_blocks(
+///
+/// The face that blocked the car is returned: the engine needs it for the
+/// normal of the crash and for the response of the car.
+pub(in crate::renderer) fn car_wall_face(
     map: &GmpMap,
     car: &CarBox,
     z: f32,
     on_ground: bool,
-) -> bool {
+) -> Option<Face> {
     // `Sprite::CheckSpriteMovementRegion_5A2500`: a car that is high up
     // (z >= 7) must not leave the map.
-    if z >= 7.0 && (car.x < 1.0 || car.x > 255.0 || car.y < 1.0 || car.y > 255.0) {
-        return true;
+    if z >= 7.0 {
+        if car.x < 1.0 {
+            return Some(Face::Vertical {
+                x: 1.0,
+                y_min: 0.0,
+                y_max: 255.0,
+            });
+        }
+        if car.x > 255.0 {
+            return Some(Face::Vertical {
+                x: 255.0,
+                y_min: 0.0,
+                y_max: 255.0,
+            });
+        }
+        if car.y < 1.0 {
+            return Some(Face::Horizontal {
+                y: 1.0,
+                x_min: 0.0,
+                x_max: 255.0,
+            });
+        }
+        if car.y > 255.0 {
+            return Some(Face::Horizontal {
+                y: 255.0,
+                x_min: 0.0,
+                x_max: 255.0,
+            });
+        }
     }
     let corners = car.world_corners();
     let tile_x = car.x.floor() as i32;
@@ -92,7 +155,7 @@ fn movement_region_blocked(
     tile_y: i32,
     tile_z: i32,
     in_air: bool,
-) -> bool {
+) -> Option<Face> {
     let (left, right, top, bottom) = region(corners);
     // The levels of the neighbours of the tile the car is in.
     let mut levels = NeighbourLevels::default();
@@ -100,7 +163,7 @@ fn movement_region_blocked(
     if right - left >= 3 || tile_x > left + 1 || tile_x < right - 1 {
         // The car is wide: the engine looks at the tile it is in and then
         // at the tile at the edge of the region.
-        if tile_blocked(
+        if let Some(face) = tile_blocked(
             map,
             corners,
             tile_x - 1,
@@ -113,7 +176,7 @@ fn movement_region_blocked(
             in_air,
             &mut levels,
         ) {
-            return true;
+            return Some(face);
         }
         if right == tile_x + 2 {
             return tile_blocked(
@@ -147,7 +210,7 @@ fn movement_region_blocked(
     if bottom - top >= 3 || tile_y > top + 1 || tile_y < bottom - 1 {
         // The car is long: the engine looks at the tile it is in and then
         // at the tile at the edge of the region.
-        if tile_blocked(
+        if let Some(face) = tile_blocked(
             map,
             corners,
             left,
@@ -160,7 +223,7 @@ fn movement_region_blocked(
             in_air,
             &mut levels,
         ) {
-            return true;
+            return Some(face);
         }
         if bottom == tile_y + 2 {
             return tile_blocked(
@@ -223,7 +286,7 @@ fn tile_blocked(
     z_level: i32,
     in_air: bool,
     levels: &mut NeighbourLevels,
-) -> bool {
+) -> Option<Face> {
     levels.north = z_level;
     levels.south = z_level;
     levels.east = z_level;
@@ -283,7 +346,11 @@ fn tile_blocked(
             // block above the slope.
             if let Some(above) = block_above {
                 if face_wall(above.top) && hits_horizontal(corners, x_min, x_max, north_line) {
-                    return true;
+                    return Some(Face::Horizontal {
+                        y: north_line,
+                        x_min,
+                        x_max,
+                    });
                 }
             }
         } else if face_wall(block.top)
@@ -291,13 +358,21 @@ fn tile_blocked(
             && direction != Some(SlopeDirection::East)
             && hits_horizontal(corners, x_min, x_max, north_line)
         {
-            return true;
+            return Some(Face::Horizontal {
+                y: north_line,
+                x_min,
+                x_max,
+            });
         }
 
         north_block = map.effective_block(tile_x, tile_y - 1, levels.north);
         if let Some(north) = north_block {
             if face_wall(north.bottom) && hits_horizontal(corners, x_min, x_max, north_line) {
-                return true;
+                return Some(Face::Horizontal {
+                    y: north_line,
+                    x_min,
+                    x_max,
+                });
             }
         }
     }
@@ -308,7 +383,11 @@ fn tile_blocked(
         if rising == Some(SlopeDirection::South) {
             if let Some(above) = block_above {
                 if face_wall(above.bottom) && hits_horizontal(corners, x_min, x_max, south_line) {
-                    return true;
+                    return Some(Face::Horizontal {
+                        y: south_line,
+                        x_min,
+                        x_max,
+                    });
                 }
             }
         } else if face_wall(block.bottom)
@@ -316,13 +395,21 @@ fn tile_blocked(
             && direction != Some(SlopeDirection::East)
             && hits_horizontal(corners, x_min, x_max, south_line)
         {
-            return true;
+            return Some(Face::Horizontal {
+                y: south_line,
+                x_min,
+                x_max,
+            });
         }
 
         south_block = map.effective_block(tile_x, tile_y + 1, levels.south);
         if let Some(south) = south_block {
             if face_wall(south.top) && hits_horizontal(corners, x_min, x_max, south_line) {
-                return true;
+                return Some(Face::Horizontal {
+                    y: south_line,
+                    x_min,
+                    x_max,
+                });
             }
         }
     }
@@ -334,7 +421,11 @@ fn tile_blocked(
                 if face_wall(above.left)
                     && hits_vertical(corners, north_line, south_line, west_line)
                 {
-                    return true;
+                    return Some(Face::Vertical {
+                        x: west_line,
+                        y_min: north_line,
+                        y_max: south_line,
+                    });
                 }
             }
         } else if face_wall(block.left)
@@ -342,13 +433,21 @@ fn tile_blocked(
             && direction != Some(SlopeDirection::South)
             && hits_vertical(corners, north_line, south_line, west_line)
         {
-            return true;
+            return Some(Face::Vertical {
+                x: west_line,
+                y_min: north_line,
+                y_max: south_line,
+            });
         }
 
         let west_block = map.effective_block(tile_x - 1, tile_y, levels.west);
         if let Some(west) = west_block {
             if face_wall(west.right) && hits_vertical(corners, north_line, south_line, west_line) {
-                return true;
+                return Some(Face::Vertical {
+                    x: west_line,
+                    y_min: north_line,
+                    y_max: south_line,
+                });
             }
         }
 
@@ -360,7 +459,11 @@ fn tile_blocked(
                     && !north_south_gradient(north.slope_type)
                     && hits_vertical(corners, north_line - 1.0, north_line, west_line)
                 {
-                    return true;
+                    return Some(Face::Vertical {
+                        x: west_line,
+                        y_min: north_line - 1.0,
+                        y_max: north_line,
+                    });
                 }
             }
             if let Some(west) = west_block {
@@ -369,7 +472,11 @@ fn tile_blocked(
                     && !west_east_gradient(west.slope_type)
                     && hits_horizontal(corners, west_line - 1.0, west_line, north_line)
                 {
-                    return true;
+                    return Some(Face::Horizontal {
+                        y: north_line,
+                        x_min: west_line - 1.0,
+                        x_max: west_line,
+                    });
                 }
             }
             if let Some(north_west) =
@@ -378,12 +485,20 @@ fn tile_blocked(
                 if face_wall(north_west.right)
                     && hits_vertical(corners, north_line - 1.0, north_line, west_line)
                 {
-                    return true;
+                    return Some(Face::Vertical {
+                        x: west_line,
+                        y_min: north_line - 1.0,
+                        y_max: north_line,
+                    });
                 }
                 if face_wall(north_west.bottom)
                     && hits_horizontal(corners, west_line - 1.0, west_line, north_line)
                 {
-                    return true;
+                    return Some(Face::Horizontal {
+                        y: north_line,
+                        x_min: west_line - 1.0,
+                        x_max: west_line,
+                    });
                 }
             }
         }
@@ -396,7 +511,11 @@ fn tile_blocked(
                     && !north_south_gradient(south.slope_type)
                     && hits_vertical(corners, south_line, south_line + 1.0, west_line)
                 {
-                    return true;
+                    return Some(Face::Vertical {
+                        x: west_line,
+                        y_min: south_line,
+                        y_max: south_line + 1.0,
+                    });
                 }
             }
             if let Some(west) = west_block {
@@ -405,7 +524,11 @@ fn tile_blocked(
                     && !west_east_gradient(west.slope_type)
                     && hits_horizontal(corners, west_line - 1.0, west_line, south_line)
                 {
-                    return true;
+                    return Some(Face::Horizontal {
+                        y: south_line,
+                        x_min: west_line - 1.0,
+                        x_max: west_line,
+                    });
                 }
             }
             if let Some(south_west) =
@@ -414,12 +537,20 @@ fn tile_blocked(
                 if face_wall(south_west.right)
                     && hits_vertical(corners, south_line, south_line + 1.0, west_line)
                 {
-                    return true;
+                    return Some(Face::Vertical {
+                        x: west_line,
+                        y_min: south_line,
+                        y_max: south_line + 1.0,
+                    });
                 }
                 if face_wall(south_west.top)
                     && hits_horizontal(corners, west_line - 1.0, west_line, south_line)
                 {
-                    return true;
+                    return Some(Face::Horizontal {
+                        y: south_line,
+                        x_min: west_line - 1.0,
+                        x_max: west_line,
+                    });
                 }
             }
         }
@@ -432,7 +563,11 @@ fn tile_blocked(
                 if face_wall(above.right)
                     && hits_vertical(corners, north_line, south_line, east_line)
                 {
-                    return true;
+                    return Some(Face::Vertical {
+                        x: east_line,
+                        y_min: north_line,
+                        y_max: south_line,
+                    });
                 }
             }
         } else if face_wall(block.right)
@@ -440,13 +575,21 @@ fn tile_blocked(
             && direction != Some(SlopeDirection::South)
             && hits_vertical(corners, north_line, south_line, east_line)
         {
-            return true;
+            return Some(Face::Vertical {
+                x: east_line,
+                y_min: north_line,
+                y_max: south_line,
+            });
         }
 
         let east_block = map.effective_block(tile_x + 1, tile_y, levels.east);
         if let Some(east) = east_block {
             if face_wall(east.left) && hits_vertical(corners, north_line, south_line, east_line) {
-                return true;
+                return Some(Face::Vertical {
+                    x: east_line,
+                    y_min: north_line,
+                    y_max: south_line,
+                });
             }
         }
 
@@ -458,7 +601,11 @@ fn tile_blocked(
                     && !north_south_gradient(north.slope_type)
                     && hits_vertical(corners, north_line - 1.0, north_line, east_line)
                 {
-                    return true;
+                    return Some(Face::Vertical {
+                        x: east_line,
+                        y_min: north_line - 1.0,
+                        y_max: north_line,
+                    });
                 }
             }
             if let Some(east) = east_block {
@@ -467,7 +614,11 @@ fn tile_blocked(
                     && !west_east_gradient(east.slope_type)
                     && hits_horizontal(corners, east_line, east_line + 1.0, north_line)
                 {
-                    return true;
+                    return Some(Face::Horizontal {
+                        y: north_line,
+                        x_min: east_line,
+                        x_max: east_line + 1.0,
+                    });
                 }
             }
             if let Some(north_east) =
@@ -476,12 +627,20 @@ fn tile_blocked(
                 if face_wall(north_east.left)
                     && hits_vertical(corners, north_line - 1.0, north_line, east_line)
                 {
-                    return true;
+                    return Some(Face::Vertical {
+                        x: east_line,
+                        y_min: north_line - 1.0,
+                        y_max: north_line,
+                    });
                 }
                 if face_wall(north_east.bottom)
                     && hits_horizontal(corners, east_line, east_line + 1.0, north_line)
                 {
-                    return true;
+                    return Some(Face::Horizontal {
+                        y: north_line,
+                        x_min: east_line,
+                        x_max: east_line + 1.0,
+                    });
                 }
             }
         }
@@ -494,7 +653,11 @@ fn tile_blocked(
                     && !north_south_gradient(south.slope_type)
                     && hits_vertical(corners, south_line, south_line + 1.0, east_line)
                 {
-                    return true;
+                    return Some(Face::Vertical {
+                        x: east_line,
+                        y_min: south_line,
+                        y_max: south_line + 1.0,
+                    });
                 }
             }
             if let Some(east) = east_block {
@@ -503,7 +666,11 @@ fn tile_blocked(
                     && !west_east_gradient(east.slope_type)
                     && hits_horizontal(corners, east_line, east_line + 1.0, south_line)
                 {
-                    return true;
+                    return Some(Face::Horizontal {
+                        y: south_line,
+                        x_min: east_line,
+                        x_max: east_line + 1.0,
+                    });
                 }
             }
             if let Some(south_east) =
@@ -512,18 +679,26 @@ fn tile_blocked(
                 if face_wall(south_east.left)
                     && hits_vertical(corners, south_line, south_line + 1.0, east_line)
                 {
-                    return true;
+                    return Some(Face::Vertical {
+                        x: east_line,
+                        y_min: south_line,
+                        y_max: south_line + 1.0,
+                    });
                 }
                 if face_wall(south_east.top)
                     && hits_horizontal(corners, east_line, east_line + 1.0, south_line)
                 {
-                    return true;
+                    return Some(Face::Horizontal {
+                        y: south_line,
+                        x_min: east_line,
+                        x_max: east_line + 1.0,
+                    });
                 }
             }
         }
     }
 
-    false
+    None
 }
 
 /// `Map_0x370::SpriteHitsBlockFacesInArea_4E1A30` (map_0x370.cpp:1779).
@@ -538,7 +713,7 @@ fn hits_block_faces_in_area(
     y_min: i32,
     y_max: i32,
     z: i32,
-) -> bool {
+) -> Option<Face> {
     for y in y_min..=y_max {
         for x in x_min..=x_max {
             if x < x_max {
@@ -549,7 +724,11 @@ fn hits_block_faces_in_area(
                         && !north_south_gradient(block.slope_type)
                         && hits_vertical(corners, y as f32, (y + 1) as f32, (x + 1) as f32)
                     {
-                        return true;
+                        return Some(Face::Vertical {
+                            x: (x + 1) as f32,
+                            y_min: y as f32,
+                            y_max: (y + 1) as f32,
+                        });
                     }
                 }
                 if let Some(block) = map.effective_block(x + 1, y, z) {
@@ -557,7 +736,11 @@ fn hits_block_faces_in_area(
                         && !north_south_gradient(block.slope_type)
                         && hits_vertical(corners, y as f32, (y + 1) as f32, (x + 1) as f32)
                     {
-                        return true;
+                        return Some(Face::Vertical {
+                            x: (x + 1) as f32,
+                            y_min: y as f32,
+                            y_max: (y + 1) as f32,
+                        });
                     }
                 }
             }
@@ -569,7 +752,11 @@ fn hits_block_faces_in_area(
                         && !west_east_gradient(block.slope_type)
                         && hits_horizontal(corners, x as f32, (x + 1) as f32, (y + 1) as f32)
                     {
-                        return true;
+                        return Some(Face::Horizontal {
+                            y: (y + 1) as f32,
+                            x_min: x as f32,
+                            x_max: (x + 1) as f32,
+                        });
                     }
                 }
                 if let Some(block) = map.effective_block(x, y + 1, z) {
@@ -577,13 +764,17 @@ fn hits_block_faces_in_area(
                         && !west_east_gradient(block.slope_type)
                         && hits_horizontal(corners, x as f32, (x + 1) as f32, (y + 1) as f32)
                     {
-                        return true;
+                        return Some(Face::Horizontal {
+                            y: (y + 1) as f32,
+                            x_min: x as f32,
+                            x_max: (x + 1) as f32,
+                        });
                     }
                 }
             }
         }
     }
-    false
+    None
 }
 
 /// The region of the car: the bounding box of its collision shape.
@@ -659,6 +850,167 @@ fn hits_vertical(corners: &Corners, y_min: f32, y_max: f32, x: f32) -> bool {
         }
     }
     false
+}
+
+/// The normal of a crash into a face of the map and the point of the car
+/// that hit the face.
+///
+/// `CarPhysics::HandleMapBoundaryCollisionY_55C5C0` (reG2
+/// `Source/CarPhysics.cpp:1556`) and `CarPhysics::
+/// HandleMapBoundaryCollisionX_55C820` (`:1602`): the normal of a wall is
+/// the axis of the face, from the wall to the car
+/// (`sCollisionNormal.SetXY(Fix16(0), mCp1.y - gCollisionTarget.mHsegY)`),
+/// and the point of the collision is the point of the shape of the car at
+/// the face (`CollisionIntersectionPoint`).
+pub(in crate::renderer) fn wall_contact(car: &CarBox, face: &Face) -> ((f32, f32), (f32, f32)) {
+    let corners = car.world_corners();
+    match *face {
+        Face::Horizontal { y, x_min, x_max } => {
+            // `Sprite::GetNearestHorizontalEdgeToCoordinate_5A0A70`: the
+            // corner of the shape of the car that is nearest to the line of
+            // the wall.
+            match nearest_horizontal_edge(&corners, y) {
+                Some(point) => {
+                    // The normal points from the wall to the car.
+                    ((0.0, car.y - y), point)
+                }
+                None => {
+                    // The shape of the car crosses the line of the wall:
+                    // the point of the crash is the corner of the wall that
+                    // is nearest to the car and the normal is a unit vector
+                    // away from the wall.
+                    let point = if (x_min - car.x).abs() < (x_max - car.x).abs() {
+                        (x_min, y)
+                    } else {
+                        (x_max, y)
+                    };
+                    let normal = (0.0, if car.y < y { -1.0 } else { 1.0 });
+                    (normal, point)
+                }
+            }
+        }
+        Face::Vertical { x, y_min, y_max } => {
+            // `Sprite::GetNearestVerticalEdgeToCoordinate_5A1030`.
+            match nearest_vertical_edge(&corners, x) {
+                Some(point) => ((car.x - x, 0.0), point),
+                None => {
+                    let point = if (y_min - car.y).abs() < (y_max - car.y).abs() {
+                        (x, y_min)
+                    } else {
+                        (x, y_max)
+                    };
+                    let normal = (if car.x < x { -1.0 } else { 1.0 }, 0.0);
+                    (normal, point)
+                }
+            }
+        }
+    }
+}
+
+/// The corner of the shape of a car that is nearest to a horizontal line.
+///
+/// `Sprite::GetNearestHorizontalEdgeToCoordinate_5A0A70` (reG2
+/// `Source/sprite.cpp:1761`): the corners of the shape are all on one side
+/// of the line and the corner that is nearest to the line is the point of
+/// the crash.  `None` when the shape of the car crosses the line.
+fn nearest_horizontal_edge(corners: &Corners, line_y: f32) -> Option<(f32, f32)> {
+    let mut point = corners[0];
+    let mut least = (corners[0].1 - line_y).abs();
+    let sign = (corners[0].1 - line_y).signum();
+    for corner in corners.iter().skip(1) {
+        let diff = corner.1 - line_y;
+        if diff.signum() != sign {
+            // The shape crosses the line.
+            return None;
+        }
+        let away = diff.abs();
+        if away < least {
+            least = away;
+            point = *corner;
+        } else if away == least {
+            // The engine averages the x of the two corners and keeps the y
+            // of the first one.
+            point = ((point.0 + corner.0) / 2.0, point.1);
+        }
+    }
+    Some(point)
+}
+
+/// The corner of the shape of a car that is nearest to a vertical line.
+///
+/// `Sprite::GetNearestVerticalEdgeToCoordinate_5A1030` (reG2
+/// `Source/sprite.cpp:1854`).
+fn nearest_vertical_edge(corners: &Corners, line_x: f32) -> Option<(f32, f32)> {
+    let mut point = corners[0];
+    let mut least = (corners[0].0 - line_x).abs();
+    let sign = (corners[0].0 - line_x).signum();
+    for corner in corners.iter().skip(1) {
+        let diff = corner.0 - line_x;
+        if diff.signum() != sign {
+            // The shape crosses the line.
+            return None;
+        }
+        let away = diff.abs();
+        if away < least {
+            least = away;
+            point = *corner;
+        } else if away == least {
+            // The engine averages the y of the two corners and keeps the x
+            // of the first one.
+            point = (point.0, (point.1 + corner.1) / 2.0);
+        }
+    }
+    Some(point)
+}
+
+/// The point of the crash of two cars.
+///
+/// `Sprite::FindCollisionIntersectionPoint_5A2710` (reG2
+/// `Source/sprite.cpp:2265`): the corners of the shape of one car that lie
+/// inside the shape of the other car are the points of the crash - one
+/// corner is the point of the crash, two corners are the middle between
+/// them; when no corner of a car lies inside the other car, the point of
+/// the crash is the middle between the two cars.
+pub(in crate::renderer) fn car_contact(a: &CarBox, b: &CarBox) -> (f32, f32) {
+    if let Some(point) = corners_inside(&a.world_corners(), b) {
+        return point;
+    }
+    if let Some(point) = corners_inside(&b.world_corners(), a) {
+        return point;
+    }
+    ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+}
+
+/// The corners of a shape that lie inside another shape.
+///
+/// `Sprite::FindOverlappingBoundingBoxCorners_5A0150` (reG2
+/// `Source/sprite.cpp:1564`): the corners are turned into the frame of the
+/// other shape; when more than two corners lie inside, the cars stand on
+/// each other and the engine does not use a corner.
+fn corners_inside(corners: &[(f32, f32); 4], other: &CarBox) -> Option<(f32, f32)> {
+    let mut inside: Vec<(f32, f32)> = Vec::new();
+    for corner in corners {
+        if point_inside(*corner, other) {
+            inside.push(*corner);
+            if inside.len() > 2 {
+                return None;
+            }
+        }
+    }
+    match inside.len() {
+        1 => Some(inside[0]),
+        2 => Some((
+            (inside[0].0 + inside[1].0) / 2.0,
+            (inside[0].1 + inside[1].1) / 2.0,
+        )),
+        _ => None,
+    }
+}
+
+/// Does a point of the world lie inside the shape of a car?
+fn point_inside(point: (f32, f32), car: &CarBox) -> bool {
+    let local = crate::cars::physics::rotate_vector((point.0 - car.x, point.1 - car.y), -car.angle);
+    local.0.abs() <= car.half_w && local.1.abs() <= car.half_h
 }
 
 /// `Map_0x370::IsGradientSlopeAt_466CF0` (map_0x370.hpp:740).

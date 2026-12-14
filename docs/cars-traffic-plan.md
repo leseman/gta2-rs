@@ -55,6 +55,12 @@ Traffic is a **partial implementation**, not an engine-faithful one:
   after its height was updated.  The engine has no rule that the car needs
   a floor under its wheels: the car drives under a deck (the over-roads of
   the bonus stage `ste`) and through the tunnel under the railway.
+- The **response of a car to a collision is the engine's response** (Phase 3):
+  the movement of the car is swept, the crash gives the car the impulse of
+  the crash (`CarPhysics::ComputeCollisionImpulse_55F3B0`) and the car drives
+  on with the rest of the tick: a car that hits a wall at an angle slides
+  along it and two cars that hit each other push each other away
+  (`docs/game-re.md` §37.20).
 - The **damage of the cars is the engine's damage** (Phase 5): the damage is
   the 16 bit value of the engine (0..32000), scaled with the anti strength
   of the model of the `.gci` file, the car catches fire at 16000, burns bigger
@@ -71,7 +77,7 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 652 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 663 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -112,12 +118,12 @@ The phases below add their files to the same place:
 | `CARI` data | Implemented (read) | `sty.rs`, `src/cars.rs`, `src/cars/doors.rs` | The `CARI` fields `passengers`, `wreck`, wheel/window offsets, `info_flags_2`, `doors`, remaps and flags are read; which are *used* by the game is per feature.  The bits of `info_flags` and `info_flags_2` have the names of the engine (`CarInfoFlag`, `CarInfoFlag2`), and the doors are used when the player gets in and out of a car. |
 | Script parked cars | Partial | `scr.rs`, `renderer.rs` | The scripted trailer field `mTrailerId` at offset `0x1E` is parsed; cab+trailer spawning is missing. |
 | Base sprite + remap rendering | Implemented | `mesh.rs:613-657`, `player/render.rs`, `sty/deltas.rs`, `sty/sprites.rs` | The dents, the doors and the broken lights of a damaged car are drawn: the deltas of the style file (`DELX`/`DELS`) are merged into the picture of the car (`DamageAreaFlags::ApplyDamageDeltas_48F820`). |
-| Car collision footprint | Implemented | `renderer/car_collision.rs`, `renderer/car.rs`, `renderer/car_sweep.rs`, `peds.rs`, `docs/game-re.md:2819-2830` | The cars use the rotated box of the `CARI` footprint against the faces of the map (`Map_0x370::IsTileBlockedForSprite_4E1E00`) and against each other (the separating axis theorem, `Sprite::IntersectsRectSAT`); the movement of a car is swept (`CarPhysics::SweepTestMovementForCollision_55C3B0`), so a car stops just before the collision instead of jumping back.  The response to the collision (the impulse of the crash, the nudge and the turn force) is not ported: the car stops dead. |
+| Car collision footprint | Implemented | `renderer/car_collision.rs`, `renderer/car.rs`, `renderer/car_sweep.rs`, `renderer/car_response.rs`, `peds.rs`, `docs/game-re.md:2819-2830` | The cars use the rotated box of the `CARI` footprint against the faces of the map (`Map_0x370::IsTileBlockedForSprite_4E1E00`) and against each other (the separating axis theorem, `Sprite::IntersectsRectSAT`); the movement of a car is swept (`CarPhysics::SweepTestMovementForCollision_55C3B0`), so a car stops just before the collision instead of jumping back, and the crash gives the car the impulse of the crash (`CarPhysics::ComputeCollisionImpulse_55F3B0`), so a car slides along a wall and two cars push each other away (`CarPhysics::HandleWorldCollision_55FD00`, `CarPhysics::HandleCarCollision_55FF20`).  The sound of the crash (`CollisionSoundQueue`) and the crash into a ped or an object (`CarPhysics::ProcessPedImpact`, `HandleObjectCollision_5606C0`) are not ported. |
 | Enter/exit | Partial | `renderer.rs`, `cars/doors.rs`, `renderer/car.rs` | `car_near` is a ±0.8 AABB, not nearest-in-front; entry teleports to car centre; the doors of the car are used for the exit (`Car::GetDoorWorldPosition_43b5a0`, `Ped::ExitCarStateMachine_46C250`), a car whose doors are all blocked cannot be entered (`Car::IsDoorAccessible_43AFE0`) and the player may not leave a car that drives (`Car::CanExitCar_43AF10`); `Car::CanBeEnteredByPed` (`can_be_entered_by_ped`, called from `toggle_car`): an emergency driver (`mThreatReaction` `react_as_emergency_1`) keeps the player out unless `Car::IsMediCar`; `Car::IsDoorLockedForPed` (`mDoorLock`) cannot refuse a car - no `mDoorLock` in the rebuild; `mIsMaxDamage` (`ParkedCarSprite::health == 0`, `Car::IsEnterable`), `mIsCarInAir` (`mSurfaceType == air_surface_6`, `Car::IsCarInAir`), `mIsTrailerInfo`, `mHasSpriteZoom`, `mIsDeactivated`, train checks; `mHasSpriteZoom`, `mIsDeactivated`, train checks not ported.  The player takes a car away from its driver (`hijack_car`): the AI of the car is gone, the car keeps its speed and the driver gets out of a door and runs away. |
 | Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; the two counters of the engine (`mRecycledCars`, `mProtoRecycledCars`), the five cases of `MakeTrafficForCurrCamera` and the fallback `SpawnTrafficCarFacing` are in; the police cars of the engine (`TryBeginRoadblock`, the police crews) are not. |
 | Traffic AI | Partial | `traffic/ai.rs`, `traffic/route.rs`, `traffic/drive.rs` | The port of `CarAI` drives the traffic with the physics of the car: the arrows of the road, the lane keeping, the obstacles in the way, the speed control and the turns at the junctions are in; the chase state machine, the traffic lights, the lane change (`DetectCarAhead_44D1D0`), the roadblock objects and the ped reactions are not. |
-| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `cars/slope.rs`, `renderer/car.rs`, `renderer/car_collision.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step), the slopes and the height of the car (`UpdateZPhysics`, `HandleGravityOnSlope`, `mSurfaceType`, `mAirZVel`, `mZVel`); the collision with the map is the engine's test of the collision shape of the car against the faces of the blocks (`IsTileBlockedForSprite_4E1E00`), the trailers and the engine sound are missing.  The car drives under a deck and through a tunnel, as the engine does: the engine does not know whether the block under the car has a lid tile. |
+| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `cars/slope.rs`, `renderer/car.rs`, `renderer/car_collision.rs`, `renderer/car_sweep.rs`, `renderer/car_response.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step), the slopes and the height of the car (`UpdateZPhysics`, `HandleGravityOnSlope`, `mSurfaceType`, `mAirZVel`, `mZVel`); the collision with the map is the engine's test of the collision shape of the car against the faces of the blocks (`IsTileBlockedForSprite_4E1E00`), the movement is swept and the crash gives the car the impulse of the crash (`ComputeCollisionImpulse_55F3B0`), so a car slides along a wall; the trailers and the engine sound are missing.  The car drives under a deck and through a tunnel, as the engine does: the engine does not know whether the block under the car has a lid tile. |
 | Damage/destruction | Implemented (core) | `src/cars/damage.rs`, `renderer/traffic.rs`, `renderer/combat.rs`, `renderer/mesh.rs`, `docs/game-re.md` §37.14 | The damage scale of the engine (0..32000), the anti strength of the model, the thresholds of the fire (16000, 25000), the explosion (32000), the wreck after 50 ticks, the death of the people inside the car, the fire of the car and the damage deltas of the style file are in.  The blast damage of the explosion on the cars around it (`Object_5C`), the damage of the script (`miss2_0x11C`) and the repair of the cars by the script (`Car::RemoveAllDamage_43A600`) are not. |
 | Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. The driver of a car that the player took is a real pedestrian that runs away (`PedManager::SpawnRunAwayGuy`); in an emergency vehicle it is the crew of that vehicle (a cop, a fireman or a paramedic, `PedKind::Emergency`). `PedKind::CarThief` exists but its objective is not implemented. |
 | Car radio | Partial | `game/audio.rs`, `cars/models.rs` | The radio of the car of the player is a station of the game; the emergency vehicles play the emergency channel 101 (`GTAudio\101A.wav`) and cannot change it (`IsPoliceOrServiceVehicle_57F090`, `ChooseRadioEmitterForVehicle_57E6C0`); the radio of the other cars is not modelled. |
@@ -314,6 +320,23 @@ The first ten defects were found by the review of the traffic; the ones with a
     `the_car_drives_up_to_the_wall` and `the_car_drives_up_to_the_other_car`
     in `src/renderer/tests/cars.rs`.
 
+21. **[fixed] A car that hits something stops dead.**
+    The rebuild took the speed of the car away when it hit a wall or another
+    car (`renderer/car.rs`, `renderer/traffic/drive.rs`): the car stood still
+    against the wall and two cars that met stood still against each other.
+    The engine computes the impulse of the crash
+    (`CarPhysics::ComputeCollisionImpulse_55F3B0`) and gives it to the car
+    (`CarPhysics::ApplyImpactForcesAndDamage_55FA60`): the bounce of a wall
+    is 0.25 (`kFP16Quarter`), the bounce of two cars is 0.5 (`kFP16Half`),
+    the impulse is perpendicular to the wall and the car drives on with the
+    rest of the tick (`CarPhysics::ProcessCollisionAndClampVelocity_55F280`).
+    A car that hits a wall at an angle therefore slides along the wall, and
+    two cars that hit each other push each other away.  The response is in
+    `src/renderer/car_response.rs`, the loop of the tick in
+    `src/renderer/car_sweep.rs`; the regressions are
+    `the_car_slides_along_the_wall`, `two_cars_push_each_other_away` and
+    `the_car_pushes_the_other_car_away` in `src/renderer/tests/cars.rs`.
+
 ## Phased plan
 
 ### Phase 0 — Fix foundations and make behaviour observable **[done]**
@@ -490,11 +513,39 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
   The rebuild sweeps the movement the same way
   (`src/renderer/car_sweep.rs`); before the sweep it moved the car in one
   go and put it back to the place it came from when it was blocked.
-  The **response** to the collision is still missing: the engine computes
-  the impulse of the crash (`CarPhysics::ComputeCollisionImpulse_55F3B0`),
-  takes the speed along the normal of the collision away, nudges the car
-  and turns it (`CarPhysics::ApplyTurningForce_55F020`); the rebuild stops
-  the car where it is.
+* The **response** to the collision is the engine's response
+  (`src/renderer/car_response.rs`): the crash is dispatched to the wall or
+  to the other car (`CarPhysics::DispatchCollision_55CA70`), the normal of
+  the crash and the point of the crash come from the engine
+  (`CarPhysics::HandleMapBoundaryCollisionY_55C5C0`,
+  `CarPhysics::HandleMapBoundaryCollisionX_55C820`,
+  `Sprite::GetNearestHorizontalEdgeToCoordinate_5A0A70`,
+  `Sprite::GetNearestVerticalEdgeToCoordinate_5A1030`,
+  `Sprite::FindCollisionIntersectionPoint_5A2710`), and the impulse of the
+  crash is the engine's impulse (`CarPhysics::ComputeCollisionImpulse_55F3B0`):
+  the bounce of a wall is 0.25 (`kFP16Quarter`), the bounce of two cars is
+  0.5 (`kFP16Half`), a wall has an infinite mass (`kFP16MinusOne`) and the
+  turn of the car around its centre of mass is in the impulse.  The impulse
+  is given to the car (`CarPhysics::ApplyImpactForcesAndDamage_55FA60`,
+  `CarPhysics::ApplyForceAndIntegrate_55F7A0`) and to the other car of the
+  crash the other way round, so two cars push each other away.  The car
+  drives on with the rest of the tick
+  (`CarPhysics::ProcessCollisionAndClampVelocity_55F280`,
+  `CarPhysics::StepMovementAndCollisions_55E470`): the remaining time of the
+  tick is the time that is left after the part of the movement that was
+  free, at most two crashes are dispatched in a tick, and a car that cannot
+  move at all is nudged away from the obstacle
+  (`CarPhysics::ApplyMovementCommand_55F240`,
+  `CarPhysics::ApplyHorizontalEdgeNudge_55EF20`,
+  `CarPhysics::ApplyVerticalEdgeNudge_55EC30`) or turned away from the
+  other car (`CarPhysics::ApplyTurningForce_55F020`) and the movement is
+  tried again.  **Rebuild simplifications:** the crash into a ped or an
+  object (`CarPhysics::ProcessPedImpact`,
+  `CarPhysics::HandleObjectCollision_5606C0`), the sound of the crash
+  (`CollisionSoundQueue`), the crush of cars, the `mSbw` flag, the bounce of
+  a car in the air (`mAirZVel`) and the trailers are not modelled; the
+  height of the car is updated once after the whole movement and not after
+  every step of the sweep.
 * The car drives **under a deck** and through a tunnel, as the engine does:
   the engine only looks at the wall bits of the faces, so a car can drive
   into a block without walls and stays under it
@@ -508,7 +559,8 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
   `renderer::car::car_under_map`) is gone.
 * The slopes and the height of the car (`src/cars/slope.rs`, applied to the
   player's car in `renderer/car.rs::drive_player_car` and to the traffic in
-  `renderer/traffic/drive.rs::move_traffic`, both after `CarPhysics::step`):
+  `renderer/traffic/drive.rs::move_traffic`, both after the forces of
+  `CarPhysics::step_forces`):
   the `car_surface_type` (flat, the four slopes, air, water), which block
   the car stands on read from the map (`query_car_surface`,
   `Map_0x370::GetBlockSurfaceType_49EBE0`, `IsZOnGround_4E4DB0`);
@@ -521,12 +573,12 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
   (`FindGroundZBelowCoord`); in the air `mAirZVel` grows downwards at
   `kFP16One64th` per tick up to `kFP16Eighth` and the car falls to the
   ground below, clamped to `kMaxZ`.  Water keeps the height.
-  **Rebuild simplifications:** no `mSbw` / `mTpa`, no collision sweep
-  restore, `mOilSpinDir`, `kFpPoint04` slope gravity applies per tick
+  **Rebuild simplifications:** no `mSbw` / `mTpa`, `mOilSpinDir`,
+  `kFpPoint04` slope gravity applies per tick
   without the engine's fixed-point rounding; `mCp3` (the car height) was
   kept in the renderer in the rebuild and is now `CarPhysics::z`.
 * `CarPhysics::ApplyArrowSteerAssist_5626F0` (`arrow_steer_ang_vel` in
-  `renderer/car.rs`, called from `step_with_arrow_steer_assist` in
+  `renderer/car.rs`, called from `step_forces_with_arrow_steer_assist` in
   `CarPhysics`, used by `renderer::traffic::drive::move_traffic`): when
   nothing steers, `mGasPedal >= kFP16Two`, `IsVelocityAlignedWithHeading`,
   not standing still and `mPointingAngRad == kFP16Zero`, on a `ROAD` block
@@ -536,9 +588,9 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
   (25°); `gArrowSteerAngVel` is clamped to `Car::GetMaxTurnRate`
   (`kFpPoint26` when `CARI` `h <= 64`, else `kFpPoint13`, times
   `Car::GetCarLinearSpeed`, the speed of the car).  `mBf24::bArrowSteerAssist` is `true` for traffic; `mOilSpinDir` is not modelled.
-  **The car of the player uses plain `CarPhysics::step`: no arrow-steer
-  assist; the player keeps complete freedom, is not held to roads or
-  arrows.**
+  **The car of the player uses plain `CarPhysics::step_forces`: no
+  arrow-steer assist; the player keeps complete freedom, is not held to
+  roads or arrows.**
 * The doors and the exits (`src/cars/doors.rs`, `src/renderer/car.rs`): the
   `CARI` section holds the place of every door of every car model, and
   `Car::GetDoorWorldPosition_43b5a0` turns the offset of a door into a place
@@ -553,12 +605,6 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
 
 **What is still missing** (the rest of the phase):
 
-* the **response** to the collision: the engine computes the impulse of the
-  crash (`CarPhysics::ComputeCollisionImpulse_55F3B0`), takes the speed
-  along the normal of the collision away, nudges the car and turns it
-  (`CarPhysics::ApplyHorizontalEdgeNudge_55EF20`,
-  `CarPhysics::ApplyTurningForce_55F020`); the rebuild stops the car where
-  it is;
 * the animation of the ped that walks to the door of the car and the doors
   that open (`Car::OpenAllDoors`, the `DELX` deltas of the style file), the
   engine sound (`ShowSpeedRevsDamage_5597B0`);
@@ -992,7 +1038,7 @@ The model lives in `src/cars/damage.rs`:
 | the countdown to the wreck | `mWreckCountdown` | `CarDamage::wreck_countdown` |
 | the flags of the car | `car_flag` (`Source/car_flags.hpp`) | `damage::car_flag` (`NoCollisionDamage` 0x8, `Bulletproof` 0x100, `Rocketproof` 0x200, `Flameproof` 0x400) |
 | the damage of a weapon | `Car::HandleCarHitByObject_43F130` (`Source/Car.cpp:4091`) | `damage::weapon_damage` |
-| the impulse of a crash | `CarPhysics::ComputeCollisionImpulse_55F3B0` (`Source/CarPhysics.cpp:2229`) | `damage::wall_impulse`, `damage::car_impulse` |
+| the impulse of a crash | `CarPhysics::ComputeCollisionImpulse_55F3B0` (`Source/CarPhysics.cpp:2229`) | `renderer::car_response::compute_impulse` |
 
 The **anti strength** of the model comes from the `.gci` file of the city
 (`mAntiStrngth`, read in `src/cars.rs`).  Most cars of `nyc.gci` have 1.0, the
@@ -1006,10 +1052,10 @@ needs 40 hits for a normal car.
 
 `CarPhysics::ComputeCollisionImpulse_55F3B0` computes the impulse of the
 crash and `Car::ApplyImpactDamage_43D5D0` turns it into the damage of the
-car.  The rebuild computes the impulse of the crash into a wall
-(`1.25 * speed * mass`) and of the crash between two cars
-(`1.25 * speed / (1 / mass1 + 1 / mass2)`) in `renderer::car::crash_impulse`
-and applies it in `MapRenderer::impact_damage_car`
+car.  The rebuild computes the impulse of the crash the way the engine does
+(`renderer::car_response::compute_impulse`, with the bounce of the crash, the
+mass of the wall and the turn of the car around its centre of mass) and
+applies it in `MapRenderer::impact_damage_car`
 (`src/renderer/traffic.rs`).
 
 The place of the car that the crash hit is marked as well, so that the

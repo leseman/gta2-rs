@@ -1,6 +1,7 @@
 //! The tests of the cars: the driving, the damage, the fire and the wreck.
 
 use super::common::*;
+use crate::renderer::car::CarBox;
 use crate::renderer::peds::PedKind;
 use crate::renderer::powerups::{PowerUp, POWERUP_DURATION};
 use crate::renderer::traffic::arrows::{ROAD_DOWN, ROAD_LEFT};
@@ -293,6 +294,147 @@ fn the_car_drives_up_to_the_other_car() {
         "the car drives up to the other car: {}",
         car.y
     );
+    assert!(
+        car.y < 130.0,
+        "the car stops in front of the other car: {}",
+        car.y
+    );
+}
+
+/// The car slides along a wall instead of stopping dead.
+///
+/// The engine gives the car the impulse of the crash
+/// (`CarPhysics::HandleWorldCollision_55FD00`,
+/// `CarPhysics::ComputeCollisionImpulse_55F3B0`): the impulse is
+/// perpendicular to the wall, so the speed of the car along the wall is
+/// kept and the car drives on along the wall.
+#[test]
+fn the_car_slides_along_the_wall() {
+    let mut map = walkable_flat_map();
+    // A wall on the south face of the tiles (x, 129), for every x, so that
+    // the car can slide along it.
+    map.blocks.push(BlockInfo {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0x0400,
+        lid: 0,
+        arrows: 0,
+        slope_type: 0x03,
+    });
+    for x in 0..256 {
+        map.columns[129 * 256 + x] = Some(crate::map::Column {
+            height: 3,
+            offset: 1,
+            block_ids: vec![1, 2],
+        });
+    }
+    let mut renderer = renderer_with_drivable_car();
+    // The car drives to the south east, so it hits the wall at an angle.
+    renderer.parked_cars[0].rotation = 30.0;
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..40 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let car = &renderer.parked_cars[0];
+    // The car slides along the wall to the east.
+    assert!(car.x > 129.0, "the car slides along the wall: {}", car.x);
+    // The car stays in front of the wall.
+    assert!(
+        car.y < 130.0,
+        "the car stays in front of the wall: {}",
+        car.y
+    );
+}
+
+/// Two cars that hit each other push each other away.
+///
+/// `CarPhysics::HandleCarCollision_55FF20`: the crash gives both cars the
+/// impulse of the crash, the other way round, so the cars push each other
+/// away instead of stopping dead.
+#[test]
+fn two_cars_push_each_other_away() {
+    // Two cars of the same mass, a tile apart, that drive towards each
+    // other.
+    let mut first = test_car_physics();
+    first.place(128.5, 128.5, 0.0);
+    first.linvel = (0.0, 0.2);
+    let mut second = test_car_physics();
+    second.place(128.5, 129.5, 0.0);
+    second.linvel = (0.0, -0.2);
+    let first_box = CarBox {
+        x: 128.5,
+        y: 128.5,
+        angle: 0.0,
+        z: 2.0,
+        half_w: 0.25,
+        half_h: 0.5,
+    };
+    let second_box = CarBox {
+        x: 128.5,
+        y: 129.5,
+        angle: 0.0,
+        z: 2.0,
+        half_w: 0.25,
+        half_h: 0.5,
+    };
+    let crash =
+        crate::renderer::car_response::car_crash(1, &first, Some(&second), &first_box, &second_box);
+    crate::renderer::car_response::apply_impact(&mut first, &crash);
+    crate::renderer::car_response::apply_impact(&mut second, &crash.of_other_car());
+    // The first car is pushed to the north, away from the second one.
+    assert!(
+        first.linvel.1 < 0.0,
+        "the first car is pushed back: {:?}",
+        first.linvel
+    );
+    // The second car is pushed to the south, away from the first one.
+    assert!(
+        second.linvel.1 > 0.0,
+        "the second car is pushed away: {:?}",
+        second.linvel
+    );
+}
+
+/// The car of the player pushes the other car away.
+///
+/// The crash of two cars gives the other car the impulse of the crash
+/// (`CarPhysics::HandleCarCollision_55FF20`), so the other car is pushed
+/// away and does not stand still in the way of the player.
+#[test]
+fn the_car_pushes_the_other_car_away() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    // A car in front of the player's car, with the physics of a car that
+    // stands still.
+    let mut other = test_car(128.5, 130.5, 0.25, 0.5);
+    let mut other_physics = test_car_physics();
+    other_physics.place(128.5, 130.5, 0.0);
+    other.physics = Some(other_physics);
+    renderer.parked_cars.push(other);
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    // The other car is pushed to the south, away from the player's car.
+    let other_velocity = renderer.parked_cars[1]
+        .physics
+        .as_ref()
+        .expect("physics")
+        .linvel
+        .1;
+    assert!(
+        other_velocity > 0.0,
+        "the other car is pushed away: {other_velocity}"
+    );
+    // The car of the player stops in front of the other car.
+    let car = &renderer.parked_cars[0];
     assert!(
         car.y < 130.0,
         "the car stops in front of the other car: {}",

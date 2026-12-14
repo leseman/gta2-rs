@@ -14,18 +14,30 @@
 //! * `CarPhysics::BinarySearchCollisionTime_55C560` - the three steps of
 //!   bisection that find the moment of the collision;
 //! * `CarPhysics::ReplayAndDispatchCollision_55D290` - the car is left at
-//!   the last free step of the movement.
+//!   the last free step of the movement and the crash is dispatched;
+//! * `CarPhysics::ProcessCollisionAndClampVelocity_55F280` - the movement
+//!   of the tick: the car drives on with the rest of the tick after a
+//!   crash, and a car that cannot move at all is nudged away from the
+//!   obstacle and the movement is tried again.
 //!
 //! The movement of a car is linear - the velocity of the car and its
 //! rotation - so the rebuild does not move the car again and again: it puts
 //! the car at the part of the movement it is asked about.
 
-use crate::cars::physics::angle_delta;
 use crate::cars::CarPhysics;
 use crate::map::GmpMap;
 
-use super::car::{car_collision_blocks, Blocked, CarBox};
+use super::car::{collision_at, Blocked, CarBox};
+use super::car_response::{self, Crash};
 use super::traffic::ParkedCarSprite;
+
+/// The smallest part of the tick that the engine still moves
+/// (`kFP16Eighth`).
+const EIGHTH: f32 = 1.0 / 8.0;
+
+/// The number of things a car may hit in one tick (`max_hits` in
+/// `CarPhysics::StepMovementAndCollisions_55E470`).
+const MAX_HITS: usize = 2;
 
 /// `CarPhysics::ComputeRequiredSweepSteps_55A6A0`: how many steps the
 /// sweep of the movement needs.
@@ -55,28 +67,210 @@ pub(in crate::renderer) fn min_dimension(half_w: f32, half_h: f32) -> f32 {
     2.0 * half_w.min(half_h)
 }
 
-/// `CarPhysics::SweepTestMovementForCollision_55C3B0` with
-/// `CarPhysics::BinarySearchCollisionTime_55C560`.
+/// `CarPhysics::ProcessCollisionAndClampVelocity_55F280` and
+/// `CarPhysics::StepMovementAndCollisions_55E470`: the movement of a car
+/// and the crashes of the tick.
 ///
-/// `physics` is the car after its step - the movement of the tick is done -
-/// and `old` is the place of the car before the movement.  When the car
-/// hits something, it is left at the part of the movement just before the
-/// collision and the collision is returned; when it hits nothing, the car
-/// stays at the end of its movement and `None` is returned.
-pub(in crate::renderer) fn sweep_movement(
-    cars: &[ParkedCarSprite],
+/// The car is moved in small steps and every step is tested
+/// (`CarPhysics::SweepTestMovementForCollision_55C3B0`).  When a step hits
+/// something, the engine leaves the car just before the collision, gives
+/// the car the impulse of the crash
+/// (`CarPhysics::ReplayAndDispatchCollision_55D290`) and lets the car drive
+/// on with the rest of the tick.
+///
+/// A car that cannot move at all is nudged away from the obstacle
+/// (`CarPhysics::ApplyMovementCommand_55F240`) and the movement is tried
+/// again.
+///
+/// `old` is the place of the car before the movement of the tick; the
+/// crashes of the tick are added to `crashes`.
+pub(in crate::renderer) fn move_and_collide(
+    cars: &mut [ParkedCarSprite],
     map: &GmpMap,
     index: usize,
     physics: &mut CarPhysics,
     old: CarBox,
-) -> Option<Blocked> {
-    let dx = physics.x - old.x;
-    let dy = physics.y - old.y;
-    let turn = angle_delta(old.angle, physics.theta);
+    crashes: &mut Vec<Crash>,
+) {
+    // The car is at the end of its movement; the sweep starts at the place
+    // the car had before the movement (`restore_saved_physics_state`).
+    physics.x = old.x;
+    physics.y = old.y;
+    physics.theta = old.angle;
+
+    // `CarPhysics::ProcessCollisionAndClampVelocity_55F280`.
+    let mut nudged = false;
+    loop {
+        // `sRemainingTimeStep = kFpOne`.
+        let mut remaining = 1.0;
+        let mut collided = false;
+        let mut last: Option<Crash> = None;
+        // `CarPhysics::StepMovementAndCollisions_55E470`.
+        let mut hits = 0;
+        while remaining >= EIGHTH {
+            // `save_physics_state()` and `ApplyMovementStep(kFpOne)`.
+            let start = CarBox {
+                x: physics.x,
+                y: physics.y,
+                angle: physics.theta,
+                z: physics.z,
+                half_w: old.half_w,
+                half_h: old.half_h,
+            };
+            let dx = physics.linvel.0 * remaining;
+            let dy = physics.linvel.1 * remaining;
+            let turn = physics.ang_vel.to_degrees() * remaining;
+            physics.x += dx;
+            physics.y += dy;
+            physics.theta = (physics.theta + turn).rem_euclid(360.0);
+
+            // `SweepTestMovementForCollision` and
+            // `BinarySearchCollisionTime`.
+            let mut free = 1.0;
+            if let Some((blocked, free_fraction, hit_fraction)) =
+                sweep_test(cars, map, index, &start, dx, dy, turn)
+            {
+                collided = true;
+                free = free_fraction;
+                // `ReplayAndDispatchCollision`: the car is left just before
+                // the collision and the crash is dispatched.
+                place_at(physics, &start, dx, dy, turn, free);
+                let crash = dispatch(cars, physics, &start, dx, dy, turn, hit_fraction, blocked);
+                crashes.push(crash);
+                last = Some(crash);
+            }
+
+            // `sRemainingTimeStep = sRemainingTimeStep * (1 - no_hit_step)`.
+            remaining *= 1.0 - free;
+            hits += 1;
+            if hits >= MAX_HITS {
+                break;
+            }
+        }
+
+        if nudged {
+            // The car was nudged away from the obstacle and the movement was
+            // tried again: a car that still cannot move stops.
+            if remaining == 1.0 {
+                physics.linvel = (0.0, 0.0);
+                physics.ang_vel = 0.0;
+            }
+            break;
+        }
+
+        // The car drove on, or it hit something and could still move: the
+        // engine stops here.
+        if remaining != 1.0 || !collided {
+            break;
+        }
+
+        // `CarPhysics::IsAccelerationOrReverseOn_55A180`: only a car that
+        // drives is nudged away from the obstacle.
+        if !physics.forward_gas && !physics.backward_gas {
+            break;
+        }
+
+        // `CarPhysics::ApplyMovementCommand_55F240`.
+        let Some(crash) = last else {
+            break;
+        };
+        if !car_response::apply_movement_command(physics, &crash) {
+            break;
+        }
+        nudged = true;
+    }
+}
+
+/// `CarPhysics::ReplayAndDispatchCollision_55D290` and
+/// `CarPhysics::DispatchCollision_55CA70`: the crash of the car is
+/// dispatched to the wall or to the other car, and the impulse of the crash
+/// is given to the cars.
+#[allow(clippy::too_many_arguments)]
+fn dispatch(
+    cars: &mut [ParkedCarSprite],
+    physics: &mut CarPhysics,
+    start: &CarBox,
+    dx: f32,
+    dy: f32,
+    turn: f32,
+    hit_fraction: f32,
+    blocked: Blocked,
+) -> Crash {
+    match blocked {
+        Blocked::Wall(face) => {
+            // The car is left just before the collision: the shape of the
+            // car at that place is the shape that hit the wall.
+            let car = CarBox {
+                x: physics.x,
+                y: physics.y,
+                angle: physics.theta,
+                z: physics.z,
+                half_w: start.half_w,
+                half_h: start.half_h,
+            };
+            let crash = car_response::wall_crash(physics, &car, &face);
+            car_response::apply_impact(physics, &crash);
+            crash
+        }
+        Blocked::Car(other) => {
+            // The point of the crash is the point where the shapes of the
+            // two cars meet: the car is at the place of the collision.
+            let at_hit = CarBox {
+                x: start.x + dx * hit_fraction,
+                y: start.y + dy * hit_fraction,
+                angle: (start.angle + turn * hit_fraction).rem_euclid(360.0),
+                z: physics.z,
+                half_w: start.half_w,
+                half_h: start.half_h,
+            };
+            let Some(other_car) = cars.get(other) else {
+                // The other car is gone: the crash is over.
+                return Crash {
+                    blocked,
+                    normal: (0.0, 0.0),
+                    point: (physics.x, physics.y),
+                    impulse: (0.0, 0.0),
+                    other_impulse: (0.0, 0.0),
+                };
+            };
+            let other_box = CarBox {
+                x: other_car.x,
+                y: other_car.y,
+                angle: other_car.rotation,
+                z: other_car.z,
+                half_w: other_car.half_w,
+                half_h: other_car.half_h,
+            };
+            let other_physics = other_car.physics.as_ref();
+            let crash = car_response::car_crash(other, physics, other_physics, &at_hit, &other_box);
+            // The impulse of the crash is given to both cars.
+            car_response::apply_impact(physics, &crash);
+            if let Some(other_physics) = cars[other].physics.as_mut() {
+                car_response::apply_impact(other_physics, &crash.of_other_car());
+            }
+            crash
+        }
+    }
+}
+
+/// `CarPhysics::SweepTestMovementForCollision_55C3B0` with
+/// `CarPhysics::BinarySearchCollisionTime_55C560`.
+///
+/// The thing the car hit, the last free part of the movement and the part
+/// of the movement that hit something.
+fn sweep_test(
+    cars: &[ParkedCarSprite],
+    map: &GmpMap,
+    index: usize,
+    start: &CarBox,
+    dx: f32,
+    dy: f32,
+    turn: f32,
+) -> Option<(Blocked, f32, f32)> {
     let steps = required_sweep_steps(
         dx.abs().max(dy.abs()),
         turn,
-        min_dimension(old.half_w, old.half_h),
+        min_dimension(start.half_w, start.half_h),
     );
 
     // The last part of the movement that was free and the first part that
@@ -90,8 +284,8 @@ pub(in crate::renderer) fn sweep_movement(
         // and tests the whole movement after them.
         for step in 1..=steps as i32 {
             let fraction = step_size * step as f32;
-            place_at(physics, &old, dx, dy, turn, fraction);
-            if let Some(blocked) = collision_at(cars, map, index, &old, physics) {
+            let at = place(start, dx, dy, turn, fraction);
+            if let Some(blocked) = collision_at(cars, map, index, start, &at) {
                 hit = Some((fraction, blocked));
                 break;
             }
@@ -101,8 +295,8 @@ pub(in crate::renderer) fn sweep_movement(
 
     if hit.is_none() {
         // The engine always tests the whole movement.
-        place_at(physics, &old, dx, dy, turn, 1.0);
-        if let Some(blocked) = collision_at(cars, map, index, &old, physics) {
+        let at = place(start, dx, dy, turn, 1.0);
+        if let Some(blocked) = collision_at(cars, map, index, start, &at) {
             hit = Some((1.0, blocked));
         } else {
             free = 1.0;
@@ -116,56 +310,38 @@ pub(in crate::renderer) fn sweep_movement(
     // part that hit something.
     for _ in 0..3 {
         let middle = (free + hit_fraction) / 2.0;
-        place_at(physics, &old, dx, dy, turn, middle);
-        if collision_at(cars, map, index, &old, physics).is_some() {
+        let at = place(start, dx, dy, turn, middle);
+        if collision_at(cars, map, index, start, &at).is_some() {
             hit_fraction = middle;
         } else {
             free = middle;
         }
     }
 
-    // The car stops just before the collision
-    // (`CarPhysics::ReplayAndDispatchCollision_55D290`: the car is left at
-    // the last free part of the movement).
-    place_at(physics, &old, dx, dy, turn, free);
-    Some(blocked)
+    Some((blocked, free, hit_fraction))
 }
 
-/// Put the car at a part of its movement.
+/// The place of the car at a part of its movement.
 ///
 /// The engine restores the saved state of the car and moves it again for
 /// every step of the sweep (`save_physics_state`,
 /// `CarPhysics::ApplyMovementStep_560F20`).
-fn place_at(physics: &mut CarPhysics, old: &CarBox, dx: f32, dy: f32, turn: f32, fraction: f32) {
-    physics.x = old.x + dx * fraction;
-    physics.y = old.y + dy * fraction;
-    physics.theta = (old.angle + turn * fraction).rem_euclid(360.0);
+fn place(start: &CarBox, dx: f32, dy: f32, turn: f32, fraction: f32) -> CarBox {
+    CarBox {
+        x: start.x + dx * fraction,
+        y: start.y + dy * fraction,
+        angle: (start.angle + turn * fraction).rem_euclid(360.0),
+        z: start.z,
+        half_w: start.half_w,
+        half_h: start.half_h,
+    }
 }
 
-/// What does the car hit at its place?
-///
-/// `CarPhysics::TestCollision_55C150`: the walls of the map
-/// (`Sprite::CheckSpriteMovementRegion_5A2500`) and the other sprites of
-/// the world (`Sprite::QuerySpriteCollision`).
-fn collision_at(
-    cars: &[ParkedCarSprite],
-    map: &GmpMap,
-    index: usize,
-    old: &CarBox,
-    physics: &CarPhysics,
-) -> Option<Blocked> {
-    let new = CarBox {
-        x: physics.x,
-        y: physics.y,
-        angle: physics.theta,
-        z: physics.z,
-        half_w: old.half_w,
-        half_h: old.half_h,
-    };
-    match car_collision_blocks(cars, map, index, *old, new) {
-        Blocked::Nothing => None,
-        blocked => Some(blocked),
-    }
+/// Put the car at a part of its movement.
+fn place_at(physics: &mut CarPhysics, start: &CarBox, dx: f32, dy: f32, turn: f32, fraction: f32) {
+    physics.x = start.x + dx * fraction;
+    physics.y = start.y + dy * fraction;
+    physics.theta = (start.angle + turn * fraction).rem_euclid(360.0);
 }
 
 #[cfg(test)]
