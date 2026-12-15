@@ -27,7 +27,7 @@
 use crate::cars::CarPhysics;
 use crate::map::GmpMap;
 
-use super::car::{collision_at, Blocked, CarBox};
+use super::car::{collision_at, standing_physics, Blocked, CarBox};
 use super::car_response::{self, Crash};
 use super::traffic::ParkedCarSprite;
 
@@ -84,8 +84,11 @@ pub(in crate::renderer) fn min_dimension(half_w: f32, half_h: f32) -> f32 {
 ///
 /// `old` is the place of the car before the movement of the tick; the
 /// crashes of the tick are added to `crashes`.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::renderer) fn move_and_collide(
     cars: &mut [ParkedCarSprite],
+    sty_file: &crate::sty::StyFile,
+    model_physics: &crate::cars::CarInfoTable,
     map: &GmpMap,
     index: usize,
     physics: &mut CarPhysics,
@@ -105,6 +108,9 @@ pub(in crate::renderer) fn move_and_collide(
         let mut remaining = 1.0;
         let mut collided = false;
         let mut last: Option<Crash> = None;
+        // The cars the car hit in this tick (`hit_sprites` in
+        // `CarPhysics::StepMovementAndCollisions_55E470`).
+        let mut hit_cars: Vec<usize> = Vec::new();
         // `CarPhysics::StepMovementAndCollisions_55E470`.
         let mut hits = 0;
         while remaining >= EIGHTH {
@@ -131,11 +137,37 @@ pub(in crate::renderer) fn move_and_collide(
                 sweep_test(cars, map, index, &start, dx, dy, turn)
             {
                 collided = true;
+                // `StepMovementAndCollisions`: a car that hits the same car
+                // twice in one tick stops.  The car is put back to the place
+                // it had before the movement
+                // (`restore_saved_physics_state`) and the crash is not
+                // dispatched a second time - the other car would take the
+                // damage of the crash twice.
+                if let Blocked::Car(other) = blocked {
+                    if hit_cars.contains(&other) {
+                        physics.x = start.x;
+                        physics.y = start.y;
+                        physics.theta = start.angle;
+                        break;
+                    }
+                    hit_cars.push(other);
+                }
                 free = free_fraction;
                 // `ReplayAndDispatchCollision`: the car is left just before
                 // the collision and the crash is dispatched.
                 place_at(physics, &start, dx, dy, turn, free);
-                let crash = dispatch(cars, physics, &start, dx, dy, turn, hit_fraction, blocked);
+                let crash = dispatch(
+                    cars,
+                    sty_file,
+                    model_physics,
+                    physics,
+                    &start,
+                    dx,
+                    dy,
+                    turn,
+                    hit_fraction,
+                    blocked,
+                );
                 crashes.push(crash);
                 last = Some(crash);
             }
@@ -188,6 +220,8 @@ pub(in crate::renderer) fn move_and_collide(
 #[allow(clippy::too_many_arguments)]
 fn dispatch(
     cars: &mut [ParkedCarSprite],
+    sty_file: &crate::sty::StyFile,
+    model_physics: &crate::cars::CarInfoTable,
     physics: &mut CarPhysics,
     start: &CarBox,
     dx: f32,
@@ -233,15 +267,49 @@ fn dispatch(
                     other_impulse: (0.0, 0.0),
                 };
             };
+            let (
+                other_x,
+                other_y,
+                other_rotation,
+                other_z,
+                other_half_w,
+                other_half_h,
+                other_model,
+                other_has_trailer,
+            ) = (
+                other_car.x,
+                other_car.y,
+                other_car.rotation,
+                other_car.z,
+                other_car.half_w,
+                other_car.half_h,
+                other_car.model,
+                other_car.trailer_link.is_some(),
+            );
+            // `CarPhysics::HandleCarCollision_55FF20`: the other car gets
+            // its physics before the crash is computed, so that the mass and
+            // the speed of the other car are the ones of its model
+            // (`Car::SetupOwnCarPhysicsAndSpriteBinding`, reG2
+            // `Source/Car.cpp:3083`).  A car of the level script has no
+            // physics until it is hit for the first time.
+            if cars[other].physics.is_none() {
+                if let Some(mut other_physics) =
+                    standing_physics(sty_file, model_physics, other_model, other_has_trailer)
+                {
+                    other_physics.place(other_x, other_y, other_rotation);
+                    other_physics.z = other_z;
+                    cars[other].physics = Some(other_physics);
+                }
+            }
             let other_box = CarBox {
-                x: other_car.x,
-                y: other_car.y,
-                angle: other_car.rotation,
-                z: other_car.z,
-                half_w: other_car.half_w,
-                half_h: other_car.half_h,
+                x: other_x,
+                y: other_y,
+                angle: other_rotation,
+                z: other_z,
+                half_w: other_half_w,
+                half_h: other_half_h,
             };
-            let other_physics = other_car.physics.as_ref();
+            let other_physics = cars[other].physics.as_ref();
             let crash = car_response::car_crash(other, physics, other_physics, &at_hit, &other_box);
             // The impulse of the crash is given to both cars.
             car_response::apply_impact(physics, &crash);

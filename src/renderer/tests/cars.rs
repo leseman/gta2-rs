@@ -945,6 +945,166 @@ fn the_car_pushes_the_other_car_away() {
     );
 }
 
+/// A car of the level script that is hit gets its physics and is pushed
+/// away.
+///
+/// The engine gives every car a physics (`Car::Car_4395B0`), also the cars
+/// of the level script that nobody drives: a car without a driver is in the
+/// state 1 of the state machine of the engine (`CarPhysics::
+/// ProcessCarPhysicsStateMachine_562FE0`, reG2
+/// `Source/CarPhysics.cpp:3743`).  It has no gas and no steering, but a
+/// crash pushes it away, so the cars of the world can drive apart.
+#[test]
+fn a_parked_car_is_pushed_away_and_takes_the_same_damage() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    // A car of the level script in front of the player's car: it has no
+    // physics until it is hit (`Car::SetupOwnCarPhysicsAndSpriteBinding`,
+    // reG2 `Source/Car.cpp:3083`).
+    renderer.parked_cars.push(test_car(128.5, 130.5, 0.25, 0.5));
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    // The car that was hit has a physics now.
+    assert!(
+        renderer.parked_cars[1].physics.is_some(),
+        "the car that was hit has a physics"
+    );
+    // The car is pushed to the south, away from the player's car.
+    assert!(
+        renderer.parked_cars[1].y > 130.5,
+        "the car is pushed away: {}",
+        renderer.parked_cars[1].y
+    );
+    // Both cars of the crash take the same damage
+    // (`CarPhysics::HandleCarCollision_55FF20`).
+    assert_eq!(
+        renderer.parked_cars[0].damage.damage, renderer.parked_cars[1].damage.damage,
+        "both cars of the crash take the same damage"
+    );
+}
+
+/// A bump does not set the cars on fire.
+///
+/// The defect of the rebuild was that the car of the player pushed into the
+/// same parked car on every tick: the damage of the crash grew until the
+/// car caught fire and exploded.  The cars drive apart after the crash, so
+/// the damage of a bump stays small.
+#[test]
+fn a_bump_does_not_set_the_cars_on_fire() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    renderer.parked_cars.push(test_car(128.5, 130.5, 0.25, 0.5));
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    // Four seconds of driving into the parked car.
+    for _ in 0..120 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    for (index, car) in renderer.parked_cars.iter().enumerate() {
+        assert!(
+            car.damage.damage < crate::cars::damage::FIRE_DAMAGE,
+            "the car {index} does not burn: {}",
+            car.damage.damage
+        );
+        assert!(!car.damage.is_burning(), "the car {index} does not burn");
+    }
+}
+
+/// The cars drive apart after a crash.
+///
+/// The parked car is pushed away and it coasts to a stop
+/// (`CarPhysics::ProcessCarPhysicsStateMachine_562FE0`, the state 1 of the
+/// engine), so the car of the player does not hit it again and again.
+#[test]
+fn the_cars_drive_apart_after_a_crash() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    renderer.parked_cars.push(test_car(128.5, 130.5, 0.25, 0.5));
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let distance = renderer.parked_cars[1].y - renderer.parked_cars[0].y;
+    // The cars are further apart than the length of the two cars.
+    assert!(
+        distance > 1.0,
+        "the cars drive apart: the distance is {distance}"
+    );
+}
+
+/// The car of the player and a traffic car push each other away.
+///
+/// `CarPhysics::HandleCarCollision_55FF20`: the crash gives both cars the
+/// impulse of the crash, the other way round, so the cars drive apart and
+/// both of them take the damage of the crash.
+#[test]
+fn the_player_and_a_traffic_car_push_each_other_away() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = Arc::new(style_with_car_info(13, 32, 64, 20, -14));
+    renderer.set_model_physics(vec![handling_of(13)]);
+    // The car of the player drives to the west.
+    let mut player_car = test_car(108.5, 121.5, 0.25, 0.5);
+    player_car.rotation = 270.0;
+    renderer.parked_cars.push(player_car);
+    renderer.set_player(108.5, 121.5, 2.0, 270.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+    // A traffic car that stands in front of the car of the player.
+    renderer
+        .parked_cars
+        .push(traffic_car(106.5, 121.5, 0.25, 0.5, ROAD_LEFT));
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    // The state of the cars in the tick of the crash.
+    let mut crash: Option<(f32, f32)> = None;
+    for _ in 0..60 {
+        renderer.update_world(&map, 1.0 / 30.0);
+        if crash.is_none() && renderer.parked_cars[0].damage.damage > 0 {
+            let player = &renderer.parked_cars[0];
+            let traffic = &renderer.parked_cars[1];
+            crash = Some((
+                player.physics.as_ref().expect("physics").linvel.0,
+                traffic.physics.as_ref().expect("physics").linvel.0,
+            ));
+        }
+    }
+    let player = &renderer.parked_cars[0];
+    let traffic = &renderer.parked_cars[1];
+    // The traffic car is pushed to the west, away from the car of the
+    // player: it drives faster than the car of the player after the crash.
+    let (player_speed, traffic_speed) = crash.expect("the cars crashed");
+    assert!(
+        traffic_speed < player_speed,
+        "the traffic car is pushed away: {traffic_speed} < {player_speed}"
+    );
+    // Both cars take the same damage.
+    assert_eq!(
+        player.damage.damage, traffic.damage.damage,
+        "both cars of the crash take the same damage"
+    );
+    // A bump does not set the cars on fire.
+    assert!(
+        player.damage.damage < crate::cars::damage::FIRE_DAMAGE,
+        "the cars do not burn: {}",
+        player.damage.damage
+    );
+}
+
 /// The down key is the reverse gear of a car that stands still.
 ///
 /// `CarPhysics::HandleUserInputs_55A860`: while the car stands still, the
@@ -2160,8 +2320,21 @@ fn the_ped_waits_at_the_door_of_a_car_that_drives() {
     assert_eq!(renderer.toggle_car(&map), Some(true));
 
     // The ped walks to the door of the car and waits there.
+    //
+    // A car that nobody drives keeps its speed and coasts away
+    // (`CarPhysics::ProcessCarPhysicsStateMachine_562FE0`, the state 1 of
+    // the engine), so the test puts the car back in place after every tick:
+    // the test is about the door of a car that drives, not about a car that
+    // drives away.
     for _ in 0..40 {
         renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        let car = &mut renderer.parked_cars[0];
+        car.x = 108.5;
+        car.y = 121.5;
+        if let Some(physics) = car.physics.as_mut() {
+            physics.place(108.5, 121.5, 0.0);
+            physics.linvel = (0.0, 0.25);
+        }
     }
     let player = renderer.player().expect("the player");
     assert!(!player.in_car, "the ped waits at the door of the car");

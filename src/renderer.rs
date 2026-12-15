@@ -47,6 +47,7 @@ mod camera;
 mod car;
 mod car_collision;
 mod car_response;
+mod car_standing;
 mod car_sweep;
 mod combat;
 mod hud;
@@ -1423,6 +1424,11 @@ impl MapRenderer {
             // The cars that exploded count down to their wreck
             // (`Car::CountDownToWreck_441360`).
             self.count_down_wrecks();
+            // The cars that nobody drives are simulated on the logic tick,
+            // like every other car of the world (`Car::ServicePhysics_442190`).
+            // They are the oldest cars of the pool of the engine, so they
+            // are serviced before the car of the player.
+            self.move_standing_cars(gmp_map);
             // The car of the player drives on the logic tick, like every
             // other car of the world (`Car::ServicePhysics_442190`).
             self.drive_player_car(gmp_map);

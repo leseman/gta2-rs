@@ -70,6 +70,10 @@ Traffic is a **partial implementation**, not an engine-faithful one:
   on with the rest of the tick: a car that hits a wall at an angle slides
   along it and two cars that hit each other push each other away
   (`docs/game-re.md` §37.20).
+- The **cars that nobody drives are simulated** (Phase 3): a car of the level
+  script gets its physics when it is hit, it keeps its speed, it rolls down a
+  slope and a crash pushes it away, so the cars of the world drive apart
+  instead of sticking to each other (`docs/game-re.md` §37.27).
 - The **damage of the cars is the engine's damage** (Phase 5): the damage is
   the 16 bit value of the engine (0..32000), scaled with the anti strength
   of the model of the `.gci` file, the car catches fire at 16000, burns bigger
@@ -89,7 +93,7 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 729 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 733 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -132,7 +136,7 @@ The phases below add their files to the same place:
 | `CARI` data | Implemented (read) | `sty.rs`, `src/cars.rs`, `src/cars/doors.rs` | The `CARI` fields `passengers`, `wreck`, wheel/window offsets, `info_flags_2`, `doors`, remaps and flags are read; which are *used* by the game is per feature.  The bits of `info_flags` and `info_flags_2` have the names of the engine (`CarInfoFlag`, `CarInfoFlag2`), and the doors are used when the player gets in and out of a car. |
 | Script parked cars | Implemented | `scr.rs`, `renderer.rs`, `cars/trailer.rs` | The scripted trailer field `mTrailerId` at offset `0x1E` is parsed and it is used: `-1` is no trailer, `-2` is a small car (half the size) and any other value is the model of the trailer, which is spawned behind the cab (`CarManager::SpawnCabAndTrailer`). |
 | Base sprite + remap rendering | Implemented | `mesh.rs:613-657`, `player/render.rs`, `sty/deltas.rs`, `sty/sprites.rs` | The dents, the doors and the broken lights of a damaged car are drawn: the deltas of the style file (`DELX`/`DELS`) are merged into the picture of the car (`DamageAreaFlags::ApplyDamageDeltas_48F820`). |
-| Car collision footprint | Implemented | `renderer/car_collision.rs`, `renderer/car.rs`, `renderer/car_sweep.rs`, `renderer/car_response.rs`, `peds.rs`, `docs/game-re.md:2819-2830` | The cars use the rotated box of the `CARI` footprint against the faces of the map (`Map_0x370::IsTileBlockedForSprite_4E1E00`) and against each other (the separating axis theorem, `Sprite::IntersectsRectSAT`); the movement of a car is swept (`CarPhysics::SweepTestMovementForCollision_55C3B0`), so a car stops just before the collision instead of jumping back, and the crash gives the car the impulse of the crash (`CarPhysics::ComputeCollisionImpulse_55F3B0`), so a car slides along a wall and two cars push each other away (`CarPhysics::HandleWorldCollision_55FD00`, `CarPhysics::HandleCarCollision_55FF20`).  The sound of the crash (`CollisionSoundQueue`) and the crash into a ped or an object (`CarPhysics::ProcessPedImpact`, `HandleObjectCollision_5606C0`) are not ported. |
+| Car collision footprint | Implemented | `renderer/car_collision.rs`, `renderer/car.rs`, `renderer/car_sweep.rs`, `renderer/car_response.rs`, `peds.rs`, `docs/game-re.md:2819-2830` | The cars use the rotated box of the `CARI` footprint against the faces of the map (`Map_0x370::IsTileBlockedForSprite_4E1E00`) and against each other (the separating axis theorem, `Sprite::IntersectsRectSAT`); the movement of a car is swept (`CarPhysics::SweepTestMovementForCollision_55C3B0`), so a car stops just before the collision instead of jumping back, and the crash gives the car the impulse of the crash (`CarPhysics::ComputeCollisionImpulse_55F3B0`), so a car slides along a wall and two cars push each other away (`CarPhysics::HandleWorldCollision_55FD00`, `CarPhysics::HandleCarCollision_55FF20`).  The sound of the crash (`CollisionSoundQueue`) and the crash into a ped or an object (`CarPhysics::ProcessPedImpact`, `HandleObjectCollision_5606C0`) are not ported.  The cars that nobody drives are simulated as well (`src/renderer/car_standing.rs`): a car of the level script gets its physics when it is hit, it keeps its speed and a crash pushes it away, so the cars drive apart (`docs/game-re.md` §37.27). |
 | Enter/exit | Partial | `renderer.rs`, `cars/doors.rs`, `cars/door_alignment.rs`, `renderer/car.rs`, `renderer/player/car.rs` | `car_near` is the nearest car in front of the ped within four tiles (`CarManager::GetNearestFrontVehicle_445210`; the rebuild has no sprite grid); the **animation of the ped at the door of the car is the engine's animation** (`Char_Anim_state::Entering_Car_6` and `Char_Anim_state::Exiting_Car_7` with `CarDoorAlignmentSolver`, reG2 `Source/Ped.cpp:214`): the ped walks to the door, climbs into the car, the door opens in the tick of the engine and closes at the end of the animation of getting out (`docs/game-re.md` §37.22); the **walk to the door** is the engine's walk too (`Ped::EnterCarStateMachine_46BDC0`): the ped snaps its rotation to the direction of the car and runs straight to it with the run speed of the engine (`Char::UpdateFleeOrRunning_5504F0`: `bSnapRotation` for a ped that is going to enter a car), the ped runs into the car and the animation of getting in starts when the ped is at the car (`kFpFiveThirtySeconds` = 5/32 of a tile away from the middle of the car), the distance is the one of a square (`gDistanceToTarget`), a movement key cancels the walk (`Player::DoPedControlInputs_566C80`), the camera follows the ped while it walks and the car while the ped climbs in or out (`Camera::UpdateFollowPedCamera_436540`), the ped gives up when the car is more than four tiles away (`kFpFour`) and the door of a car that drives cannot be used (`Ped::FindUsableCarDoor_467090`, `kFpPoint2`), so the ped waits at the door of such a car - the walk of the rebuild is straight (the engine's ped uses a pathfinder), the ped runs to a car that drives too fast (the engine's ped gives up on it at once) and a car that drives away from its driver is taken at once; the doors of the car are used for the exit (`Car::GetDoorWorldPosition_43b5a0`, `Ped::ExitCarStateMachine_46C250`), a car whose doors are all blocked cannot be entered (`Car::IsDoorAccessible_43AFE0`) and the player may not leave a car that drives (`Car::CanExitCar_43AF10`); `Car::CanBeEnteredByPed` (`can_be_entered_by_ped`, called from `toggle_car`): an emergency driver (`mThreatReaction` `react_as_emergency_1`) keeps the player out unless `Car::IsMediCar`; `Car::IsDoorLockedForPed` (`mDoorLock`) cannot refuse a car - no `mDoorLock` in the rebuild; `mIsMaxDamage` (`ParkedCarSprite::health == 0`, `Car::IsEnterable`), `mIsCarInAir` (`mSurfaceType == air_surface_6`, `Car::IsCarInAir`), `mIsTrailerInfo`, `mHasSpriteZoom`, `mIsDeactivated`, train checks; `mHasSpriteZoom`, `mIsDeactivated`, train checks not ported.  The player takes a car away from its driver (`hijack_car`): the AI of the car is gone, the car keeps its speed and the driver gets out of a door and runs away. |
 | Trailers | Implemented (core) | `src/cars/trailer.rs`, `src/cars/physics.rs`, `src/renderer/car.rs`, `src/renderer.rs`, `docs/game-re.md` §37.26 | The trailer is a second ordinary car with its own picture, its own model and its own damage; the cab and the trailer are kept together in a small relationship object (`Trailer`), the cab owns the physics and the place of the trailer is derived from the place of the cab on every tick (`Trailer::UpdateTrailerAlignment_407CE0`), the pair drives with the combined mass, inertia and centre of mass of the engine (`CarPhysics::CalculateMass_559FF0`), the truck cab that pulls a trailer drives with the handling of `TRUKCAB2` (`Car::GetCarModelForPhysics_43A850`) and the truck of the player picks up a trailer that stands near its hitch (`Car::TryHitchTrailer_442810`).  The trailer cannot be entered (`Car::IsEnterable_445360`).  The traffic of the rebuild does not pull trailers yet, and the detaching of a trailer (`Car::FlashAndDetachTrailer_4418B0`) is not ported. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; the two counters of the engine (`mRecycledCars`, `mProtoRecycledCars`), the five cases of `MakeTrafficForCurrCamera` and the fallback `SpawnTrafficCarFacing` are in; the police cars of the engine (`TryBeginRoadblock`, the police crews) are not. |
@@ -479,6 +483,35 @@ The first ten defects were found by the review of the traffic; the ones with a
     high).  The engine also kept playing behind the menus of the running
     game, where the world is silent.  The fixes are in `src/game/mixer.rs`
     and `src/game/audio.rs`; see `docs/game-re.md` §37.24 and §37.25.
+
+27. **[fixed] Two cars that touch each other get stuck, catch fire and
+    explode.**
+    The rebuild gave no physics to the cars that nobody drives
+    (`ParkedCarSprite::physics` was `None` and such a car was never
+    simulated), so the car of the player pushed into the same parked car on
+    **every** tick: every tick was a crash with damage (the impulse times
+    200), and the damage grew until the car caught fire (16000) and exploded
+    (32000).  The engine gives a car a physics when it is hit
+    (`Car::SetupCarPhysicsAndSpriteBindingWithTrailer_43BCA0`, reG2
+    `Source/Car.cpp:3101`) or when somebody drives it
+    (`Car::InitCarAIControl_440590`), and a car without a driver is in the
+    state 1 of the state machine of the engine
+    (`CarPhysics::ProcessCarPhysicsStateMachine_562FE0`, reG2
+    `Source/CarPhysics.cpp:3725`): no gas, no steering, but the car keeps its
+    speed and a crash pushes it away, so the cars drive apart.  The engine
+    also gives **both** cars of a crash the damage of the crash
+    (`CarPhysics::HandleCarCollision_55FF20`, reG2
+    `Source/CarPhysics.cpp:2628` and `:2652`) and it crashes only once when a
+    car hits the same car twice in one tick
+    (`CarPhysics::StepMovementAndCollisions_55E470`, reG2
+    `Source/CarPhysics.cpp:1944`).
+    The rebuild now simulates the cars that nobody drives
+    (`MapRenderer::move_standing_cars`, `src/renderer/car_standing.rs`),
+    gives both cars of a crash the damage, and crashes once per contact.
+    The physics of a car without a driver that stands still for 20 ticks is
+    freed again, like the engine does
+    (`Car::ServicePhysics_442190`, reG2 `Source/Car.cpp:5439`).
+    See `docs/game-re.md` §37.27.
 
 ## Phased plan
 

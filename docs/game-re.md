@@ -5784,8 +5784,94 @@ handling of the truck that pulls a trailer, the hitching of the trailer that
 stands near the hitch of the truck, the pull of a trailer that is too far
 away and the flag of a detached trailer).
 
-## 38. The credits roll **[implemented in gta2-rs]**
+### 37.27 Two cars that touch each other
 
+The user found that two cars that touch each other get stuck, catch fire and
+explode.  The reason is a rule of the engine that the rebuild did not have:
+**a car without a driver is a car with a physics**.
+
+#### The physics of a car without a driver
+
+The physics of a car is not there from the start: it is allocated when the car
+is hit (`Car::SetupCarPhysicsAndSpriteBindingWithTrailer_43BCA0`, reG2
+`Source/Car.cpp:3101`, called from `CarPhysics::HandleCarCollision_55FF20`,
+reG2 `Source/CarPhysics.cpp:2541`) or when somebody drives it
+(`Car::InitCarAIControl_440590`, reG2 `Source/Car.cpp:4272`).  A car of the
+level script that nobody has touched yet has no physics at all.
+
+A car that **has** a physics is serviced on every tick, whoever drives it:
+
+* `CarManager::CarsService_446790` (reG2 `Source/Car.cpp:1659`) walks the pool
+  of the cars (`gCar_BC_Pool->mPool.UpdatePool()`);
+* every car of the pool calls `Car::Service_442190`, which calls
+  `Car::ServicePhysics_442190` (reG2 `Source/Car.cpp:5439`);
+* that calls `CarPhysics::ProcessCarPhysicsStateMachine_562FE0` (reG2
+  `Source/CarPhysics.cpp:3708`).
+
+A car without a driver is in the **state 1** of that state machine (reG2
+`Source/CarPhysics.cpp:3725`): the pedals are free and the steering wheel
+stands still, but the car keeps its speed, it rolls down a slope and a crash
+pushes it away.  That is what lets the cars of the world drive apart after a
+crash.
+
+When the car without a driver stands still for 20 ticks
+(`CarPhysics::UpdateLastMovementTimer_562FA0`, reG2
+`Source/CarPhysics.cpp:3687`), the engine **frees** its physics
+(`Car::ServicePhysics_442190`: `DeAllocateCarPhysicsWithTrailer` when the car
+has no driver).  The car keeps its place and it gets a new physics when it is
+hit again.
+
+#### The damage of a crash
+
+Both cars of a crash take the damage of the crash.  `CarPhysics::
+HandleCarCollision_55FF20` (reG2 `Source/CarPhysics.cpp:2530`) computes the
+impulse of the crash, gives it to the two cars the other way round
+(`ApplyImpactForcesAndDamage`, reG2 `Source/CarPhysics.cpp:2641`) and calls
+`Car::ApplyImpactDamage_43D5D0` for **both** cars (reG2
+`Source/CarPhysics.cpp:2628` and `:2652`).  The damage is the impulse of the
+crash times 200 (`Car::AccumulateDamage_43DA90`, reG2
+`Source/Car.cpp:3689`); the car catches fire at 16000 and explodes at 32000.
+
+A car that hits the **same** car twice in one tick does not crash twice:
+`CarPhysics::StepMovementAndCollisions_55E470` (reG2
+`Source/CarPhysics.cpp:1944`) remembers the sprites it has hit
+(`hit_sprites`) and puts the car back where it was
+(`restore_saved_physics_state`) when it hits one of them again.
+
+#### What the rebuild does now
+
+The rebuild had no physics for the cars that nobody drives
+(`ParkedCarSprite::physics` was `None` and such a car was never simulated),
+so the car of the player pushed into the same parked car on **every** tick:
+every tick was a crash with damage, and the damage grew until the car caught
+fire and exploded.  The rebuild now:
+
+* simulates the cars that nobody drives (`MapRenderer::move_standing_cars`,
+  `src/renderer/car_standing.rs`), with the state 1 of the engine: no gas, no
+  steering, but the car keeps its speed and rolls down a slope;
+* gives a car that is hit the physics of its model
+  (`src/renderer/car_sweep.rs::dispatch`, the place of the car comes from its
+  sprite);
+* gives **both** cars of a crash the damage of the crash
+  (`src/renderer/car.rs::drive_player_car`, `src/renderer/car_standing.rs`,
+  `src/renderer/traffic/drive.rs`);
+* crashes only once when a car hits the same car twice in one tick
+  (`src/renderer/car_sweep.rs::move_and_collide`);
+* frees the physics of a car without a driver that stands still for 20 ticks
+  (`CarPhysics::update_last_movement_timer`, `src/cars/physics.rs`).
+
+The trailer of a cab is not simulated on its own: its place is the place of
+its cab (`Trailer::UpdateTrailerAlignment_407CE0`, see §37.26).
+
+#### The tests
+
+The regressions are in `src/renderer/tests/cars.rs`:
+`a_parked_car_is_pushed_away_and_takes_the_same_damage`,
+`a_bump_does_not_set_the_cars_on_fire`,
+`the_cars_drive_apart_after_a_crash` and
+`the_player_and_a_traffic_car_push_each_other_away`.
+
+## 38. The credits roll **[implemented in gta2-rs]**
 The roll of the credits is not hard-coded in the original game: it is read
 from the GXT file and parsed at run time.
 

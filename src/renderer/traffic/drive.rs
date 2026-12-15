@@ -122,6 +122,8 @@ impl MapRenderer {
 
         let MapRenderer {
             parked_cars,
+            ref sty_file,
+            ref model_physics,
             route_graph,
             traffic_rng,
             ..
@@ -201,8 +203,7 @@ impl MapRenderer {
             // (`mBf24::bArrowSteerAssist`; the car of the player is not
             // restricted).  `arrow_steer_ang_vel`.
             let model = parked_cars[index].model;
-            let car_height_px = self
-                .sty_file
+            let car_height_px = sty_file
                 .car_info()
                 .into_iter()
                 .flatten()
@@ -246,7 +247,16 @@ impl MapRenderer {
             // that hits a wall at an angle drives on along the wall and two
             // cars that hit each other push each other away.
             let mut hits = Vec::new();
-            move_and_collide(parked_cars, map, index, &mut physics, old, &mut hits);
+            move_and_collide(
+                parked_cars,
+                sty_file,
+                model_physics,
+                map,
+                index,
+                &mut physics,
+                old,
+                &mut hits,
+            );
             for crash in &hits {
                 // The impulse of the crash, with the velocity the car had
                 // before it stopped (`CarPhysics::HandleWorldCollision_55FD00`,

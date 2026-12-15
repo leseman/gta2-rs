@@ -343,12 +343,42 @@ pub struct CarPhysics {
     /// `CarPhysics::ComputeCombinedCenterOfMass` and
     /// `CarPhysics::GetTrailerAwareTurnRatio`).
     pub trailer: Option<TrailerLoad>,
+    /// `CarPhysics::mTimerSinceLastMove`: the ticks the car stands still.
+    ///
+    /// The engine frees the physics of a car without a driver that stands
+    /// still for 20 ticks (`Car::ServicePhysics_442190`, reG2
+    /// `Source/Car.cpp:5439`).
+    pub timer_since_last_move: u8,
 }
 
 impl CarPhysics {
     /// A car that stands still, with the physics of its model.
     pub fn new(model: &ModelPhysics, info: CarInfo, player_driven: bool) -> Self {
-        let mut physics = CarPhysics {
+        let mut physics = CarPhysics::without_turn_radius(model, info, player_driven);
+        physics.turn_radius = measure_turn_radius(&physics);
+        physics
+    }
+
+    /// The physics of a car that nobody drives.
+    ///
+    /// The engine simulates the cars of the level script that nobody drives:
+    /// a car without a driver is in the state 1 of the state machine of the
+    /// engine (`CarPhysics::ProcessCarPhysicsStateMachine_562FE0`, reG2
+    /// `Source/CarPhysics.cpp:3743`), it rolls down a slope and a crash
+    /// pushes it away.
+    ///
+    /// The radius of the turn is only needed by the traffic AI, so it is not
+    /// measured for a car that nobody drives: the level has hundreds of
+    /// parked cars and the measurement drives a car through a turn of 90
+    /// degrees.
+    pub fn new_without_driver(model: &ModelPhysics, info: CarInfo) -> Self {
+        CarPhysics::without_turn_radius(model, info, false)
+    }
+
+    /// The physics of a car, without the measurement of the radius of its
+    /// turn.
+    fn without_turn_radius(model: &ModelPhysics, info: CarInfo, player_driven: bool) -> Self {
+        CarPhysics {
             x: 0.0,
             y: 0.0,
             z: 0.0,
@@ -383,9 +413,8 @@ impl CarPhysics {
             damage_speed_factor: 1.0,
             turn_radius: 0.0,
             trailer: None,
-        };
-        physics.turn_radius = measure_turn_radius(&physics);
-        physics
+            timer_since_last_move: 0,
+        }
     }
 
     /// Put the car at a position, with a heading (degrees).
@@ -398,6 +427,27 @@ impl CarPhysics {
     /// The speed of the car, in tiles per logic tick.
     pub fn speed(&self) -> f32 {
         (self.linvel.0 * self.linvel.0 + self.linvel.1 * self.linvel.1).sqrt()
+    }
+
+    /// `CarPhysics::UpdateLastMovementTimer_562FA0` (reG2
+    /// `Source/CarPhysics.cpp:3687`).
+    ///
+    /// The timer counts the ticks the car stands still; it is reset when the
+    /// car moves.  The engine frees the physics of a car without a driver
+    /// that stands still for 20 ticks (`Car::ServicePhysics_442190`, reG2
+    /// `Source/Car.cpp:5439`).
+    pub fn update_last_movement_timer(&mut self) -> bool {
+        // `CarPhysics::IsStationary_49EA60`: the car stands still when its
+        // velocity and its turn are exactly zero.
+        if self.linvel == (0.0, 0.0) && self.ang_vel == 0.0 {
+            if self.timer_since_last_move < 255 {
+                self.timer_since_last_move = self.timer_since_last_move.saturating_add(1);
+            }
+            self.timer_since_last_move >= 20
+        } else {
+            self.timer_since_last_move = 0;
+            false
+        }
     }
 
     /// `CarPhysics::IsVelocityAlignedWithHeading_40F840`: does the car

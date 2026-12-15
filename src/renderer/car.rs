@@ -224,6 +224,46 @@ pub(in crate::renderer) const CAR_NEARLY_STOPPED: f32 = 3.0 / 16.0;
 /// logic tick).
 pub(in crate::renderer) const CAR_ENTER_SPEED: f32 = 0.2;
 
+/// The physics of a car that nobody drives.
+///
+/// The engine gives every car a physics, also the cars of the level script
+/// that nobody has touched yet: the physics of a car is allocated when the
+/// car is hit (`Car::SetupOwnCarPhysicsAndSpriteBinding`, reG2
+/// `Source/Car.cpp:3083`) or when somebody drives it
+/// (`Car::InitCarAIControl_440590`).  A car without a driver is in the state
+/// 1 of the state machine of the engine (`CarPhysics::
+/// ProcessCarPhysicsStateMachine_562FE0`, reG2
+/// `Source/CarPhysics.cpp:3743`): it has no gas and no steering, but it
+/// keeps its speed, it rolls down a slope and a crash pushes it away.
+///
+/// The radius of the turn is only needed by the traffic AI, so it is not
+/// measured for these cars.
+pub(in crate::renderer) fn standing_physics(
+    sty_file: &crate::sty::StyFile,
+    model_physics: &crate::cars::CarInfoTable,
+    model: u16,
+    has_trailer: bool,
+) -> Option<CarPhysics> {
+    // The truck cab that pulls a trailer drives with the handling of the
+    // other truck cab (`Car::GetCarModelForPhysics_43A850`).
+    let model = crate::cars::trailer::physics_model(model, has_trailer);
+    let handling = model_physics.physics_of(model as u8)?;
+    let info = sty_file
+        .car_info()?
+        .into_iter()
+        .find(|c| c.model == model as u8)?;
+    let derived = crate::cars::CarInfo::calculate(
+        handling,
+        info.w,
+        info.h,
+        info.front_wheel_offset,
+        info.rear_wheel_offset,
+    );
+    Some(crate::cars::CarPhysics::new_without_driver(
+        handling, derived,
+    ))
+}
+
 impl MapRenderer {
     /// The inputs of the driver of the car of the player.
     ///
@@ -258,6 +298,25 @@ impl MapRenderer {
         Some(car_physics(handling, &info, player_driven))
     }
 
+    /// The physics of a car that nobody drives.
+    ///
+    /// The engine simulates the cars of the level script that nobody drives
+    /// (`Car::ServicePhysics_442190` -> `CarPhysics::
+    /// ProcessCarPhysicsStateMachine_562FE0`, reG2
+    /// `Source/CarPhysics.cpp:3743`): a car without a driver is in the state
+    /// 1 of that state machine.  It has no gas and no steering, but it keeps
+    /// its speed, it rolls down a slope and a crash pushes it away.
+    ///
+    /// The radius of the turn is only needed by the traffic AI, so it is not
+    /// measured for these cars.
+    pub(in crate::renderer) fn new_standing_physics(
+        &self,
+        model: u16,
+        has_trailer: bool,
+    ) -> Option<CarPhysics> {
+        standing_physics(&self.sty_file, &self.model_physics, model, has_trailer)
+    }
+
     /// The trailer of a car: what it adds to the physics of the car.
     ///
     /// `CarPhysics::CalculateMass_559FF0` and
@@ -271,7 +330,7 @@ impl MapRenderer {
         let link = self.parked_cars.get(cab)?.trailer_link?;
         let trailer = self.trailers.get(link)?.trailer;
         let trailer_car = self.parked_cars.get(trailer)?;
-        let physics = self.new_car_physics(trailer_car.model, false, false)?;
+        let physics = self.new_standing_physics(trailer_car.model, false)?;
         // The centre of mass of the trailer, in the world: the place of the
         // trailer plus the offset of its centre of mass in its own frame.
         let offset = rotate_vector(physics.info.center_of_mass_offset, trailer_car.rotation);
@@ -579,17 +638,31 @@ impl MapRenderer {
         CarPhysics::new(&handling, info, false)
     }
 
-    /// The car stands still when nobody drives it.
+    /// The car rolls to a stop when nobody drives it.
     ///
-    /// The engine keeps the state of a car without a driver - it still
-    /// simulates in the state 1 of its state machine and rolls down a
-    /// slope - but the rebuild does not simulate the cars that nobody
-    /// drives, so the physics of a car that the player leaves is dropped and
-    /// the car stands still where it is.
+    /// The engine keeps the physics of a car without a driver: the car
+    /// still simulates in the state 1 of its state machine
+    /// (`Car::ServicePhysics_442190` -> `CarPhysics::
+    /// ProcessCarPhysicsStateMachine_562FE0`, reG2
+    /// `Source/CarPhysics.cpp:3743`) and it rolls down a slope.  The
+    /// rebuild keeps the physics as well, so the car coasts to a stop.
     pub(in crate::renderer) fn stop_car(&mut self, index: usize) {
-        if let Some(car) = self.parked_cars.get_mut(index) {
-            car.physics = None;
-        }
+        let Some(physics) = self
+            .parked_cars
+            .get_mut(index)
+            .and_then(|car| car.physics.as_mut())
+        else {
+            return;
+        };
+        // Nobody drives the car any more: the pedals are free and the
+        // steering of the player does not hold it any more
+        // (`CarPhysics::UpdateSteeringAngle_562560`).
+        physics.player_driven = false;
+        physics.forward_gas = false;
+        physics.backward_gas = false;
+        physics.foot_brake = false;
+        physics.hand_brake = false;
+        physics.turn_direction = 0;
     }
 
     /// Take the car away from the driver that drives it.
@@ -1023,6 +1096,8 @@ impl MapRenderer {
         let mut crashes = Vec::new();
         move_and_collide(
             &mut self.parked_cars,
+            &self.sty_file,
+            &self.model_physics,
             map,
             index,
             &mut physics,
@@ -1039,6 +1114,12 @@ impl MapRenderer {
             // The crash does damage: the impulse times 200
             // (`Car::ApplyImpactDamage_43D5D0`).
             self.impact_damage_car(index, impulse, area);
+            // The other car of the crash takes the same damage
+            // (`CarPhysics::HandleCarCollision_55FF20`: the engine gives the
+            // damage of the crash to both cars).
+            if let Blocked::Car(other) = crash.blocked {
+                self.impact_damage_car(other, impulse, None);
+            }
             // The car may have exploded: it is gone then and the player is
             // out of it (`Car::HandleCarExplosion_43D840`).
             if self.player.as_ref().and_then(|player| player.car_index()) != Some(index) {
