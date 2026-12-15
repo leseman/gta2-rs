@@ -150,6 +150,19 @@ pub(in crate::game) enum WorldSfx {
     ElectricHum,
     /// The water that runs.
     WaterStream,
+    /// The noise of a car that is near (`SFX_NEAR_CAR_NOISE_1`).
+    ///
+    /// The engine plays it for the cars of the traffic that drive by
+    /// themselves (`sound_obj::HandleAICarEngineSound_418190`).
+    NearCarNoise,
+    /// The motor that starts the engine of a car (`SFX_STARTER_MOTOR_1`).
+    StarterMotor(u8),
+    /// The jingle of the ice cream van (`SFX_ICE_CREAM_VAN_TUNE_1`).
+    IceCreamVanTune,
+    /// The sound of a ped that burps (`SFX_BURP`).
+    Burp,
+    /// The sound of a ped that farts (`SFX_FART`).
+    Fart,
 }
 
 impl WorldSfx {
@@ -235,6 +248,12 @@ impl WorldSfx {
         WorldSfx::Fan,
         WorldSfx::ElectricHum,
         WorldSfx::WaterStream,
+        WorldSfx::NearCarNoise,
+        WorldSfx::StarterMotor(1),
+        WorldSfx::StarterMotor(2),
+        WorldSfx::IceCreamVanTune,
+        WorldSfx::Burp,
+        WorldSfx::Fart,
     ];
 
     /// The number of the sound in the bank of the city.
@@ -306,6 +325,12 @@ impl WorldSfx {
             WorldSfx::Fan => 166,
             WorldSfx::ElectricHum => 192,
             WorldSfx::WaterStream => 185,
+            WorldSfx::NearCarNoise => 0,
+            // The two sounds of the starter follow each other in the bank.
+            WorldSfx::StarterMotor(starter) => starter.clamp(1, 2) as usize,
+            WorldSfx::IceCreamVanTune => 23,
+            WorldSfx::Burp => 309,
+            WorldSfx::Fart => 310,
         }
     }
 

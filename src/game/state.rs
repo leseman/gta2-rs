@@ -169,6 +169,13 @@ pub(super) struct Settings {
     /// `[control] "8"` — DirectInput scancode for the "next weapon" button
     /// (configured in the Manager Control tab). Defaults: X.
     pub(super) next_weapon_dik: u16,
+    /// `[control] "9"` — DirectInput scancode for the "special" button
+    /// (configured in the Manager Control tab). Defaults: tab.
+    ///
+    /// The special key is the horn of the car, the switch of the emergency
+    /// lights of the emergency vehicles and the burp and the fart of the ped
+    /// (`Player::SetInputs_5666F0`, reG2 `Source/Player.cpp:1349`).
+    pub(super) special_dik: u16,
     /// `[game] game_root` — the directory with the data of the original game.
     ///
     /// The data is not part of this repository, so the install has to be
@@ -650,6 +657,8 @@ impl Settings {
             // GNU binding slots 7 and 8 (the weapon buttons).
             prev_weapon_dik: get_dik("7", 0x002C), // DIK_Z
             next_weapon_dik: get_dik("8", 0x002D), // DIK_X
+            // GNU binding slot 9 (the special button), tab by default.
+            special_dik: get_dik("9", 0x000F), // DIK_TAB
             // The install of the original game, when the settings name it.
             game_root: table
                 .get("game")
@@ -704,6 +713,7 @@ impl Settings {
         wl!("\"6\" = {}", self.jump_dik);
         wl!("\"7\" = {}", self.prev_weapon_dik);
         wl!("\"8\" = {}", self.next_weapon_dik);
+        wl!("\"9\" = {}", self.special_dik);
         wl!("\"12\" = {}", self.radio_prev_dik);
         wl!("\"13\" = {}", self.radio_next_dik);
         // The install of the original game is kept, so the game finds its

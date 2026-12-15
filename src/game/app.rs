@@ -144,6 +144,16 @@ pub struct GameApp {
     /// car runs, and its pitch and its loudness follow the speed of the car
     /// (`sound_obj::HandleCarEngineSound_4157C0`).
     pub(super) engine_voice: Option<EngineVoice>,
+    /// The voice of the horn of the car of the player.
+    ///
+    /// The horn is a loop: it plays while the driver holds the special key
+    /// (`Car::HandleSpecialInput_441800`).
+    pub(super) horn_voice: Option<HornVoice>,
+    /// The voice of the siren of the emergency vehicle of the player.
+    ///
+    /// The siren is a loop: it plays while the emergency lights of the car
+    /// are on (`sound_obj::HandleSirenActivationSound_4178C0`).
+    pub(super) siren_voice: Option<SirenVoice>,
     /// The pictures of the front end, read once and then kept.
     pub(super) frontend_textures: FrontendTextures,
     /// The path that was typed on the "find the game" screen.
@@ -384,6 +394,8 @@ impl GameApp {
             sfx: SfxPlayer::new(),
             mixer: SoundMixer::new(),
             engine_voice: None,
+            horn_voice: None,
+            siren_voice: None,
             player_slots,
             selected_slot: 0,
             areas,

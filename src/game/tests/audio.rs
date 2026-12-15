@@ -182,3 +182,63 @@ fn the_engine_of_the_car_stops_when_the_player_leaves_the_car() {
         "the engine of the car stops when the player leaves the car"
     );
 }
+
+/// The horn of the car sounds while the driver holds the special key.
+///
+/// The horn is a loop: it plays while the driver holds the key and it stops
+/// when the key comes up (`Car::HandleSpecialInput_441800`, reG2
+/// `Source/Car.cpp:5030`).
+#[test]
+fn the_horn_of_the_car_sounds_while_the_key_is_held() {
+    use crate::cars::horn::{HornSample, HornSound};
+
+    let mut app = test_app();
+    app.game_root = game_root();
+
+    let sound = HornSound {
+        sample: HornSample::Standard,
+        volume: 20,
+    };
+    app.update_horn_sound(Some(sound));
+    assert!(
+        app.horn_voice.is_some(),
+        "the horn of the car makes a sound"
+    );
+
+    // The driver lets go of the key: the horn is silent.
+    app.update_horn_sound(None);
+    assert!(
+        app.horn_voice.is_none(),
+        "the horn of the car is silent when the key comes up"
+    );
+}
+
+/// The siren of the emergency vehicle sounds while its lights are on.
+///
+/// The siren is a loop: it plays while the emergency lights of the car are
+/// on (`sound_obj::HandleSirenActivationSound_4178C0`, reG2
+/// `Source/sound_obj.cpp:2377`).
+#[test]
+fn the_siren_of_the_emergency_vehicle_sounds_while_the_lights_are_on() {
+    use crate::cars::horn::{SirenSample, SirenSound};
+
+    let mut app = test_app();
+    app.game_root = game_root();
+
+    let sound = SirenSound {
+        sample: SirenSample::Normal,
+        slow: false,
+    };
+    app.update_siren_sound(Some(sound));
+    assert!(
+        app.siren_voice.is_some(),
+        "the siren of the emergency vehicle makes a sound"
+    );
+
+    // The lights go off: the siren is silent.
+    app.update_siren_sound(None);
+    assert!(
+        app.siren_voice.is_none(),
+        "the siren is silent when the lights are off"
+    );
+}

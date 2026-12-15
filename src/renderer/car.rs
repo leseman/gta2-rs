@@ -447,6 +447,20 @@ impl MapRenderer {
             .is_some_and(|c| c.is_trailer())
     }
 
+    /// Whether a model is an emergency vehicle (`Car::IsEmergency_421670`,
+    /// reG2 `Source/Car.hpp:831`).
+    ///
+    /// The emergency vehicles have no horn: the special key switches their
+    /// emergency lights on and off, and the siren belongs to the lights.
+    pub(in crate::renderer) fn is_emergency_model(&self, model: u16) -> bool {
+        self.sty_file
+            .car_info()
+            .into_iter()
+            .flatten()
+            .find(|c| c.model == model as u8)
+            .is_some_and(|c| c.is_emergency())
+    }
+
     /// `Car::TryHitchTrailer_442810`: a truck cab picks up the trailer that
     /// stands near its hitch.
     ///
@@ -1015,8 +1029,10 @@ impl MapRenderer {
     pub(in crate::renderer) fn drive_player_car(&mut self, map: &GmpMap) {
         let Some((index, _)) = self.player_car() else {
             // The player does not drive a car: the engine of a car makes no
-            // sound then.
+            // sound then, and the horn of a car is silent.
             self.engine_sound = None;
+            self.horn_sound = None;
+            self.siren_sound = None;
             return;
         };
         // The car gets its physics when the player gets into it.
@@ -1180,6 +1196,40 @@ impl MapRenderer {
         for mark in marks {
             self.spawn_skid_mark(mark);
         }
+
+        // The special key of the driver: the horn of the car and the
+        // emergency lights of the emergency vehicles
+        // (`Car::HandleSpecialInput_441800`, reG2 `Source/Car.cpp:5030`).
+        let model = self.parked_cars[index].model;
+        let emergency = self.is_emergency_model(model);
+        let wrecked = self.parked_cars[index].damage.is_destroyed();
+        let action =
+            self.parked_cars[index]
+                .horn
+                .handle_special_input(input.special, emergency, wrecked);
+        if action == crate::cars::horn::SpecialAction::ToggleEmergencyLights {
+            // `Car::ToggleEmergencyLights_43CA80`: the lights of the car are
+            // switched on or off, and the siren belongs to them.
+            let lights = &mut self.parked_cars[index].emergency_lights;
+            *lights = !*lights;
+        }
+        // The horn of the car sounds while the driver holds the key.
+        self.horn_sound = self.parked_cars[index].horn.sound(model);
+
+        // The siren of an emergency vehicle belongs to its emergency lights:
+        // it sounds while they are on, the engine runs and the car has a
+        // driver (`sound_obj::HandleSirenActivationSound_4178C0`).
+        self.siren_sound = if self.parked_cars[index].emergency_lights
+            && emergency
+            && self.parked_cars[index].engine_status.is_on()
+        {
+            Some(crate::cars::horn::SirenSound::of_car(
+                model,
+                self.parked_cars[index].horn.is_emitting(),
+            ))
+        } else {
+            None
+        };
 
         // The sprite of the car is taken from the physics
         // (`CarPhysics::UpdateCarAndTrailerSpriteFromPhysics_5636C0`).

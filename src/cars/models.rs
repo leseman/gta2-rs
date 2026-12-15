@@ -130,6 +130,9 @@ pub const TBIRD: u16 = 57;
 /// `car_model_enum::TRANCEAM` - the Trance Am.
 pub const TRANCEAM: u16 = 62;
 
+/// `car_model_enum::TRAINCAB` - the cab of the train.
+pub const TRAINCAB: u16 = 60;
+
 /// `car_model_enum::TRUKCAB1` - the first truck cab.
 pub const TRUKCAB1: u16 = 63;
 

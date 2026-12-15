@@ -772,6 +772,12 @@ mod tests {
             (WorldSfx::Fan, "SFX_FAN"),
             (WorldSfx::ElectricHum, "SFX_ELECTRIC_HUM"),
             (WorldSfx::WaterStream, "SFX_WATER_STREAM"),
+            (WorldSfx::NearCarNoise, "SFX_NEAR_CAR_NOISE_1"),
+            (WorldSfx::StarterMotor(1), "SFX_STARTER_MOTOR_1"),
+            (WorldSfx::StarterMotor(2), "SFX_STARTER_MOTOR_2"),
+            (WorldSfx::IceCreamVanTune, "SFX_ICE_CREAM_VAN_TUNE_1"),
+            (WorldSfx::Burp, "SFX_BURP"),
+            (WorldSfx::Fart, "SFX_FART"),
         ];
         for (sound, name) in expected {
             assert_eq!(

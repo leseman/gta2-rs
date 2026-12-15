@@ -470,6 +470,11 @@ impl GameApp {
                 &|s: &mut Settings, v: u16| s.next_weapon_dik = v,
             ),
             (
+                "Special",
+                &|s: &Settings| s.special_dik,
+                &|s: &mut Settings, v: u16| s.special_dik = v,
+            ),
+            (
                 "Radio Prev",
                 &|s: &Settings| s.radio_prev_dik,
                 &|s: &mut Settings, v: u16| s.radio_prev_dik = v,

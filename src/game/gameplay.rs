@@ -519,6 +519,11 @@ impl GameApp {
             // ammo for (`Player::SelectNextOrPrevWeapon_5649D0`).
             next_weapon: dik_pressed(ui, self.settings.next_weapon_dik),
             prev_weapon: dik_pressed(ui, self.settings.prev_weapon_dik),
+            // The special key (the tab key of the original game): the horn of
+            // the car, the switch of the emergency lights of the emergency
+            // vehicles and the burp and the fart of the ped
+            // (`Player::SetInputs_5666F0`, reG2 `Source/Player.cpp:1349`).
+            special: dik_down(ui, self.settings.special_dik),
             aim,
         };
         // Footsteps: the player's steps make a sound on the floor they are
@@ -531,6 +536,12 @@ impl GameApp {
         // The sound of the engine of the car of the player: it is a loop
         // that plays while the engine of the car runs.
         let mut engine_sound = None;
+        // The horn of the car of the player: it is a loop that plays while
+        // the driver holds the special key.
+        let mut horn_sound = None;
+        // The siren of the emergency vehicle of the player: it is a loop that
+        // plays while the emergency lights of the car are on.
+        let mut siren_sound = None;
         let dt = self.frame_dt;
         // Set when the player enters or leaves a car this frame.  The radio
         // is started or stopped below, once the renderer borrow is released.
@@ -582,6 +593,10 @@ impl GameApp {
                         left: player_input.strafe_left,
                         right: player_input.strafe_right,
                         hand_brake: player_input.hand_brake,
+                        // The special key is the horn of the car and the
+                        // switch of the emergency lights of the emergency
+                        // vehicles (`Car::HandleSpecialInput_441800`).
+                        special: player_input.special,
                     });
                     renderer.update_world(gmp_map, dt);
                 } else {
@@ -597,6 +612,8 @@ impl GameApp {
                 footsteps = renderer.take_footsteps();
                 weapon_sounds = renderer.take_weapon_sounds();
                 engine_sound = renderer.engine_sound();
+                horn_sound = renderer.horn_sound();
+                siren_sound = renderer.siren_sound();
             }
         }
 
@@ -618,6 +635,28 @@ impl GameApp {
         // The engine of the car of the player: the sound is a loop that
         // plays while the engine runs.
         self.update_engine_sound(engine_sound);
+
+        // The horn of the car of the player: the sound is a loop that plays
+        // while the driver holds the special key.
+        self.update_horn_sound(horn_sound);
+
+        // The siren of the emergency vehicle of the player: the sound is a
+        // loop that plays while the emergency lights of the car are on.
+        self.update_siren_sound(siren_sound);
+
+        // On foot, the special key makes the player burp or fart
+        // (`Player::HandleControls_5668D0`: the rising edge of the key sets
+        // the voice event 20 of the ped).  The engine picks one of the two
+        // sounds at random (`sound_obj::HandlePedVoiceEvent`:
+        // `samp = manRandomTable[0] % 2 + 309`).
+        let in_car = self.current_car_index().is_some();
+        if !in_car && dik_pressed(ui, self.settings.special_dik) {
+            self.play_world_sfx(if random_bit() {
+                WorldSfx::Fart
+            } else {
+                WorldSfx::Burp
+            });
+        }
 
         for step in footsteps {
             if let Some(sound) = footstep_sound(step.surface, step.variant) {
@@ -644,7 +683,6 @@ impl GameApp {
 
         // Radio station switching.
         // Radio stations only work when inside a car.
-        let in_car = self.current_car_index().is_some();
         if in_car {
             if dik_pressed(ui, self.settings.radio_prev_dik) {
                 self.cycle_car_radio(-1);

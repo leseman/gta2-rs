@@ -14,6 +14,8 @@
 //! * `peds.rs` - the peds of the streets.
 //! * `cars.rs` - the cars: the driving, the damage, the fire and the wreck.
 //! * `skid.rs` - the skid marks of the cars that slide.
+//! * `horn.rs` - the horn of the cars and the siren of the emergency
+//!   vehicles.
 //! * `combat.rs` - the weapons: the bullets and the power-ups.
 //! * `world.rs` - the world around the player: the water, the sea and the
 //!   ramps.
@@ -24,6 +26,7 @@ mod cars;
 mod combat;
 mod common;
 mod death;
+mod horn;
 mod hud;
 mod jump;
 mod mesh;

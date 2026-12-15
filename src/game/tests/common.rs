@@ -52,6 +52,8 @@ pub(super) fn test_app() -> GameApp {
         sfx: SfxPlayer::new(),
         mixer: SoundMixer::new(),
         engine_voice: None,
+        horn_voice: None,
+        siren_voice: None,
         player_slots: vec![],
         selected_slot: 0,
         areas: vec![],

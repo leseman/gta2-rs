@@ -159,6 +159,12 @@ pub struct PlayerInput {
     /// The "previous weapon" button was pressed during this frame
     /// (`input_bit::PrevWeapon`).
     pub prev_weapon: bool,
+    /// The "special" button is held down (`input_bit::Special1`).
+    ///
+    /// The key is the horn of the car and the switch of the emergency lights
+    /// of the emergency vehicles (`Car::HandleSpecialInput_441800`).  On foot
+    /// the player burps and farts with it.
+    pub special: bool,
 }
 
 /// A sound-making event of a weapon or an attack.
@@ -335,6 +341,17 @@ pub struct MapRenderer {
     /// (`sound_obj::HandleCarEngineSound_4157C0`).  It is `None` when the
     /// engine of the car does not run.
     pub(in crate::renderer) engine_sound: Option<crate::cars::engine::EngineSound>,
+    /// The sound of the horn of the car of the player.
+    ///
+    /// The horn is a loop: it plays while the driver holds the special key
+    /// (`Car::HandleSpecialInput_441800`).  It is `None` when the horn is
+    /// silent.
+    pub(in crate::renderer) horn_sound: Option<crate::cars::horn::HornSound>,
+    /// The sound of the siren of the car of the player.
+    ///
+    /// The siren is a loop: it plays while the emergency lights of the car
+    /// are on (`sound_obj::HandleSirenActivationSound_4178C0`).
+    pub(in crate::renderer) siren_sound: Option<crate::cars::horn::SirenSound>,
     /// The inputs of the driver of the car of the player.
     ///
     /// The gameplay reads the keys of the player every frame and stores them
@@ -430,6 +447,8 @@ impl MapRenderer {
             footsteps: Vec::new(),
             weapon_sounds: Vec::new(),
             engine_sound: None,
+            horn_sound: None,
+            siren_sound: None,
             car_input: crate::cars::CarInput::none(),
             trailers: Vec::new(),
             frame_dt: 1.0 / 60.0,
@@ -684,6 +703,8 @@ impl MapRenderer {
             physics: None,
             // `Car::Car_4395B0`: the engine of a new car is off.
             engine_status: crate::cars::engine::EngineStatus::new(),
+            horn: crate::cars::horn::Horn::new(),
+            emergency_lights: false,
             trailer_link: None,
             scale: 1.0,
             cargo: None,
@@ -806,6 +827,8 @@ impl MapRenderer {
             doors: crate::cars::doors::CarDoors::new(0),
             physics: None,
             engine_status: crate::cars::engine::EngineStatus::new(),
+            horn: crate::cars::horn::Horn::new(),
+            emergency_lights: false,
             trailer_link: None,
             scale: 1.0,
             cargo: None,
@@ -1267,6 +1290,25 @@ impl MapRenderer {
         self.engine_sound
     }
 
+    /// The sound of the horn of the car of the player.
+    ///
+    /// The horn is a loop: it plays while the driver holds the special key
+    /// (`Car::HandleSpecialInput_441800`, reG2 `Source/Car.cpp:5030`).  It
+    /// is `None` when the horn is silent - and when the player is not in a
+    /// car.
+    pub fn horn_sound(&self) -> Option<crate::cars::horn::HornSound> {
+        self.horn_sound
+    }
+
+    /// The sound of the siren of the car of the player.
+    ///
+    /// The siren is a loop: it plays while the emergency lights of the car
+    /// are on (`sound_obj::HandleSirenActivationSound_4178C0`, reG2
+    /// `Source/sound_obj.cpp:2377`).  It is `None` when the siren is silent.
+    pub fn siren_sound(&self) -> Option<crate::cars::horn::SirenSound> {
+        self.siren_sound
+    }
+
     /// The world's 30 Hz logic tick.
     ///
     /// The engine updates the whole world on its logic tick, no matter what
@@ -1619,6 +1661,8 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         footsteps: Vec::new(),
         weapon_sounds: Vec::new(),
         engine_sound: None,
+        horn_sound: None,
+        siren_sound: None,
         car_input: crate::cars::CarInput::none(),
         trailers: Vec::new(),
         frame_dt: 1.0 / 60.0,

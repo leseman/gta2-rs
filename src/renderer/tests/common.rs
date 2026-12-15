@@ -424,6 +424,8 @@ pub(super) fn bare_renderer() -> MapRenderer {
         footsteps: Vec::new(),
         weapon_sounds: Vec::new(),
         engine_sound: None,
+        horn_sound: None,
+        siren_sound: None,
         car_input: crate::cars::CarInput::none(),
         trailers: Vec::new(),
         frame_dt: 1.0 / 60.0,
@@ -569,6 +571,8 @@ pub(super) fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSpr
         doors: crate::cars::doors::CarDoors::new(2),
         physics: None,
         engine_status: crate::cars::engine::EngineStatus::new(),
+        horn: crate::cars::horn::Horn::new(),
+        emergency_lights: false,
         trailer_link: None,
         scale: 1.0,
         cargo: None,
@@ -625,6 +629,24 @@ pub(super) fn style_with_car(
     doors: &[(i8, i8)],
 ) -> StyFile {
     let data = car_info_record(model, w, h, front, rear, doors);
+    StyFile {
+        version: 0,
+        sections: vec![crate::sty::StySection {
+            section_type: *b"CARI",
+            data,
+        }],
+        tile_groups: crate::sty::TileGroups::default(),
+        deltas: crate::sty::DeltaStore::default(),
+    }
+}
+
+/// A style file with a `CARI` section for the police car.
+///
+/// The `info_flags` of the police car have the `emergency` bit (0x02): the
+/// car has the lights of an emergency vehicle
+/// (`Car::IsEmergency_421670`, reG2 `Source/Car.hpp:831`).
+pub(super) fn style_with_police_car() -> StyFile {
+    let data = car_info_record_with_flags(12, 32, 64, 20, -14, 0x02, &[(0, 0); 2]);
     StyFile {
         version: 0,
         sections: vec![crate::sty::StySection {
@@ -819,15 +841,32 @@ pub(super) fn handling_of(model: u8) -> crate::cars::ModelPhysics {
 
 /// A renderer with a car the player can drive.
 pub(super) fn renderer_with_drivable_car() -> MapRenderer {
+    renderer_with_car(13)
+}
+
+/// A renderer with a car of the given model that the player can drive.
+pub(super) fn renderer_with_car(model: u8) -> MapRenderer {
     let mut renderer = test_renderer();
-    renderer.sty_file = Arc::new(style_with_car_info(13, 32, 64, 20, -14));
-    renderer.set_model_physics(vec![handling_of(13)]);
+    renderer.sty_file = Arc::new(style_with_car_info(model, 32, 64, 20, -14));
+    renderer.set_model_physics(vec![handling_of(model)]);
     renderer.parked_cars.push(test_car(128.5, 128.5, 0.25, 0.5));
+    renderer.parked_cars[0].model = model as u16;
     renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer
         .player_mut()
         .expect("player")
         .set_in_car(true, Some(0));
+    renderer
+}
+
+/// A renderer with the police car, an emergency vehicle, that the player
+/// drives.
+///
+/// The `info_flags` of the police car have the `emergency` bit: the car has
+/// the lights of an emergency vehicle (`Car::IsEmergency_421670`).
+pub(super) fn renderer_with_emergency_car() -> MapRenderer {
+    let mut renderer = renderer_with_car(12);
+    renderer.sty_file = Arc::new(style_with_police_car());
     renderer
 }
 

@@ -344,6 +344,8 @@ text_speed = 3
         sfx: SfxPlayer::new(),
         mixer: SoundMixer::new(),
         engine_voice: None,
+        horn_voice: None,
+        siren_voice: None,
         player_slots: vec![],
         selected_slot: 0,
         areas: vec![],
@@ -939,6 +941,7 @@ fn settings_save_writes_the_control_bindings() {
     let mut s = Settings::load(Path::new("/nonexistent/gta2.toml"));
     s.move_forward_dik = 0x11;
     s.radio_next_dik = 0x2D;
+    s.special_dik = 0x35;
     s.save(&path).unwrap();
 
     let text = std::fs::read_to_string(&path).unwrap();
@@ -950,8 +953,22 @@ fn settings_save_writes_the_control_bindings() {
         text.contains("\"13\" = 45"),
         "missing radio binding:\n{text}"
     );
+    assert!(
+        text.contains("\"9\" = 53"),
+        "missing special binding:\n{text}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The special key is the tab key of the original game.
+///
+/// The manager writes the binding in the slot 9 of the control section
+/// (`docs/manager-re.md` §4): the default of the game is `DIK_TAB` (0x0F).
+#[test]
+fn the_special_key_is_the_tab_key_by_default() {
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert_eq!(s.special_dik, 0x0F, "the special key is the tab key");
 }
 
 #[test]

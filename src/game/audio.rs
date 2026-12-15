@@ -34,6 +34,32 @@ pub(super) struct EngineVoice {
     entry: u8,
 }
 
+/// The loop of the horn of the car of the player.
+///
+/// The horn of a car is a loop: it plays while the driver holds the special
+/// key (`sound_obj::HandleCarHornSound_415570`, reG2
+/// `Source/sound_obj.cpp:1971`).
+pub(super) struct HornVoice {
+    /// The voice that plays the sound; `None` when there is no audio device.
+    voice: Option<LoopVoice>,
+    /// The number of the sound of the bank that it plays.
+    entry: u8,
+}
+
+/// The loop of the siren of the emergency vehicle of the player.
+///
+/// The siren is a loop: it plays while the emergency lights of the car are
+/// on (`sound_obj::HandleSirenActivationSound_4178C0`, reG2
+/// `Source/sound_obj.cpp:2377`).
+pub(super) struct SirenVoice {
+    /// The voice that plays the sound; `None` when there is no audio device.
+    voice: Option<LoopVoice>,
+    /// The number of the sound of the bank that it plays.
+    entry: u8,
+    /// The rate of the samples of the sound (Hz).
+    sample_rate: u32,
+}
+
 /// In-game radio stations (GTAudio 1.wav–11.wav). Switchable with [ and ].
 /// Includes a "Radio off" option (no music). Playback is not active yet
 /// (requires car radio implementation); these are definitions and selection.
@@ -105,6 +131,18 @@ pub(super) fn random_seed() -> u64 {
     let mut hasher = RandomState::new().build_hasher();
     hasher.write_u64(0);
     hasher.finish()
+}
+
+/// A pseudo-random bit.
+///
+/// The engine uses it to pick a sound at random - the burp or the fart of
+/// the ped (`sound_obj::HandlePedVoiceEvent`: `manRandomTable[0] % 2`).
+pub(super) fn random_bit() -> bool {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    nanos.is_multiple_of(2)
 }
 
 /// Pick a pseudo-random radio station (0-based into `RADIO_STATIONS`) for a
@@ -1164,6 +1202,148 @@ impl GameApp {
                 voice.stop();
             }
         }
+    }
+
+    /// The horn of the car of the player.
+    ///
+    /// The horn is a loop: it plays while the driver holds the special key
+    /// and it stops when the key comes up (`Car::HandleSpecialInput_441800`,
+    /// reG2 `Source/Car.cpp:5030`).  Which horn it is follows the model of
+    /// the car (`sound_obj::GetVehicleAudioClass_417BA0`).
+    ///
+    /// `None` means that the horn is silent: the sound stops then.
+    pub(super) fn update_horn_sound(&mut self, sound: Option<crate::cars::horn::HornSound>) {
+        let Some(sound) = sound else {
+            // The horn is silent: the sound stops.
+            if let Some(horn) = self.horn_voice.take() {
+                if let Some(voice) = horn.voice {
+                    voice.stop();
+                }
+            }
+            return;
+        };
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        let entry = sound.sample.entry();
+        // The horn of another car is another sound: the voice is started
+        // again when the player takes another car.
+        let restart = self
+            .horn_voice
+            .as_ref()
+            .is_none_or(|horn| horn.entry != entry);
+        if restart {
+            if let Some(horn) = self.horn_voice.take() {
+                if let Some(voice) = horn.voice {
+                    voice.stop();
+                }
+            }
+            let played = PlayedSound::City {
+                bank,
+                entry: entry as usize,
+            };
+            let Some(sample) = self.sfx.sample_of(&self.game_root, played) else {
+                return;
+            };
+            let gain = self.horn_gain(sound.volume);
+            let voice = self.mixer.start_loop_mono(
+                &sample.pcm,
+                sample.sample_rate,
+                gain,
+                0.0,
+                sample.loop_start,
+                sample.loop_end,
+            );
+            self.horn_voice = Some(HornVoice { voice, entry });
+        }
+    }
+
+    /// The loudness of the horn of a car (0..=1).
+    ///
+    /// `sound_obj::HandleCarHornSound_415570` (reG2
+    /// `Source/sound_obj.cpp:2000`): the horn of a car is quiet (20 of 63),
+    /// only the horn of the train cab is loud (127, which the engine clamps
+    /// to 63).
+    fn horn_gain(&self, volume: u8) -> f32 {
+        (volume.min(63) as f32 / 63.0) * sfx_volume(&self.settings)
+    }
+
+    /// The siren of the emergency vehicle of the player.
+    ///
+    /// The siren is a loop: it plays while the emergency lights of the car
+    /// are on (`sound_obj::HandleSirenActivationSound_4178C0`, reG2
+    /// `Source/sound_obj.cpp:2377`).  The fire engine and the ambulance play
+    /// their siren at nine tenths of the rate of the sound
+    /// (`sound_obj::Type_4_InitSirenSound_417A00`).
+    ///
+    /// `None` means that the siren is silent: the sound stops then.
+    pub(super) fn update_siren_sound(&mut self, sound: Option<crate::cars::horn::SirenSound>) {
+        let Some(sound) = sound else {
+            // The siren is silent: the sound stops.
+            if let Some(siren) = self.siren_voice.take() {
+                if let Some(voice) = siren.voice {
+                    voice.stop();
+                }
+            }
+            return;
+        };
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        let entry = sound.sample.entry();
+        let restart = self
+            .siren_voice
+            .as_ref()
+            .is_none_or(|siren| siren.entry != entry);
+        if restart {
+            if let Some(siren) = self.siren_voice.take() {
+                if let Some(voice) = siren.voice {
+                    voice.stop();
+                }
+            }
+            let played = PlayedSound::City {
+                bank,
+                entry: entry as usize,
+            };
+            let Some(sample) = self.sfx.sample_of(&self.game_root, played) else {
+                return;
+            };
+            let gain = self.siren_gain();
+            let voice = self.mixer.start_loop_mono(
+                &sample.pcm,
+                sample.sample_rate,
+                gain,
+                0.0,
+                sample.loop_start,
+                sample.loop_end,
+            );
+            self.siren_voice = Some(SirenVoice {
+                voice,
+                entry,
+                sample_rate: sample.sample_rate,
+            });
+        }
+        // The rate of the siren: the fire engine and the ambulance play it
+        // at nine tenths of the rate of the sound.
+        if let Some(siren) = &self.siren_voice {
+            if let Some(voice) = &siren.voice {
+                let rate = if sound.slow {
+                    siren.sample_rate * 9 / 10
+                } else {
+                    siren.sample_rate
+                };
+                voice.set_rate(rate);
+            }
+        }
+    }
+
+    /// The loudness of the siren (0..=1).
+    ///
+    /// `sound_obj::HandleSirenActivationSound_4178C0` (reG2
+    /// `Source/sound_obj.cpp:2390`): the siren is loud (70, which the engine
+    /// clamps to 63).
+    fn siren_gain(&self) -> f32 {
+        63.0 * sfx_volume(&self.settings)
     }
 
     /// The loudness of the sound of the engine (0..=1).

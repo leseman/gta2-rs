@@ -402,6 +402,19 @@ pub(super) struct ParkedCarSprite {
     /// (`Car::UpdateEngineStatus_441520`).  The engine of a car of the
     /// traffic runs from the start (`Car::StartEngine_426E00`).
     pub(super) engine_status: crate::cars::engine::EngineStatus,
+    /// The horn of the car (`Car::mHorn`).
+    ///
+    /// The driver of the car holds the special key to sound the horn; the
+    /// emergency vehicles have no horn: the key switches their emergency
+    /// lights on and off (`Car::HandleSpecialInput_441800`).
+    pub(super) horn: crate::cars::horn::Horn,
+    /// Whether the emergency lights of the car are on
+    /// (`Car::mBfA4.bEmergencyLights`).
+    ///
+    /// The siren of an emergency vehicle belongs to its lights: they are
+    /// switched on with the special key and the siren sounds while they
+    /// are on (`Car::ActivateEmergencyLights_43C920`).
+    pub(super) emergency_lights: bool,
     /// The trailer of the car (`Car::mpTrailer`).
     ///
     /// The place of the pair in [`MapRenderer::trailers`].  A cab has the

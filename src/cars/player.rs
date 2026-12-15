@@ -28,6 +28,11 @@ pub struct CarInput {
     pub right: bool,
     /// `hand_brake_on`: the handbrake (the space key).
     pub hand_brake: bool,
+    /// `now_special_pressed`: the special key (the tab key) is held down.
+    ///
+    /// The key is the horn of the car and the switch of the emergency lights
+    /// of the emergency vehicles (`Car::HandleSpecialInput_441800`).
+    pub special: bool,
 }
 
 impl CarInput {
