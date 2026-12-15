@@ -288,12 +288,14 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
   the repository, so they run locally against an install of GTA2:
   `GTA2_GAME_ROOT=~/Documents/GTA2 cargo test`.
 - The branch **`main` is protected**: it cannot be force-pushed and it cannot
-  be deleted (`allow_force_pushes` and `allow_deletions` are off), the
-  protection holds for the administrators too (`enforce_admins`), and a pull
-  request can only be merged when the checks **build**, **audit** and the
-  three **Analyze** checks of CodeQL are green and the branch is up to date.
-  Direct pushes to `main` are still allowed: the project is shipped by
-  pushing to `main`.
+  be deleted (`allow_force_pushes` and `allow_deletions` are off, for
+  everybody, administrators included), and a pull request can only be merged
+  when the checks **build**, **audit** and the three **Analyze** checks of
+  CodeQL are green and the branch is up to date.  The status checks are
+  enforced for everybody but the administrators (`enforce_admins` is off),
+  because they would otherwise stop the direct pushes to `main`: the checks
+  of a commit that was never pushed cannot exist yet.  The project is
+  shipped by pushing to `main`.
 - The local resolver of the machine of the author cannot resolve
   `github.com` (`getaddrinfo` fails, `dig` works), so a push needs the
   address of GitHub:
