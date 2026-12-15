@@ -333,8 +333,32 @@ pub struct MapRenderer {
     /// here; the physics of the car uses them on the logic tick
     /// (`Car::HandleUserInput_4418D0`).
     pub(in crate::renderer) car_input: crate::cars::CarInput,
+    /// The cabs that pull a trailer (`Trailer`, reG2 `Source/Car.hpp:346`).
+    ///
+    /// The engine keeps a pool of ten of them (`TrailerPool`,
+    /// reG2 `Source/Car.hpp:1498`); the rebuild keeps a list of the pairs
+    /// of the level.  The indices are the places of the two cars in
+    /// [`MapRenderer::parked_cars`].
+    pub(in crate::renderer) trailers: Vec<TrailerLink>,
     /// Duration of a frame in seconds (used for timer countdown).
     pub frame_dt: f32,
+}
+
+/// A cab and the trailer it pulls (`Trailer`, reG2 `Source/Car.hpp:346`).
+///
+/// The engine keeps the two cars and the state of the hitch in this small
+/// object; it has no picture and no model of its own, because the cab and
+/// the trailer are two ordinary cars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::renderer) struct TrailerLink {
+    /// The place of the cab in the parked cars.
+    pub(in crate::renderer) cab: usize,
+    /// The place of the trailer in the parked cars.
+    pub(in crate::renderer) trailer: usize,
+    /// `mHitchAngleClamped`: the hitch is bent, so the cab may not drive
+    /// backwards and may not steer (`CarPhysics::
+    /// EnforceTrailerControlLimits`, reG2 `Source/CarPhysics.cpp:399`).
+    pub(in crate::renderer) hitch_clamped: bool,
 }
 
 impl MapRenderer {
@@ -398,6 +422,7 @@ impl MapRenderer {
             weapon_sounds: Vec::new(),
             engine_sound: None,
             car_input: crate::cars::CarInput::none(),
+            trailers: Vec::new(),
             frame_dt: 1.0 / 60.0,
         })
     }
@@ -522,83 +547,200 @@ impl MapRenderer {
     /// means "snap to the ground".  Car sprites come from the `CARI` section
     /// of the style file (`sprite_graphic_bases()[0] + sprite_index`), where
     /// `sprite_index` is the cumulative sprite number of the car's model.
+    ///
+    /// A car of the script may pull a trailer (`mTrailerId` of
+    /// `SCR_CAR_DATA_DEC`, reG2 `Source/ScriptThread.hpp:65`): the trailer
+    /// is a second ordinary car that stands behind the cab
+    /// (`CarManager::SpawnCabAndTrailer`, reG2 `Source/Car.cpp:1552`).
     pub fn set_parked_cars(&mut self, cars: &[crate::scr::ScrCar], gmp_map: &GmpMap) {
         self.parked_cars.clear();
+        self.trailers.clear();
         for car in cars {
-            let sprite_index = match self.sty_file.car_sprite(car.model as u8) {
-                Some(i) => i,
-                None => continue,
-            };
-            let Some(sprite) = self.sty_file.parse_sprite(
-                &self.pal_data,
-                sprite_index,
-                crate::sty::SpritePalette::CarRemap(car.remap),
-            ) else {
+            // `ScriptThread::SCRCMD_CAR_DECSET_503BC0` (reG2
+            // `Source/ScriptThread.cpp:498`): a trailer id of -1 means no
+            // trailer and -2 a small car (half the size of the other cars);
+            // any other value is the model of the trailer.
+            let small = car.trailer_id == -2;
+            let Some(mut cab) = self.build_parked_car(car, gmp_map) else {
                 continue;
             };
-            // Look up the car's collision footprint from CARI (w/h in pixels,
-            // converted to half-tile extents).
-            //
-            // `Car::InitSprite` gives the car a collision shape of
-            // `gPixelsToFix16.list[w]` x `gPixelsToFix16.list[h]` tiles and
-            // `PixelsToFix16Table` converts a pixel with `Fix16(i) / 64`,
-            // so the shape is w/64 x h/64 tiles.  The shape's width and
-            // height are the *full* extents (`SpriteShape::
-            // UpdateRotatedBoundingBox_5A3550` puts the corners at
-            // +/-(w/2)), so the half extents are the pixel counts divided
-            // by 128.
-            let car_info = self
-                .sty_file
-                .car_info()
-                .map(|infos| infos.iter().find(|c| c.model == car.model as u8).cloned())
-                .flatten();
-            let half_w = car_info.as_ref().map(|c| c.w as f32 / 128.0).unwrap_or(0.4);
-            let half_h = car_info.as_ref().map(|c| c.h as f32 / 128.0).unwrap_or(0.4);
-            // `Car::IsEnterable_445360`: a trailer (the `trailer` bit of the
-            // `info_flags`) cannot be entered.
-            let enterable = car_info.as_ref().map(|c| !c.is_trailer()).unwrap_or(true);
-            let z = if car.z == 255.0 {
-                match gmp_map.ground_z(car.x, car.y) {
-                    Some(z) => z,
-                    None => continue,
-                }
-            } else {
-                car.z
+            if small {
+                // `CarManager::SpawnCar_426AC0`: the small car is half as
+                // big as the other cars.
+                cab.half_w *= 0.5;
+                cab.half_h *= 0.5;
+                cab.scale = 0.5;
+                self.parked_cars.push(cab);
+                continue;
+            }
+            let cab_index = self.parked_cars.len();
+            // A flatbed (`TRUKTRNS`) carries its cargo on its own picture:
+            // the cargo is not a trailer of its own.
+            if car.trailer_id >= 0 && car.model == crate::cars::trailer::TRUKTRNS {
+                let cargo = self.build_cargo(car);
+                cab.cargo = cargo;
+                self.parked_cars.push(cab);
+                continue;
+            }
+            self.parked_cars.push(cab);
+            if car.trailer_id < 0 {
+                continue;
+            }
+            let Some(trailer) = self.build_trailer(car, gmp_map) else {
+                continue;
             };
-            self.parked_cars.push(ParkedCarSprite {
-                model: car.model,
-                x: car.x,
-                y: car.y,
-                z,
-                rotation: car.rotation_deg,
-                remap: car.remap,
-                half_w,
-                half_h,
-                enterable,
-                sprite,
-                texture: None,
-                damage_sprite: None,
-                damage_texture: None,
-                traffic: None,
-                hijacked: false,
-                // A car of the level script is a parked car, it does not
-                // count against the traffic (`car_kind::parked_car_9`).
-                kind: CarKind::Parked,
-                driver: None,
-                damage: crate::cars::CarDamage::new(),
-                flags: 0,
-                fire: None,
-                is_wreck: false,
-                // `Car::InitDoors_441A70`: the doors of the car are closed.
-                doors: crate::cars::doors::CarDoors::new(
-                    car_info.as_ref().map(|c| c.num_doors as usize).unwrap_or(0),
-                ),
-                // The physics is built when somebody drives the car.
-                physics: None,
-                // `Car::Car_4395B0`: the engine of a new car is off.
-                engine_status: crate::cars::engine::EngineStatus::new(),
+            let trailer_index = self.parked_cars.len();
+            self.parked_cars.push(trailer);
+            let link = self.trailers.len();
+            self.trailers.push(TrailerLink {
+                cab: cab_index,
+                trailer: trailer_index,
+                hitch_clamped: false,
             });
+            self.parked_cars[cab_index].trailer_link = Some(link);
+            self.parked_cars[trailer_index].trailer_link = Some(link);
         }
+    }
+
+    /// Build the car of a command of the level script.
+    ///
+    /// Returns `None` when the model of the car has no picture in the style
+    /// file.
+    fn build_parked_car(
+        &self,
+        car: &crate::scr::ScrCar,
+        gmp_map: &GmpMap,
+    ) -> Option<crate::renderer::traffic::ParkedCarSprite> {
+        let sprite_index = self.sty_file.car_sprite(car.model as u8)?;
+        let sprite = self.sty_file.parse_sprite(
+            &self.pal_data,
+            sprite_index,
+            crate::sty::SpritePalette::CarRemap(car.remap),
+        )?;
+        // Look up the car's collision footprint from CARI (w/h in pixels,
+        // converted to half-tile extents).
+        //
+        // `Car::InitSprite` gives the car a collision shape of
+        // `gPixelsToFix16.list[w]` x `gPixelsToFix16.list[h]` tiles and
+        // `PixelsToFix16Table` converts a pixel with `Fix16(i) / 64`,
+        // so the shape is w/64 x h/64 tiles.  The shape's width and
+        // height are the *full* extents (`SpriteShape::
+        // UpdateRotatedBoundingBox_5A3550` puts the corners at
+        // +/-(w/2)), so the half extents are the pixel counts divided
+        // by 128.
+        let car_info = self
+            .sty_file
+            .car_info()
+            .map(|infos| infos.iter().find(|c| c.model == car.model as u8).cloned())
+            .flatten();
+        let half_w = car_info.as_ref().map(|c| c.w as f32 / 128.0).unwrap_or(0.4);
+        let half_h = car_info.as_ref().map(|c| c.h as f32 / 128.0).unwrap_or(0.4);
+        // `Car::IsEnterable_445360`: a trailer (the `trailer` bit of the
+        // `info_flags`) cannot be entered.
+        let enterable = car_info.as_ref().map(|c| !c.is_trailer()).unwrap_or(true);
+        let z = if car.z == 255.0 {
+            gmp_map.ground_z(car.x, car.y)?
+        } else {
+            car.z
+        };
+        Some(crate::renderer::traffic::ParkedCarSprite {
+            model: car.model,
+            x: car.x,
+            y: car.y,
+            z,
+            rotation: car.rotation_deg,
+            remap: car.remap,
+            half_w,
+            half_h,
+            enterable,
+            sprite,
+            texture: None,
+            damage_sprite: None,
+            damage_texture: None,
+            traffic: None,
+            hijacked: false,
+            // A car of the level script is a parked car, it does not
+            // count against the traffic (`car_kind::parked_car_9`).
+            kind: CarKind::Parked,
+            driver: None,
+            damage: crate::cars::CarDamage::new(),
+            flags: 0,
+            fire: None,
+            is_wreck: false,
+            // `Car::InitDoors_441A70`: the doors of the car are closed.
+            doors: crate::cars::doors::CarDoors::new(
+                car_info.as_ref().map(|c| c.num_doors as usize).unwrap_or(0),
+            ),
+            // The physics is built when somebody drives the car.
+            physics: None,
+            // `Car::Car_4395B0`: the engine of a new car is off.
+            engine_status: crate::cars::engine::EngineStatus::new(),
+            trailer_link: None,
+            scale: 1.0,
+            cargo: None,
+        })
+    }
+
+    /// Build the cargo of a flatbed (`TRUKTRNS`).
+    ///
+    /// `ScriptThread::SCRCMD_CAR_DECSET_503BC0` (reG2
+    /// `Source/ScriptThread.cpp:528`): the cargo is a car of its own, but
+    /// only its picture is used: it is attached to the picture of the
+    /// flatbed and turned by 180 degrees.
+    ///
+    /// The cargo keeps the palette of its own model: the remap of the
+    /// command belongs to the flatbed (`Car::SetCarRemap_43A780` does not
+    /// reach the cargo, because the cargo is not a trailer of the flatbed).
+    fn build_cargo(
+        &self,
+        car: &crate::scr::ScrCar,
+    ) -> Option<crate::renderer::traffic::CargoSprite> {
+        let sprite_index = self.sty_file.car_sprite(car.trailer_id as u8)?;
+        let sprite = self.sty_file.parse_sprite(
+            &self.pal_data,
+            sprite_index,
+            crate::sty::SpritePalette::Own,
+        )?;
+        Some(crate::renderer::traffic::CargoSprite {
+            sprite,
+            texture: None,
+        })
+    }
+
+    /// Build the trailer of a car of the level script.
+    ///
+    /// `CarManager::SpawnCabAndTrailer` (reG2 `Source/Car.cpp:1552`) places
+    /// the trailer behind the cab (`SpawnCabAndTrailerHelper`,
+    /// `Source/Car.cpp:1516`) and keeps the two cars together in a
+    /// `Trailer`.  The trailer is an ordinary car: it has its own model,
+    /// its own picture and its own damage.
+    fn build_trailer(
+        &self,
+        car: &crate::scr::ScrCar,
+        gmp_map: &GmpMap,
+    ) -> Option<crate::renderer::traffic::ParkedCarSprite> {
+        let cab = crate::cars::trailer::Pose::new(car.x, car.y, car.rotation_deg);
+        let place = crate::cars::trailer::spawn_pose(&cab);
+        // The trailer of the script has the remap of the cab
+        // (`ScriptThread::SCRCMD_CAR_DECSET_503BC0` calls
+        // `Car::SetCarRemap`, which reaches the trailer of the cab).
+        let trailer = crate::scr::ScrCar {
+            model: car.trailer_id as u16,
+            x: place.x,
+            y: place.y,
+            z: car.z,
+            rotation_deg: place.rotation,
+            remap: car.remap,
+            trailer_id: -1,
+        };
+        let mut trailer = self.build_parked_car(&trailer, gmp_map)?;
+        // The trailer stands at the height of the ground at its own place;
+        // the engine puts it there as well (`CarManager::SpawnCarAtCorrectZ`).
+        trailer.z = match gmp_map.ground_z(trailer.x, trailer.y) {
+            Some(z) => z,
+            None => trailer.z,
+        };
+        Some(trailer)
     }
 
     /// The player, if the level has one.
@@ -655,6 +797,9 @@ impl MapRenderer {
             doors: crate::cars::doors::CarDoors::new(0),
             physics: None,
             engine_status: crate::cars::engine::EngineStatus::new(),
+            trailer_link: None,
+            scale: 1.0,
+            cargo: None,
         });
     }
 
@@ -1281,6 +1426,9 @@ impl MapRenderer {
             // The car of the player drives on the logic tick, like every
             // other car of the world (`Car::ServicePhysics_442190`).
             self.drive_player_car(gmp_map);
+            // The truck of the player picks up a trailer that stands near
+            // its hitch (`Car::TryHitchTrailer_442810`).
+            self.try_hitch_trailers();
             self.tick_peds(gmp_map);
             self.tick_traffic(gmp_map);
             // The doors of the cars are serviced on the logic tick
@@ -1454,6 +1602,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         weapon_sounds: Vec::new(),
         engine_sound: None,
         car_input: crate::cars::CarInput::none(),
+        trailers: Vec::new(),
         frame_dt: 1.0 / 60.0,
     }
 }

@@ -873,6 +873,9 @@ impl MapRenderer {
             // `StartEngine_426E00`: the engine of a car of the traffic runs
             // from the start.
             engine_status: crate::cars::engine::EngineStatus::On,
+            trailer_link: None,
+            scale: 1.0,
+            cargo: None,
         });
         true
     }

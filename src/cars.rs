@@ -20,6 +20,7 @@ pub mod models;
 pub mod physics;
 pub mod player;
 pub mod slope;
+pub mod trailer;
 
 pub use damage::{CarDamage, DamageArea};
 pub use doors::{door_offset, door_world_position};

@@ -54,6 +54,10 @@ pub const WRECK_COUNTDOWN: u32 = 50;
 /// The level script sets them (`ScriptThread.cpp:5679`), so a car of the
 /// script can be bulletproof or rocketproof.
 pub mod car_flag {
+    /// `car_flag::TrailerDetached` (0x1): the trailer of the car was
+    /// detached, so the car does not take it again until it is farther away
+    /// (`Car::TryHitchTrailer_442810`).
+    pub const TRAILER_DETACHED: u16 = 0x1;
     /// `car_flag::NoCollisionDamage` (0x8): a crash does no damage.
     pub const NO_COLLISION_DAMAGE: u16 = 0x8;
     /// `car_flag::Bulletproof` (0x100): the bullets do no damage.

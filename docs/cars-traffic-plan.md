@@ -81,13 +81,15 @@ Traffic is a **partial implementation**, not an engine-faithful one:
 - The traffic still has no scheduled, rendered or controllable driver peds.
   Traffic spawning attaches a lightweight `DriverPed` record; it is not a full
   in-car `Ped`.
-- Real driver peds, traffic lights, trailers, the chase AI and the engine
-  audio of the cars of the traffic are missing (the engine of the car of the
-  player is in, `docs/game-re.md` §37.23).
+- Real driver peds, traffic lights, the chase AI and the engine audio of the
+  cars of the traffic are missing (the engine of the car of the player is in,
+  `docs/game-re.md` §37.23).  The trailers are in: a truck of the level pulls
+  its trailer, the trailer follows the cab and the pair drives with the
+  handling of the engine (`docs/game-re.md` §37.26).
 - The per-model handling (top speed, thrust, gears, ...) is read from the
   original `nyc.gci` and is used by the physics of the car.
 
-At the time of writing, `cargo test --lib` passes: 703 tests, 0 failures.
+At the time of writing, `cargo test --lib` passes: 729 tests, 0 failures.
 
 ## The modules of the traffic
 
@@ -128,14 +130,14 @@ The phases below add their files to the same place:
 | Road blocks + arrows | Implemented | `map.rs:661-700`, `traffic/arrows.rs` | The red arrows are read by the AI of the traffic (`TrySetTargetDirectionFromArrows_447D40`), but the traffic lights that use them are missing. |
 | Zone car density/ratios | Partial | `map.rs`, `traffic/spawn.rs` | `police_car_ratio`, `gang_car_ratio`, `good`, `bad`, `average`, `police` and `gang` model selection are wired; the gang list fills only when gangs exist, and `wanted_level` can scale the density. |
 | `CARI` data | Implemented (read) | `sty.rs`, `src/cars.rs`, `src/cars/doors.rs` | The `CARI` fields `passengers`, `wreck`, wheel/window offsets, `info_flags_2`, `doors`, remaps and flags are read; which are *used* by the game is per feature.  The bits of `info_flags` and `info_flags_2` have the names of the engine (`CarInfoFlag`, `CarInfoFlag2`), and the doors are used when the player gets in and out of a car. |
-| Script parked cars | Partial | `scr.rs`, `renderer.rs` | The scripted trailer field `mTrailerId` at offset `0x1E` is parsed; cab+trailer spawning is missing. |
+| Script parked cars | Implemented | `scr.rs`, `renderer.rs`, `cars/trailer.rs` | The scripted trailer field `mTrailerId` at offset `0x1E` is parsed and it is used: `-1` is no trailer, `-2` is a small car (half the size) and any other value is the model of the trailer, which is spawned behind the cab (`CarManager::SpawnCabAndTrailer`). |
 | Base sprite + remap rendering | Implemented | `mesh.rs:613-657`, `player/render.rs`, `sty/deltas.rs`, `sty/sprites.rs` | The dents, the doors and the broken lights of a damaged car are drawn: the deltas of the style file (`DELX`/`DELS`) are merged into the picture of the car (`DamageAreaFlags::ApplyDamageDeltas_48F820`). |
 | Car collision footprint | Implemented | `renderer/car_collision.rs`, `renderer/car.rs`, `renderer/car_sweep.rs`, `renderer/car_response.rs`, `peds.rs`, `docs/game-re.md:2819-2830` | The cars use the rotated box of the `CARI` footprint against the faces of the map (`Map_0x370::IsTileBlockedForSprite_4E1E00`) and against each other (the separating axis theorem, `Sprite::IntersectsRectSAT`); the movement of a car is swept (`CarPhysics::SweepTestMovementForCollision_55C3B0`), so a car stops just before the collision instead of jumping back, and the crash gives the car the impulse of the crash (`CarPhysics::ComputeCollisionImpulse_55F3B0`), so a car slides along a wall and two cars push each other away (`CarPhysics::HandleWorldCollision_55FD00`, `CarPhysics::HandleCarCollision_55FF20`).  The sound of the crash (`CollisionSoundQueue`) and the crash into a ped or an object (`CarPhysics::ProcessPedImpact`, `HandleObjectCollision_5606C0`) are not ported. |
 | Enter/exit | Partial | `renderer.rs`, `cars/doors.rs`, `cars/door_alignment.rs`, `renderer/car.rs`, `renderer/player/car.rs` | `car_near` is the nearest car in front of the ped within four tiles (`CarManager::GetNearestFrontVehicle_445210`; the rebuild has no sprite grid); the **animation of the ped at the door of the car is the engine's animation** (`Char_Anim_state::Entering_Car_6` and `Char_Anim_state::Exiting_Car_7` with `CarDoorAlignmentSolver`, reG2 `Source/Ped.cpp:214`): the ped walks to the door, climbs into the car, the door opens in the tick of the engine and closes at the end of the animation of getting out (`docs/game-re.md` §37.22); the **walk to the door** is the engine's walk too (`Ped::EnterCarStateMachine_46BDC0`): the ped snaps its rotation to the direction of the car and runs straight to it with the run speed of the engine (`Char::UpdateFleeOrRunning_5504F0`: `bSnapRotation` for a ped that is going to enter a car), the ped runs into the car and the animation of getting in starts when the ped is at the car (`kFpFiveThirtySeconds` = 5/32 of a tile away from the middle of the car), the distance is the one of a square (`gDistanceToTarget`), a movement key cancels the walk (`Player::DoPedControlInputs_566C80`), the camera follows the ped while it walks and the car while the ped climbs in or out (`Camera::UpdateFollowPedCamera_436540`), the ped gives up when the car is more than four tiles away (`kFpFour`) and the door of a car that drives cannot be used (`Ped::FindUsableCarDoor_467090`, `kFpPoint2`), so the ped waits at the door of such a car - the walk of the rebuild is straight (the engine's ped uses a pathfinder), the ped runs to a car that drives too fast (the engine's ped gives up on it at once) and a car that drives away from its driver is taken at once; the doors of the car are used for the exit (`Car::GetDoorWorldPosition_43b5a0`, `Ped::ExitCarStateMachine_46C250`), a car whose doors are all blocked cannot be entered (`Car::IsDoorAccessible_43AFE0`) and the player may not leave a car that drives (`Car::CanExitCar_43AF10`); `Car::CanBeEnteredByPed` (`can_be_entered_by_ped`, called from `toggle_car`): an emergency driver (`mThreatReaction` `react_as_emergency_1`) keeps the player out unless `Car::IsMediCar`; `Car::IsDoorLockedForPed` (`mDoorLock`) cannot refuse a car - no `mDoorLock` in the rebuild; `mIsMaxDamage` (`ParkedCarSprite::health == 0`, `Car::IsEnterable`), `mIsCarInAir` (`mSurfaceType == air_surface_6`, `Car::IsCarInAir`), `mIsTrailerInfo`, `mHasSpriteZoom`, `mIsDeactivated`, train checks; `mHasSpriteZoom`, `mIsDeactivated`, train checks not ported.  The player takes a car away from its driver (`hijack_car`): the AI of the car is gone, the car keeps its speed and the driver gets out of a door and runs away. |
-| Trailer non-entry | Partial | `renderer.rs`, `sty.rs`, `scr.rs`, `mesh.rs` | Only CARI `trailer` bit is checked; the scripted trailer model is parsed but cab+trailer spawning is not implemented. |
+| Trailers | Implemented (core) | `src/cars/trailer.rs`, `src/cars/physics.rs`, `src/renderer/car.rs`, `src/renderer.rs`, `docs/game-re.md` §37.26 | The trailer is a second ordinary car with its own picture, its own model and its own damage; the cab and the trailer are kept together in a small relationship object (`Trailer`), the cab owns the physics and the place of the trailer is derived from the place of the cab on every tick (`Trailer::UpdateTrailerAlignment_407CE0`), the pair drives with the combined mass, inertia and centre of mass of the engine (`CarPhysics::CalculateMass_559FF0`), the truck cab that pulls a trailer drives with the handling of `TRUKCAB2` (`Car::GetCarModelForPhysics_43A850`) and the truck of the player picks up a trailer that stands near its hitch (`Car::TryHitchTrailer_442810`).  The trailer cannot be entered (`Car::IsEnterable_445360`).  The traffic of the rebuild does not pull trailers yet, and the detaching of a trailer (`Car::FlashAndDetachTrailer_4418B0`) is not ported. |
 | Traffic spawner | Partial | `traffic/spawn.rs` | Density, edges, arrows, 5-tile lane checks, lane slots, blocked direction, map + sprite + zone + visibility rectangle checks, cap, `spawn_block`, random remap incl. own palette, driver, AI/engine flags, speed/model/threshold are in; the two counters of the engine (`mRecycledCars`, `mProtoRecycledCars`), the five cases of `MakeTrafficForCurrCamera` and the fallback `SpawnTrafficCarFacing` are in; the police cars of the engine (`TryBeginRoadblock`, the police crews) are not. |
 | Traffic AI | Partial | `traffic/ai.rs`, `traffic/route.rs`, `traffic/drive.rs` | The port of `CarAI` drives the traffic with the physics of the car: the arrows of the road, the lane keeping, the obstacles in the way, the speed control and the turns at the junctions are in; the chase state machine, the traffic lights, the lane change (`DetectCarAhead_44D1D0`), the roadblock objects and the ped reactions are not. |
-| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `cars/slope.rs`, `renderer/car.rs`, `renderer/car_collision.rs`, `renderer/car_sweep.rs`, `renderer/car_response.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step), the slopes and the height of the car (`UpdateZPhysics`, `HandleGravityOnSlope`, `mSurfaceType`, `mAirZVel`, `mZVel`); the collision with the map is the engine's test of the collision shape of the car against the faces of the blocks (`IsTileBlockedForSprite_4E1E00`), the movement is swept and the crash gives the car the impulse of the crash (`ComputeCollisionImpulse_55F3B0`), so a car slides along a wall; the sound of the engine of the car follows the speed of the car (`docs/game-re.md` §37.23), the trailers are missing.  The car drives under a deck and through a tunnel, as the engine does: the engine does not know whether the block under the car has a lid tile. |
+| Player driving | Partial | `cars/physics.rs`, `cars/player.rs`, `cars/slope.rs`, `renderer/car.rs`, `renderer/car_collision.rs`, `renderer/car_sweep.rs`, `renderer/car_response.rs` | The physics of the engine is ported (throttle, brake, steering, gears, handbrake, engine torque, the wheel forces, the max speed and the movement step), the slopes and the height of the car (`UpdateZPhysics`, `HandleGravityOnSlope`, `mSurfaceType`, `mAirZVel`, `mZVel`); the collision with the map is the engine's test of the collision shape of the car against the faces of the blocks (`IsTileBlockedForSprite_4E1E00`), the movement is swept and the crash gives the car the impulse of the crash (`ComputeCollisionImpulse_55F3B0`), so a car slides along a wall; the sound of the engine of the car follows the speed of the car (`docs/game-re.md` §37.23), a truck of the level pulls its trailer (§37.26).  The car drives under a deck and through a tunnel, as the engine does: the engine does not know whether the block under the car has a lid tile. |
 | Damage/destruction | Implemented (core) | `src/cars/damage.rs`, `renderer/traffic.rs`, `renderer/combat.rs`, `renderer/mesh.rs`, `docs/game-re.md` §37.14 | The damage scale of the engine (0..32000), the anti strength of the model, the thresholds of the fire (16000, 25000), the explosion (32000), the wreck after 50 ticks, the death of the people inside the car, the fire of the car and the damage deltas of the style file are in.  The blast damage of the explosion on the cars around it (`Object_5C`), the damage of the script (`miss2_0x11C`) and the repair of the cars by the script (`Car::RemoveAllDamage_43A600`) are not. |
 | Driver peds | Partial (state only) | `traffic.rs`, `peds.rs` | `DriverPed::dummy_driver` records `dummy_driver_4`, in-car/driving, health, target door; no real scheduled/rendered `Ped`, `Car::SpawnDriverPed`, `CreateDummyDriver`, gang driver, death, or car-thief stealing. The driver of a car that the player took is a real pedestrian that runs away (`PedManager::SpawnRunAwayGuy`); in an emergency vehicle it is the crew of that vehicle (a cop, a fireman or a paramedic, `PedKind::Emergency`). `PedKind::CarThief` exists but its objective is not implemented. |
 | Car radio | Partial | `game/audio.rs`, `cars/models.rs` | The radio of the car of the player is a station of the game; the emergency vehicles play the emergency channel 101 (`GTAudio\101A.wav`) and cannot change it (`IsPoliceOrServiceVehicle_57F090`, `ChooseRadioEmitterForVehicle_57E6C0`); the radio of the other cars is not modelled. |
@@ -684,7 +686,8 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
   object (`CarPhysics::ProcessPedImpact`,
   `CarPhysics::HandleObjectCollision_5606C0`), the sound of the crash
   (`CollisionSoundQueue`), the crush of cars, the `mSbw` flag, the bounce of
-  a car in the air (`mAirZVel`) and the trailers are not modelled; the
+  a car in the air (`mAirZVel`) and the detaching of a trailer are not
+  modelled; the
   height of the car is updated once after the whole movement and not after
   every step of the sweep.
 * The car drives **under a deck** and through a tunnel, as the engine does:
@@ -833,7 +836,6 @@ per-model numbers come from `nyc.gci`, **not** from invented constants.
 
 **What is still missing** (the rest of the phase):
 
-* the trailers (`CarManager::SpawnCabAndTrailer`);
 * the traffic uses the same physics (`Car::InitCarAIControl_440590`), see
   Phase 4.
 
@@ -957,6 +959,53 @@ The original sources of the phase:
    `GetCarModelForPhysics` remaps, `CAR_INFO_FLAG_TRAILER`, `truck_cab`,
    `num_doors`, trailer rendering and the combined mass/inertia; no silently
    invented hitching.
+   **Done** (`src/cars/trailer.rs`, `src/cars/physics.rs`,
+   `src/renderer/car.rs`, `src/renderer.rs`, `docs/game-re.md` §37.26):
+   * The **trailer is an ordinary second car**: it has its own model, its own
+     picture, its own damage and its own doors, and it cannot be entered
+     (`Car::IsEnterable_445360`).  The cab and the trailer are kept together
+     in a small relationship object (`Trailer`, reG2 `Source/Car.hpp:346`),
+     which holds no picture and no model of its own.
+   * The **cab owns the physics**: only the physics of the cab runs, and the
+     place of the trailer is *derived* from the place of the cab on every
+     tick (`Trailer::UpdateTrailerAlignment_407CE0`, reG2
+     `Source/Car.cpp:6852`): the rear wheel station of the trailer is the
+     place the hitch pulls, the new heading of the trailer is the direction
+     from that station to the hitch, clamped to a quarter circle around the
+     heading of the cab (`ClampAngleAroundTarget`), the centre of the trailer
+     is the hitch minus the offset of the cab (`sTrailerCabOffset`) and the
+     trailer stands at the height of the cab.
+   * The **pair is heavier**: the mass and the moment of inertia of the pair
+     are the sums of the two (`CarPhysics::CalculateMass_559FF0`,
+     `CarPhysics::GetEffectiveMomentOfInertia_55A050`) and the centre of mass
+     of the pair is between the centre of mass of the cab and the one of the
+     trailer (`CarPhysics::ComputeCombinedCenterOfMass_559EC0`).  The wheels
+     of a cab that pulls a trailer turn 2.5 times further
+     (`CarPhysics::GetTrailerAwareTurnRatio_55A100`) and a bent hitch stops
+     the reverse gear and the steering
+     (`CarPhysics::EnforceTrailerControlLimits_559B50`).
+   * The **handling of the cab changes with the trailer**: `TRUKCAB1` with a
+     trailer drives with the handling of `TRUKCAB2` and `TRUKCAB2` without a
+     trailer with the handling of `TRUKCAB1`
+     (`Car::GetCarModelForPhysics_43A850`, reG2 `Source/Car.cpp:2238`).
+     This is what lets the loaded pair move at all: the stronger thrust of
+     `TRUKCAB2` (0.3 against 0.175) is needed to pass the dead zone of the
+     engine with the mass of the container.
+   * The **truck of the player picks up a trailer** that stands near its
+     hitch (`Car::TryHitchTrailer_442810`, reG2 `Source/Car.cpp:5764`): a
+     trailer whose hitch is nearer than `kHitchAttachDist` (3/64 of a tile)
+     is hitched at once, a trailer that is nearer than `kHitchPullDist`
+     (8/64 of a tile) is pulled towards the cab, and the flag
+     `car_flag::TrailerDetached` keeps a detached trailer from being taken
+     again until it stands farther away.
+   * The **flatbed** (`TRUKTRNS`) is not a cab with a trailer: its cargo is
+     attached to its own picture and turned by 180 degrees
+     (`ScriptThread::SCRCMD_CAR_DECSET_503BC0`, reG2
+     `Source/ScriptThread.cpp:528`), and a trailer id of `-2` is a **small
+     car** of half the size (`CarManager::SpawnCar_426AC0`).
+   **Missing:** the traffic of the rebuild does not pull trailers, and the
+   detaching of a trailer (`Car::FlashAndDetachTrailer_4418B0`) is not
+   ported.
 
 ### Phase 4 — Traffic AI **[core done]**
 

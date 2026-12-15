@@ -5598,6 +5598,192 @@ The regressions are `the_engine_of_the_car_is_silent_while_the_game_is_paused`
 and `the_engine_of_the_car_stops_when_the_player_leaves_the_car` (in
 `src/game/tests/audio.rs`).
 
+### 37.26 The trailer of a truck
+
+A trailer is **not** a special kind of car in the original game: the cab and
+the trailer are two ordinary cars, and the engine keeps them together with a
+small relationship object (`Trailer`, reG2 `Source/Car.hpp:346`).  The
+relationship holds the two cars and the state of the hitch; it has no picture
+and no model of its own, because the cab and the trailer are two ordinary
+cars with their own sprite, their own model, their own damage and their own
+doors.  The pool of the engine holds ten of them (`TrailerPool`, reG2
+`Source/Car.hpp:1498`).
+
+The rebuild keeps the same shape: `MapRenderer::trailers` holds the pairs and
+`MapRenderer::parked_cars` holds the cars; `ParkedCarSprite::trailer_link` is
+the place of the pair in the list (`src/renderer.rs`,
+`src/renderer/traffic.rs`).
+
+#### The place of the trailer when it is born
+
+`CarManager::SpawnCabAndTrailer` (0x446530, reG2 `Source/Car.cpp:1552`) puts
+the cab at its place and the trailer behind it.  The place of the trailer
+comes from `SpawnCabAndTrailerHelper` (0x408370, reG2 `Source/Car.cpp:1516`):
+
+* the hitch of the cab is `sTrailerHitchOffset` (0, -30/64 of a tile) behind
+  the centre of the cab, turned by the heading of the cab;
+* the centre of the trailer is `sTrailerCabOffset` (0, +47/64 of a tile) in
+  front of the hitch, turned the same way;
+* so the trailer stands **77/64 of a tile behind the cab**, with the heading
+  of the cab.
+
+Both cars are put on the ground of their own place
+(`CarManager::SpawnCarAtCorrectZ`), so the trailer of a cab on a slope stands
+at the height of the ground under the trailer.
+
+The rebuild does the same (`src/cars/trailer.rs::spawn_pose`,
+`src/renderer.rs::build_trailer`).
+
+#### The trailer follows the cab
+
+The cab owns the physics: only the physics of the cab runs
+(`Trailer::ServicePhysics`, reG2 `Source/Car.cpp:6897`), and the place of the
+trailer is **derived** from the place of the cab on every tick
+(`Trailer::UpdateTrailerAlignment`, 0x407CE0, reG2 `Source/Car.cpp:6852`):
+
+1. the **rear wheel station** of the trailer is the place the hitch pulls
+   (`Car::GetRearWheelOffset`, reG2 `Source/Car.cpp:2004`, the offset of the
+   rear wheels of the model, 32/64 of a tile behind the centre of the
+   container);
+2. the **new heading** of the trailer is the direction from that station to
+   the hitch of the cab, clamped to a quarter circle around the heading of
+   the cab (`ClampAngleAroundTarget`, reG2 `Source/fix16.cpp:273`); the flag
+   `mHitchAngleClamped` remembers that the hitch is bent;
+3. the **centre** of the trailer is the hitch minus `sTrailerCabOffset`,
+   turned by the new heading;
+4. the trailer stands at the **height of the cab** (`mCp3`).
+
+There is one more rule in the same function: when the hitch does not pull the
+trailer sideways (the new heading is the heading the trailer already has) and
+the cab drives along its own heading
+(`CarPhysics::IsVelocityAlignedWithHeading_40F840`), the trailer turns
+towards the heading of the cab, but at most at the turn rate of the cab
+(`Car::GetMaxTurnRate_440510`, reG2 `Source/Car.cpp:4246`: 0.26 of the speed
+of the cab when the cab is 64 pixels high or less, 0.13 when it is higher).
+The rebuild does this too (`src/cars/trailer.rs::align_trailer`).
+
+The engine has **no** spring, no damper and no axle for the trailer: the
+hitch is a rigid point and the trailer is dragged behind the cab.  The
+rebuild does not invent one either.
+
+#### The pair is heavier than the cab
+
+The physics of the cab knows the trailer (`CarPhysics::mpTrailer`):
+
+* `CarPhysics::CalculateMass_559FF0` (reG2 `Source/CarPhysics.cpp:561`): the
+  mass of the pair is the sum of the two masses;
+* `CarPhysics::GetEffectiveMomentOfInertia_55A050` (`:575`): the moment of
+  inertia of the pair is the sum of the two;
+* `CarPhysics::ComputeCombinedCenterOfMass_559EC0` (`:539`): the centre of
+  mass of the pair is between the centre of mass of the cab and the one of
+  the trailer, weighted by the two masses;
+* `CarPhysics::GetTrailerAwareTurnRatio_55A100` (`:601`): the wheels of a cab
+  that pulls a trailer turn 2.5 times further (`kFpTwoAndHalf`);
+* `CarPhysics::EnforceTrailerControlLimits_559B50` (`:399`): while the hitch
+  is bent, the reverse gear becomes the foot brake and the steering is
+  cancelled when the accelerator is not pressed.
+
+The rebuild has the same five rules (`src/cars/physics.rs`:
+`TrailerLoad`, `mass`, `moment_of_inertia`, `center_of_mass_offset`,
+`info_turn_ratio` and `enforce_trailer_control_limits`).
+
+The handling of the cab **changes** with the trailer
+(`Car::GetCarModelForPhysics_43A850`, reG2 `Source/Car.cpp:2238`):
+`TRUKCAB1` (63) with a trailer drives with the handling of `TRUKCAB2` (64)
+and `TRUKCAB2` without a trailer drives with the handling of `TRUKCAB1`.  The
+numbers come from `nyc.gci` (the mass is the mass of the file times 1.1):
+
+| model | mass | thrust | turn ratio | top speed |
+|---|---|---|---|---|
+| 63 `TRUKCAB1` | 20.9 | 0.175 | 0.7 | 0.175 |
+| 64 `TRUKCAB2` | 20.9 | 0.3 | 0.527 | 0.165 |
+| 65 `TRUKCONT` | 33 | 0 | - | 0.95 |
+
+The stronger thrust of `TRUKCAB2` is not a detail: the force of the engine of
+the truck has to beat the dead zone of the engine
+(`Fix16_Point::ApplyDeadZone`: a force whose two parts add up to less than
+1/256 is thrown away) with the mass of the container.  With the data of the
+game the loaded pair starts to move only after about **13 ticks** of held
+accelerator (the gas pedal has to reach 3.5 of its 5).  That is the
+behaviour of the original game, not a defect of the rebuild.
+
+#### Picking a trailer up
+
+`Car::TryHitchTrailer_442810` (reG2 `Source/Car.cpp:5764`) is called for
+every truck cab that has no trailer (`Source/Car.cpp:6093`).  The engine
+collects the trailers of the world in `gTrailerHitchCandidates` while it
+tests the collisions (`Source/Car.cpp:2455`) and then compares the two
+hitches:
+
+* `offset = hitch_this - hitch_car` and `hitch_dist = |offset|`;
+* the trailer is in reach when `hitch_dist < kHitchPullDist` (8/64 of a
+  tile) **and** the difference of the heights is less than `kHitchPullDist`
+  as well;
+* while the flag `car_flag::TrailerDetached` (0x1, reG2
+  `Source/car_flags.hpp:11`) is set, the cab does not take the trailer
+  again; the flag is cleared when the trailer is too far away or when there
+  is no trailer at all;
+* a trailer nearer than `kHitchAttachDist` (3/64 of a tile) is hitched at
+  once (`Car::AttachTrailer_4427A0`, reG2 `Source/Car.cpp:5730`) and the
+  headlights of the cab flash;
+* a trailer that is nearer but not that near is **pulled** towards the cab:
+  the engine sets the velocity of the trailer towards the hitch
+  (`CarPhysics::SetVelocityTowardTarget`, reG2 `Source/CarPhysics.cpp:659`)
+  and the trailer slides 1/64 of a tile per tick towards it.
+
+The rebuild does the same for the truck of the player
+(`MapRenderer::try_hitch_trailers`, `src/renderer/car.rs`), with one
+difference: the engine looks for the trailer whose **picture** touches the
+picture of the cab (the sprite grid has no counterpart in the rebuild), so the
+rebuild looks for the trailer whose hitch is the nearest one.
+
+#### The flatbed and the small car
+
+The script command of a car (`ScriptThread::SCRCMD_CAR_DECSET_503BC0`, reG2
+`Source/ScriptThread.cpp:490`) reads the model of the trailer from
+`mTrailerId` (the field at the offset `0x1E` of the record):
+
+* `-1` is no trailer at all;
+* `-2` is a **small car**: `CarManager::SpawnCar_426AC0` spawns the car with
+  the scale 0.5, so it is half as big as the other cars (the engine also
+  locks it and sets the flag `car_flag::MiniCar`);
+* any other value is the model of the trailer.  A flatbed (`TRUKTRNS`, 66) is
+  the exception: it does not pull a trailer, it **carries** its cargo.  The
+  engine spawns the cargo as a car of its own and attaches its picture to the
+  picture of the flatbed, turned by 180 degrees (`Sprite::AttachSprite`, reG2
+  `Source/ScriptThread.cpp:540` and `Source/sprite.cpp:2441`).  The rebuild
+  draws the cargo the same way (`src/renderer/mesh.rs`).
+
+A trailer cannot be entered: the `trailer` bit of the `info_flags` of the
+model (`CARI`) refuses it (`Car::IsEnterable_445360`).
+
+#### What the rebuild does not do
+
+* the traffic of the rebuild does not pull trailers, and only the truck of
+  the player looks for a trailer that stands near its hitch;
+* the detaching of a trailer (`Car::DoDetachTrailer_4418A0` and
+  `Car::FlashAndDetachTrailer_4418B0`, reG2 `Source/Car.cpp:5054` and
+  `:5063`) is not ported, so the flag `car_flag::TrailerDetached` is never
+  set by the game;
+* the headlights of the cab do not flash when a trailer is hitched (the
+  rebuild has no headlights of the cars);
+* the small car of the script is half as big, but it is not locked and the
+  flag `car_flag::MiniCar` is not set.
+
+#### The tests
+
+The geometry of the trailer is tested in `src/cars/trailer.rs` (the place of
+the trailer behind the cab, the two hitches, the turn towards the hitch, the
+clamp of the heading, the turn rate of the cab and the remap of the
+handling).  The physics of the pair is tested in `src/cars/physics.rs` (the
+mass, the inertia, the centre of mass, the turn ratio, the slower
+acceleration and the limits of a bent hitch).  The world is tested in
+`src/renderer/tests/cars.rs` (the trailer of a car of the script, the small
+car, the flatbed with its cargo, the trailer that follows the cab, the
+handling of the truck that pulls a trailer, the hitching of the trailer that
+stands near the hitch of the truck, the pull of a trailer that is too far
+away and the flag of a detached trailer).
+
 ## 38. The credits roll **[implemented in gta2-rs]**
 
 The roll of the credits is not hard-coded in the original game: it is read

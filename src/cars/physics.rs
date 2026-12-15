@@ -174,7 +174,7 @@ pub fn rotate_vector(vector: (f32, f32), angle_degrees: f32) -> (f32, f32) {
 ///
 /// `Fix16::atan2_fixed_405320` measures the angle from the y axis, so the
 /// angle of a vector is `atan2(x, y)`: 0 = south, 90 = east.
-fn angle_of(vector: (f32, f32)) -> f32 {
+pub fn angle_of(vector: (f32, f32)) -> f32 {
     vector.0.atan2(vector.1).to_degrees().rem_euclid(360.0)
 }
 
@@ -230,6 +230,25 @@ fn measure_turn_radius(physics: &CarPhysics) -> f32 {
         return (wheelbase / ratio.tan()).abs().clamp(0.5, 3.0);
     }
     radius.clamp(0.5, 3.0)
+}
+
+/// The trailer of a car: what it adds to the physics of the car.
+///
+/// `CarPhysics::CalculateMass` (reG2 `Source/CarPhysics.cpp:561`), `CarPhysics::
+/// GetEffectiveMomentOfInertia` (`:575`) and `CarPhysics::
+/// ComputeCombinedCenterOfMass` (`:539`) add the trailer to the cab that
+/// pulls it: the mass and the moment of inertia of the pair are the sums of
+/// the two, and the centre of mass of the pair is between the centre of
+/// mass of the cab and the centre of mass of the trailer.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TrailerLoad {
+    /// The mass of the trailer (`Car::GetMass`, reG2 `Source/Car.cpp:2011`).
+    pub mass: f32,
+    /// The moment of inertia of the trailer (`Car::GetMomentOfInertia`, reG2
+    /// `Source/Car.cpp:2143`).
+    pub moment_of_inertia: f32,
+    /// The centre of mass of the trailer, in tiles (in the world).
+    pub center_of_mass: (f32, f32),
 }
 
 /// The simulation of one car (`CarPhysics`).
@@ -315,6 +334,15 @@ pub struct CarPhysics {
     /// is much wider than the circle of the wheels of the car and how wide
     /// it is depends on the model of the car.
     turn_radius: f32,
+    /// The trailer of the car (`Car::mpTrailer`).
+    ///
+    /// `None` when the car drives alone.  A trailer changes the mass of the
+    /// car, its moment of inertia, the place of its centre of mass and the
+    /// way it turns (`CarPhysics::CalculateMass`,
+    /// `CarPhysics::GetEffectiveMomentOfInertia`,
+    /// `CarPhysics::ComputeCombinedCenterOfMass` and
+    /// `CarPhysics::GetTrailerAwareTurnRatio`).
+    pub trailer: Option<TrailerLoad>,
 }
 
 impl CarPhysics {
@@ -354,6 +382,7 @@ impl CarPhysics {
             player_driven,
             damage_speed_factor: 1.0,
             turn_radius: 0.0,
+            trailer: None,
         };
         physics.turn_radius = measure_turn_radius(&physics);
         physics
@@ -554,10 +583,62 @@ impl CarPhysics {
 
     /// `CarPhysics::GetTrailerAwareTurnRatio_55A100`: how far the wheels
     /// turn for a full turn of the steering wheel, in radians.
+    ///
+    /// A cab that pulls a trailer turns its wheels much further
+    /// (`kFpTwoAndHalf`), because the trailer follows the cab.
     fn info_turn_ratio(&self) -> f32 {
         // `mTurnRatio` is an angle in the engine's `Fix16`, so it is a
         // number of radians.
-        self.model.turn_ratio
+        if self.trailer.is_some() {
+            2.5 * self.model.turn_ratio
+        } else {
+            self.model.turn_ratio
+        }
+    }
+
+    /// `CarPhysics::CalculateMass_559FF0`: the mass of the car with its
+    /// trailer.
+    fn mass(&self) -> f32 {
+        self.model.mass + self.trailer.map_or(0.0, |trailer| trailer.mass)
+    }
+
+    /// `CarPhysics::GetEffectiveMomentOfInertia_55A050`: the moment of
+    /// inertia of the car with its trailer.
+    fn moment_of_inertia(&self) -> f32 {
+        self.info.moment_of_inertia
+            + self
+                .trailer
+                .map_or(0.0, |trailer| trailer.moment_of_inertia)
+    }
+
+    /// `CarPhysics::ComputeCombinedCenterOfMass_559EC0`: the place of the
+    /// centre of mass of the car, in the frame of the car.
+    ///
+    /// The centre of mass of a car with a trailer is between the centre of
+    /// mass of the cab and the centre of mass of the trailer, so the pair
+    /// turns around a point between them.
+    fn center_of_mass_offset(&self) -> (f32, f32) {
+        let Some(trailer) = self.trailer else {
+            return self.info.center_of_mass_offset;
+        };
+        let total = self.model.mass + trailer.mass;
+        if total <= 0.0 {
+            return self.info.center_of_mass_offset;
+        }
+        // The centre of mass of the cab, in the world.
+        let cab = add(
+            rotate_vector(self.info.center_of_mass_offset, self.theta),
+            (self.x, self.y),
+        );
+        // The share of the trailer in the mass of the pair.
+        let share = trailer.mass / total;
+        let combined = (
+            cab.0 + (trailer.center_of_mass.0 - cab.0) * share,
+            cab.1 + (trailer.center_of_mass.1 - cab.1) * share,
+        );
+        // The offset of the centre of mass of the pair in the frame of the
+        // car.
+        rotate_vector((combined.0 - self.x, combined.1 - self.y), -self.theta)
     }
 
     /// `CarPhysics::ApplyInputsAndIntegratePhysics_562F30`.
@@ -571,6 +652,24 @@ impl CarPhysics {
         self.integrate_and_clamp_velocities();
     }
 
+    /// `CarPhysics::EnforceTrailerControlLimits_559B50`: a cab with a bent
+    /// hitch may not drive backwards and may not steer.
+    ///
+    /// The reverse gear becomes the foot brake and the steering is cancelled
+    /// when the accelerator is not pressed.
+    pub fn enforce_trailer_control_limits(&mut self, hitch_clamped: bool) {
+        if !hitch_clamped {
+            return;
+        }
+        if self.backward_gas {
+            self.backward_gas = false;
+            self.foot_brake = true;
+        }
+        if !self.forward_gas {
+            self.turn_direction = 0;
+        }
+    }
+
     /// `CarPhysics::HandleGravityOnSlope_55AA00`: on a slope without
     /// braking, the car slides downhill.
     fn handle_gravity_on_slope(&mut self) {
@@ -581,7 +680,7 @@ impl CarPhysics {
         }
         if let Some((force_x, force_y)) = slope_gravity(self.surface, self.slope_length) {
             // `ApplyForceScaledByMass`.
-            let mass = self.model.mass;
+            let mass = self.mass();
             self.force_accum.0 += force_x * mass;
             self.force_accum.1 += force_y * mass;
         }
@@ -747,10 +846,8 @@ impl CarPhysics {
     /// `CarPhysics::ComputePointVelocity_561380`: the velocity of a point of
     /// the car, in tiles per logic tick.
     fn compute_point_velocity(&self, point: (f32, f32)) -> (f32, f32) {
-        let local = (
-            point.0 - self.info.center_of_mass_offset.0,
-            point.1 - self.info.center_of_mass_offset.1,
-        );
+        let center_of_mass = self.center_of_mass_offset();
+        let local = (point.0 - center_of_mass.0, point.1 - center_of_mass.1);
         let old = add(rotate_vector(local, self.theta), (self.x, self.y));
         let new = add(
             rotate_vector(local, self.theta + self.ang_vel.to_degrees()),
@@ -772,9 +869,9 @@ impl CarPhysics {
 
     /// `CarPhysics::UpdateLinearAndAngularAccel_560F20`.
     fn update_linear_and_angular_accel(&mut self) {
-        let mass = self.model.mass;
+        let mass = self.mass();
         self.linear_accel = (self.force_accum.0 / mass, self.force_accum.1 / mass);
-        self.angular_accel = -self.torque_accum / self.info.moment_of_inertia;
+        self.angular_accel = -self.torque_accum / self.moment_of_inertia();
     }
 
     /// `CarPhysics::IntegrateAndClampVelocities_5610B0`.
@@ -865,10 +962,8 @@ impl CarPhysics {
         // The point in the frame of the car, without the offset of the
         // centre of mass.
         let local = rotate_vector((point.0 - self.x, point.1 - self.y), -self.theta);
-        let local = (
-            local.0 - self.info.center_of_mass_offset.0,
-            local.1 - self.info.center_of_mass_offset.1,
-        );
+        let center_of_mass = self.center_of_mass_offset();
+        let local = (local.0 - center_of_mass.0, local.1 - center_of_mass.1);
         // The place of the point after the turn of the car.
         let turned = rotate_vector(local, self.theta + self.ang_vel.to_degrees());
         let moved = (
@@ -902,12 +997,12 @@ impl CarPhysics {
     /// the turn of the car by the impulse.  The normal is the direction of
     /// the nudge (a unit vector).
     pub fn apply_nudge(&mut self, normal: (f32, f32), force: f32, turn: f32) {
-        let mass = self.model.mass;
+        let mass = self.mass();
         self.force_accum.0 += normal.0 * force * mass;
         self.force_accum.1 += normal.1 * force * mass;
         // `mTorqueAccum -= (mMomentOfInertia * impulse)`: the angular
         // acceleration of the car is the impulse itself.
-        self.torque_accum -= self.info.moment_of_inertia * turn;
+        self.torque_accum -= self.moment_of_inertia() * turn;
         self.update_linear_and_angular_accel();
         self.integrate_and_clamp_velocities();
     }
@@ -1203,5 +1298,130 @@ mod tests {
         assert!(physics.is_velocity_aligned_with_heading());
         physics.enforce_gear_sensitive_max_speed();
         assert!((physics.speed() - speed).abs() < 1e-3);
+    }
+
+    /// The trailer of the cab: a container behind the cab.
+    fn trailer_load() -> TrailerLoad {
+        TrailerLoad {
+            mass: 30.0,
+            moment_of_inertia: 12.0,
+            // The centre of mass of the container is 77/64 of a tile behind
+            // the centre of the cab.
+            center_of_mass: (10.0, 10.0 - 77.0 / 64.0),
+        }
+    }
+
+    /// `CarPhysics::CalculateMass_559FF0`: the mass of the cab with its
+    /// trailer is the sum of the two masses.
+    #[test]
+    fn the_mass_of_a_cab_with_a_trailer_is_the_sum_of_the_two_masses() {
+        let mut physics = physics();
+        let alone = physics.mass();
+        physics.trailer = Some(trailer_load());
+        assert!((physics.mass() - (alone + 30.0)).abs() < 1e-6);
+    }
+
+    /// `CarPhysics::GetEffectiveMomentOfInertia_55A050`: the moment of
+    /// inertia of the cab with its trailer is the sum of the two.
+    #[test]
+    fn the_inertia_of_a_cab_with_a_trailer_is_the_sum_of_the_two_inertias() {
+        let mut physics = physics();
+        let alone = physics.moment_of_inertia();
+        physics.trailer = Some(trailer_load());
+        assert!((physics.moment_of_inertia() - (alone + 12.0)).abs() < 1e-6);
+    }
+
+    /// `CarPhysics::ComputeCombinedCenterOfMass_559EC0`: the centre of mass
+    /// of the pair is between the centre of mass of the cab and the centre
+    /// of mass of the trailer, weighted by the two masses.
+    #[test]
+    fn the_centre_of_mass_of_a_cab_with_a_trailer_is_between_the_two() {
+        let mut physics = physics();
+        let alone = physics.center_of_mass_offset();
+        physics.trailer = Some(trailer_load());
+        let combined = physics.center_of_mass_offset();
+        // The centre of mass moves to the back of the cab.
+        assert!(
+            combined.1 < alone.1,
+            "the centre of mass moves back: {} against {}",
+            combined.1,
+            alone.1
+        );
+        // It is between the centre of mass of the cab and the one of the
+        // trailer: the cab weighs 10 and the trailer 30, so the centre of
+        // mass is three quarters of the way to the trailer.
+        let cab = physics.info.center_of_mass_offset;
+        let trailer = (0.0, -77.0 / 64.0);
+        let share = 30.0 / 40.0;
+        assert!(
+            (combined.1 - (cab.1 + (trailer.1 - cab.1) * share)).abs() < 1e-6,
+            "the centre of mass is at {}",
+            combined.1
+        );
+    }
+
+    /// `CarPhysics::GetTrailerAwareTurnRatio_55A100`: the wheels of a cab
+    /// that pulls a trailer turn much further.
+    #[test]
+    fn the_wheels_of_a_cab_with_a_trailer_turn_further() {
+        let mut physics = physics();
+        let alone = physics.info_turn_ratio();
+        physics.trailer = Some(trailer_load());
+        assert!(
+            (physics.info_turn_ratio() - 2.5 * alone).abs() < 1e-6,
+            "the wheels of the cab turn {} times further",
+            physics.info_turn_ratio() / alone
+        );
+    }
+
+    /// A cab with a trailer accelerates more slowly: the force of the
+    /// engine is the same, but the mass of the pair is bigger.
+    #[test]
+    fn a_cab_with_a_trailer_accelerates_more_slowly() {
+        let mut alone = physics();
+        alone.handle_user_inputs(true, false, false, false, false);
+        for _ in 0..20 {
+            alone.step();
+        }
+        let mut with_trailer = physics();
+        with_trailer.trailer = Some(trailer_load());
+        with_trailer.handle_user_inputs(true, false, false, false, false);
+        for _ in 0..20 {
+            with_trailer.step();
+        }
+        assert!(
+            with_trailer.speed() < alone.speed(),
+            "the cab with the trailer is slower: {} against {}",
+            with_trailer.speed(),
+            alone.speed()
+        );
+    }
+
+    /// `CarPhysics::EnforceTrailerControlLimits_559B50`: a cab with a bent
+    /// hitch may not drive backwards and may not steer.
+    #[test]
+    fn a_cab_with_a_bent_hitch_may_not_drive_backwards_and_may_not_steer() {
+        let mut bent = physics();
+        // The reverse gear becomes the foot brake.
+        bent.handle_user_inputs(false, true, false, false, false);
+        assert!(bent.backward_gas);
+        bent.enforce_trailer_control_limits(true);
+        assert!(!bent.backward_gas, "the reverse gear is off");
+        assert!(bent.foot_brake, "the brake holds the car");
+        // The steering is cancelled when the accelerator is not pressed.
+        bent.handle_user_inputs(false, false, true, false, false);
+        assert_eq!(bent.turn_direction, 1);
+        bent.enforce_trailer_control_limits(true);
+        assert_eq!(bent.turn_direction, 0, "the car does not steer");
+        // With the accelerator pressed the car may steer.
+        bent.handle_user_inputs(true, false, true, false, false);
+        bent.enforce_trailer_control_limits(true);
+        assert_eq!(bent.turn_direction, 1, "the car steers");
+        // A cab with a straight hitch may do all of it.
+        let mut straight = physics();
+        straight.handle_user_inputs(false, true, true, false, false);
+        straight.enforce_trailer_control_limits(false);
+        assert!(straight.backward_gas, "the reverse gear is on");
+        assert_eq!(straight.turn_direction, 1, "the car steers");
     }
 }

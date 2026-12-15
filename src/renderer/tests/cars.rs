@@ -267,6 +267,415 @@ fn the_sound_of_the_engine_stops_when_the_player_leaves_the_car() {
     );
 }
 
+/// A renderer with a cab that pulls a trailer.
+///
+/// The cab is the truck of the player (`TRUKCAB1`, 63); the trailer is an
+/// ordinary car that stands behind it (`CarManager::SpawnCabAndTrailer`,
+/// reG2 `Source/Car.cpp:1552`).
+fn renderer_with_cab_and_trailer() -> MapRenderer {
+    let mut renderer = renderer_with_drivable_car();
+    // The cab and the trailer have their own model data.
+    renderer.sty_file = Arc::new(style_with_cab_and_trailer());
+    renderer.set_model_physics(vec![
+        handling_of(13),
+        truck_handling_of(63),
+        truck_handling_of(64),
+        truck_handling_of(65),
+    ]);
+    // The cab is the truck of the player.
+    renderer.parked_cars[0].model = 63;
+    // The trailer of the cab: the container behind it.
+    let mut trailer = test_car(128.5, 128.5 - 77.0 / 64.0, 0.25, 0.5);
+    trailer.model = 65;
+    trailer.enterable = false;
+    renderer.parked_cars.push(trailer);
+    let link = renderer.trailers.len();
+    renderer.trailers.push(crate::renderer::TrailerLink {
+        cab: 0,
+        trailer: 1,
+        hitch_clamped: false,
+    });
+    renderer.parked_cars[0].trailer_link = Some(link);
+    renderer.parked_cars[1].trailer_link = Some(link);
+    renderer
+}
+
+/// The trailer of the cab follows the cab.
+///
+/// `Trailer::UpdateTrailerAlignment_407CE0` (reG2 `Source/Car.cpp:6852`):
+/// the place of the trailer is derived from the place of the cab and of the
+/// hitch on every tick.
+///
+/// The truck that pulls a trailer needs a while to start: the mass of the
+/// pair is the sum of the two masses, so the acceleration of the truck is
+/// small and the dead zone of the engine (`Fix16_Point::ApplyDeadZone`)
+/// holds the pair still until the accelerator is pressed for a while.
+#[test]
+fn the_trailer_of_the_cab_follows_the_cab() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_cab_and_trailer();
+    let before = (renderer.parked_cars[0].x, renderer.parked_cars[0].y);
+    let trailer_before = (renderer.parked_cars[1].x, renderer.parked_cars[1].y);
+
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..60 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+
+    let cab = (renderer.parked_cars[0].x, renderer.parked_cars[0].y);
+    let trailer = (renderer.parked_cars[1].x, renderer.parked_cars[1].y);
+    assert!(
+        (cab.0 - before.0).abs() > 0.01 || (cab.1 - before.1).abs() > 0.01,
+        "the cab drives"
+    );
+    assert!(
+        (trailer.0 - trailer_before.0).abs() > 0.01 || (trailer.1 - trailer_before.1).abs() > 0.01,
+        "the trailer follows the cab"
+    );
+    // The trailer stays behind the cab: the distance between the two is
+    // about the length of the pair (the hitch is 30/64 of a tile behind the
+    // cab and the centre of the trailer is 47/64 of a tile in front of the
+    // hitch).
+    let distance = ((cab.0 - trailer.0).powi(2) + (cab.1 - trailer.1).powi(2)).sqrt();
+    assert!(
+        (distance - 77.0 / 64.0).abs() < 0.2,
+        "the trailer is {distance} tiles behind the cab"
+    );
+    // The trailer stands at the height of the cab.
+    assert!(
+        (renderer.parked_cars[1].z - renderer.parked_cars[0].z).abs() < 1e-6,
+        "the trailer stands at the height of the cab"
+    );
+}
+
+/// The truck that pulls a trailer drives with the handling of the other
+/// truck cab.
+///
+/// `Car::GetCarModelForPhysics_43A850` (reG2 `Source/Car.cpp:2238`): a
+/// `TRUKCAB1` that pulls a trailer is a `TRUKCAB2` and a `TRUKCAB2` that
+/// drives alone is a `TRUKCAB1`.  The two cabs have a different top speed
+/// (0.175 and 0.165 tiles per tick), so the top speed of the truck tells
+/// which one drives it.
+#[test]
+fn the_truck_that_pulls_a_trailer_drives_with_the_handling_of_the_other_cab() {
+    let map = walkable_flat_map();
+
+    // The truck alone: it is a `TRUKCAB1`.
+    let mut alone = renderer_with_drivable_car();
+    alone.sty_file = Arc::new(style_with_cab_and_trailer());
+    alone.set_model_physics(vec![
+        handling_of(13),
+        truck_handling_of(63),
+        truck_handling_of(64),
+        truck_handling_of(65),
+    ]);
+    alone.parked_cars[0].model = 63;
+    alone.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..300 {
+        alone.update_world(&map, 1.0 / 30.0);
+    }
+    let alone_speed = alone.parked_cars[0]
+        .physics
+        .as_ref()
+        .map(|physics| physics.speed())
+        .unwrap_or(0.0);
+
+    // The same truck with the container behind it: it is a `TRUKCAB2`.
+    let mut with_trailer = renderer_with_cab_and_trailer();
+    with_trailer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..300 {
+        with_trailer.update_world(&map, 1.0 / 30.0);
+    }
+    let trailer_speed = with_trailer.parked_cars[0]
+        .physics
+        .as_ref()
+        .map(|physics| physics.speed())
+        .unwrap_or(0.0);
+
+    assert!(
+        (alone_speed - 0.175).abs() < 0.01,
+        "the truck alone drives at the top speed of the `TRUKCAB1`: {alone_speed}"
+    );
+    assert!(
+        (trailer_speed - 0.165).abs() < 0.01,
+        "the truck with the trailer drives at the top speed of the `TRUKCAB2`: {trailer_speed}"
+    );
+}
+
+/// The car of the script pulls the trailer of the script.
+///
+/// `ScriptThread::SCRCMD_CAR_DECSET_503BC0` (reG2
+/// `Source/ScriptThread.cpp:490`) reads the model of the trailer from
+/// `mTrailerId` of `SCR_CAR_DATA_DEC` and calls `CarManager::
+/// SpawnCabAndTrailer`.
+#[test]
+fn a_car_of_the_script_pulls_its_trailer() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    let cars = vec![crate::scr::ScrCar {
+        // The truck cab (`TRUKCAB1`, 63) with the container (`TRUKCONT`,
+        // 65) behind it.
+        model: 63,
+        x: 128.0,
+        y: 128.0,
+        z: 2.0,
+        rotation_deg: 0.0,
+        remap: 0,
+        trailer_id: 65,
+    }];
+    renderer.set_parked_cars(&cars, &map);
+    assert_eq!(
+        renderer.parked_cars.len(),
+        2,
+        "the cab and its trailer are in the world"
+    );
+    assert_eq!(renderer.trailers.len(), 1, "the pair is kept together");
+    assert_eq!(renderer.parked_cars[0].model, 63, "the cab comes first");
+    assert_eq!(
+        renderer.parked_cars[1].model, 65,
+        "the trailer comes second"
+    );
+    // The trailer stands behind the cab: 77/64 of a tile.
+    assert!(
+        (renderer.parked_cars[1].y - (128.0 - 77.0 / 64.0)).abs() < 1e-4,
+        "the trailer is at {}",
+        renderer.parked_cars[1].y
+    );
+    // A trailer cannot be entered (`Car::IsEnterable_445360`).
+    assert!(
+        !renderer.parked_cars[1].enterable,
+        "the trailer cannot be entered"
+    );
+}
+
+/// A car of the script with a trailer id of -2 is a small car.
+///
+/// `ScriptThread::SCRCMD_CAR_DECSET_503BC0` (reG2
+/// `Source/ScriptThread.cpp:509`): a trailer id of -2 is a mini car, not a
+/// trailer: `CarManager::SpawnCar_426AC0` spawns the car with the scale
+/// 0.5, so it is half as big as the other cars.
+#[test]
+fn a_car_of_the_script_with_a_trailer_id_of_minus_two_is_a_small_car() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    let cars = vec![crate::scr::ScrCar {
+        model: 13,
+        x: 128.0,
+        y: 128.0,
+        z: 2.0,
+        rotation_deg: 0.0,
+        remap: 0,
+        trailer_id: -2,
+    }];
+    renderer.set_parked_cars(&cars, &map);
+    assert_eq!(
+        renderer.parked_cars.len(),
+        1,
+        "the small car is in the world"
+    );
+    assert!(renderer.trailers.is_empty(), "a small car pulls no trailer");
+    // The car is half as big as the other cars: the model 13 is 30 by 58
+    // pixels in the `CARI` section of the style file.
+    assert_eq!(renderer.parked_cars[0].scale, 0.5, "the car is half as big");
+    assert!(
+        (renderer.parked_cars[0].half_w - 30.0 / 256.0).abs() < 1e-6,
+        "the footprint of the car is halved: {}",
+        renderer.parked_cars[0].half_w
+    );
+    assert!(
+        (renderer.parked_cars[0].half_h - 58.0 / 256.0).abs() < 1e-6,
+        "the footprint of the car is halved: {}",
+        renderer.parked_cars[0].half_h
+    );
+}
+
+/// The flatbed carries its cargo on its own picture.
+///
+/// `ScriptThread::SCRCMD_CAR_DECSET_503BC0` (reG2
+/// `Source/ScriptThread.cpp:528`): a flatbed (`TRUKTRNS`) with a trailer
+/// id is not a cab with a trailer: the picture of the cargo is attached to
+/// the picture of the flatbed and turned by 180 degrees.
+#[test]
+fn the_flatbed_carries_its_cargo_on_its_own_picture() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    let cars = vec![crate::scr::ScrCar {
+        // The flatbed (`TRUKTRNS`, 66) with the container (`TRUKCONT`, 65).
+        model: 66,
+        x: 128.0,
+        y: 128.0,
+        z: 2.0,
+        rotation_deg: 0.0,
+        remap: 0,
+        trailer_id: 65,
+    }];
+    renderer.set_parked_cars(&cars, &map);
+    assert_eq!(
+        renderer.parked_cars.len(),
+        1,
+        "the flatbed is the only car of the world"
+    );
+    assert!(renderer.trailers.is_empty(), "the flatbed pulls no trailer");
+    let cargo = renderer.parked_cars[0]
+        .cargo
+        .as_ref()
+        .expect("the cargo of the flatbed");
+    assert!(
+        cargo.sprite.width > 0 && cargo.sprite.height > 0,
+        "the cargo has a picture"
+    );
+}
+
+/// A car of the script without a trailer pulls nothing.
+#[test]
+fn a_car_of_the_script_without_a_trailer_pulls_nothing() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    let cars = vec![crate::scr::ScrCar {
+        model: 63,
+        x: 128.0,
+        y: 128.0,
+        z: 2.0,
+        rotation_deg: 0.0,
+        remap: 0,
+        trailer_id: -1,
+    }];
+    renderer.set_parked_cars(&cars, &map);
+    assert_eq!(renderer.parked_cars.len(), 1, "the cab is in the world");
+    assert!(renderer.trailers.is_empty(), "the cab pulls nothing");
+}
+
+/// A renderer with the truck of the player and a trailer that stands near
+/// its hitch.
+///
+/// The trailer is a container (`TRUKCONT`, 65) that stands at the place the
+/// engine puts it when the truck picks it up.
+fn renderer_with_truck_and_free_trailer() -> MapRenderer {
+    let mut renderer = renderer_with_drivable_car();
+    renderer.sty_file = Arc::new(style_with_cab_and_trailer());
+    renderer.set_model_physics(vec![
+        handling_of(13),
+        truck_handling_of(63),
+        truck_handling_of(64),
+        truck_handling_of(65),
+    ]);
+    // The truck of the player.
+    renderer.parked_cars[0].model = 63;
+    // The container that stands behind the truck.
+    let mut trailer = test_car(128.5, 128.5 - 77.0 / 64.0, 0.25, 0.5);
+    trailer.model = 65;
+    trailer.enterable = false;
+    renderer.parked_cars.push(trailer);
+    renderer
+}
+
+/// The truck of the player picks up the trailer that stands near its
+/// hitch.
+///
+/// `Car::TryHitchTrailer_442810` (reG2 `Source/Car.cpp:5764`): a trailer
+/// whose hitch is nearer than `kHitchAttachDist` (3/64 of a tile) is
+/// hitched at once.
+#[test]
+fn the_truck_of_the_player_picks_up_the_trailer_near_its_hitch() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_truck_and_free_trailer();
+    assert!(
+        renderer.trailers.is_empty(),
+        "the trailer is not hitched yet"
+    );
+    renderer.update_world(&map, 1.0 / 30.0);
+    assert_eq!(
+        renderer.trailers.len(),
+        1,
+        "the trailer is hitched to the truck"
+    );
+    assert_eq!(renderer.parked_cars[0].trailer_link, Some(0));
+    assert_eq!(renderer.parked_cars[1].trailer_link, Some(0));
+}
+
+/// A trailer that stands too far away is not hitched.
+#[test]
+fn a_trailer_that_stands_too_far_away_is_not_hitched() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_truck_and_free_trailer();
+    // The trailer stands a tile behind the truck: too far away.
+    renderer.parked_cars[1].y = 128.5 - 1.0;
+    renderer.update_world(&map, 1.0 / 30.0);
+    assert!(
+        renderer.trailers.is_empty(),
+        "the trailer is too far away to be hitched"
+    );
+}
+
+/// A trailer that stands near the hitch of the truck is pulled towards it.
+///
+/// `Car::TryHitchTrailer_442810`: a trailer that is nearer than
+/// `kHitchPullDist` (8/64 of a tile) but farther than `kHitchAttachDist`
+/// (3/64 of a tile) is pulled towards the cab: the engine moves it 1/64 of
+/// a tile towards the hitch of the cab (`SetVelocityTowardTarget`).
+#[test]
+fn a_trailer_near_the_hitch_of_the_truck_is_pulled_towards_it() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_truck_and_free_trailer();
+    // The trailer stands a little too far behind the truck: its hitch is
+    // 6/64 of a tile away from the hitch of the truck.
+    renderer.parked_cars[1].y = 128.5 - 77.0 / 64.0 + 6.0 / 64.0;
+    let before = renderer.parked_cars[1].y;
+    renderer.update_world(&map, 1.0 / 30.0);
+    assert!(
+        renderer.trailers.is_empty(),
+        "the trailer is not hitched yet"
+    );
+    assert!(
+        (renderer.parked_cars[1].y - before).abs() > 0.001,
+        "the trailer is pulled towards the truck"
+    );
+    assert!(
+        (renderer.parked_cars[1].y - before).abs() <= 1.0 / 64.0 + 1e-6,
+        "the trailer moves a 64th of a tile: {} against {}",
+        renderer.parked_cars[1].y,
+        before
+    );
+    // A few ticks later the trailer is close enough and is hitched.
+    for _ in 0..10 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    assert_eq!(renderer.trailers.len(), 1, "the trailer is hitched");
+}
+
+/// A trailer that was detached is not picked up again.
+///
+/// `car_flag::TrailerDetached` (reG2 `Source/car_flags.hpp:11`): the cab
+/// does not take the trailer again until it stands farther away.
+#[test]
+fn a_detached_trailer_is_not_picked_up_again() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_truck_and_free_trailer();
+    renderer.parked_cars[0].flags |= crate::cars::damage::car_flag::TRAILER_DETACHED;
+    renderer.update_world(&map, 1.0 / 30.0);
+    assert!(
+        renderer.trailers.is_empty(),
+        "the detached trailer is not hitched"
+    );
+    // The trailer stands far away: the cab may take it again.
+    renderer.parked_cars[1].y = 128.5 - 1.0;
+    renderer.update_world(&map, 1.0 / 30.0);
+    assert_eq!(
+        renderer.parked_cars[0].flags & crate::cars::damage::car_flag::TRAILER_DETACHED,
+        0,
+        "the flag is cleared when the trailer is far away"
+    );
+}
+
 /// The car stops at a wall of the map.
 #[test]
 fn the_car_stops_at_a_wall() {
@@ -2018,7 +2427,7 @@ fn the_player_cannot_leave_a_car_that_drives() {
     // The car drives: the player stays in it.
     renderer.set_model_physics(vec![handling_of(13)]);
     let mut physics = renderer
-        .new_car_physics(13, true)
+        .new_car_physics(13, true, false)
         .expect("the physics of the car");
     physics.place(108.5, 121.5, 0.0);
     physics.linvel = (0.0, 0.2);

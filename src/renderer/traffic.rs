@@ -402,6 +402,38 @@ pub(super) struct ParkedCarSprite {
     /// (`Car::UpdateEngineStatus_441520`).  The engine of a car of the
     /// traffic runs from the start (`Car::StartEngine_426E00`).
     pub(super) engine_status: crate::cars::engine::EngineStatus,
+    /// The trailer of the car (`Car::mpTrailer`).
+    ///
+    /// The place of the pair in [`MapRenderer::trailers`].  A cab has the
+    /// trailer that it pulls and a trailer has the cab that pulls it.
+    pub(super) trailer_link: Option<usize>,
+    /// The scale of the picture of the car (`Car::mScale`).
+    ///
+    /// The small cars of the script (the ones with a trailer id of -2) are
+    /// half as big as the other cars (`CarManager::SpawnCar_426AC0`).
+    pub(super) scale: f32,
+    /// The cargo that stands on a flatbed.
+    ///
+    /// `ScriptThread::SCRCMD_CAR_DECSET_503BC0` (reG2
+    /// `Source/ScriptThread.cpp:528`): the picture of the cargo is attached
+    /// to the picture of the flatbed and turned by 180 degrees.  The cargo
+    /// is not a trailer of its own: it has no physics and it does not
+    /// follow the flatbed on its own.
+    pub(super) cargo: Option<CargoSprite>,
+}
+
+/// The cargo that stands on a flatbed (`TRUKTRNS`).
+///
+/// The engine attaches the picture of the cargo to the picture of the
+/// flatbed (`Sprite::AttachSprite`, reG2 `Source/ScriptThread.cpp:540`),
+/// so the cargo is drawn at the place of the flatbed, turned by 180
+/// degrees.
+#[derive(Clone)]
+pub(super) struct CargoSprite {
+    /// The picture of the cargo.
+    pub(super) sprite: StySprite,
+    /// The uploaded texture of the picture.
+    pub(super) texture: Option<egui::TextureHandle>,
 }
 
 impl ParkedCarSprite {

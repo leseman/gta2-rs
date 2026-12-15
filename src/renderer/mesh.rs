@@ -682,6 +682,7 @@ impl MapRenderer {
             // deltas of the style file over its picture
             // (`DamageAreaFlags::ApplyDamageDeltas_48F820`).
             let (x, y, rotation) = (car.x, car.y, car.rotation);
+            let scale = car.scale;
             let (sprite, texture_slot) = car.picture();
             let width = sprite.width as usize;
             let height = sprite.height as usize;
@@ -712,8 +713,43 @@ impl MapRenderer {
                 y,
                 z,
                 rotation,
-                1.0,
+                scale,
             );
+            // The cargo of a flatbed: its picture is attached to the
+            // picture of the flatbed and turned by 180 degrees
+            // (`ScriptThread::SCRCMD_CAR_DECSET_503BC0`).
+            if let Some(cargo) = car.cargo.as_mut() {
+                let width = cargo.sprite.width as usize;
+                let height = cargo.sprite.height as usize;
+                if width != 0 && height != 0 {
+                    if cargo.texture.is_none() {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [width, height],
+                            &cargo.sprite.pixels,
+                        );
+                        cargo.texture = Some(ui.ctx().load_texture(
+                            "car_cargo",
+                            image,
+                            egui::TextureOptions::NEAREST,
+                        ));
+                    }
+                    if let Some(texture) = cargo.texture.as_ref().map(|t| t.id()) {
+                        draw_flat_sprite(
+                            ui,
+                            screen,
+                            &camera,
+                            screen_scale,
+                            texture,
+                            &cargo.sprite,
+                            x,
+                            y,
+                            z,
+                            rotation + 180.0,
+                            1.0,
+                        );
+                    }
+                }
+            }
             // The fire of the damaged car (`Car::SpawnDamageFireEffect_43B870`).
             draw_car_fire(ui, screen, &camera, screen_scale, z, car);
         }

@@ -15,6 +15,7 @@
 
 use super::*;
 use crate::cars::doors::door_world_position;
+use crate::cars::physics::{rotate_vector, TrailerLoad};
 use crate::cars::player::{car_physics, CarInput};
 use crate::cars::slope::{
     CarSurface, CarSurfaceType, ZQuery, FALL_SPEED_LIMIT, K_FP_ONE, K_MAX_Z, ONE_64TH,
@@ -237,11 +238,17 @@ impl MapRenderer {
     /// The handling comes from the `.gci` file of the city
     /// (`ModelPhysics`), the footprint of the car from the `CARI` section
     /// of the style file (`CarInfo_2C::CalculateCarInfo_4542A0`).
+    ///
+    /// `has_trailer` tells whether the car pulls a trailer: the truck cab
+    /// that pulls a trailer drives with the handling of the other truck cab
+    /// (`Car::GetCarModelForPhysics_43A850`).
     pub(in crate::renderer) fn new_car_physics(
         &self,
         model: u16,
         player_driven: bool,
+        has_trailer: bool,
     ) -> Option<CarPhysics> {
+        let model = crate::cars::trailer::physics_model(model, has_trailer);
         let handling = self.model_physics.physics_of(model as u8)?;
         let info = self
             .sty_file
@@ -249,6 +256,280 @@ impl MapRenderer {
             .into_iter()
             .find(|c| c.model == model as u8)?;
         Some(car_physics(handling, &info, player_driven))
+    }
+
+    /// The trailer of a car: what it adds to the physics of the car.
+    ///
+    /// `CarPhysics::CalculateMass_559FF0` and
+    /// `CarPhysics::GetEffectiveMomentOfInertia_55A050` add the trailer to
+    /// the cab that pulls it, and `CarPhysics::ComputeCombinedCenterOfMass_
+    /// 559EC0` puts the centre of mass of the pair between the centre of
+    /// mass of the cab and the centre of mass of the trailer.
+    ///
+    /// `None` when the car drives alone.
+    pub(in crate::renderer) fn trailer_load(&self, cab: usize) -> Option<TrailerLoad> {
+        let link = self.parked_cars.get(cab)?.trailer_link?;
+        let trailer = self.trailers.get(link)?.trailer;
+        let trailer_car = self.parked_cars.get(trailer)?;
+        let physics = self.new_car_physics(trailer_car.model, false, false)?;
+        // The centre of mass of the trailer, in the world: the place of the
+        // trailer plus the offset of its centre of mass in its own frame.
+        let offset = rotate_vector(physics.info.center_of_mass_offset, trailer_car.rotation);
+        let center = (offset.0 + trailer_car.x, offset.1 + trailer_car.y);
+        Some(TrailerLoad {
+            mass: physics.model.mass,
+            moment_of_inertia: physics.info.moment_of_inertia,
+            center_of_mass: center,
+        })
+    }
+
+    /// `Trailer::UpdateTrailerAlignment_407CE0`: the trailer follows the
+    /// cab.
+    ///
+    /// The trailer is an ordinary car, but its place is not its own: the
+    /// engine derives it from the place of the cab and of the hitch on every
+    /// tick.  The trailer stands at the height of the cab.
+    pub(in crate::renderer) fn update_trailer(&mut self, cab: usize, physics: &CarPhysics) {
+        let Some(link) = self.parked_cars.get(cab).and_then(|c| c.trailer_link) else {
+            return;
+        };
+        let Some(trailer_index) = self.trailers.get(link).map(|l| l.trailer) else {
+            return;
+        };
+        let Some(trailer) = self.parked_cars.get(trailer_index) else {
+            return;
+        };
+        // The rear wheels of the model of the trailer: the place the hitch
+        // pulls (`Car::GetRearWheelOffset`, reG2 `Source/Car.cpp:2004`).
+        let Some(rear) = self.rear_wheel_offset_of(trailer.model) else {
+            return;
+        };
+        // `Car::GetMaxTurnRate_440510` (reG2 `Source/Car.cpp:4246`): the
+        // trailer turns at 0.26 of the speed of the cab when the cab is low
+        // (64 pixels or less) and at 0.13 when it is high.  The rate of the
+        // engine is an angle in radians; the rebuild counts in degrees.
+        let cab_model = self.parked_cars[cab].model;
+        let low = self
+            .sty_file
+            .car_info()
+            .into_iter()
+            .flatten()
+            .find(|c| c.model == cab_model as u8)
+            .is_some_and(|c| c.h <= 64);
+        let rate = if low { 0.26 } else { 0.13 } * physics.speed();
+        let max_turn_rate = rate.to_degrees();
+        let cab_pose = crate::cars::trailer::Pose::new(physics.x, physics.y, physics.theta);
+        let trailer_pose = crate::cars::trailer::Pose::new(trailer.x, trailer.y, trailer.rotation);
+        let motion = crate::cars::trailer::CabMotion {
+            velocity: physics.linvel,
+            speed: physics.speed(),
+            max_turn_rate,
+            // `CarPhysics::IsGasPedalPressedEnough_5626A0`: the gas pedal of
+            // the cab has to be pressed enough.  The minimum pressure of the
+            // engine is 0 for every car but the one of the second player
+            // (`MinGasPedalPressure_5626C0`) and the rebuild has only one
+            // player, so the condition of the engine holds for every car.
+            gas_pressed: true,
+        };
+        let (aligned, clamped) =
+            crate::cars::trailer::align_trailer(&cab_pose, &trailer_pose, rear, motion);
+        let trailer = &mut self.parked_cars[trailer_index];
+        trailer.x = aligned.x;
+        trailer.y = aligned.y;
+        // The trailer stands at the height of the cab.
+        trailer.z = physics.z;
+        trailer.rotation = aligned.rotation;
+        if let Some(link) = self.trailers.get_mut(link) {
+            link.hitch_clamped = clamped;
+        }
+    }
+
+    /// The offset of the rear wheels of a car model, in tiles behind the
+    /// centre of the car (`Car::GetRearWheelOffset`, reG2
+    /// `Source/Car.cpp:2004`).
+    ///
+    /// The offset comes from the `CARI` section of the style file
+    /// (`CarInfo_2C::mRearWheelOffset`).
+    pub(in crate::renderer) fn rear_wheel_offset_of(&self, model: u16) -> Option<f32> {
+        let info = self
+            .sty_file
+            .car_info()?
+            .into_iter()
+            .find(|c| c.model == model as u8)?;
+        Some(info.rear_wheel_offset as f32 * crate::cars::physics::PIXELS_TO_TILES)
+    }
+
+    /// Whether a model can pull a trailer (`car_info::IsTruckCab`,
+    /// reG2 `Source/gtx_0x106C.hpp`).
+    pub(in crate::renderer) fn is_truck_cab(&self, model: u16) -> bool {
+        self.sty_file
+            .car_info()
+            .into_iter()
+            .flatten()
+            .find(|c| c.model == model as u8)
+            .is_some_and(|c| c.is_truck_cab())
+    }
+
+    /// Whether a model is a trailer (`car_info::IsTrailer`, reG2
+    /// `Source/gtx_0x106C.hpp`).
+    pub(in crate::renderer) fn is_trailer_model(&self, model: u16) -> bool {
+        self.sty_file
+            .car_info()
+            .into_iter()
+            .flatten()
+            .find(|c| c.model == model as u8)
+            .is_some_and(|c| c.is_trailer())
+    }
+
+    /// `Car::TryHitchTrailer_442810`: a truck cab picks up the trailer that
+    /// stands near its hitch.
+    ///
+    /// The engine looks for the trailer whose picture touches the picture
+    /// of the cab (`gTrailerHitchCandidates`) and compares the two hitches:
+    /// a trailer that is nearer than `kHitchAttachDist` (3/64 of a tile) is
+    /// hitched at once, a trailer that is nearer than `kHitchPullDist`
+    /// (8/64 of a tile) is pulled towards the cab, and a trailer that is
+    /// farther away is left alone.
+    ///
+    /// The rebuild looks for the trailer with the nearest hitch instead of
+    /// the one whose picture touches the picture of the cab: the sprite
+    /// grid of the engine has no counterpart here.
+    ///
+    /// Only the truck of the player looks for a trailer: the cars of the
+    /// traffic of the rebuild do not pull trailers yet.
+    pub(in crate::renderer) fn try_hitch_trailers(&mut self) {
+        use crate::cars::trailer::{cab_hitch_point, trailer_hitch_point, Pose};
+        let Some(cab_index) = self.player.as_ref().and_then(|player| player.car_index()) else {
+            return;
+        };
+        {
+            let Some(cab) = self.parked_cars.get(cab_index) else {
+                return;
+            };
+            if cab.trailer_link.is_some() || !self.is_truck_cab(cab.model) {
+                return;
+            }
+        }
+        // The hitch of the cab: the physics of the cab is the truth when it
+        // has one.
+        let cab_pose = match &self.parked_cars[cab_index].physics {
+            Some(physics) => Pose::new(physics.x, physics.y, physics.theta),
+            None => {
+                let cab = &self.parked_cars[cab_index];
+                Pose::new(cab.x, cab.y, cab.rotation)
+            }
+        };
+        let cab_hitch = cab_hitch_point(&cab_pose);
+        let cab_z = self.parked_cars[cab_index].z;
+        // The trailer whose hitch is the nearest one.
+        let mut nearest: Option<(usize, (f32, f32), f32, f32)> = None;
+        for (index, car) in self.parked_cars.iter().enumerate() {
+            if car.trailer_link.is_some() || !self.is_trailer_model(car.model) {
+                continue;
+            }
+            let pose = Pose::new(car.x, car.y, car.rotation);
+            let hitch = trailer_hitch_point(&pose);
+            let distance = Self::distance_between(cab_hitch, hitch);
+            if nearest.is_none_or(|(_, _, _, best)| distance < best) {
+                nearest = Some((index, hitch, car.z, distance));
+            }
+        }
+        let Some((trailer_index, trailer_hitch, trailer_z, distance)) = nearest else {
+            // There is no trailer at all: the cab may take one again later
+            // (`car_flag::TrailerDetached`).
+            self.parked_cars[cab_index].flags &= !crate::cars::damage::car_flag::TRAILER_DETACHED;
+            return;
+        };
+        if distance >= crate::cars::trailer::HITCH_PULL_DIST
+            || (cab_z - trailer_z).abs() >= crate::cars::trailer::HITCH_PULL_DIST
+        {
+            // The trailer is too far away: the cab may take it again later
+            // (`car_flag::TrailerDetached`).
+            self.parked_cars[cab_index].flags &= !crate::cars::damage::car_flag::TRAILER_DETACHED;
+            return;
+        }
+        if self.parked_cars[cab_index].flags & crate::cars::damage::car_flag::TRAILER_DETACHED != 0
+        {
+            // The trailer was detached: the cab does not take it again until
+            // it is farther away.
+            return;
+        }
+        if distance < crate::cars::trailer::HITCH_ATTACH_DIST {
+            // The trailer is hitched to the cab.
+            self.attach_trailer(cab_index, trailer_index);
+        } else {
+            // The trailer is pulled towards the cab: the engine moves it
+            // 1/64 of a tile towards the hitch of the cab
+            // (`SetVelocityTowardTarget`).
+            self.pull_trailer(trailer_index, cab_hitch, trailer_hitch);
+        }
+    }
+
+    /// `Car::AttachTrailer_4427A0`: the trailer and the cab are kept
+    /// together in a `Trailer` object.
+    fn attach_trailer(&mut self, cab: usize, trailer: usize) {
+        let link = self.trailers.len();
+        self.trailers.push(TrailerLink {
+            cab,
+            trailer,
+            hitch_clamped: false,
+        });
+        self.parked_cars[cab].trailer_link = Some(link);
+        self.parked_cars[trailer].trailer_link = Some(link);
+        // The physics of the cab changes with the trailer: the truck cab
+        // that pulls a trailer drives with the handling of the other truck
+        // cab (`Car::GetCarModelForPhysics_43A850`) and the pair is heavier
+        // (`CarPhysics::CalculateMass_559FF0`).
+        self.rebuild_physics(cab);
+    }
+
+    /// The trailer moves 1/64 of a tile towards the hitch of the cab.
+    ///
+    /// `Car::TryHitchTrailer_442810` sets the velocity of the trailer
+    /// towards the hitch of the cab (`SetVelocityTowardTarget`): the
+    /// trailer slides towards the cab until it is close enough to be
+    /// hitched.
+    fn pull_trailer(&mut self, trailer: usize, cab_hitch: (f32, f32), trailer_hitch: (f32, f32)) {
+        let (dx, dy) = (cab_hitch.0 - trailer_hitch.0, cab_hitch.1 - trailer_hitch.1);
+        let distance = (dx * dx + dy * dy).sqrt();
+        if distance <= 0.0 {
+            return;
+        }
+        // `kFpOne64th_677888`: the trailer moves a 64th of a tile.
+        let step = 1.0 / 64.0;
+        let car = &mut self.parked_cars[trailer];
+        car.x += dx / distance * step;
+        car.y += dy / distance * step;
+    }
+
+    /// The distance between two points, in tiles.
+    fn distance_between(a: (f32, f32), b: (f32, f32)) -> f32 {
+        ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+    }
+
+    /// Build the physics of a car again, keeping its place and its speed.
+    ///
+    /// The physics of a car depends on its model and on the trailer it
+    /// pulls, so it has to be built again when the trailer changes.
+    fn rebuild_physics(&mut self, index: usize) {
+        let Some(old) = self.parked_cars[index].physics.take() else {
+            return;
+        };
+        let model = self.parked_cars[index].model;
+        let has_trailer = self.parked_cars[index].trailer_link.is_some();
+        let player_driven = old.player_driven;
+        let Some(mut physics) = self.new_car_physics(model, player_driven, has_trailer) else {
+            self.parked_cars[index].physics = Some(old);
+            return;
+        };
+        physics.place(old.x, old.y, old.theta);
+        physics.z = old.z;
+        physics.linvel = old.linvel;
+        physics.ang_vel = old.ang_vel;
+        // The trailer adds its mass to the cab (`CarPhysics::CalculateMass_
+        // 559FF0`).
+        physics.trailer = self.trailer_load(index);
+        self.parked_cars[index].physics = Some(physics);
     }
 
     /// The physics of a traffic car.
@@ -267,7 +548,7 @@ impl MapRenderer {
         half_w: f32,
         half_h: f32,
     ) -> CarPhysics {
-        if let Some(physics) = self.new_car_physics(model, false) {
+        if let Some(physics) = self.new_car_physics(model, false, false) {
             return physics;
         }
         let handling = crate::cars::ModelPhysics {
@@ -657,7 +938,10 @@ impl MapRenderer {
                 let car = &self.parked_cars[index];
                 (car.x, car.y, car.z, car.rotation)
             };
-            let mut physics = self.new_car_physics(model, true);
+            // The truck cab that pulls a trailer drives with the handling of
+            // the other truck cab (`Car::GetCarModelForPhysics_43A850`).
+            let has_trailer = self.parked_cars[index].trailer_link.is_some();
+            let mut physics = self.new_car_physics(model, true, has_trailer);
             if let Some(physics) = physics.as_mut() {
                 // The car starts where it stands.
                 physics.place(x, y, rotation);
@@ -673,6 +957,10 @@ impl MapRenderer {
         // that the player took from its driver keeps the physics of the
         // traffic, so the flag is set here as well.
         physics.player_driven = true;
+        // A cab that pulls a trailer is heavier and turns differently
+        // (`CarPhysics::CalculateMass_559FF0`,
+        // `CarPhysics::GetTrailerAwareTurnRatio_55A100`).
+        physics.trailer = self.trailer_load(index);
         let (half_w, half_h, z) = {
             let car = &self.parked_cars[index];
             (car.half_w, car.half_h, car.z)
@@ -698,6 +986,16 @@ impl MapRenderer {
             input.right,
             input.hand_brake,
         );
+        // A cab with a bent hitch may not drive backwards and may not steer
+        // (`CarPhysics::EnforceTrailerControlLimits_559B50`).
+        let hitch_clamped = self
+            .parked_cars
+            .get(index)
+            .and_then(|car| car.trailer_link)
+            .and_then(|link| self.trailers.get(link))
+            .map(|link| link.hitch_clamped)
+            .unwrap_or(false);
+        physics.enforce_trailer_control_limits(hitch_clamped);
         // The player drives freely: no arrow-steer assist
         // (`CarPhysics::ApplyArrowSteerAssist_5626F0` is for traffic cars
         // whose `mBf24::bArrowSteerAssist` is set; the car of the player
@@ -769,6 +1067,10 @@ impl MapRenderer {
         // The velocity of the car decides how far the camera moves away
         // from it (`Camera::ApplyCarVelocityCameraOffset_436200`).
         let velocity = physics.linvel;
+
+        // The trailer of the cab follows the cab
+        // (`Trailer::UpdateTrailerAlignment_407CE0`).
+        self.update_trailer(index, &physics);
 
         // The sprite of the car is taken from the physics
         // (`CarPhysics::UpdateCarAndTrailerSpriteFromPhysics_5636C0`).

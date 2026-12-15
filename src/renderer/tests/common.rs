@@ -424,6 +424,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         weapon_sounds: Vec::new(),
         engine_sound: None,
         car_input: crate::cars::CarInput::none(),
+        trailers: Vec::new(),
         frame_dt: 1.0 / 60.0,
     }
 }
@@ -567,6 +568,9 @@ pub(super) fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSpr
         doors: crate::cars::doors::CarDoors::new(2),
         physics: None,
         engine_status: crate::cars::engine::EngineStatus::new(),
+        trailer_link: None,
+        scale: 1.0,
+        cargo: None,
     }
 }
 
@@ -619,6 +623,149 @@ pub(super) fn style_with_car(
     rear: i8,
     doors: &[(i8, i8)],
 ) -> StyFile {
+    let data = car_info_record(model, w, h, front, rear, doors);
+    StyFile {
+        version: 0,
+        sections: vec![crate::sty::StySection {
+            section_type: *b"CARI",
+            data,
+        }],
+        tile_groups: crate::sty::TileGroups::default(),
+        deltas: crate::sty::DeltaStore::default(),
+    }
+}
+
+/// A style file with a `CARI` section for the truck cabs and the container.
+///
+/// The data is the one of the shipped style file (`wil.sty`): the truck cab
+/// `TRUKCAB1` (63) is 40 by 63 pixels with its wheels 20 pixels in front
+/// and behind its centre, the truck cab `TRUKCAB2` (64) is 42 by 64 pixels
+/// with the same wheels, and the container `TRUKCONT` (65) is 42 by 128
+/// pixels with its wheels 32 pixels in front of its centre and 32 pixels
+/// behind it.
+///
+/// The `info_flags` of the cabs is `0x0D` (a truck cab with a roof light)
+/// and the one of the container is `0x11` (a trailer).
+pub(super) fn style_with_cab_and_trailer() -> StyFile {
+    let mut data = car_info_record_with_flags(63, 40, 63, 20, -20, 0x0D, &[(0, 0); 2]);
+    data.extend(car_info_record_with_flags(
+        64,
+        42,
+        64,
+        20,
+        -20,
+        0x0D,
+        &[(0, 0); 2],
+    ));
+    data.extend(car_info_record_with_flags(65, 42, 128, 32, -32, 0x11, &[]));
+    StyFile {
+        version: 0,
+        sections: vec![crate::sty::StySection {
+            section_type: *b"CARI",
+            data,
+        }],
+        tile_groups: crate::sty::TileGroups::default(),
+        deltas: crate::sty::DeltaStore::default(),
+    }
+}
+
+/// The handling of the truck cabs and the container, as the `nyc.gci` file
+/// of the city has it (`ModelPhysics`).
+///
+/// The mass of the `.gci` file is scaled by 1.1 (`ModelPhysics::
+/// ConvertMass_454680`), like the game does when it reads the file.
+pub(super) fn truck_handling_of(model: u8) -> crate::cars::ModelPhysics {
+    let mut physics = match model {
+        // `TRUKCAB1`: the truck that drives alone.
+        63 => crate::cars::ModelPhysics {
+            model,
+            turbo: false,
+            value: 40,
+            mass: 19.0,
+            front_drive_bias: 1.0,
+            front_mass_bias: 0.75,
+            brake_friction: 1.75,
+            turn_in: 0.75,
+            turn_ratio: 0.7,
+            rear_end_stability: 3.0,
+            handbrake_slide_value: 0.1,
+            thrust: 0.175,
+            max_speed: 0.175,
+            anti_strength: 1.0,
+            sked_threshold: 0.139,
+            gear1_multiplier: 0.45,
+            gear2_multiplier: 0.6,
+            gear3_multiplier: 1.0,
+            gear2_speed: 0.075,
+            gear3_speed: 0.108,
+        },
+        // `TRUKCAB2`: the truck that pulls a trailer.
+        64 => crate::cars::ModelPhysics {
+            model,
+            turbo: false,
+            value: 40,
+            mass: 19.0,
+            front_drive_bias: 0.487,
+            front_mass_bias: 0.189,
+            brake_friction: 2.0,
+            turn_in: 0.0,
+            turn_ratio: 0.527,
+            rear_end_stability: 2.0,
+            handbrake_slide_value: 0.2,
+            thrust: 0.3,
+            max_speed: 0.165,
+            anti_strength: 1.0,
+            sked_threshold: 0.139,
+            gear1_multiplier: 0.6,
+            gear2_multiplier: 0.8,
+            gear3_multiplier: 1.0,
+            gear2_speed: 0.075,
+            gear3_speed: 0.108,
+        },
+        // `TRUKCONT`: the container of the trailer.
+        _ => crate::cars::ModelPhysics {
+            model,
+            turbo: false,
+            value: 60,
+            mass: 30.0,
+            front_drive_bias: 0.0,
+            front_mass_bias: 0.5,
+            brake_friction: 0.9,
+            turn_in: 0.1,
+            turn_ratio: 0.8,
+            rear_end_stability: 2.0,
+            handbrake_slide_value: 0.2,
+            thrust: 0.0,
+            max_speed: 0.95,
+            anti_strength: 1.0,
+            sked_threshold: 0.139,
+            gear1_multiplier: 0.6,
+            gear2_multiplier: 0.8,
+            gear3_multiplier: 1.0,
+            gear2_speed: 0.0,
+            gear3_speed: 0.0,
+        },
+    };
+    crate::cars::convert_mass(std::slice::from_mut(&mut physics));
+    physics
+}
+
+/// The record of one car model in the `CARI` section of a style file.
+fn car_info_record(model: u8, w: u8, h: u8, front: i8, rear: i8, doors: &[(i8, i8)]) -> Vec<u8> {
+    car_info_record_with_flags(model, w, h, front, rear, 0, doors)
+}
+
+/// The record of one car model in the `CARI` section of a style file, with
+/// the `info_flags` of the model.
+fn car_info_record_with_flags(
+    model: u8,
+    w: u8,
+    h: u8,
+    front: i8,
+    rear: i8,
+    info_flags: u8,
+    doors: &[(i8, i8)],
+) -> Vec<u8> {
     let mut data = vec![
         model,
         1, // the sprite of the car
@@ -632,7 +779,7 @@ pub(super) fn style_with_car(
         rear as u8,
         0,                 // the front window offset
         0,                 // the rear window offset
-        0,                 // the info flags
+        info_flags,        // the info flags
         0,                 // the info flags 2
         doors.len() as u8, // the number of doors
     ];
@@ -640,15 +787,7 @@ pub(super) fn style_with_car(
         data.push(rx as u8);
         data.push(ry as u8);
     }
-    StyFile {
-        version: 0,
-        sections: vec![crate::sty::StySection {
-            section_type: *b"CARI",
-            data,
-        }],
-        tile_groups: crate::sty::TileGroups::default(),
-        deltas: crate::sty::DeltaStore::default(),
-    }
+    data
 }
 
 /// The handling of a car model, as the `.gci` file of the city has it.
