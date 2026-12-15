@@ -19,6 +19,13 @@ data/
 # publish, so it stays out of the repository wherever it is kept.
 GTA2 Scripting.doc
 
+# Our own notes: the reverse-engineering notes and the plans of the
+# project are private.  They live in the working copy of the repository
+# and they are never pushed.
+# The pattern is anchored at the root of the repository, so that it does
+# not swallow a source folder with the same name.
+/docs/
+
 # Old/experimental sources kept for reference but not part of the build.
 src/old/
 
