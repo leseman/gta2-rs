@@ -119,24 +119,42 @@ pub(in crate::renderer) fn angle_convention() {}
 /// tiles (`CalculateDistance(Fix16(5))`).
 const CRASH_SOUND_DISTANCE: f32 = 5.0;
 
-/// The loudness of the sound of a crash at a distance.
+/// The loudness of a sound of the world at a distance from the player.
 ///
 /// `sound_obj::CalcVolume_41A3F0` (reG2 `Source/sound_obj.cpp:4001`): the
-/// loudness of the sound falls off with the square of the distance: the
-/// sound is as loud as it is at the place of the crash, and it is gone at
-/// the edge of the distance that is heard.
-fn crash_volume(base_volume: u8, distance: f32) -> Option<u8> {
-    if distance >= CRASH_SOUND_DISTANCE {
-        // The crash is too far away to be heard.
+/// loudness of a sound of the world falls off with the square of the
+/// distance to the player: the sound is as loud as it is at the place of
+/// the sound, and it is gone at the distance that is heard.
+///
+/// The engine computes it in `sound_obj::VolCalc_419070` (reG2
+/// `Source/sound_obj.cpp:3479`); the distance that is heard is the one of
+/// the sound itself (the sound of a door is heard up to seven and a half
+/// tiles, the sound of a crash up to five tiles).
+pub(in crate::renderer) fn sound_volume(
+    base_volume: u8,
+    distance: f32,
+    max_distance: f32,
+) -> Option<u8> {
+    if max_distance <= 0.0 || distance >= max_distance {
+        // The sound is too far away to be heard.
         return None;
     }
-    let falloff = (CRASH_SOUND_DISTANCE - distance) / CRASH_SOUND_DISTANCE;
+    let falloff = (max_distance - distance) / max_distance;
     let volume = (falloff * falloff * base_volume as f32).round();
     let volume = volume.clamp(0.0, 127.0) as u8;
     if volume == 0 {
         return None;
     }
     Some(volume)
+}
+
+/// The loudness of the sound of a crash at a distance.
+///
+/// `sound_obj::ProcessType6_CollisionSoundQueue_413760` (reG2
+/// `Source/sound_obj.cpp:1286`): the sound of a crash is heard up to five
+/// tiles (`CalculateDistance(Fix16(5))`).
+fn crash_volume(base_volume: u8, distance: f32) -> Option<u8> {
+    sound_volume(base_volume, distance, CRASH_SOUND_DISTANCE)
 }
 
 /// Movement intent for the player, filled from the Manager-configured

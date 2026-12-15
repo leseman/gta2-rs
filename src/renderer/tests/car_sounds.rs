@@ -203,7 +203,14 @@ fn the_door_of_the_car_makes_a_sound_when_it_opens() {
         sounds[0].entry, 25,
         "the sound of the door of an ordinary car"
     );
-    assert_eq!(sounds[0].volume, 50);
+    // The loudness of the sound falls off with the distance to the player
+    // (`sound_obj::CalcVolume_41A3F0`), so the door that is a few tiles
+    // away is quieter than the door of the engine (the volume 50).
+    assert!(sounds[0].volume > 0, "the door makes a sound");
+    assert!(
+        sounds[0].volume < 50,
+        "the door is not next to the player: it is quieter"
+    );
 
     // The sound comes only once: the door is open now.
     renderer.service_all_car_doors();
@@ -225,10 +232,10 @@ fn the_cars_of_the_traffic_make_a_noise() {
     // A car of the traffic that drives near the player.
     renderer
         .parked_cars
-        .push(traffic_car(104.0, 120.5, 0.25, 0.5, ROAD_LEFT));
+        .push(traffic_car(102.0, 120.5, 0.25, 0.5, ROAD_LEFT));
     // The engine of the car needs a few ticks before it moves (the gas
     // pedal of the physics grows step by step).
-    for _ in 0..10 {
+    for _ in 0..20 {
         renderer.update_world(&map, TICK);
     }
     let sounds = renderer.ai_car_sounds();
@@ -245,6 +252,39 @@ fn the_cars_of_the_traffic_make_a_noise() {
     assert!(
         renderer.ai_car_sounds().is_empty(),
         "the car is far away: it is not heard"
+    );
+}
+
+/// The loudness of a sound falls off with the distance to the player.
+///
+/// `sound_obj::CalcVolume_41A3F0` (reG2 `Source/sound_obj.cpp:4001`): the
+/// loudness of a sound of the world falls off with the square of the
+/// distance to the player, and the sound is gone at the distance that is
+/// heard.
+#[test]
+fn the_loudness_of_a_sound_falls_off_with_the_distance() {
+    // The sound is as loud as it is at the place of the sound.
+    assert_eq!(
+        crate::renderer::sound_volume(50, 0.0, 5.0),
+        Some(50),
+        "the sound is as loud as it is at its place"
+    );
+    // At half of the distance, the loudness is a quarter.
+    assert_eq!(
+        crate::renderer::sound_volume(50, 2.5, 5.0),
+        Some(13),
+        "the loudness falls off with the square of the distance"
+    );
+    // At the edge of the distance, the sound is gone.
+    assert_eq!(
+        crate::renderer::sound_volume(50, 5.0, 5.0),
+        None,
+        "the sound is gone at the edge of the distance"
+    );
+    assert_eq!(
+        crate::renderer::sound_volume(50, 6.0, 5.0),
+        None,
+        "the sound is gone beyond the distance"
     );
 }
 

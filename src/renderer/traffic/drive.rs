@@ -25,16 +25,28 @@ pub(in crate::renderer) const TRAFFIC_DESPAWN_DISTANCE: f32 = 32.0;
 /// How far the noise of a car of the traffic is heard (tiles).
 ///
 /// `sound_obj::HandleAICarEngineSound_418190` (reG2
-/// `Source/sound_obj.cpp:2833`): the noise is heard up to nine tiles
-/// (`CalculateDistance(Fix16(81))`).
+/// `Source/sound_obj.cpp:2833`): the loudness of the noise falls off with
+/// the distance to the player
+/// (`VolCalc(emitting_vol, Fix16(9), ...)`, reG2
+/// `Source/sound_obj.cpp:2832`), so the noise is gone at nine tiles.
 const AI_CAR_SOUND_DISTANCE: f32 = 9.0;
 
 /// How far the tracks of a tank are heard (tiles).
 ///
 /// `sound_obj::HandleTankMovementSound_414C50` (reG2
-/// `Source/sound_obj.cpp:1753`): the tracks are heard up to ten tiles
-/// (`CalculateDistance((Fix16(20) / Fix16(2)) * (Fix16(20) / Fix16(2)))`).
+/// `Source/sound_obj.cpp:1753`): the loudness of the tracks falls off with
+/// the distance to the player
+/// (`VolCalc(vol, Fix16(20) / Fix16(2), ...)`, reG2
+/// `Source/sound_obj.cpp:1763`), so the tracks are gone at ten tiles.
 const TANK_SOUND_DISTANCE: f32 = 10.0;
+
+/// How far the air brakes of a heavy vehicle are heard (tiles).
+///
+/// `sound_obj::HandleHeavyVehicleStopSound_417E30` (reG2
+/// `Source/sound_obj.cpp:2714`): the loudness of the air brakes falls off
+/// with the distance to the player (`VolCalc(40, Fix16(5), ...)`), so the
+/// sound is gone at five tiles.
+const AIR_BRAKE_SOUND_DISTANCE: f32 = 5.0;
 
 impl MapRenderer {
     /// The road arrow of the block at (x, y) the car is on.
@@ -339,7 +351,22 @@ impl MapRenderer {
                 last_speed,
                 speed,
             ) {
-                air_brake_sounds.push(brakes);
+                // `VolCalc(40, Fix16(5), ...)`: the loudness of the air
+                // brakes falls off with the distance to the player.
+                let distance = player.map_or(0.0, |(px, py)| {
+                    let dx = parked_cars[index].x - px;
+                    let dy = parked_cars[index].y - py;
+                    (dx * dx + dy * dy).sqrt()
+                });
+                if let Some(volume) =
+                    crate::renderer::sound_volume(brakes.volume, distance, AIR_BRAKE_SOUND_DISTANCE)
+                {
+                    air_brake_sounds.push(crate::cars::car_sounds::AirBrakeSound {
+                        entry: brakes.entry,
+                        // The loudness that the player hears.
+                        volume,
+                    });
+                }
             }
 
             let car = &mut parked_cars[index];
@@ -353,21 +380,31 @@ impl MapRenderer {
 
             // The tracks of a tank sound while it drives (`sound_obj::
             // HandleTankMovementSound_414C50`): the sound is a loop, and its
-            // loudness follows the speed of the tank.  The tracks are heard
-            // up to ten tiles (`CalculateDistance(Fix16(20) / Fix16(2))`).
+            // loudness follows the speed of the tank.  The loudness falls
+            // off with the distance to the player
+            // (`VolCalc(vol, Fix16(20) / Fix16(2), ...)`), so the tracks are
+            // gone at ten tiles.
             let engine_on = car.engine_status.is_on();
             if let Some(sound) = crate::cars::car_sounds::tank_tracks_sound(
                 car.model,
                 engine_on,
                 car.physics.as_ref().expect("the physics of the car"),
             ) {
-                let near = player.is_none_or(|(px, py)| {
+                let distance = player.map_or(0.0, |(px, py)| {
                     let dx = car.x - px;
                     let dy = car.y - py;
-                    dx * dx + dy * dy <= TANK_SOUND_DISTANCE * TANK_SOUND_DISTANCE
+                    (dx * dx + dy * dy).sqrt()
                 });
-                if near {
-                    tank_sounds.push((index, sound));
+                if let Some(volume) =
+                    crate::renderer::sound_volume(sound.volume, distance, TANK_SOUND_DISTANCE)
+                {
+                    tank_sounds.push((
+                        index,
+                        crate::cars::car_sounds::TankTracksSound {
+                            // The loudness that the player hears.
+                            volume,
+                        },
+                    ));
                 }
             }
         }
@@ -430,20 +467,31 @@ impl MapRenderer {
                 // it does not make the noise of the cars of the traffic.
                 continue;
             }
-            // `CalculateDistance(Fix16(81))`: the noise is heard up to nine
-            // tiles.
+            // `VolCalc(emitting_vol, Fix16(9), ...)`: the loudness of the
+            // noise falls off with the distance to the player, so the noise
+            // is gone at nine tiles.
             let dx = car.x - px;
             let dy = car.y - py;
-            if dx * dx + dy * dy > AI_CAR_SOUND_DISTANCE * AI_CAR_SOUND_DISTANCE {
-                continue;
-            }
+            let distance = (dx * dx + dy * dy).sqrt();
             let Some(physics) = &car.physics else {
                 continue;
             };
             if let Some(sound) =
                 crate::cars::car_sounds::ai_car_sound(physics.speed(), physics.model.max_speed)
             {
-                sounds.push((index, sound));
+                let Some(volume) =
+                    crate::renderer::sound_volume(sound.volume, distance, AI_CAR_SOUND_DISTANCE)
+                else {
+                    // The car is too far away to be heard.
+                    continue;
+                };
+                sounds.push((
+                    index,
+                    crate::cars::car_sounds::AiCarSound {
+                        // The loudness that the player hears.
+                        volume,
+                    },
+                ));
             }
         }
         sounds

@@ -33,8 +33,11 @@ pub(in crate::renderer) use crate::cars::models::MEDICAR;
 /// The distance up to which the sound of a door is heard (tiles).
 ///
 /// `sound_obj::HandleCarDoorSounds_4182E0` (reG2
-/// `Source/sound_obj.cpp:2882`): the sound of a door is heard up to seven
-/// and a half tiles (`CalculateDistance(Fix16(0xE1000, 0))`).
+/// `Source/sound_obj.cpp:2885`): the loudness of the sound of a door falls
+/// off with the distance to the player
+/// (`VolCalc(50, Fix16(0x1E000, 0), ...)`, reG2
+/// `Source/sound_obj.cpp:4001`), so the sound is gone at seven and a half
+/// tiles.
 const DOOR_SOUND_DISTANCE: f32 = 7.5;
 
 /// Whether the door of a car has a large offset.
@@ -892,19 +895,16 @@ impl MapRenderer {
     /// and one sound of the closing in a tick, and the sound of a car is only
     /// heard when the car stands near the player (seven and a half tiles).
     pub(in crate::renderer) fn door_sounds_of_tick(&mut self) {
-        let Some((px, py)) = self.player.as_ref().map(|player| (player.x, player.y)) else {
+        if self.player.is_none() {
             return;
-        };
+        }
         let mut sounds = Vec::new();
         for index in 0..self.parked_cars.len() {
             let car = &self.parked_cars[index];
-            // `CalculateDistance(Fix16(0xE1000, 0))`: the sound of a door is
-            // heard up to seven and a half tiles.
-            let dx = car.x - px;
-            let dy = car.y - py;
-            if dx * dx + dy * dy > DOOR_SOUND_DISTANCE * DOOR_SOUND_DISTANCE {
-                continue;
-            }
+            // `VolCalc(50, Fix16(0x1E000, 0), ...)`: the loudness of the
+            // sound of a door falls off with the distance to the player, and
+            // the sound is gone at seven and a half tiles.
+            let distance = self.distance_to(car.x, car.y);
             let model = car.model;
             // The door that starts to open and the door that starts to
             // close.
@@ -924,9 +924,18 @@ impl MapRenderer {
                     continue;
                 };
                 let large = large_door_offset(model, doors.get(door));
-                sounds.push(crate::cars::car_sounds::door_sound(
-                    model, is_opening, large,
-                ));
+                let sound = crate::cars::car_sounds::door_sound(model, is_opening, large);
+                let Some(volume) =
+                    crate::renderer::sound_volume(sound.volume, distance, DOOR_SOUND_DISTANCE)
+                else {
+                    // The door is too far away to be heard.
+                    continue;
+                };
+                sounds.push(crate::cars::car_sounds::DoorSound {
+                    entry: sound.entry,
+                    // The loudness that the player hears.
+                    volume,
+                });
             }
         }
         self.door_sounds.extend(sounds);
