@@ -20,11 +20,6 @@ gta2-rs/
 │   └── ...
 ├── assets/
 │   └── icon.png             # The artwork of the window and of the dock
-├── docs/                    # Documentation
-│   ├── game-re.md           # GTA2 game engine RE notes
-│   ├── manager-re.md        # GTA2 Manager RE notes (archived)
-│   ├── development-practices.md # Project conventions
-│   └── frontend-backgrounds-plan.md, fonts-plan.md, sfx-plan.md
 ├── examples/                # Small tools that poke at the game data
 ├── tools/                   # Helper scripts
 ├── Cargo.toml  Cargo.lock
@@ -125,14 +120,12 @@ The money the player has earned stays.
 - **Unit tests** live in sibling `tests.rs` files next to the module they
   cover (`src/renderer/tests.rs`, `src/game/tests.rs`), not inline in the
   implementation file
-- **`docs/game-re.md`** — GTA2 game engine reverse-engineering notes (active)
-- **`docs/manager-re.md`** — GTA2 Manager reverse-engineering notes (archived)
-- **`docs/development-practices.md`** — Project conventions and workflow
 
 ## Development Notes
 
-See [`docs/game-re.md`](docs/game-re.md) for detailed reverse-engineering notes 
-on the original GTA2 engine mechanics.
+The reverse-engineering notes of the original game and the plans of the
+project are private: they are kept in the working copy of the repository and
+they are not published here.
 
 ### Key Features Implemented
 - Menu screen and settings
