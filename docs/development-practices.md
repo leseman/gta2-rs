@@ -276,6 +276,29 @@ git commit -m "Fix: Radio station name stays on screen indefinitely
 - A crate that is yanked in the lock file is fixed with
   `cargo update -p <crate>`.
 
+### Continuous integration
+
+- The workflow `.github/workflows/ci.yml` runs on every push to `main` and on
+  every pull request: the job **build** checks the formatting
+  (`cargo fmt --all -- --check`), builds the game for Linux
+  (`cargo build --release --bin gta2`) and runs clippy, the job **audit**
+  checks the dependencies with `cargo audit` (rustsec).  GitHub's CodeQL
+  analyses the code on every push as well.  The tests cannot run in the CI:
+  they read the data of the original game, which is copyrighted and is not in
+  the repository, so they run locally against an install of GTA2:
+  `GTA2_GAME_ROOT=~/Documents/GTA2 cargo test`.
+- The branch **`main` is protected**: it cannot be force-pushed and it cannot
+  be deleted (`allow_force_pushes` and `allow_deletions` are off), the
+  protection holds for the administrators too (`enforce_admins`), and a pull
+  request can only be merged when the checks **build**, **audit** and the
+  three **Analyze** checks of CodeQL are green and the branch is up to date.
+  Direct pushes to `main` are still allowed: the project is shipped by
+  pushing to `main`.
+- The local resolver of the machine of the author cannot resolve
+  `github.com` (`getaddrinfo` fails, `dig` works), so a push needs the
+  address of GitHub:
+  `git -c http.curloptResolve=github.com:443:<IP> push`.
+
 ## Notes for AI assistants
 
 ### The Minimax M3.1 Flash model has an image limit
