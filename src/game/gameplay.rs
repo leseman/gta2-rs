@@ -542,6 +542,31 @@ impl GameApp {
         // The siren of the emergency vehicle of the player: it is a loop that
         // plays while the emergency lights of the car are on.
         let mut siren_sound = None;
+        // The tyres of the car of the player that slip: it is a loop that
+        // plays while the tyres slip.
+        let mut skid_sound = None;
+        // The truck of the player that corners: it is a loop that plays
+        // while the truck slides.
+        let mut truck_cornering_sound = None;
+        // The noise of the cars of the traffic: every car that drives by
+        // itself has its own loop.
+        let mut ai_car_sounds = Vec::new();
+        // The tracks of the tank of the player: it is a loop that plays
+        // while the tank drives.
+        let mut tank_tracks_sound = None;
+        // The tracks of the tanks of the traffic: every tank that drives by
+        // itself has its own loop.
+        let mut tank_sounds = Vec::new();
+        // The sounds of the doors, of the starter motors and of the air
+        // brakes of the cars: they are short sounds.
+        let mut door_sounds = Vec::new();
+        let mut starter_sounds = Vec::new();
+        let mut air_brake_sounds = Vec::new();
+        // The sounds of the cars that catch fire, of the crashes of the cars
+        // and of the splash of the player: they are short sounds.
+        let mut car_fire_sounds = Vec::new();
+        let mut crash_sound = None;
+        let mut splash = false;
         let dt = self.frame_dt;
         // Set when the player enters or leaves a car this frame.  The radio
         // is started or stopped below, once the renderer borrow is released.
@@ -614,6 +639,17 @@ impl GameApp {
                 engine_sound = renderer.engine_sound();
                 horn_sound = renderer.horn_sound();
                 siren_sound = renderer.siren_sound();
+                skid_sound = renderer.skid_sound();
+                truck_cornering_sound = renderer.truck_cornering_sound();
+                ai_car_sounds = renderer.ai_car_sounds().to_vec();
+                tank_sounds = renderer.tank_sounds().to_vec();
+                tank_tracks_sound = renderer.tank_tracks_sound();
+                door_sounds = renderer.take_door_sounds();
+                starter_sounds = renderer.take_starter_sounds();
+                air_brake_sounds = renderer.take_air_brake_sounds();
+                car_fire_sounds = renderer.take_car_fire_sounds();
+                crash_sound = renderer.take_crash_sound();
+                splash = renderer.take_splash();
             }
         }
 
@@ -626,6 +662,10 @@ impl GameApp {
             .unwrap_or_default();
         for index in removed_cars {
             self.move_car_radio_stations(index);
+            // The noise of the cars of the traffic follows the cars: a car
+            // that is taken off the road shifts the indices of the cars
+            // behind it.
+            self.move_ai_car_voices(index);
         }
 
         // The car radio takes over from the city ambience while the player
@@ -643,6 +683,76 @@ impl GameApp {
         // The siren of the emergency vehicle of the player: the sound is a
         // loop that plays while the emergency lights of the car are on.
         self.update_siren_sound(siren_sound);
+
+        // The tyres of the car of the player that slip: the sound is a loop
+        // that plays while the tyres slip.
+        self.update_skid_sound(skid_sound);
+
+        // The truck of the player that corners: the sound is a loop that
+        // plays while the truck slides.
+        self.update_truck_cornering_sound(truck_cornering_sound);
+
+        // The noise of the cars of the traffic: every car that drives by
+        // itself has its own loop.
+        self.update_ai_car_sounds(&ai_car_sounds);
+
+        // The tracks of the tank of the player: the sound is a loop that
+        // plays while the tank drives.
+        self.update_tank_tracks_sound(tank_tracks_sound);
+
+        // The tracks of the tanks of the traffic: every tank that drives by
+        // itself has its own loop.
+        self.update_tank_sounds(&tank_sounds);
+
+        // The doors of the cars make their sound when they open and when
+        // they close (`sound_obj::HandleCarDoorSounds_4182E0`).
+        for sound in door_sounds {
+            let entry = match sound.entry {
+                25 => WorldSfx::CarDoorOpen,
+                26 => WorldSfx::CarDoorClose,
+                27 => WorldSfx::TruckDoorOpen,
+                28 => WorldSfx::TruckDoorClose,
+                29 => WorldSfx::AirBrakes,
+                _ => WorldSfx::SlidingDoor,
+            };
+            self.play_world_sfx_volume(entry, sound.volume);
+        }
+
+        // The starter motor of a car sounds while its engine starts
+        // (`sound_obj::HandleCarEngineStartSound_418610`).
+        for sound in starter_sounds {
+            self.play_world_sfx_volume(WorldSfx::StarterMotor(sound.entry), sound.volume);
+        }
+
+        // The air brakes of a heavy truck or a bus hiss when the vehicle
+        // stops (`sound_obj::HandleHeavyVehicleStopSound_417E30`).
+        for sound in air_brake_sounds {
+            self.play_world_sfx_volume(WorldSfx::AirBrakes, sound.volume);
+        }
+
+        // A car that catches fire makes the sound of a burning car
+        // (`Car::SpawnDamageFireEffect_43B870`).
+        for sound in car_fire_sounds {
+            self.play_world_sfx_volume(WorldSfx::CarBurning, sound.volume);
+        }
+
+        // The crash of the cars makes the sound of the collision: the sound
+        // follows the strength of the crash (`sound_obj::
+        // SelectCarCarCollisionSound_412D40`).
+        if let Some(sound) = crash_sound {
+            let entry = match sound.entry {
+                37 => WorldSfx::CollisionCarCarSoft,
+                38 => WorldSfx::CollisionCarCarMedium,
+                _ => WorldSfx::CollisionCarCarHard,
+            };
+            self.play_world_sfx_volume(entry, sound.volume);
+        }
+
+        // The player that falls into the water makes the sound of the
+        // splash (`Char::DrownPed`).
+        if splash {
+            self.play_world_sfx(WorldSfx::Splash);
+        }
 
         // On foot, the special key makes the player burp or fart
         // (`Player::HandleControls_5668D0`: the rising edge of the key sets

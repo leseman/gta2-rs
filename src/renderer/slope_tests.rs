@@ -78,6 +78,7 @@ fn ste_car(x: f32, y: f32, z: f32, rotation: f32) -> ParkedCarSprite {
         trailer_link: None,
         scale: 1.0,
         cargo: None,
+        last_speed: 0.0,
     }
 }
 

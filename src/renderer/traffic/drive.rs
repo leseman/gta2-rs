@@ -22,6 +22,20 @@ use crate::renderer::car_sweep::move_and_collide;
 /// How far a traffic car may be from the player before it is gone.
 pub(in crate::renderer) const TRAFFIC_DESPAWN_DISTANCE: f32 = 32.0;
 
+/// How far the noise of a car of the traffic is heard (tiles).
+///
+/// `sound_obj::HandleAICarEngineSound_418190` (reG2
+/// `Source/sound_obj.cpp:2833`): the noise is heard up to nine tiles
+/// (`CalculateDistance(Fix16(81))`).
+const AI_CAR_SOUND_DISTANCE: f32 = 9.0;
+
+/// How far the tracks of a tank are heard (tiles).
+///
+/// `sound_obj::HandleTankMovementSound_414C50` (reG2
+/// `Source/sound_obj.cpp:1753`): the tracks are heard up to ten tiles
+/// (`CalculateDistance((Fix16(20) / Fix16(2)) * (Fix16(20) / Fix16(2)))`).
+const TANK_SOUND_DISTANCE: f32 = 10.0;
+
 impl MapRenderer {
     /// The road arrow of the block at (x, y) the car is on.
     ///
@@ -136,6 +150,12 @@ impl MapRenderer {
         let mut crashes: Vec<(usize, f32, Option<crate::cars::DamageArea>)> = Vec::new();
         // The skid marks of this tick (`CarPhysics::DoSkidmarks_55E260`).
         let mut skid_marks: Vec<crate::cars::skid::SkidMark> = Vec::new();
+        // The air brakes of the heavy vehicles that stop in this tick.
+        let mut air_brake_sounds: Vec<crate::cars::car_sounds::AirBrakeSound> = Vec::new();
+        // The tracks of the tanks that drive in this tick.
+        let mut tank_sounds: Vec<(usize, crate::cars::car_sounds::TankTracksSound)> = Vec::new();
+        // The crashes of the cars in this tick.
+        let mut crash_sounds: Vec<(f32, f32, crate::cars::car_sounds::CrashSound)> = Vec::new();
         for index in 0..parked_cars.len() {
             let Some(mut traffic) = parked_cars[index].traffic.take() else {
                 continue;
@@ -279,6 +299,20 @@ impl MapRenderer {
                         crashes.push((other, impulse, None));
                     }
                 }
+                // The sound of the crash (`sound_obj::
+                // SelectCarCarCollisionSound_412D40` and `sound_obj::
+                // SelectCarWallCollisionSound_413090`).
+                let sound = match crash.blocked {
+                    crate::renderer::car::Blocked::Car(_) => {
+                        crate::cars::car_sounds::car_crash_sound(impulse)
+                    }
+                    crate::renderer::car::Blocked::Wall(_) => {
+                        crate::cars::car_sounds::wall_crash_sound(impulse)
+                    }
+                };
+                if let Some(sound) = sound {
+                    crash_sounds.push((crash.point.0, crash.point.1, sound));
+                }
             }
 
             // 7. The skid marks of the car (`CarPhysics::DoSkidmarks_55E260`).
@@ -293,6 +327,21 @@ impl MapRenderer {
             // 8. The sprite of the car is taken from the physics
             //    (`CarPhysics::UpdateCarAndTrailerSpriteFromPhysics_5636C0`).
             traffic.speed = physics.speed();
+
+            // The air brakes of a heavy truck or a bus (`sound_obj::
+            // HandleHeavyVehicleStopSound_417E30`): the brakes hiss when the
+            // vehicle comes to a full stop.  The engine remembers the speed
+            // of the car in the tick before (`SoundPosEntry::mLastSpeed`).
+            let speed = physics.speed();
+            let last_speed = parked_cars[index].last_speed;
+            if let Some(brakes) = crate::cars::car_sounds::air_brake_sound(
+                parked_cars[index].model,
+                last_speed,
+                speed,
+            ) {
+                air_brake_sounds.push(brakes);
+            }
+
             let car = &mut parked_cars[index];
             car.x = physics.x;
             car.y = physics.y;
@@ -300,7 +349,34 @@ impl MapRenderer {
             car.rotation = physics.theta;
             car.physics = Some(physics);
             car.traffic = Some(traffic);
+            car.last_speed = speed;
+
+            // The tracks of a tank sound while it drives (`sound_obj::
+            // HandleTankMovementSound_414C50`): the sound is a loop, and its
+            // loudness follows the speed of the tank.  The tracks are heard
+            // up to ten tiles (`CalculateDistance(Fix16(20) / Fix16(2))`).
+            let engine_on = car.engine_status.is_on();
+            if let Some(sound) = crate::cars::car_sounds::tank_tracks_sound(
+                car.model,
+                engine_on,
+                car.physics.as_ref().expect("the physics of the car"),
+            ) {
+                let near = player.is_none_or(|(px, py)| {
+                    let dx = car.x - px;
+                    let dy = car.y - py;
+                    dx * dx + dy * dy <= TANK_SOUND_DISTANCE * TANK_SOUND_DISTANCE
+                });
+                if near {
+                    tank_sounds.push((index, sound));
+                }
+            }
         }
+
+        // The air brakes of the cars of the traffic hiss when they stop.
+        self.air_brake_sounds.extend(air_brake_sounds);
+
+        // The sounds of the crashes of the cars of the traffic.
+        self.crash_sounds.extend(crash_sounds);
 
         // The cars that left the view are removed from the world.  They
         // are removed from the back, so the indices of the cars that are
@@ -321,6 +397,56 @@ impl MapRenderer {
         for (index, impulse, area) in crashes {
             self.impact_damage_car(index, impulse, area);
         }
+
+        // The noise of the cars of the traffic (`sound_obj::
+        // HandleAICarEngineSound_418190`): the cars that drive by themselves
+        // make a noise whose loudness follows their speed.  The noise is
+        // only heard when the car stands near the player (nine tiles).
+        self.ai_car_sounds = self.ai_car_sounds_of_tick();
+        // The tracks of the tanks of the traffic (`sound_obj::
+        // HandleTankMovementSound_414C50`).
+        self.tank_sounds = tank_sounds;
+    }
+
+    /// The noise of the cars of the traffic that stand near the player.
+    ///
+    /// `sound_obj::HandleAICarEngineSound_418190` (reG2
+    /// `Source/sound_obj.cpp:2818`): the cars that the player does not drive
+    /// make a noise whose loudness follows their speed - a car that stands
+    /// still makes no noise at all.  The engine takes the speed of the car
+    /// (`Car::GetCarLinearSpeed`) and the top speed of the model of the car
+    /// (`gCarInfo_48->mMaxSpeed`).
+    fn ai_car_sounds_of_tick(&self) -> Vec<(usize, crate::cars::car_sounds::AiCarSound)> {
+        let Some((px, py)) = self.player.as_ref().map(|player| (player.x, player.y)) else {
+            return Vec::new();
+        };
+        let mut sounds = Vec::new();
+        for (index, car) in self.parked_cars.iter().enumerate() {
+            if car.traffic.is_none() {
+                continue;
+            }
+            if car.model == crate::cars::models::TANK {
+                // The tank has its own sounds (`sound_obj::ProcessTank`):
+                // it does not make the noise of the cars of the traffic.
+                continue;
+            }
+            // `CalculateDistance(Fix16(81))`: the noise is heard up to nine
+            // tiles.
+            let dx = car.x - px;
+            let dy = car.y - py;
+            if dx * dx + dy * dy > AI_CAR_SOUND_DISTANCE * AI_CAR_SOUND_DISTANCE {
+                continue;
+            }
+            let Some(physics) = &car.physics else {
+                continue;
+            };
+            if let Some(sound) =
+                crate::cars::car_sounds::ai_car_sound(physics.speed(), physics.model.max_speed)
+            {
+                sounds.push((index, sound));
+            }
+        }
+        sounds
     }
 }
 

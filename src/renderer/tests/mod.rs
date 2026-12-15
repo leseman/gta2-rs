@@ -16,12 +16,15 @@
 //! * `skid.rs` - the skid marks of the cars that slide.
 //! * `horn.rs` - the horn of the cars and the siren of the emergency
 //!   vehicles.
+//! * `car_sounds.rs` - the other sounds of the cars: the starter motor, the
+//!   doors, the air brakes, the tyres and the noise of the traffic.
 //! * `combat.rs` - the weapons: the bullets and the power-ups.
 //! * `world.rs` - the world around the player: the water, the sea and the
 //!   ramps.
 //! * `traffic.rs` - the traffic: the spawner, the driving and the cap of
 //!   the cars.
 
+mod car_sounds;
 mod cars;
 mod combat;
 mod common;

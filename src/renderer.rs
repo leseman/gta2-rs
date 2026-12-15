@@ -112,6 +112,33 @@ use self::traffic::{CarKind, ParkedCarSprite, TrafficModels};
 #[allow(dead_code)]
 pub(in crate::renderer) fn angle_convention() {}
 
+/// How far the sound of a crash is heard (tiles).
+///
+/// `sound_obj::ProcessType6_CollisionSoundQueue_413760` (reG2
+/// `Source/sound_obj.cpp:1286`): the sound of a crash is heard up to five
+/// tiles (`CalculateDistance(Fix16(5))`).
+const CRASH_SOUND_DISTANCE: f32 = 5.0;
+
+/// The loudness of the sound of a crash at a distance.
+///
+/// `sound_obj::CalcVolume_41A3F0` (reG2 `Source/sound_obj.cpp:4001`): the
+/// loudness of the sound falls off with the square of the distance: the
+/// sound is as loud as it is at the place of the crash, and it is gone at
+/// the edge of the distance that is heard.
+fn crash_volume(base_volume: u8, distance: f32) -> Option<u8> {
+    if distance >= CRASH_SOUND_DISTANCE {
+        // The crash is too far away to be heard.
+        return None;
+    }
+    let falloff = (CRASH_SOUND_DISTANCE - distance) / CRASH_SOUND_DISTANCE;
+    let volume = (falloff * falloff * base_volume as f32).round();
+    let volume = volume.clamp(0.0, 127.0) as u8;
+    if volume == 0 {
+        return None;
+    }
+    Some(volume)
+}
+
 /// Movement intent for the player, filled from the Manager-configured
 /// controls (`[control] "0".."3"`: forward, backward, strafe left, strafe
 /// right, and `"6"`: jump).
@@ -352,6 +379,68 @@ pub struct MapRenderer {
     /// The siren is a loop: it plays while the emergency lights of the car
     /// are on (`sound_obj::HandleSirenActivationSound_4178C0`).
     pub(in crate::renderer) siren_sound: Option<crate::cars::horn::SirenSound>,
+    /// The sounds of the doors of the cars since `take_door_sounds` was
+    /// called.
+    ///
+    /// A door makes a sound when it starts to open and when it starts to
+    /// close (`sound_obj::HandleCarDoorSounds_4182E0`).
+    pub(in crate::renderer) door_sounds: Vec<crate::cars::car_sounds::DoorSound>,
+    /// The sounds of the starter motors since `take_starter_sounds` was
+    /// called.
+    ///
+    /// The motor of a car sounds while its engine starts
+    /// (`sound_obj::HandleCarEngineStartSound_418610`).
+    pub(in crate::renderer) starter_sounds: Vec<crate::cars::car_sounds::StarterSound>,
+    /// The sounds of the air brakes since `take_air_brake_sounds` was
+    /// called.
+    ///
+    /// The brakes of a heavy truck or a bus hiss when the vehicle stops
+    /// (`sound_obj::HandleHeavyVehicleStopSound_417E30`).
+    pub(in crate::renderer) air_brake_sounds: Vec<crate::cars::car_sounds::AirBrakeSound>,
+    /// The sound of the tyres of the car of the player that slip.
+    ///
+    /// The sound is a loop: it plays while the tyres slip
+    /// (`sound_obj::HandleCarTireScrubSound_418720`).
+    pub(in crate::renderer) skid_sound: Option<crate::cars::car_sounds::SkidSound>,
+    /// The sound of the truck of the player that corners.
+    ///
+    /// The sound is a loop: it plays while the truck slides
+    /// (`sound_obj::HandleTruckCorneringAudio_417FD0`).
+    pub(in crate::renderer) truck_cornering_sound:
+        Option<crate::cars::car_sounds::TruckCorneringSound>,
+    /// The noise of the cars of the traffic: the car and its loudness.
+    ///
+    /// The noise is a loop: it plays while the car drives
+    /// (`sound_obj::HandleAICarEngineSound_418190`).
+    pub(in crate::renderer) ai_car_sounds: Vec<(usize, crate::cars::car_sounds::AiCarSound)>,
+    /// The tracks of the tanks of the traffic: the car and its loudness.
+    ///
+    /// The tracks are a loop: they sound while the tank drives
+    /// (`sound_obj::HandleTankMovementSound_414C50`).
+    pub(in crate::renderer) tank_sounds: Vec<(usize, crate::cars::car_sounds::TankTracksSound)>,
+    /// The sound of the tracks of the tank of the player.
+    ///
+    /// The tracks are a loop: they sound while the tank drives
+    /// (`sound_obj::HandleTankMovementSound_414C50`).
+    pub(in crate::renderer) tank_tracks_sound: Option<crate::cars::car_sounds::TankTracksSound>,
+    /// The sounds of the cars that catch fire since `take_car_fire_sounds`
+    /// was called.
+    ///
+    /// The fire of a car is an explosion of the world, and the explosion
+    /// makes the sound of a burning car (`Car::SpawnDamageFireEffect_43B870`).
+    pub(in crate::renderer) car_fire_sounds: Vec<crate::cars::car_sounds::CarFireSound>,
+    /// The crashes of the cars since `take_crash_sounds` was called.
+    ///
+    /// The place of the crash and its sound: the sound of a crash follows
+    /// the strength of the crash (`sound_obj::
+    /// SelectCarCarCollisionSound_412D40`).
+    pub(in crate::renderer) crash_sounds: Vec<(f32, f32, crate::cars::car_sounds::CrashSound)>,
+    /// Whether the player fell into the water since `take_splash` was
+    /// called.
+    ///
+    /// The engine drowns a ped that falls into the water, and the drowning
+    /// makes the sound of the splash (`Char::DrownPed`).
+    pub(in crate::renderer) splash: bool,
     /// The inputs of the driver of the car of the player.
     ///
     /// The gameplay reads the keys of the player every frame and stores them
@@ -449,6 +538,17 @@ impl MapRenderer {
             engine_sound: None,
             horn_sound: None,
             siren_sound: None,
+            door_sounds: Vec::new(),
+            starter_sounds: Vec::new(),
+            air_brake_sounds: Vec::new(),
+            skid_sound: None,
+            truck_cornering_sound: None,
+            ai_car_sounds: Vec::new(),
+            tank_sounds: Vec::new(),
+            tank_tracks_sound: None,
+            car_fire_sounds: Vec::new(),
+            crash_sounds: Vec::new(),
+            splash: false,
             car_input: crate::cars::CarInput::none(),
             trailers: Vec::new(),
             frame_dt: 1.0 / 60.0,
@@ -708,6 +808,8 @@ impl MapRenderer {
             trailer_link: None,
             scale: 1.0,
             cargo: None,
+            // The car stands still: it has no speed yet.
+            last_speed: 0.0,
         })
     }
 
@@ -832,6 +934,7 @@ impl MapRenderer {
             trailer_link: None,
             scale: 1.0,
             cargo: None,
+            last_speed: 0.0,
         });
     }
 
@@ -1195,6 +1298,17 @@ impl MapRenderer {
         self.player.as_ref().map(Player::position)
     }
 
+    /// The distance from the player to a point of the world (tiles).
+    ///
+    /// The engine measures the distance of the sounds to the listener
+    /// (`sound_obj::ComputeEmitterDistanceSquared_4190B0`).
+    pub(in crate::renderer) fn distance_to(&self, x: f32, y: f32) -> f32 {
+        let Some(player) = self.player.as_ref() else {
+            return f32::MAX;
+        };
+        ((player.x - x).powi(2) + (player.y - y).powi(2)).sqrt()
+    }
+
     /// The player's facing direction in degrees (the engine's `Ang16` / 4,
     /// 0 = south, see [`angle_convention`]).
     pub fn player_angle(&self) -> Option<f32> {
@@ -1307,6 +1421,113 @@ impl MapRenderer {
     /// `Source/sound_obj.cpp:2377`).  It is `None` when the siren is silent.
     pub fn siren_sound(&self) -> Option<crate::cars::horn::SirenSound> {
         self.siren_sound
+    }
+
+    /// The sounds of the doors of the cars since this was called.
+    ///
+    /// A door makes a sound when it starts to open and when it starts to
+    /// close (`sound_obj::HandleCarDoorSounds_4182E0`).
+    pub fn take_door_sounds(&mut self) -> Vec<crate::cars::car_sounds::DoorSound> {
+        std::mem::take(&mut self.door_sounds)
+    }
+
+    /// The sounds of the starter motors since this was called.
+    ///
+    /// The motor of a car sounds while its engine starts
+    /// (`sound_obj::HandleCarEngineStartSound_418610`).
+    pub fn take_starter_sounds(&mut self) -> Vec<crate::cars::car_sounds::StarterSound> {
+        std::mem::take(&mut self.starter_sounds)
+    }
+
+    /// The sounds of the air brakes since this was called.
+    ///
+    /// The brakes of a heavy truck or a bus hiss when the vehicle stops
+    /// (`sound_obj::HandleHeavyVehicleStopSound_417E30`).
+    pub fn take_air_brake_sounds(&mut self) -> Vec<crate::cars::car_sounds::AirBrakeSound> {
+        std::mem::take(&mut self.air_brake_sounds)
+    }
+
+    /// The sound of the tyres of the car of the player that slip.
+    ///
+    /// The sound is a loop: it plays while the tyres slip
+    /// (`sound_obj::HandleCarTireScrubSound_418720`).  It is `None` when the
+    /// tyres do not slip - the sound stops then.
+    pub fn skid_sound(&self) -> Option<crate::cars::car_sounds::SkidSound> {
+        self.skid_sound
+    }
+
+    /// The sound of the truck of the player that corners.
+    ///
+    /// The sound is a loop: it plays while the truck slides
+    /// (`sound_obj::HandleTruckCorneringAudio_417FD0`).  It is `None` when
+    /// the truck does not slide - the sound stops then.
+    pub fn truck_cornering_sound(&self) -> Option<crate::cars::car_sounds::TruckCorneringSound> {
+        self.truck_cornering_sound
+    }
+
+    /// The noise of the cars of the traffic: the car and its loudness.
+    ///
+    /// The noise is a loop: it plays while the car drives
+    /// (`sound_obj::HandleAICarEngineSound_418190`).
+    pub fn ai_car_sounds(&self) -> &[(usize, crate::cars::car_sounds::AiCarSound)] {
+        &self.ai_car_sounds
+    }
+
+    /// The tracks of the tanks of the traffic: the car and its loudness.
+    ///
+    /// The tracks are a loop: they sound while the tank drives
+    /// (`sound_obj::HandleTankMovementSound_414C50`).
+    pub fn tank_sounds(&self) -> &[(usize, crate::cars::car_sounds::TankTracksSound)] {
+        &self.tank_sounds
+    }
+
+    /// The sound of the tracks of the tank of the player.
+    ///
+    /// The tracks are a loop: they sound while the tank drives
+    /// (`sound_obj::HandleTankMovementSound_414C50`).  They are `None` when
+    /// the tank stands still or when its engine does not run.
+    pub fn tank_tracks_sound(&self) -> Option<crate::cars::car_sounds::TankTracksSound> {
+        self.tank_tracks_sound
+    }
+
+    /// The sounds of the cars that catch fire since this was called.
+    ///
+    /// The fire of a car is an explosion of the world, and the explosion
+    /// makes the sound of a burning car (`Car::SpawnDamageFireEffect_43B870`).
+    pub fn take_car_fire_sounds(&mut self) -> Vec<crate::cars::car_sounds::CarFireSound> {
+        std::mem::take(&mut self.car_fire_sounds)
+    }
+
+    /// The sound of the crash of the cars since this was called.
+    ///
+    /// The engine plays the sound of the crash that is nearest to the player
+    /// (`sound_obj::ProcessType6_CollisionSoundQueue_413760`); the rebuild
+    /// plays the same sound.  The loudness of the sound falls off with the
+    /// distance to the player (`sound_obj::CalcVolume_41A3F0`), so the
+    /// loudness of the sound that is returned is the loudness that the
+    /// player hears.
+    pub fn take_crash_sound(&mut self) -> Option<crate::cars::car_sounds::CrashSound> {
+        let crashes = std::mem::take(&mut self.crash_sounds);
+        let crash = crashes
+            .into_iter()
+            .filter_map(|(x, y, sound)| {
+                let volume = crash_volume(sound.volume, self.distance_to(x, y))?;
+                Some((volume, sound))
+            })
+            .max_by_key(|(volume, _)| *volume)?;
+        Some(crate::cars::car_sounds::CrashSound {
+            entry: crash.1.entry,
+            // The loudness that the player hears.
+            volume: crash.0,
+        })
+    }
+
+    /// Whether the player fell into the water since this was called.
+    ///
+    /// The engine drowns a ped that falls into the water, and the drowning
+    /// makes the sound of the splash (`Char::DrownPed`).
+    pub fn take_splash(&mut self) -> bool {
+        std::mem::take(&mut self.splash)
     }
 
     /// The world's 30 Hz logic tick.
@@ -1515,7 +1736,14 @@ impl MapRenderer {
             };
             if in_water {
                 if let Some(player) = self.player.as_mut() {
+                    // `Char::DrownPed`: the ped that drowns makes the sound
+                    // of the splash - but only when it drowns, not every
+                    // tick that it stands in the water.
+                    let drowning = player.health > 0;
                     player.drown();
+                    if drowning {
+                        self.splash = true;
+                    }
                 }
             }
         }
@@ -1663,6 +1891,17 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         engine_sound: None,
         horn_sound: None,
         siren_sound: None,
+        door_sounds: Vec::new(),
+        starter_sounds: Vec::new(),
+        air_brake_sounds: Vec::new(),
+        skid_sound: None,
+        truck_cornering_sound: None,
+        ai_car_sounds: Vec::new(),
+        tank_sounds: Vec::new(),
+        tank_tracks_sound: None,
+        car_fire_sounds: Vec::new(),
+        crash_sounds: Vec::new(),
+        splash: false,
         car_input: crate::cars::CarInput::none(),
         trailers: Vec::new(),
         frame_dt: 1.0 / 60.0,

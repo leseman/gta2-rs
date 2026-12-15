@@ -878,6 +878,8 @@ impl MapRenderer {
             trailer_link: None,
             scale: 1.0,
             cargo: None,
+            // The car stands still when it appears: it has no speed yet.
+            last_speed: 0.0,
         });
         true
     }

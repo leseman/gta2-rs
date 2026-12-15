@@ -19,6 +19,9 @@ pub const BANK_VAN: u16 = 4;
 /// `car_model_enum::bmw` - the BMW.
 pub const BMW: u16 = 5;
 
+/// `car_model_enum::boxcar` - the box car of the train.
+pub const BOXCAR: u16 = 6;
+
 /// `car_model_enum::boxtruck` - the box truck.
 pub const BOXTRUCK: u16 = 7;
 
@@ -126,6 +129,15 @@ pub const TANK: u16 = 54;
 
 /// `car_model_enum::TBIRD` - the Turbo Bird.
 pub const TBIRD: u16 = 57;
+
+/// `car_model_enum::TOWTRUCK` - the tow truck.
+pub const TOWTRUCK: u16 = 58;
+
+/// `car_model_enum::TRAIN` - the train.
+pub const TRAIN: u16 = 59;
+
+/// `car_model_enum::TRAINFB` - the flat bed of the train.
+pub const TRAINFB: u16 = 61;
 
 /// `car_model_enum::TRANCEAM` - the Trance Am.
 pub const TRANCEAM: u16 = 62;

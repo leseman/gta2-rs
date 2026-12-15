@@ -122,8 +122,13 @@ pub(in crate::game) enum WorldSfx {
     TruckDoorClose,
     /// The brakes of a car that squeal.
     AirBrakes,
-    /// A car that is crushed.
+    /// The sound of a car that is crushed.
     CarCrush,
+    /// The tracks of a tank that drives (`SFX_TANK_TRACKS`).
+    ///
+    /// The engine plays it for the tanks that drive, while their engine
+    /// runs (`sound_obj::HandleTankMovementSound_414C50`).
+    TankTracks,
     /// A soft collision of two cars.
     CollisionCarCarSoft,
     /// A medium collision of two cars.
@@ -235,6 +240,7 @@ impl WorldSfx {
         WorldSfx::TruckDoorClose,
         WorldSfx::AirBrakes,
         WorldSfx::CarCrush,
+        WorldSfx::TankTracks,
         WorldSfx::CollisionCarCarSoft,
         WorldSfx::CollisionCarCarMedium,
         WorldSfx::CollisionCarCarHard,
@@ -312,6 +318,7 @@ impl WorldSfx {
             WorldSfx::TruckDoorClose => 28,
             WorldSfx::AirBrakes => 29,
             WorldSfx::CarCrush => 36,
+            WorldSfx::TankTracks => 35,
             WorldSfx::CollisionCarCarSoft => 37,
             WorldSfx::CollisionCarCarMedium => 38,
             WorldSfx::CollisionCarCarHard => 39,

@@ -426,6 +426,17 @@ pub(super) fn bare_renderer() -> MapRenderer {
         engine_sound: None,
         horn_sound: None,
         siren_sound: None,
+        door_sounds: Vec::new(),
+        starter_sounds: Vec::new(),
+        air_brake_sounds: Vec::new(),
+        skid_sound: None,
+        truck_cornering_sound: None,
+        ai_car_sounds: Vec::new(),
+        tank_sounds: Vec::new(),
+        tank_tracks_sound: None,
+        car_fire_sounds: Vec::new(),
+        crash_sounds: Vec::new(),
+        splash: false,
         car_input: crate::cars::CarInput::none(),
         trailers: Vec::new(),
         frame_dt: 1.0 / 60.0,
@@ -576,6 +587,7 @@ pub(super) fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSpr
         trailer_link: None,
         scale: 1.0,
         cargo: None,
+        last_speed: 0.0,
     }
 }
 

@@ -128,6 +128,24 @@ impl CarDoor {
         !matches!(self.state, DoorState::Inactive | DoorState::Closed)
     }
 
+    /// `Car_Door::IsStartingToOpen`: the door starts to open.
+    ///
+    /// The engine plays the sound of the door when it starts to open (reG2
+    /// `Source/Car_10.hpp:38`): the door is opening, its animation frame is
+    /// the first one and it does not wait any more.
+    pub fn is_starting_to_open(&self) -> bool {
+        self.state == DoorState::Opening && self.animation_frame == 0 && self.frame_delay == 0
+    }
+
+    /// `Car_Door::IsStartingToClose`: the door starts to close.
+    ///
+    /// The engine plays the sound of the door when it starts to close (reG2
+    /// `Source/Car_10.hpp:44`): the door is closing and its animation frame
+    /// is the second one.
+    pub fn is_starting_to_close(&self) -> bool {
+        self.state == DoorState::Closing && self.animation_frame == 1
+    }
+
     /// `Car_Door::Open_439E60`: the door opens.
     ///
     /// A door that is open already stays open for another
@@ -247,6 +265,20 @@ impl CarDoors {
     /// `Car_Door::IsStateActive`: the door is neither inactive nor closed.
     pub fn is_active(&self, index: usize) -> bool {
         self.doors.get(index).is_some_and(CarDoor::is_active)
+    }
+
+    /// `Car_Door::IsStartingToOpen`: the door starts to open.
+    pub fn is_starting_to_open(&self, index: usize) -> bool {
+        self.doors
+            .get(index)
+            .is_some_and(CarDoor::is_starting_to_open)
+    }
+
+    /// `Car_Door::IsStartingToClose`: the door starts to close.
+    pub fn is_starting_to_close(&self, index: usize) -> bool {
+        self.doors
+            .get(index)
+            .is_some_and(CarDoor::is_starting_to_close)
     }
 
     /// `Car_Door::Open_439E60`: the door opens.

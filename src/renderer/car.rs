@@ -30,6 +30,36 @@ use crate::sty::door_info;
 /// `car_model_enum::MEDICAR`.
 pub(in crate::renderer) use crate::cars::models::MEDICAR;
 
+/// The distance up to which the sound of a door is heard (tiles).
+///
+/// `sound_obj::HandleCarDoorSounds_4182E0` (reG2
+/// `Source/sound_obj.cpp:2882`): the sound of a door is heard up to seven
+/// and a half tiles (`CalculateDistance(Fix16(0xE1000, 0))`).
+const DOOR_SOUND_DISTANCE: f32 = 7.5;
+
+/// Whether the door of a car has a large offset.
+///
+/// `sound_obj::HandleCarDoorSounds_4182E0` (reG2
+/// `Source/sound_obj.cpp:2876`): a door whose offset is more than 64 pixels
+/// to the side of the car has its own sound (the sliding door).  The trains
+/// and the buses keep the sound of their doors.
+fn large_door_offset(model: u16, door: Option<&door_info>) -> bool {
+    let Some(door) = door else {
+        return false;
+    };
+    if door.rx <= 64 && door.rx >= -64 {
+        return false;
+    }
+    !matches!(
+        model,
+        crate::cars::models::TRAIN
+            | crate::cars::models::TRAINCAB
+            | crate::cars::models::TRAINFB
+            | crate::cars::models::BOXCAR
+            | crate::cars::models::BUS
+    )
+}
+
 /// `Car::CanBeEnteredByPed_445280`, simplified; `Car::IsEnterable_445360` checks.
 ///
 /// The emergency-driver check: a car whose driver reacts as an emergency
@@ -851,6 +881,55 @@ impl MapRenderer {
         for index in 0..self.parked_cars.len() {
             self.service_car_doors(index);
         }
+        self.door_sounds_of_tick();
+    }
+
+    /// The sounds of the doors of the cars (`sound_obj::
+    /// HandleCarDoorSounds_4182E0`).
+    ///
+    /// The engine plays the sound of a door when the door starts to open and
+    /// when it starts to close.  A car makes at most one sound of the opening
+    /// and one sound of the closing in a tick, and the sound of a car is only
+    /// heard when the car stands near the player (seven and a half tiles).
+    pub(in crate::renderer) fn door_sounds_of_tick(&mut self) {
+        let Some((px, py)) = self.player.as_ref().map(|player| (player.x, player.y)) else {
+            return;
+        };
+        let mut sounds = Vec::new();
+        for index in 0..self.parked_cars.len() {
+            let car = &self.parked_cars[index];
+            // `CalculateDistance(Fix16(0xE1000, 0))`: the sound of a door is
+            // heard up to seven and a half tiles.
+            let dx = car.x - px;
+            let dy = car.y - py;
+            if dx * dx + dy * dy > DOOR_SOUND_DISTANCE * DOOR_SOUND_DISTANCE {
+                continue;
+            }
+            let model = car.model;
+            // The door that starts to open and the door that starts to
+            // close.
+            let mut opening = None;
+            let mut closing = None;
+            for door in 0..crate::cars::doors::DOORS_PER_CAR {
+                if opening.is_none() && car.doors.is_starting_to_open(door) {
+                    opening = Some(door);
+                }
+                if closing.is_none() && car.doors.is_starting_to_close(door) {
+                    closing = Some(door);
+                }
+            }
+            let doors = self.car_model_doors(model).unwrap_or_default();
+            for (door, is_opening) in [(opening, true), (closing, false)] {
+                let Some(door) = door else {
+                    continue;
+                };
+                let large = large_door_offset(model, doors.get(door));
+                sounds.push(crate::cars::car_sounds::door_sound(
+                    model, is_opening, large,
+                ));
+            }
+        }
+        self.door_sounds.extend(sounds);
     }
 
     /// The door of a car opens (`Car_Door::Open_439E60`).
@@ -1033,6 +1112,9 @@ impl MapRenderer {
             self.engine_sound = None;
             self.horn_sound = None;
             self.siren_sound = None;
+            self.skid_sound = None;
+            self.truck_cornering_sound = None;
+            self.tank_tracks_sound = None;
             return;
         };
         // The car gets its physics when the player gets into it.
@@ -1155,6 +1237,19 @@ impl MapRenderer {
             if let Blocked::Car(other) = crash.blocked {
                 self.impact_damage_car(other, impulse, None);
             }
+            // The sound of the crash (`sound_obj::
+            // SelectCarCarCollisionSound_412D40` and `sound_obj::
+            // SelectCarWallCollisionSound_413090`): the sound of the crash
+            // of two cars and the sound of the crash of a car into a wall
+            // are the three sounds of the collisions of the cars.
+            let sound = match crash.blocked {
+                Blocked::Car(_) => crate::cars::car_sounds::car_crash_sound(impulse),
+                Blocked::Wall(_) => crate::cars::car_sounds::wall_crash_sound(impulse),
+            };
+            if let Some(sound) = sound {
+                self.crash_sounds
+                    .push((crash.point.0, crash.point.1, sound));
+            }
             // The car may have exploded: it is gone then and the player is
             // out of it (`Car::HandleCarExplosion_43D840`).
             if self.player.as_ref().and_then(|player| player.car_index()) != Some(index) {
@@ -1179,6 +1274,42 @@ impl MapRenderer {
         // of the car is a loop; its pitch and its loudness follow the speed
         // of the car.
         self.engine_sound = crate::cars::engine::engine_sound(&physics, model, status);
+
+        // The starter motor of the engine (`sound_obj::
+        // HandleCarEngineStartSound_418610`): the motor sounds while the
+        // engine of the car starts.
+        if let Some(starter) = crate::cars::car_sounds::starter_sound(model, status) {
+            self.starter_sounds.push(starter);
+        }
+
+        // The air brakes of a heavy truck or a bus (`sound_obj::
+        // HandleHeavyVehicleStopSound_417E30`): the brakes hiss when the
+        // vehicle comes to a full stop.  The engine remembers the speed of
+        // the car in the tick before (`SoundPosEntry::mLastSpeed`), so the
+        // brakes hiss when the car drove in the tick before and stands
+        // still now.
+        let speed = physics.speed();
+        let last_speed = self.parked_cars[index].last_speed;
+        if let Some(brakes) = crate::cars::car_sounds::air_brake_sound(model, last_speed, speed) {
+            self.air_brake_sounds.push(brakes);
+        }
+        self.parked_cars[index].last_speed = speed;
+
+        // The tyres of the car that slip (`sound_obj::
+        // HandleCarTireScrubSound_418720`): the sound is a loop, and its
+        // pitch and its loudness follow the slip of the wheels.
+        self.skid_sound = crate::cars::car_sounds::skid_sound(&physics);
+
+        // A truck that slides screeches (`sound_obj::
+        // HandleTruckCorneringAudio_417FD0`): the sound is a loop.
+        self.truck_cornering_sound =
+            crate::cars::car_sounds::truck_cornering_sound(model, &physics);
+
+        // The tracks of a tank sound while it drives (`sound_obj::
+        // HandleTankMovementSound_414C50`): the sound is a loop, and its
+        // loudness follows the speed of the tank.
+        self.tank_tracks_sound =
+            crate::cars::car_sounds::tank_tracks_sound(model, status.is_on(), &physics);
 
         // The velocity of the car decides how far the camera moves away
         // from it (`Camera::ApplyCarVelocityCameraOffset_436200`).

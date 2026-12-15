@@ -154,6 +154,34 @@ pub struct GameApp {
     /// The siren is a loop: it plays while the emergency lights of the car
     /// are on (`sound_obj::HandleSirenActivationSound_4178C0`).
     pub(super) siren_voice: Option<SirenVoice>,
+    /// The voice of the tyres of the car of the player that slip.
+    ///
+    /// The sound is a loop: it plays while the tyres slip
+    /// (`sound_obj::HandleCarTireScrubSound_418720`).
+    pub(super) skid_voice: Option<SkidVoice>,
+    /// The voice of a truck of the player that corners.
+    ///
+    /// The sound is a loop: it plays while the truck slides
+    /// (`sound_obj::HandleTruckCorneringAudio_417FD0`).
+    pub(super) truck_cornering_voice: Option<TruckCorneringVoice>,
+    /// The voice of the tracks of the tank of the player.
+    ///
+    /// The tracks are a loop: they sound while the tank drives
+    /// (`sound_obj::HandleTankMovementSound_414C50`).
+    pub(super) tank_voice: Option<TankVoice>,
+    /// The voices of the tracks of the tanks of the traffic: the car and
+    /// its voice.
+    ///
+    /// The tracks of every tank that drives by itself are a loop
+    /// (`sound_obj::HandleTankMovementSound_414C50`).  The voice is `None`
+    /// when there is no audio device.
+    pub(super) tank_voices: Vec<(usize, Option<LoopVoice>)>,
+    /// The voices of the cars of the traffic: the car and its voice.
+    ///
+    /// The noise of every car that drives by itself is a loop
+    /// (`sound_obj::HandleAICarEngineSound_418190`).  The voice is `None`
+    /// when there is no audio device.
+    pub(super) ai_car_voices: Vec<(usize, Option<LoopVoice>)>,
     /// The pictures of the front end, read once and then kept.
     pub(super) frontend_textures: FrontendTextures,
     /// The path that was typed on the "find the game" screen.
@@ -396,6 +424,11 @@ impl GameApp {
             engine_voice: None,
             horn_voice: None,
             siren_voice: None,
+            skid_voice: None,
+            truck_cornering_voice: None,
+            tank_voice: None,
+            tank_voices: Vec::new(),
+            ai_car_voices: Vec::new(),
             player_slots,
             selected_slot: 0,
             areas,

@@ -753,6 +753,7 @@ mod tests {
             (WorldSfx::TruckDoorClose, "SFX_TRUCK_DOOR_CLOSE_1"),
             (WorldSfx::AirBrakes, "SFX_AIR_BRAKES"),
             (WorldSfx::CarCrush, "SFX_CAR_CRUSH"),
+            (WorldSfx::TankTracks, "SFX_TANK_TRACKS"),
             (WorldSfx::CollisionCarCarSoft, "SFX_COLLISION_CAR_CAR_SOFT"),
             (WorldSfx::CollisionCarCarMedium, "SFX_COLLISION_CAR_CAR_MED"),
             (WorldSfx::CollisionCarCarHard, "SFX_COLLISION_CAR_CAR_HARD"),

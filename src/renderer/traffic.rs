@@ -433,6 +433,14 @@ pub(super) struct ParkedCarSprite {
     /// is not a trailer of its own: it has no physics and it does not
     /// follow the flatbed on its own.
     pub(super) cargo: Option<CargoSprite>,
+    /// The speed of the car in the tick before (`SoundPosEntry::mLastSpeed`).
+    ///
+    /// The engine keeps the speed of every car of the world to know when a
+    /// heavy vehicle comes to a full stop: the air brakes hiss when the car
+    /// drove in the tick before and stands still now
+    /// (`sound_obj::HandleHeavyVehicleStopSound_417E30`, reG2
+    /// `Source/sound_obj.cpp:2708`).
+    pub(super) last_speed: f32,
 }
 
 /// The cargo that stands on a flatbed (`TRUKTRNS`).

@@ -60,6 +60,39 @@ pub(super) struct SirenVoice {
     sample_rate: u32,
 }
 
+/// The loop of the tyres of the car of the player that slip.
+///
+/// The sound is a loop: it plays while the tyres slip
+/// (`sound_obj::HandleCarTireScrubSound_418720`).
+pub(super) struct SkidVoice {
+    /// The voice that plays the sound; `None` when there is no audio device.
+    voice: Option<LoopVoice>,
+    /// The number of the sound of the bank that it plays.
+    entry: u8,
+}
+
+/// The loop of a truck of the player that corners.
+///
+/// The sound is a loop: it plays while the truck slides
+/// (`sound_obj::HandleTruckCorneringAudio_417FD0`).
+pub(super) struct TruckCorneringVoice {
+    /// The voice that plays the sound; `None` when there is no audio device.
+    voice: Option<LoopVoice>,
+    /// The number of the sound of the bank that it plays.
+    entry: u8,
+}
+
+/// The loop of the tracks of the tank of the player.
+///
+/// The tracks are a loop: they sound while the tank drives
+/// (`sound_obj::HandleTankMovementSound_414C50`).
+pub(super) struct TankVoice {
+    /// The voice that plays the sound; `None` when there is no audio device.
+    voice: Option<LoopVoice>,
+    /// The number of the sound of the bank that it plays.
+    entry: u8,
+}
+
 /// In-game radio stations (GTAudio 1.wav–11.wav). Switchable with [ and ].
 /// Includes a "Radio off" option (no music). Playback is not active yet
 /// (requires car radio implementation); these are definitions and selection.
@@ -1097,6 +1130,19 @@ impl GameApp {
     ///
     /// The volume is `settings.sfx_vol`.
     pub(super) fn play_world_sfx(&self, sound: WorldSfx) {
+        self.play_world_sfx_volume(sound, 63);
+    }
+
+    /// Play a sound of the world with the loudness of the engine.
+    ///
+    /// The engine plays the sounds of the cars with a loudness of their own
+    /// (`sound_obj::HandleCarDoorSounds_4182E0`: the sound of a door has the
+    /// volume 50; `sound_obj::HandleHeavyVehicleStopSound_417E30`: the air
+    /// brakes have the volume 40).  The loudness of the engine is a number
+    /// from 0 to 63; the sound of the world is played with the volume of the
+    /// settings (`settings.sfx_vol`) and the loudness of the engine scales
+    /// it.
+    pub(super) fn play_world_sfx_volume(&self, sound: WorldSfx, volume: u8) {
         let Some(bank) = self.current_map.sound_bank() else {
             return;
         };
@@ -1105,7 +1151,7 @@ impl GameApp {
             entry: sound.entry(),
         };
         if let Some(sample) = self.sfx.sample_of(&self.game_root, played) {
-            let gain = sfx_volume(&self.settings);
+            let gain = sfx_volume(&self.settings) * (volume.min(63) as f32 / 63.0);
             if self
                 .mixer
                 .play_mono(&sample.pcm, sample.sample_rate, gain, 0.0)
@@ -1266,6 +1312,341 @@ impl GameApp {
     /// to 63).
     fn horn_gain(&self, volume: u8) -> f32 {
         (volume.min(63) as f32 / 63.0) * sfx_volume(&self.settings)
+    }
+
+    /// The sound of the tyres of the car of the player that slip.
+    ///
+    /// The sound is a loop: it plays while the tyres of the car slip
+    /// (`sound_obj::HandleCarTireScrubSound_418720`, reG2
+    /// `Source/sound_obj.cpp:3020`).  Its pitch follows the slip and the
+    /// surface the car stands on (`sound_obj::
+    /// Type_10_HandleCarSkidSound_418940`), its loudness follows the slip of
+    /// the wheels.
+    ///
+    /// `None` means that the tyres do not slip: the sound stops then.
+    pub(super) fn update_skid_sound(&mut self, sound: Option<crate::cars::car_sounds::SkidSound>) {
+        let Some(sound) = sound else {
+            // The tyres do not slip: the sound stops.
+            if let Some(skid) = self.skid_voice.take() {
+                if let Some(voice) = skid.voice {
+                    voice.stop();
+                }
+            }
+            return;
+        };
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        let entry = WorldSfx::SkiddingRoad.entry() as u8;
+        if self
+            .skid_voice
+            .as_ref()
+            .is_none_or(|skid| skid.entry != entry)
+        {
+            if let Some(skid) = self.skid_voice.take() {
+                if let Some(voice) = skid.voice {
+                    voice.stop();
+                }
+            }
+            let played = PlayedSound::City {
+                bank,
+                entry: entry as usize,
+            };
+            let Some(sample) = self.sfx.sample_of(&self.game_root, played) else {
+                return;
+            };
+            let voice = self.mixer.start_loop_mono(
+                &sample.pcm,
+                sample.sample_rate,
+                0.0,
+                0.0,
+                sample.loop_start,
+                sample.loop_end,
+            );
+            self.skid_voice = Some(SkidVoice { voice, entry });
+        }
+        // The pitch and the loudness of the sound follow the slip.
+        if let Some(skid) = &self.skid_voice {
+            if let Some(voice) = &skid.voice {
+                voice.set_rate(sound.rate);
+                voice.set_gain(self.car_sound_gain(sound.volume));
+            }
+        }
+    }
+
+    /// The sound of a truck of the player that corners.
+    ///
+    /// The sound is a loop: it plays while the truck slides
+    /// (`sound_obj::HandleTruckCorneringAudio_417FD0`, reG2
+    /// `Source/sound_obj.cpp:2765`).
+    ///
+    /// `None` means that the truck does not slide: the sound stops then.
+    pub(super) fn update_truck_cornering_sound(
+        &mut self,
+        sound: Option<crate::cars::car_sounds::TruckCorneringSound>,
+    ) {
+        let Some(sound) = sound else {
+            // The truck does not slide: the sound stops.
+            if let Some(truck) = self.truck_cornering_voice.take() {
+                if let Some(voice) = truck.voice {
+                    voice.stop();
+                }
+            }
+            return;
+        };
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        let entry = WorldSfx::ReverseBeep.entry() as u8;
+        if self
+            .truck_cornering_voice
+            .as_ref()
+            .is_none_or(|truck| truck.entry != entry)
+        {
+            if let Some(truck) = self.truck_cornering_voice.take() {
+                if let Some(voice) = truck.voice {
+                    voice.stop();
+                }
+            }
+            let played = PlayedSound::City {
+                bank,
+                entry: entry as usize,
+            };
+            let Some(sample) = self.sfx.sample_of(&self.game_root, played) else {
+                return;
+            };
+            let voice = self.mixer.start_loop_mono(
+                &sample.pcm,
+                sample.sample_rate,
+                0.0,
+                0.0,
+                sample.loop_start,
+                sample.loop_end,
+            );
+            self.truck_cornering_voice = Some(TruckCorneringVoice { voice, entry });
+        }
+        if let Some(truck) = &self.truck_cornering_voice {
+            if let Some(voice) = &truck.voice {
+                voice.set_gain(self.car_sound_gain(sound.volume));
+            }
+        }
+    }
+
+    /// The noise of the cars of the traffic.
+    ///
+    /// The noise is a loop for every car that drives by itself
+    /// (`sound_obj::HandleAICarEngineSound_418190`, reG2
+    /// `Source/sound_obj.cpp:2818`): its loudness follows the speed of the
+    /// car.  The cars are remembered by their index, so a car that is taken
+    /// off the road shifts the indices of the cars behind it.
+    pub(super) fn update_ai_car_sounds(
+        &mut self,
+        sounds: &[(usize, crate::cars::car_sounds::AiCarSound)],
+    ) {
+        // The cars that are gone: their noise stops.
+        self.ai_car_voices.retain(|(index, voice)| {
+            if sounds.iter().any(|(car, _)| car == index) {
+                true
+            } else {
+                if let Some(voice) = voice {
+                    voice.stop();
+                }
+                false
+            }
+        });
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        let entry = WorldSfx::NearCarNoise.entry() as u8;
+        for (index, sound) in sounds {
+            let gain = self.car_sound_gain(sound.volume);
+            if let Some((_, voice)) = self.ai_car_voices.iter_mut().find(|(car, _)| car == index) {
+                // The car is already heard: only the loudness changes.
+                if let Some(voice) = voice {
+                    voice.set_gain(gain);
+                }
+                continue;
+            }
+            let played = PlayedSound::City {
+                bank,
+                entry: entry as usize,
+            };
+            let Some(sample) = self.sfx.sample_of(&self.game_root, played) else {
+                return;
+            };
+            let voice = self.mixer.start_loop_mono(
+                &sample.pcm,
+                sample.sample_rate,
+                gain,
+                0.0,
+                sample.loop_start,
+                sample.loop_end,
+            );
+            self.ai_car_voices.push((*index, voice));
+        }
+    }
+
+    /// The noise of a car of the traffic that was taken off the road.
+    ///
+    /// The cars are remembered by their index, so a car that is taken off
+    /// the road shifts the indices of the cars behind it.
+    pub(super) fn move_ai_car_voices(&mut self, removed: usize) {
+        let mut voices = std::mem::take(&mut self.ai_car_voices);
+        voices.retain_mut(|(index, voice)| {
+            if *index == removed {
+                // The car is gone: its noise stops.
+                if let Some(voice) = voice {
+                    voice.stop();
+                }
+                false
+            } else {
+                if *index > removed {
+                    *index -= 1;
+                }
+                true
+            }
+        });
+        self.ai_car_voices = voices;
+        // The tracks of the tanks follow the cars as well.
+        let mut voices = std::mem::take(&mut self.tank_voices);
+        voices.retain_mut(|(index, voice)| {
+            if *index == removed {
+                // The car is gone: its tracks stop.
+                if let Some(voice) = voice {
+                    voice.stop();
+                }
+                false
+            } else {
+                if *index > removed {
+                    *index -= 1;
+                }
+                true
+            }
+        });
+        self.tank_voices = voices;
+    }
+
+    /// The tracks of the tank of the player.
+    ///
+    /// The tracks are a loop: they sound while the tank drives
+    /// (`sound_obj::HandleTankMovementSound_414C50`, reG2
+    /// `Source/sound_obj.cpp:1744`): the loudness of the sound follows the
+    /// speed of the tank.
+    ///
+    /// `None` means that the tank stands still: the sound stops then.
+    pub(super) fn update_tank_tracks_sound(
+        &mut self,
+        sound: Option<crate::cars::car_sounds::TankTracksSound>,
+    ) {
+        let Some(sound) = sound else {
+            // The tank stands still: the sound stops.
+            if let Some(tank) = self.tank_voice.take() {
+                if let Some(voice) = tank.voice {
+                    voice.stop();
+                }
+            }
+            return;
+        };
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        let entry = WorldSfx::TankTracks.entry() as u8;
+        if self
+            .tank_voice
+            .as_ref()
+            .is_none_or(|tank| tank.entry != entry)
+        {
+            if let Some(tank) = self.tank_voice.take() {
+                if let Some(voice) = tank.voice {
+                    voice.stop();
+                }
+            }
+            let played = PlayedSound::City {
+                bank,
+                entry: entry as usize,
+            };
+            let Some(sample) = self.sfx.sample_of(&self.game_root, played) else {
+                return;
+            };
+            let voice = self.mixer.start_loop_mono(
+                &sample.pcm,
+                sample.sample_rate,
+                0.0,
+                0.0,
+                sample.loop_start,
+                sample.loop_end,
+            );
+            self.tank_voice = Some(TankVoice { voice, entry });
+        }
+        if let Some(tank) = &self.tank_voice {
+            if let Some(voice) = &tank.voice {
+                voice.set_gain(self.car_sound_gain(sound.volume));
+            }
+        }
+    }
+
+    /// The tracks of the tanks of the traffic.
+    ///
+    /// The tracks are a loop for every tank that drives by itself
+    /// (`sound_obj::HandleTankMovementSound_414C50`): the loudness of the
+    /// sound follows the speed of the tank.  The tanks are remembered by
+    /// their index, so a tank that is taken off the road shifts the indices
+    /// of the cars behind it.
+    pub(super) fn update_tank_sounds(
+        &mut self,
+        sounds: &[(usize, crate::cars::car_sounds::TankTracksSound)],
+    ) {
+        // The tanks that are gone: their tracks stop.
+        self.tank_voices.retain(|(index, voice)| {
+            if sounds.iter().any(|(car, _)| car == index) {
+                true
+            } else {
+                if let Some(voice) = voice {
+                    voice.stop();
+                }
+                false
+            }
+        });
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        let entry = WorldSfx::TankTracks.entry() as u8;
+        for (index, sound) in sounds {
+            let gain = self.car_sound_gain(sound.volume);
+            if let Some((_, voice)) = self.tank_voices.iter_mut().find(|(car, _)| car == index) {
+                // The tank is already heard: only the loudness changes.
+                if let Some(voice) = voice {
+                    voice.set_gain(gain);
+                }
+                continue;
+            }
+            let played = PlayedSound::City {
+                bank,
+                entry: entry as usize,
+            };
+            let Some(sample) = self.sfx.sample_of(&self.game_root, played) else {
+                return;
+            };
+            let voice = self.mixer.start_loop_mono(
+                &sample.pcm,
+                sample.sample_rate,
+                gain,
+                0.0,
+                sample.loop_start,
+                sample.loop_end,
+            );
+            self.tank_voices.push((*index, voice));
+        }
+    }
+
+    /// The loudness of a sound of a car (0..=1).
+    ///
+    /// The engine plays the sounds of the cars with a loudness from 0 to 63
+    /// (`sound_obj::HandleCarTireScrubSound_418720`); the sound of the world
+    /// is played with the volume of the settings (`settings.sfx_vol`) and the
+    /// loudness of the engine scales it.
+    fn car_sound_gain(&self, volume: u8) -> f32 {
+        sfx_volume(&self.settings) * (volume.min(63) as f32 / 63.0)
     }
 
     /// The siren of the emergency vehicle of the player.

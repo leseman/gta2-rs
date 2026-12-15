@@ -576,6 +576,11 @@ impl MapRenderer {
             textures: (0..sprites.len()).map(|_| None).collect(),
             sprites,
         });
+        // The fire of the car is an explosion of the world, and the
+        // explosion makes the sound of a burning car
+        // (`sound_obj::HandleExplosionSound`).
+        self.car_fire_sounds
+            .push(crate::cars::car_sounds::car_fire_sound(fire));
     }
 
     /// The place of the fire of a car that burns without a hit at it.
