@@ -354,8 +354,8 @@ impl MapRenderer {
                 // `VolCalc(40, Fix16(5), ...)`: the loudness of the air
                 // brakes falls off with the distance to the player.
                 let distance = player.map_or(0.0, |(px, py)| {
-                    let dx = parked_cars[index].x - px;
-                    let dy = parked_cars[index].y - py;
+                    let dx = physics.x - px;
+                    let dy = physics.y - py;
                     (dx * dx + dy * dy).sqrt()
                 });
                 if let Some(volume) =
