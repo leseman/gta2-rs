@@ -56,6 +56,7 @@ mod mesh;
 mod peds;
 mod player;
 mod powerups;
+mod skid;
 mod traffic;
 
 pub use self::camera::MapCamera;
@@ -75,6 +76,7 @@ use self::player::{
 pub use self::player::{FallState, Player, PlayerSprites, MAX_SCORE};
 use self::powerups::POWERUP_DURATION;
 pub use self::powerups::{PowerUp, PowerUps};
+use self::skid::SkidMarks;
 use self::traffic::{CarKind, ParkedCarSprite, TrafficModels};
 
 /// The engine's angle convention (`Ang16`).
@@ -212,6 +214,11 @@ pub struct MapRenderer {
     pub(in crate::renderer) script_objects: Vec<ScriptObjectSprite>,
     /// The parked cars the level script places.
     pub(in crate::renderer) parked_cars: Vec<ParkedCarSprite>,
+    /// The skid marks of the world (`CarPhysics::DoSkidmarks_55E260`).
+    ///
+    /// The marks lie on the ground under the cars that slide; they live
+    /// six seconds and the world has at most 360 of them.
+    pub(in crate::renderer) skid_marks: SkidMarks,
     /// The parked cars that were destroyed.
     ///
     /// The explosion of a car takes it out of the world, but the level's
@@ -390,6 +397,7 @@ impl MapRenderer {
             map_objects: Vec::new(),
             script_objects: Vec::new(),
             parked_cars: Vec::new(),
+            skid_marks: SkidMarks::new(),
             destroyed_cars: Vec::new(),
             weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
                 .map(|_| None)
@@ -1437,6 +1445,9 @@ impl MapRenderer {
             self.try_hitch_trailers();
             self.tick_peds(gmp_map);
             self.tick_traffic(gmp_map);
+            // The skid marks get older and the old ones go away
+            // (`Object::UpdateAnimation_5257D0`).
+            self.age_skid_marks();
             // The doors of the cars are serviced on the logic tick
             // (`Car::ServiceDoorsLightsAndHorn_4426D0`), so a door that
             // opens closes again on its own.
@@ -1575,6 +1586,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         map_objects: Vec::new(),
         script_objects: Vec::new(),
         parked_cars: Vec::new(),
+        skid_marks: SkidMarks::new(),
         destroyed_cars: Vec::new(),
         weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
             .map(|_| None)

@@ -19,6 +19,7 @@ pub mod engine;
 pub mod models;
 pub mod physics;
 pub mod player;
+pub mod skid;
 pub mod slope;
 pub mod trailer;
 

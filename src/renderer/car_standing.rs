@@ -79,6 +79,10 @@ impl MapRenderer {
             // Nobody drives the car: the pedals are free and the steering
             // wheel stands still (`CarPhysics::UpdateSteeringAngle_562560`).
             physics.player_driven = false;
+            // The car is in the state 1 of the state machine of the engine,
+            // so it does not lock its drive wheels
+            // (`CarPhysics::ApplyDriveForce_5615D0`).
+            physics.has_driver = false;
             physics.forward_gas = false;
             physics.backward_gas = false;
             physics.foot_brake = false;
@@ -91,7 +95,7 @@ impl MapRenderer {
             physics.trailer = self.trailer_load(index);
 
             // What the car stands on (`ProcessGroundCollisionAndSurfaceType`).
-            process_ground_collision_and_surface_type(map, &mut physics);
+            process_ground_collision_and_surface_type(map, &self.sty_file, &mut physics);
 
             // The engine moves the car after the forces are integrated, in
             // `CarPhysics::ProcessCollisionAndClampVelocity_55F280`, so
@@ -136,6 +140,14 @@ impl MapRenderer {
             // The trailer of the cab follows the cab
             // (`Trailer::UpdateTrailerAlignment_407CE0`).
             self.update_trailer(index, &physics);
+
+            // The skid marks of the car (`CarPhysics::DoSkidmarks_55E260`).
+            let view = self.view_bounds(physics.z);
+            let marks =
+                super::skid::skid_marks_for_car(&mut physics, map, &self.sty_file, half_w, view);
+            for mark in marks {
+                self.spawn_skid_mark(mark);
+            }
 
             // The sprite of the car is taken from the physics
             // (`CarPhysics::UpdateCarAndTrailerSpriteFromPhysics_5636C0`).

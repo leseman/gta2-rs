@@ -134,6 +134,8 @@ impl MapRenderer {
         // The crashes of this tick: the car, the impulse of the crash and
         // the place of the car that was hit.
         let mut crashes: Vec<(usize, f32, Option<crate::cars::DamageArea>)> = Vec::new();
+        // The skid marks of this tick (`CarPhysics::DoSkidmarks_55E260`).
+        let mut skid_marks: Vec<crate::cars::skid::SkidMark> = Vec::new();
         for index in 0..parked_cars.len() {
             let Some(mut traffic) = parked_cars[index].traffic.take() else {
                 continue;
@@ -196,7 +198,7 @@ impl MapRenderer {
             apply_inputs(&mut physics, input);
 
             // What the car stands on (`ProcessGroundCollisionAndSurfaceType`).
-            process_ground_collision_and_surface_type(map, &mut physics);
+            process_ground_collision_and_surface_type(map, sty_file, &mut physics);
 
             // `CarPhysics::ApplyArrowSteerAssist_5626F0`: on an arrowed
             // road a traffic car that is not steered finds its lane again
@@ -279,7 +281,16 @@ impl MapRenderer {
                 }
             }
 
-            // 7. The sprite of the car is taken from the physics
+            // 7. The skid marks of the car (`CarPhysics::DoSkidmarks_55E260`).
+            skid_marks.extend(crate::renderer::skid::skid_marks_for_car(
+                &mut physics,
+                map,
+                sty_file,
+                half_w,
+                view,
+            ));
+
+            // 8. The sprite of the car is taken from the physics
             //    (`CarPhysics::UpdateCarAndTrailerSpriteFromPhysics_5636C0`).
             traffic.speed = physics.speed();
             let car = &mut parked_cars[index];
@@ -296,6 +307,11 @@ impl MapRenderer {
         // still there do not change while they are taken out.
         for idx in gone.into_iter().rev() {
             self.remove_car(idx);
+        }
+
+        // The skid marks of the tick join the marks of the world.
+        for mark in skid_marks {
+            self.spawn_skid_mark(mark);
         }
 
         // The cars take the damage of their crashes.  A car that explodes

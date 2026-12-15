@@ -628,6 +628,8 @@ impl MapRenderer {
     ) {
         self.render_bullets(ui, screen, gmp_map, layer);
         self.render_thrown(ui, screen, gmp_map, layer);
+        // The skid marks lie on the ground, under the cars.
+        self.render_skid_marks(ui, screen, gmp_map, layer);
         self.render_map_objects(ui, screen, gmp_map, layer);
         self.render_peds(ui, screen, gmp_map, layer);
         let player_layer = self

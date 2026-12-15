@@ -349,12 +349,43 @@ pub struct CarPhysics {
     /// still for 20 ticks (`Car::ServicePhysics_442190`, reG2
     /// `Source/Car.cpp:5439`).
     pub timer_since_last_move: u8,
+    /// `mDriveWheelsLockedQ`: how long the drive wheels are locked.
+    ///
+    /// The engine sets the counter to 2 when the driver pulls the handbrake
+    /// while the car slides, and to the number of the spinning wheels when
+    /// the wheels spin without grip (`CarPhysics::ApplyDriveForce_5615D0`).
+    /// While the counter is above zero, the wheels of the driven axle lay
+    /// skid marks (`CarPhysics::UpdateWheelSkidEffects_55DC00`).
+    pub drive_wheels_locked: u8,
+    /// `mLastSkidPos`: where every wheel of the car laid its last skid
+    /// mark.
+    ///
+    /// The engine keeps the place of every wheel (`CarPhysics::
+    /// SpawnSkidSegment_55D200`): the next mark of the wheel starts there.
+    /// The slots are the rear left, the rear right, the front right and the
+    /// front left wheel.
+    pub last_skid_pos: [Option<(f32, f32)>; 4],
+    /// `mBlockSpec`: the surface group of the block under the car.
+    ///
+    /// The engine reads the group of the tile of the block (`Map_0x370::
+    /// GetBlockSpec_4E00A0`): the group 2 (grass and dirt) and the group 10
+    /// (the wall of grass and dirt) give the brown skid marks, every other
+    /// surface the grey ones (`CarPhysics::UpdateWheelSkidEffects_55DC00`).
+    pub block_spec: u8,
+    /// Does somebody drive the car?
+    ///
+    /// The engine drives the cars of the pool in the state 2 of its state
+    /// machine and the cars that nobody drives in the state 1
+    /// (`CarPhysics::ProcessCarPhysicsStateMachine_562FE0`, reG2
+    /// `Source/CarPhysics.cpp:3723`).  Only the cars of the state 2 lock
+    /// their drive wheels (`CarPhysics::ApplyDriveForce_5615D0`).
+    pub has_driver: bool,
 }
 
 impl CarPhysics {
     /// A car that stands still, with the physics of its model.
     pub fn new(model: &ModelPhysics, info: CarInfo, player_driven: bool) -> Self {
-        let mut physics = CarPhysics::without_turn_radius(model, info, player_driven);
+        let mut physics = CarPhysics::without_turn_radius(model, info, player_driven, true);
         physics.turn_radius = measure_turn_radius(&physics);
         physics
     }
@@ -372,12 +403,17 @@ impl CarPhysics {
     /// parked cars and the measurement drives a car through a turn of 90
     /// degrees.
     pub fn new_without_driver(model: &ModelPhysics, info: CarInfo) -> Self {
-        CarPhysics::without_turn_radius(model, info, false)
+        CarPhysics::without_turn_radius(model, info, false, false)
     }
 
     /// The physics of a car, without the measurement of the radius of its
     /// turn.
-    fn without_turn_radius(model: &ModelPhysics, info: CarInfo, player_driven: bool) -> Self {
+    fn without_turn_radius(
+        model: &ModelPhysics,
+        info: CarInfo,
+        player_driven: bool,
+        has_driver: bool,
+    ) -> Self {
         CarPhysics {
             x: 0.0,
             y: 0.0,
@@ -414,6 +450,10 @@ impl CarPhysics {
             turn_radius: 0.0,
             trailer: None,
             timer_since_last_move: 0,
+            drive_wheels_locked: 0,
+            last_skid_pos: [None; 4],
+            block_spec: 0,
+            has_driver,
         }
     }
 
@@ -877,20 +917,58 @@ impl CarPhysics {
         friction: (f32, f32),
         slip_speed: f32,
     ) -> f32 {
+        let local_velocity = rotate_vector(self.compute_point_velocity(wheel_point), -angle);
         let force = if self.coasting {
             (0.0, 0.0)
         } else {
-            let local_velocity = rotate_vector(self.compute_point_velocity(wheel_point), -angle);
             (
                 local_velocity.0 * -friction.0,
                 local_velocity.1 * -friction.1,
             )
         };
         let skid = force.0.abs();
+        // `CarPhysics::ApplyDriveForce_5615D0`: the wheels of the car lock
+        // when the driver pulls the handbrake while the car slides, and
+        // when they spin without grip.
+        self.update_drive_wheels_locked(local_velocity.1.abs(), slip_speed);
         let force = (force.0, force.1 + slip_speed);
         let force = rotate_vector(force, angle);
         self.apply_force_at_point(wheel_point, force);
         skid
+    }
+
+    /// `CarPhysics::ApplyDriveForce_5615D0`: the counter of the locked drive
+    /// wheels (`mDriveWheelsLockedQ`).
+    ///
+    /// The counter is 2 when the driver pulls the handbrake while the car
+    /// slides, and it counts the spinning wheels when the wheels spin
+    /// without grip.  While the counter is above zero, the wheels of the
+    /// driven axle lay skid marks (`CarPhysics::
+    /// UpdateWheelSkidEffects_55DC00`).
+    ///
+    /// The engine only does this in the state 2 of its state machine: the
+    /// car has a driver.  The tank of the engine (`Car::IsTank`) is not
+    /// modelled.
+    ///
+    /// `forward_velocity` is the speed of the car in the frame of the car
+    /// (`Abs(local_vel.y)` in the engine).
+    fn update_drive_wheels_locked(&mut self, forward_velocity: f32, slip_speed: f32) {
+        if !self.has_driver {
+            return;
+        }
+        // `kFpPoint01_6FE15C`: 0.01, `kFpPoint05`: 0.05, `kFpPoint1`: 0.1.
+        if forward_velocity > 0.01 || slip_speed.abs() < 0.05 {
+            if self.hand_brake
+                && ((self.drive_wheels_locked > 0 && forward_velocity > 0.0)
+                    || forward_velocity >= 0.1)
+                && self.drive_wheels_locked < 2
+            {
+                self.drive_wheels_locked = 2;
+            }
+        } else {
+            // The wheels spin: `((Abs(slip_speed) / kFpPoint05) * 8).ToInt()`.
+            self.drive_wheels_locked = ((slip_speed.abs() / 0.05) * 8.0) as u8;
+        }
     }
 
     /// `CarPhysics::ComputePointVelocity_561380`: the velocity of a point of

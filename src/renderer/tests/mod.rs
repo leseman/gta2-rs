@@ -13,6 +13,7 @@
 //! * `hud.rs` - the head up display and the look of the player.
 //! * `peds.rs` - the peds of the streets.
 //! * `cars.rs` - the cars: the driving, the damage, the fire and the wreck.
+//! * `skid.rs` - the skid marks of the cars that slide.
 //! * `combat.rs` - the weapons: the bullets and the power-ups.
 //! * `world.rs` - the world around the player: the water, the sea and the
 //!   ramps.
@@ -28,5 +29,6 @@ mod jump;
 mod mesh;
 mod peds;
 mod player;
+mod skid;
 mod traffic;
 mod world;

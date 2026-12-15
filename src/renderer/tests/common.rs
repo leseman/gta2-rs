@@ -391,6 +391,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         map_objects: Vec::new(),
         script_objects: Vec::new(),
         parked_cars: Vec::new(),
+        skid_marks: crate::renderer::skid::SkidMarks::new(),
         destroyed_cars: Vec::new(),
         weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
             .map(|_| None)

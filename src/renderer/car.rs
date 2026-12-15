@@ -154,8 +154,13 @@ pub(in crate::renderer) fn query_car_surface(map: &GmpMap, x: f32, y: f32, z: f3
 /// `CarPhysics::ProcessGroundCollisionAndSurfaceType_1315`, simplified
 /// (the `IsZOnGround` + `GetBlockSurfaceType` reads; the corner pushes,
 /// the water remap and the `no_block` fallback keep `mSurfaceType`).
+///
+/// The engine reads the surface group of the block under the car here as
+/// well (`mBlockSpec`, `Map_0x370::GetBlockSpec_4E00A0`): the group tells
+/// the skid marks of the car if they are brown or grey.
 pub(in crate::renderer) fn process_ground_collision_and_surface_type(
     map: &GmpMap,
+    sty_file: &crate::sty::StyFile,
     physics: &mut CarPhysics,
 ) {
     if physics.surface == CarSurfaceType::Air && physics.air_z_vel > -FALL_SPEED_LIMIT {
@@ -169,6 +174,8 @@ pub(in crate::renderer) fn process_ground_collision_and_surface_type(
         physics.slope_left_tiles = query.gradient_level;
         physics.current_tile_z = query.tile_z;
     }
+    physics.block_spec =
+        super::skid::block_spec(map, sty_file, physics.x, physics.y, physics.z - 1.0);
 }
 
 /// `CarPhysics::UpdateZPhysics_55AD90`, called after [`CarPhysics::step`]
@@ -658,6 +665,10 @@ impl MapRenderer {
         // steering of the player does not hold it any more
         // (`CarPhysics::UpdateSteeringAngle_562560`).
         physics.player_driven = false;
+        // The car is in the state 1 of the state machine of the engine now,
+        // so it does not lock its drive wheels any more
+        // (`CarPhysics::ApplyDriveForce_5615D0`).
+        physics.has_driver = false;
         physics.forward_gas = false;
         physics.backward_gas = false;
         physics.foot_brake = false;
@@ -724,6 +735,10 @@ impl MapRenderer {
         // The physics of the traffic is the physics of the player now.
         if let Some(physics) = car.physics.as_mut() {
             physics.player_driven = true;
+            // The player drives the car: the car is in the state 2 of the
+            // state machine of the engine, so it locks its drive wheels
+            // when the handbrake is pulled (`CarPhysics::ApplyDriveForce_5615D0`).
+            physics.has_driver = true;
         }
         // The driver stands on the ground next to the car: the pavement
         // beside the road is lower than the road the car drives on.
@@ -1030,6 +1045,10 @@ impl MapRenderer {
         // that the player took from its driver keeps the physics of the
         // traffic, so the flag is set here as well.
         physics.player_driven = true;
+        // The player drives the car: the car is in the state 2 of the state
+        // machine of the engine, so it locks its drive wheels when the
+        // handbrake is pulled (`CarPhysics::ApplyDriveForce_5615D0`).
+        physics.has_driver = true;
         // A cab that pulls a trailer is heavier and turns differently
         // (`CarPhysics::CalculateMass_559FF0`,
         // `CarPhysics::GetTrailerAwareTurnRatio_55A100`).
@@ -1048,7 +1067,7 @@ impl MapRenderer {
         };
 
         // What the car stands on (`ProcessGroundCollisionAndSurfaceType`).
-        process_ground_collision_and_surface_type(map, &mut physics);
+        process_ground_collision_and_surface_type(map, &self.sty_file, &mut physics);
 
         // The inputs of the driver, then the step of the simulation.
         let input = self.car_input;
@@ -1152,6 +1171,15 @@ impl MapRenderer {
         // The trailer of the cab follows the cab
         // (`Trailer::UpdateTrailerAlignment_407CE0`).
         self.update_trailer(index, &physics);
+
+        // The skid marks of the car (`CarPhysics::DoSkidmarks_55E260`).
+        let view = self.view_bounds(physics.z);
+        let half_w = self.parked_cars[index].half_w;
+        let marks =
+            super::skid::skid_marks_for_car(&mut physics, map, &self.sty_file, half_w, view);
+        for mark in marks {
+            self.spawn_skid_mark(mark);
+        }
 
         // The sprite of the car is taken from the physics
         // (`CarPhysics::UpdateCarAndTrailerSpriteFromPhysics_5636C0`).
