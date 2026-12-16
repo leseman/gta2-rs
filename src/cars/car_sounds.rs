@@ -19,6 +19,11 @@
 //! * the **cars of the traffic** make a noise that follows their speed
 //!   (`sound_obj::HandleAICarEngineSound_418190`).
 //!
+//! The rules of the damage of a car and of its alarm are here as well: the
+//! engine of a damaged car rattles
+//! (`sound_obj::HandleCarDamageSound_4174B0`) and the alarm of a car rings
+//! while its lights flash (`sound_obj::HandleCarAlarmSound_417680`).
+//!
 //! The rules of the crashes of the cars are here as well: the sound of a
 //! crash follows the strength of the crash
 //! (`sound_obj::SelectCarCarCollisionSound_412D40`).
@@ -495,6 +500,168 @@ pub fn car_fire_sound(fire: u8) -> CarFireSound {
     }
 }
 
+/// The sound of a car that takes damage.
+///
+/// The engine of a car that is damaged rattles
+/// (`sound_obj::HandleCarDamageSound_4174B0`, reG2
+/// `Source/sound_obj.cpp:2350`): the sound is the 21 of the bank
+/// (`SFX_CAR_DAMAGE_1`) and it is a loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CarDamageSound {
+    /// The sound of the bank of the city (21).
+    pub entry: u8,
+    /// The rate of the playback of the sound (Hz).
+    pub rate: u32,
+    /// The loudness of the sound.
+    pub volume: u8,
+}
+
+/// The sound of a car that takes damage.
+///
+/// `sound_obj::HandleCarDamageSound_4174B0` (reG2
+/// `Source/sound_obj.cpp:2350`): the sound of the damage of a car plays
+/// while the engine of the car runs and the car takes more damage than the
+/// 16000 - the damage at which the car catches fire:
+///
+/// ```cpp
+/// if (pCar->IsEngineOn() && pCar->mDamage > 16000)
+/// {
+///     ...
+///     u8 vol = 60 * (pCar->mDamage - 16000) / 16000;
+/// ```
+///
+/// The loudness of the engine counts in whole numbers, so the sound is
+/// silent until the car takes 267 damage more than the fire damage.
+///
+/// The pitch of the sound follows the speed of the car (and the accelerator
+/// while the car stands still), like the pitch of the engine
+/// (`sound_obj::Type_1_6_InitCarEngineOrDamageSound_416260`, reG2
+/// `Source/sound_obj.cpp:2186`).
+pub fn car_damage_sound(
+    physics: &CarPhysics,
+    status: EngineStatus,
+    damage: u32,
+) -> Option<CarDamageSound> {
+    if !status.is_on() {
+        // The engine of the car does not run: the sound is silent.
+        return None;
+    }
+    if damage <= crate::cars::damage::FIRE_DAMAGE {
+        // The car is not damaged enough (`pCar->mDamage > 16000`).
+        return None;
+    }
+    // `u8 vol = 60 * (mDamage - 16000) / 16000`: the engine counts in whole
+    // numbers.
+    let volume =
+        (60 * (damage - crate::cars::damage::FIRE_DAMAGE)) / crate::cars::damage::FIRE_DAMAGE;
+    let volume = volume.min(255) as u8;
+    if volume == 0 {
+        // The car is too little damaged: the sound is silent.
+        return None;
+    }
+    Some(CarDamageSound {
+        entry: 21,
+        rate: damage_rate(physics),
+        volume,
+    })
+}
+
+/// The rate of the playback of the sound of the damage of a car (Hz).
+///
+/// `sound_obj::Type_1_6_InitCarEngineOrDamageSound_416260` (reG2
+/// `Source/sound_obj.cpp:2186`): the pitch of the sound of the damage of a
+/// car follows the speed of the car, and the accelerator while the car
+/// stands still:
+///
+/// ```cpp
+/// pSound->mRate = Fix16::Round_To_Int(Fix16(33075) * (speed / max_speed)) + 11025;
+/// ```
+fn damage_rate(physics: &CarPhysics) -> u32 {
+    let max_speed = physics.model.max_speed;
+    let speed = physics.speed();
+    if max_speed <= 0.0 {
+        // A car without a top speed keeps the rate of the engine
+        // (`pSound->mRate = 8000`).
+        return 8000;
+    }
+    let ratio = if speed == 0.0 {
+        // The car stands still: the pitch follows the accelerator.  The
+        // engine counts the accelerator against 5 (`kFpFive`).
+        let gas = physics.gas_pedal.min(5.0);
+        gas / 5.0
+    } else {
+        // The car drives: the pitch follows the speed.
+        speed.min(max_speed) / max_speed
+    };
+    11025 + (33075.0 * ratio).round() as u32
+}
+
+/// The sound of the alarm of a car.
+///
+/// The engine gives every car of the world one of two alarm tones, and the
+/// model of the car shifts the pitch of the tone
+/// (`sound_obj::Type_3_InitCarAlarmSound_4174C0`, reG2
+/// `Source/sound_obj.cpp:2310`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CarAlarmSound {
+    /// The sound of the bank of the city (12 or 13).
+    ///
+    /// The sound 12 is `SFX_CAR_ALARM_1` and the sound 13 is
+    /// `SFX_CAR_ALARM_2`.
+    pub entry: u8,
+    /// The loudness of the sound.
+    ///
+    /// The engine plays the sound of the alarm with the volume 50
+    /// (`sound_obj::HandleCarAlarmSound_417680`).
+    pub volume: u8,
+    /// The multiplier of the rate of the sample.
+    ///
+    /// The engine doubles the rate of the sample for the models 0 and 1
+    /// (the number of the model and 3) and keeps it for the models 2 and 3.
+    pub rate_multiplier: u32,
+    /// The shift of the rate of the sample (Hz).
+    ///
+    /// The engine shifts the rate of the sample with the number of the
+    /// model of the car.
+    pub rate_offset: i32,
+}
+
+impl CarAlarmSound {
+    /// The rate of the playback of the sound (Hz).
+    ///
+    /// The engine plays the sound of the alarm at the rate of the sample
+    /// of the bank, shifted by the number of the model of the car.
+    pub fn rate(&self, sample_rate: u32) -> u32 {
+        let rate = sample_rate as i64 * self.rate_multiplier as i64 + self.rate_offset as i64;
+        rate.clamp(1, u32::MAX as i64) as u32
+    }
+}
+
+/// The sound of the alarm of a car.
+///
+/// `sound_obj::HandleCarAlarmSound_417680` (reG2
+/// `Source/sound_obj.cpp:2280`): the alarm of a car rings while the lights
+/// of the car flash.  The engine plays the sound with the volume 50.
+pub fn car_alarm_sound(model: u16, ringing: bool) -> Option<CarAlarmSound> {
+    if !ringing {
+        return None;
+    }
+    // `sound_obj::Type_3_InitCarAlarmSound_4174C0`: the model of the car
+    // picks one of the two alarm tones and shifts its pitch.
+    let (entry, rate_multiplier, rate_offset) = match model & 3 {
+        0 => (12, 2, -50 * model as i32),
+        1 => (13, 2, -58 * model as i32),
+        2 => (12, 1, 29 * model as i32),
+        _ => (13, 1, 30 * model as i32),
+    };
+    Some(CarAlarmSound {
+        entry,
+        volume: 50,
+        rate_multiplier,
+        rate_offset,
+    })
+}
+
 /// The noise that a car of the traffic makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AiCarSound {
@@ -785,5 +952,89 @@ mod tests {
         assert_eq!(car_fire_sound(2).volume, 85);
         // The fire of the wreck.
         assert_eq!(car_fire_sound(3).volume, 50);
+    }
+
+    /// The sound of the damage of a car follows the damage of the car
+    /// (`sound_obj::HandleCarDamageSound_4174B0`).
+    #[test]
+    fn the_sound_of_the_damage_follows_the_damage_of_the_car() {
+        let physics = physics();
+        // A car that is not damaged makes no sound.
+        assert!(
+            car_damage_sound(&physics, EngineStatus::On, 0).is_none(),
+            "the car is whole"
+        );
+        // A car that is damaged but whose engine does not run makes no
+        // sound.
+        assert!(
+            car_damage_sound(&physics, EngineStatus::Off, 20000).is_none(),
+            "the engine does not run"
+        );
+        // A car that takes damage makes the sound of the damage.
+        let sound =
+            car_damage_sound(&physics, EngineStatus::On, 20000).expect("the sound of the damage");
+        assert_eq!(sound.entry, 21, "the sound of the damage of a car");
+        // `60 * (20000 - 16000) / 16000` = 15.
+        assert_eq!(sound.volume, 15, "the loudness follows the damage");
+        // The car is destroyed: the loudness is the biggest one.
+        let sound =
+            car_damage_sound(&physics, EngineStatus::On, 32000).expect("the sound of the damage");
+        assert_eq!(sound.volume, 60, "the loudness follows the damage");
+        // The engine counts in whole numbers: a car that takes a little
+        // damage makes no sound.
+        assert!(
+            car_damage_sound(&physics, EngineStatus::On, 16100).is_none(),
+            "the car is too little damaged"
+        );
+    }
+
+    /// The pitch of the sound of the damage follows the speed of the car
+    /// (`sound_obj::Type_1_6_InitCarEngineOrDamageSound_416260`).
+    #[test]
+    fn the_pitch_of_the_damage_follows_the_speed() {
+        let mut standing = physics();
+        // The car stands still: the pitch follows the accelerator.
+        assert_eq!(damage_rate(&standing), 11025);
+        standing.gas_pedal = 5.0;
+        assert_eq!(damage_rate(&standing), 11025 + 33075);
+        // The car drives at half of its top speed.
+        let mut moving = physics();
+        moving.linvel = (0.0, 0.2);
+        assert_eq!(damage_rate(&moving), 11025 + 16538);
+    }
+
+    /// The alarm of a car has one of two tones, and the model of the car
+    /// shifts its pitch (`sound_obj::Type_3_InitCarAlarmSound_4174C0`).
+    #[test]
+    fn the_alarm_of_a_car_follows_the_model_of_the_car() {
+        // A car whose alarm does not ring makes no sound.
+        assert!(car_alarm_sound(models::COPCAR, false).is_none());
+        // The model 12 (12 and 3 = 0): the second tone, at twice the rate.
+        let sound = car_alarm_sound(12, true).expect("the alarm");
+        assert_eq!(sound.entry, 12, "the first tone of the alarm");
+        assert_eq!(sound.rate_multiplier, 2);
+        assert_eq!(sound.rate_offset, -600);
+        // The model 13 (13 and 3 = 1): the other tone, at twice the rate.
+        let sound = car_alarm_sound(13, true).expect("the alarm");
+        assert_eq!(sound.entry, 13, "the second tone of the alarm");
+        assert_eq!(sound.rate_multiplier, 2);
+        assert_eq!(sound.rate_offset, -754);
+        // The model 14 (14 and 3 = 2): the first tone, at its own rate.
+        let sound = car_alarm_sound(14, true).expect("the alarm");
+        assert_eq!(sound.entry, 12);
+        assert_eq!(sound.rate_multiplier, 1);
+        assert_eq!(sound.rate_offset, 406);
+        // The model 15 (15 and 3 = 3): the second tone, at its own rate.
+        let sound = car_alarm_sound(15, true).expect("the alarm");
+        assert_eq!(sound.entry, 13);
+        assert_eq!(sound.rate_multiplier, 1);
+        assert_eq!(sound.rate_offset, 450);
+        // The loudness of the alarm.
+        assert_eq!(sound.volume, 50);
+        // The rate of the sound: the rate of the sample, shifted.
+        assert_eq!(
+            car_alarm_sound(15, true).expect("the alarm").rate(22050),
+            22500
+        );
     }
 }

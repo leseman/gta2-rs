@@ -60,6 +60,12 @@ pub mod car_flag {
     pub const TRAILER_DETACHED: u16 = 0x1;
     /// `car_flag::NoCollisionDamage` (0x8): a crash does no damage.
     pub const NO_COLLISION_DAMAGE: u16 = 0x8;
+    /// `car_flag::CarAlarm` (0x80): the car has an alarm.
+    ///
+    /// The level script gives a car the alarm (`GIVE_CAR_ALARM`, reG2
+    /// `Source/ScriptThread.cpp:5658`): the alarm rings when the car is
+    /// stolen or when it takes damage (`Car::TriggerCarAlarm_43A9F0`).
+    pub const CAR_ALARM: u16 = 0x80;
     /// `car_flag::Bulletproof` (0x100): the bullets do no damage.
     pub const BULLETPROOF: u16 = 0x100;
     /// `car_flag::Rocketproof` (0x200): the rockets do no damage.

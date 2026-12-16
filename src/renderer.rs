@@ -119,6 +119,21 @@ pub(in crate::renderer) fn angle_convention() {}
 /// tiles (`CalculateDistance(Fix16(5))`).
 const CRASH_SOUND_DISTANCE: f32 = 5.0;
 
+/// How far the sound of the damage of a car is heard (tiles).
+///
+/// `sound_obj::HandleCarDamageSound_4174B0` (reG2
+/// `Source/sound_obj.cpp:2355`): the sound of the damage of a car is heard
+/// up to seven tiles (`VolCalc(vol, Fix16(7), ...)`).
+pub(in crate::renderer) const DAMAGE_SOUND_DISTANCE: f32 = 7.0;
+
+/// How far the alarm of a car is heard (tiles).
+///
+/// `sound_obj::HandleCarAlarmSound_417680` (reG2
+/// `Source/sound_obj.cpp:2286`): the alarm of a car is heard up to twelve
+/// and a half tiles (`VolCalc(50, Fix16(204800, 0), ...)`, and 204800 is
+/// twelve and a half tiles).
+pub(in crate::renderer) const ALARM_SOUND_DISTANCE: f32 = 12.5;
+
 /// The loudness of a sound of the world at a distance from the player.
 ///
 /// `sound_obj::CalcVolume_41A3F0` (reG2 `Source/sound_obj.cpp:4001`): the
@@ -441,6 +456,28 @@ pub struct MapRenderer {
     /// The tracks are a loop: they sound while the tank drives
     /// (`sound_obj::HandleTankMovementSound_414C50`).
     pub(in crate::renderer) tank_tracks_sound: Option<crate::cars::car_sounds::TankTracksSound>,
+    /// The sound of the damage of the car of the player.
+    ///
+    /// The sound is a loop: it plays while the engine of the car runs and
+    /// the car takes more damage than the 16000 - the damage at which the
+    /// car catches fire (`sound_obj::HandleCarDamageSound_4174B0`).
+    pub(in crate::renderer) damage_sound: Option<crate::cars::car_sounds::CarDamageSound>,
+    /// The sound of the alarm of the car of the player.
+    ///
+    /// The alarm is a loop: it plays while the lights of the car flash
+    /// (`sound_obj::HandleCarAlarmSound_417680`).
+    pub(in crate::renderer) alarm_sound: Option<crate::cars::car_sounds::CarAlarmSound>,
+    /// The sounds of the damage of the other cars: the car and its sound.
+    ///
+    /// The engine plays the sound of the damage of every car of the world
+    /// (`sound_obj::HandleCarDamageSound_4174B0`).
+    pub(in crate::renderer) car_damage_sounds:
+        Vec<(usize, crate::cars::car_sounds::CarDamageSound)>,
+    /// The sounds of the alarm of the other cars: the car and its sound.
+    ///
+    /// The engine plays the alarm of every car of the world whose lights
+    /// flash (`sound_obj::HandleCarAlarmSound_417680`).
+    pub(in crate::renderer) car_alarm_sounds: Vec<(usize, crate::cars::car_sounds::CarAlarmSound)>,
     /// The sounds of the cars that catch fire since `take_car_fire_sounds`
     /// was called.
     ///
@@ -564,6 +601,10 @@ impl MapRenderer {
             ai_car_sounds: Vec::new(),
             tank_sounds: Vec::new(),
             tank_tracks_sound: None,
+            damage_sound: None,
+            alarm_sound: None,
+            car_damage_sounds: Vec::new(),
+            car_alarm_sounds: Vec::new(),
             car_fire_sounds: Vec::new(),
             crash_sounds: Vec::new(),
             splash: false,
@@ -810,7 +851,16 @@ impl MapRenderer {
             kind: CarKind::Parked,
             driver: None,
             damage: crate::cars::CarDamage::new(),
-            flags: 0,
+            // `GIVE_CAR_ALARM` gives the car the alarm
+            // (`ScriptThread::Handle_GIVE_CAR_ALARM`, reG2
+            // `Source/ScriptThread.cpp:5658`): the flag `car_flag::CarAlarm`
+            // (0x80) is set on the car.
+            flags: if car.alarm {
+                crate::cars::damage::car_flag::CAR_ALARM
+            } else {
+                0
+            },
+            alarm: crate::cars::alarm::CarAlarm::new(),
             fire: None,
             is_wreck: false,
             // `Car::InitDoors_441A70`: the doors of the car are closed.
@@ -882,6 +932,10 @@ impl MapRenderer {
             rotation_deg: place.rotation,
             remap: car.remap,
             trailer_id: -1,
+            // The trailer of the cab has no alarm of its own: the level
+            // script gives the alarm to the cars that it names, and it
+            // names the cab.
+            alarm: false,
         };
         let mut trailer = self.build_parked_car(&trailer, gmp_map)?;
         // The trailer stands at the height of the ground at its own place;
@@ -942,6 +996,7 @@ impl MapRenderer {
             driver: None,
             damage: crate::cars::CarDamage::new(),
             flags: 0,
+            alarm: crate::cars::alarm::CarAlarm::new(),
             fire: None,
             is_wreck: false,
             doors: crate::cars::doors::CarDoors::new(0),
@@ -1116,6 +1171,12 @@ impl MapRenderer {
                     player.add_score(value);
                 }
             }
+            // `Ped::EnterCarStateMachine_46BDC0` (reG2
+            // `Source/Ped.cpp:9847`): the alarm of the car rings when the
+            // player gets into it - the car is stolen then.  The engine
+            // sounds the alarm before the ped sits down, so the car has no
+            // driver yet.
+            self.trigger_car_alarm(car_index);
             if let Some(player) = self.player.as_mut() {
                 match usable_door {
                     // The ped walks to the door of the car and climbs into
@@ -1508,6 +1569,40 @@ impl MapRenderer {
         self.tank_tracks_sound
     }
 
+    /// The sound of the damage of the car of the player.
+    ///
+    /// The engine of a car that takes damage rattles (`sound_obj::
+    /// HandleCarDamageSound_4174B0`): the sound is a loop, and it plays
+    /// while the engine of the car runs and the car takes more damage than
+    /// the 16000 - the damage at which the car catches fire.
+    pub fn damage_sound(&self) -> Option<crate::cars::car_sounds::CarDamageSound> {
+        self.damage_sound
+    }
+
+    /// The sound of the alarm of the car of the player.
+    ///
+    /// The alarm is a loop: it plays while the lights of the car flash
+    /// (`sound_obj::HandleCarAlarmSound_417680`).
+    pub fn alarm_sound(&self) -> Option<crate::cars::car_sounds::CarAlarmSound> {
+        self.alarm_sound
+    }
+
+    /// The sounds of the damage of the other cars: the car and its sound.
+    ///
+    /// The engine plays the sound of the damage of every car of the world
+    /// (`sound_obj::HandleCarDamageSound_4174B0`).
+    pub fn car_damage_sounds(&self) -> &[(usize, crate::cars::car_sounds::CarDamageSound)] {
+        &self.car_damage_sounds
+    }
+
+    /// The sounds of the alarm of the other cars: the car and its sound.
+    ///
+    /// The engine plays the alarm of every car of the world whose lights
+    /// flash (`sound_obj::HandleCarAlarmSound_417680`).
+    pub fn car_alarm_sounds(&self) -> &[(usize, crate::cars::car_sounds::CarAlarmSound)] {
+        &self.car_alarm_sounds
+    }
+
     /// The sounds of the cars that catch fire since this was called.
     ///
     /// The fire of a car is an explosion of the world, and the explosion
@@ -1733,6 +1828,9 @@ impl MapRenderer {
             // (`Car::ServiceDoorsLightsAndHorn_4426D0`), so a door that
             // opens closes again on its own.
             self.service_all_car_doors();
+            // The alarm of the cars counts down on the logic tick as well
+            // (`Car::UpdateLights_441E70`).
+            self.service_car_alarms();
 
             // The power-ups wear off: their timers run down with the clock
             // of the game.  The timers run while the player is in a car as
@@ -1917,6 +2015,10 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         ai_car_sounds: Vec::new(),
         tank_sounds: Vec::new(),
         tank_tracks_sound: None,
+        damage_sound: None,
+        alarm_sound: None,
+        car_damage_sounds: Vec::new(),
+        car_alarm_sounds: Vec::new(),
         car_fire_sounds: Vec::new(),
         crash_sounds: Vec::new(),
         splash: false,

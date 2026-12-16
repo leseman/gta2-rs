@@ -863,6 +863,9 @@ impl MapRenderer {
             driver: Some(DriverPed::dummy_driver()),
             damage: crate::cars::CarDamage::new(),
             flags: 0,
+            // A car of the traffic has no alarm: the level script gives the
+            // alarm to the cars of the level (`GIVE_CAR_ALARM`).
+            alarm: crate::cars::alarm::CarAlarm::new(),
             fire: None,
             is_wreck: false,
             // `Car::InitDoors_441A70`: the doors of the car are closed.

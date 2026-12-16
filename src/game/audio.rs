@@ -93,6 +93,31 @@ pub(super) struct TankVoice {
     entry: u8,
 }
 
+/// The loop of the damage of the car of the player.
+///
+/// The engine of a car that takes damage rattles (`sound_obj::
+/// HandleCarDamageSound_4174B0`): the sound is a loop, and it plays while
+/// the engine of the car runs and the car takes more damage than the 16000.
+pub(super) struct DamageVoice {
+    /// The voice that plays the sound; `None` when there is no audio device.
+    voice: Option<LoopVoice>,
+    /// The number of the sound of the bank that it plays.
+    entry: u8,
+}
+
+/// The loop of the alarm of the car of the player.
+///
+/// The alarm is a loop: it plays while the lights of the car flash
+/// (`sound_obj::HandleCarAlarmSound_417680`).
+pub(super) struct AlarmVoice {
+    /// The voice that plays the sound; `None` when there is no audio device.
+    voice: Option<LoopVoice>,
+    /// The number of the sound of the bank that it plays.
+    entry: u8,
+    /// The rate of the sample of the sound (Hz).
+    sample_rate: u32,
+}
+
 /// In-game radio stations (GTAudio 1.wav–11.wav). Switchable with [ and ].
 /// Includes a "Radio off" option (no music). Playback is not active yet
 /// (requires car radio implementation); these are definitions and selection.
@@ -1524,6 +1549,40 @@ impl GameApp {
             }
         });
         self.tank_voices = voices;
+        // The sound of the damage of the cars follows the cars as well.
+        let mut voices = std::mem::take(&mut self.car_damage_voices);
+        voices.retain_mut(|(index, voice)| {
+            if *index == removed {
+                // The car is gone: its engine stops rattling.
+                if let Some(voice) = voice {
+                    voice.stop();
+                }
+                false
+            } else {
+                if *index > removed {
+                    *index -= 1;
+                }
+                true
+            }
+        });
+        self.car_damage_voices = voices;
+        // The alarm of the cars follows the cars as well.
+        let mut voices = std::mem::take(&mut self.car_alarm_voices);
+        voices.retain_mut(|(index, voice)| {
+            if *index == removed {
+                // The car is gone: its alarm stops.
+                if let Some(voice) = voice {
+                    voice.stop();
+                }
+                false
+            } else {
+                if *index > removed {
+                    *index -= 1;
+                }
+                true
+            }
+        });
+        self.car_alarm_voices = voices;
     }
 
     /// The tracks of the tank of the player.
@@ -1647,6 +1706,260 @@ impl GameApp {
     /// loudness of the engine scales it.
     fn car_sound_gain(&self, volume: u8) -> f32 {
         sfx_volume(&self.settings) * (volume.min(63) as f32 / 63.0)
+    }
+
+    /// The sound of the damage of the car of the player.
+    ///
+    /// The engine of a car that takes damage rattles (`sound_obj::
+    /// HandleCarDamageSound_4174B0`): the sound is a loop, and it plays
+    /// while the engine of the car runs and the car takes more damage than
+    /// the 16000 - the damage at which the car catches fire.  Its pitch
+    /// follows the speed of the car (`sound_obj::
+    /// Type_1_6_InitCarEngineOrDamageSound_416260`).
+    ///
+    /// `None` means that the engine of the car does not rattle: the sound
+    /// stops then.
+    pub(super) fn update_damage_sound(
+        &mut self,
+        sound: Option<crate::cars::car_sounds::CarDamageSound>,
+    ) {
+        let Some(sound) = sound else {
+            // The car does not rattle: the sound stops.
+            if let Some(damage) = self.damage_voice.take() {
+                if let Some(voice) = damage.voice {
+                    voice.stop();
+                }
+            }
+            return;
+        };
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        let entry = WorldSfx::CarDamage.entry() as u8;
+        if self
+            .damage_voice
+            .as_ref()
+            .is_none_or(|damage| damage.entry != entry)
+        {
+            if let Some(damage) = self.damage_voice.take() {
+                if let Some(voice) = damage.voice {
+                    voice.stop();
+                }
+            }
+            let played = PlayedSound::City {
+                bank,
+                entry: entry as usize,
+            };
+            let Some(sample) = self.sfx.sample_of(&self.game_root, played) else {
+                return;
+            };
+            let voice = self.mixer.start_loop_mono(
+                &sample.pcm,
+                sample.sample_rate,
+                0.0,
+                0.0,
+                sample.loop_start,
+                sample.loop_end,
+            );
+            self.damage_voice = Some(DamageVoice { voice, entry });
+        }
+        // The pitch and the loudness of the sound follow the speed and the
+        // damage of the car.
+        if let Some(damage) = &self.damage_voice {
+            if let Some(voice) = &damage.voice {
+                voice.set_rate(sound.rate);
+                voice.set_gain(self.car_sound_gain(sound.volume));
+            }
+        }
+    }
+
+    /// The sound of the alarm of the car of the player.
+    ///
+    /// The alarm is a loop: it plays while the lights of the car flash
+    /// (`sound_obj::HandleCarAlarmSound_417680`).  The model of the car
+    /// picks one of the two alarm tones and shifts its pitch
+    /// (`sound_obj::Type_3_InitCarAlarmSound_4174C0`).
+    ///
+    /// `None` means that the alarm is silent: the sound stops then.
+    pub(super) fn update_alarm_sound(
+        &mut self,
+        sound: Option<crate::cars::car_sounds::CarAlarmSound>,
+    ) {
+        let Some(sound) = sound else {
+            // The alarm is silent: the sound stops.
+            if let Some(alarm) = self.alarm_voice.take() {
+                if let Some(voice) = alarm.voice {
+                    voice.stop();
+                }
+            }
+            return;
+        };
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        let entry = sound.entry;
+        let restart = self
+            .alarm_voice
+            .as_ref()
+            .is_none_or(|alarm| alarm.entry != entry);
+        if restart {
+            if let Some(alarm) = self.alarm_voice.take() {
+                if let Some(voice) = alarm.voice {
+                    voice.stop();
+                }
+            }
+            let played = PlayedSound::City {
+                bank,
+                entry: entry as usize,
+            };
+            let Some(sample) = self.sfx.sample_of(&self.game_root, played) else {
+                return;
+            };
+            let gain = self.car_sound_gain(sound.volume);
+            let voice = self.mixer.start_loop_mono(
+                &sample.pcm,
+                sample.sample_rate,
+                gain,
+                0.0,
+                sample.loop_start,
+                sample.loop_end,
+            );
+            self.alarm_voice = Some(AlarmVoice {
+                voice,
+                entry,
+                sample_rate: sample.sample_rate,
+            });
+        }
+        // The pitch of the alarm follows the model of the car, and its
+        // loudness falls off with the distance to the player.
+        if let Some(alarm) = &self.alarm_voice {
+            if let Some(voice) = &alarm.voice {
+                voice.set_rate(sound.rate(alarm.sample_rate));
+                voice.set_gain(self.car_sound_gain(sound.volume));
+            }
+        }
+    }
+
+    /// The sound of the damage of the other cars.
+    ///
+    /// The engine plays the sound of the damage of every car of the world
+    /// (`sound_obj::HandleCarDamageSound_4174B0`): every car has its own
+    /// loop.  The cars are remembered by their index, so a car that is taken
+    /// off the road shifts the indices of the cars behind it.
+    pub(super) fn update_car_damage_sounds(
+        &mut self,
+        sounds: &[(usize, crate::cars::car_sounds::CarDamageSound)],
+    ) {
+        // The cars that are gone: their sound stops.
+        self.car_damage_voices.retain(|(index, voice)| {
+            if sounds.iter().any(|(car, _)| car == index) {
+                true
+            } else {
+                if let Some(voice) = voice {
+                    voice.stop();
+                }
+                false
+            }
+        });
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        let entry = WorldSfx::CarDamage.entry() as u8;
+        for (index, sound) in sounds {
+            let gain = self.car_sound_gain(sound.volume);
+            if let Some((_, voice)) = self
+                .car_damage_voices
+                .iter_mut()
+                .find(|(car, _)| car == index)
+            {
+                // The car is already heard: only the pitch and the loudness
+                // change.
+                if let Some(voice) = voice {
+                    voice.set_rate(sound.rate);
+                    voice.set_gain(gain);
+                }
+                continue;
+            }
+            let played = PlayedSound::City {
+                bank,
+                entry: entry as usize,
+            };
+            let Some(sample) = self.sfx.sample_of(&self.game_root, played) else {
+                return;
+            };
+            let voice = self.mixer.start_loop_mono(
+                &sample.pcm,
+                sample.sample_rate,
+                gain,
+                0.0,
+                sample.loop_start,
+                sample.loop_end,
+            );
+            self.car_damage_voices.push((*index, voice));
+        }
+    }
+
+    /// The sound of the alarm of the other cars.
+    ///
+    /// The engine plays the alarm of every car of the world whose lights
+    /// flash (`sound_obj::HandleCarAlarmSound_417680`): every car has its
+    /// own loop.  The cars are remembered by their index, so a car that is
+    /// taken off the road shifts the indices of the cars behind it.
+    pub(super) fn update_car_alarm_sounds(
+        &mut self,
+        sounds: &[(usize, crate::cars::car_sounds::CarAlarmSound)],
+    ) {
+        // The cars that are gone: their alarm stops.
+        self.car_alarm_voices.retain(|(index, voice)| {
+            if sounds.iter().any(|(car, _)| car == index) {
+                true
+            } else {
+                if let Some(voice) = voice {
+                    voice.stop();
+                }
+                false
+            }
+        });
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        for (index, sound) in sounds {
+            let gain = self.car_sound_gain(sound.volume);
+            let entry = sound.entry;
+            if let Some((_, voice)) = self
+                .car_alarm_voices
+                .iter_mut()
+                .find(|(car, _)| car == index)
+            {
+                // The car is already heard: only the loudness changes.
+                if let Some(voice) = voice {
+                    voice.set_gain(gain);
+                }
+                continue;
+            }
+            let played = PlayedSound::City {
+                bank,
+                entry: entry as usize,
+            };
+            let Some(sample) = self.sfx.sample_of(&self.game_root, played) else {
+                return;
+            };
+            // The pitch of the alarm follows the model of the car, and the
+            // model of a car does not change.
+            let rate = sound.rate(sample.sample_rate);
+            let voice = self.mixer.start_loop_mono(
+                &sample.pcm,
+                sample.sample_rate,
+                gain,
+                0.0,
+                sample.loop_start,
+                sample.loop_end,
+            );
+            if let Some(voice) = &voice {
+                voice.set_rate(rate);
+            }
+            self.car_alarm_voices.push((*index, voice));
+        }
     }
 
     /// The siren of the emergency vehicle of the player.

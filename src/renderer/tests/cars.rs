@@ -431,6 +431,7 @@ fn a_car_of_the_script_pulls_its_trailer() {
         rotation_deg: 0.0,
         remap: 0,
         trailer_id: 65,
+        alarm: false,
     }];
     renderer.set_parked_cars(&cars, &map);
     assert_eq!(
@@ -475,6 +476,7 @@ fn a_car_of_the_script_with_a_trailer_id_of_minus_two_is_a_small_car() {
         rotation_deg: 0.0,
         remap: 0,
         trailer_id: -2,
+        alarm: false,
     }];
     renderer.set_parked_cars(&cars, &map);
     assert_eq!(
@@ -517,6 +519,7 @@ fn the_flatbed_carries_its_cargo_on_its_own_picture() {
         rotation_deg: 0.0,
         remap: 0,
         trailer_id: 65,
+        alarm: false,
     }];
     renderer.set_parked_cars(&cars, &map);
     assert_eq!(
@@ -548,6 +551,7 @@ fn a_car_of_the_script_without_a_trailer_pulls_nothing() {
         rotation_deg: 0.0,
         remap: 0,
         trailer_id: -1,
+        alarm: false,
     }];
     renderer.set_parked_cars(&cars, &map);
     assert_eq!(renderer.parked_cars.len(), 1, "the cab is in the world");

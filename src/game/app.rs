@@ -182,6 +182,28 @@ pub struct GameApp {
     /// (`sound_obj::HandleAICarEngineSound_418190`).  The voice is `None`
     /// when there is no audio device.
     pub(super) ai_car_voices: Vec<(usize, Option<LoopVoice>)>,
+    /// The voice of the damage of the car of the player.
+    ///
+    /// The engine of a car that takes damage rattles (`sound_obj::
+    /// HandleCarDamageSound_4174B0`): the sound is a loop.
+    pub(super) damage_voice: Option<DamageVoice>,
+    /// The voice of the alarm of the car of the player.
+    ///
+    /// The alarm is a loop: it plays while the lights of the car flash
+    /// (`sound_obj::HandleCarAlarmSound_417680`).
+    pub(super) alarm_voice: Option<AlarmVoice>,
+    /// The voices of the damage of the other cars: the car and its voice.
+    ///
+    /// The engine plays the sound of the damage of every car of the world
+    /// (`sound_obj::HandleCarDamageSound_4174B0`).  The voice is `None` when
+    /// there is no audio device.
+    pub(super) car_damage_voices: Vec<(usize, Option<LoopVoice>)>,
+    /// The voices of the alarm of the other cars: the car and its voice.
+    ///
+    /// The engine plays the alarm of every car of the world whose lights
+    /// flash (`sound_obj::HandleCarAlarmSound_417680`).  The voice is `None`
+    /// when there is no audio device.
+    pub(super) car_alarm_voices: Vec<(usize, Option<LoopVoice>)>,
     /// The pictures of the front end, read once and then kept.
     pub(super) frontend_textures: FrontendTextures,
     /// The path that was typed on the "find the game" screen.
@@ -429,6 +451,10 @@ impl GameApp {
             tank_voice: None,
             tank_voices: Vec::new(),
             ai_car_voices: Vec::new(),
+            damage_voice: None,
+            alarm_voice: None,
+            car_damage_voices: Vec::new(),
+            car_alarm_voices: Vec::new(),
             player_slots,
             selected_slot: 0,
             areas,

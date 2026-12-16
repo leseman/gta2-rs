@@ -379,6 +379,13 @@ pub(super) struct ParkedCarSprite {
     /// The level script sets them (`ScriptThread.cpp:5679`): a car of the
     /// script can be bulletproof, rocketproof or flameproof.
     pub(super) flags: u16,
+    /// The alarm of the car (`Car::TriggerCarAlarm_43A9F0`).
+    ///
+    /// The alarm rings when the car is stolen or when it takes damage, and
+    /// it rings for twenty seconds while the lights of the car flash.  The
+    /// car has to have the alarm for that: the level script gives it with
+    /// `GIVE_CAR_ALARM` (the flag `car_flag::CarAlarm`).
+    pub(super) alarm: crate::cars::alarm::CarAlarm,
     /// The fire of the car (`Car::SpawnDamageFireEffect_43B870`).
     ///
     /// The fire is attached to the car, so it follows the car while it
@@ -480,6 +487,148 @@ impl ParkedCarSprite {
             Some(sprite) => (sprite, &mut self.damage_texture),
             None => (&self.sprite, &mut self.texture),
         }
+    }
+}
+
+/// The alarm of the cars of the world.
+impl MapRenderer {
+    /// `Car::TriggerCarAlarm_43A9F0` (reG2 `Source/Car.cpp:2343`): the alarm
+    /// of a car rings when the car has the alarm, has no driver and is not
+    /// destroyed yet.
+    ///
+    /// The engine calls this when the car is stolen (`Ped.cpp:9847`), when a
+    /// bullet hits it (`Weapon.cpp:1301`), when it collides with something
+    /// (`CarPhysics.cpp:2420`) and when an explosion hits it
+    /// (`Explosion.cpp:546`).
+    pub(super) fn trigger_car_alarm(&mut self, index: usize) {
+        let Some(car) = self.parked_cars.get(index) else {
+            return;
+        };
+        let armed = car.flags & crate::cars::damage::car_flag::CAR_ALARM != 0;
+        let has_driver = car.driver.is_some()
+            || self.player.as_ref().and_then(|player| player.car_index()) == Some(index);
+        let destroyed = car.damage.is_destroyed();
+        let emergency = car.emergency_lights;
+        if let Some(car) = self.parked_cars.get_mut(index) {
+            car.alarm.trigger(armed, has_driver, destroyed, emergency);
+        }
+    }
+
+    /// `Car::UpdateLights_441E70` (reG2 `Source/Car.cpp:5352`): the alarm
+    /// of every car of the world counts down on the logic tick.
+    ///
+    /// The engine services the lights of every car with
+    /// `Car::ServiceDoorsLightsAndHorn_4426D0`, so the alarm of a car
+    /// counts down while nobody looks at it.
+    pub(super) fn service_car_alarms(&mut self) {
+        for car in self.parked_cars.iter_mut() {
+            car.alarm.update();
+        }
+    }
+
+    /// The sound of the damage of the cars of the world.
+    ///
+    /// `sound_obj::HandleCarDamageSound_4174B0` (reG2
+    /// `Source/sound_obj.cpp:2350`): the engine of a car that takes damage
+    /// rattles while the engine of the car runs and the car takes more
+    /// damage than the 16000 - the damage at which the car catches fire.
+    ///
+    /// The loudness of the sound falls off with the distance to the player
+    /// (`VolCalc(vol, Fix16(7), ...)`), so the sound is gone at seven tiles.
+    pub(super) fn car_damage_sounds_of_tick(
+        &self,
+    ) -> Vec<(usize, crate::cars::car_sounds::CarDamageSound)> {
+        let Some(player) = self.player.as_ref() else {
+            return Vec::new();
+        };
+        let player_car = player.car_index();
+        let mut sounds = Vec::new();
+        for (index, car) in self.parked_cars.iter().enumerate() {
+            if Some(index) == player_car {
+                // The car of the player has a sound of its own.
+                continue;
+            }
+            let Some(physics) = &car.physics else {
+                continue;
+            };
+            let Some(sound) = crate::cars::car_sounds::car_damage_sound(
+                physics,
+                car.engine_status,
+                car.damage.damage,
+            ) else {
+                continue;
+            };
+            let dx = car.x - player.x;
+            let dy = car.y - player.y;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let Some(volume) = crate::renderer::sound_volume(
+                sound.volume,
+                distance,
+                crate::renderer::DAMAGE_SOUND_DISTANCE,
+            ) else {
+                // The car is too far away to be heard.
+                continue;
+            };
+            sounds.push((
+                index,
+                crate::cars::car_sounds::CarDamageSound {
+                    // The loudness that the player hears.
+                    volume,
+                    ..sound
+                },
+            ));
+        }
+        sounds
+    }
+
+    /// The sound of the alarm of the cars of the world.
+    ///
+    /// `sound_obj::HandleCarAlarmSound_417680` (reG2
+    /// `Source/sound_obj.cpp:2280`): the alarm of a car rings while the
+    /// lights of the car flash.  The engine plays it with the volume 50.
+    ///
+    /// The loudness of the sound falls off with the distance to the player
+    /// (`VolCalc(50, Fix16(204800, 0), ...)`), so the alarm is gone at
+    /// twelve and a half tiles.
+    pub(super) fn car_alarm_sounds_of_tick(
+        &self,
+    ) -> Vec<(usize, crate::cars::car_sounds::CarAlarmSound)> {
+        let Some(player) = self.player.as_ref() else {
+            return Vec::new();
+        };
+        let player_car = player.car_index();
+        let mut sounds = Vec::new();
+        for (index, car) in self.parked_cars.iter().enumerate() {
+            if Some(index) == player_car {
+                // The car of the player has a sound of its own.
+                continue;
+            }
+            let Some(sound) =
+                crate::cars::car_sounds::car_alarm_sound(car.model, car.alarm.is_ringing())
+            else {
+                continue;
+            };
+            let dx = car.x - player.x;
+            let dy = car.y - player.y;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let Some(volume) = crate::renderer::sound_volume(
+                sound.volume,
+                distance,
+                crate::renderer::ALARM_SOUND_DISTANCE,
+            ) else {
+                // The car is too far away to be heard.
+                continue;
+            };
+            sounds.push((
+                index,
+                crate::cars::car_sounds::CarAlarmSound {
+                    // The loudness that the player hears.
+                    volume,
+                    ..sound
+                },
+            ));
+        }
+        sounds
     }
 }
 
@@ -627,6 +776,10 @@ impl MapRenderer {
             // A damaged car is slower (`Car::GetDamageFactorOnSpeed_439EE0`).
             self.update_car_speed_factor(index);
         }
+        // `Car::TriggerCarAlarm_43A9F0` (reG2 `Source/Car.cpp:2343`): the
+        // alarm of the car rings when the car takes damage
+        // (`Weapon.cpp:1301`).
+        self.trigger_car_alarm(index);
         applied
     }
 
@@ -690,6 +843,10 @@ impl MapRenderer {
             // A damaged car is slower (`Car::GetDamageFactorOnSpeed_439EE0`).
             self.update_car_speed_factor(index);
         }
+        // `Car::TriggerCarAlarm_43A9F0` (reG2 `Source/Car.cpp:2343`): the
+        // alarm of the car rings when the car collides with something
+        // (`CarPhysics.cpp:2420`).
+        self.trigger_car_alarm(index);
         applied
     }
 
@@ -1041,6 +1198,12 @@ impl MapRenderer {
         // The movement always runs first: a successful spawn or a full cap
         // never keeps the cars that are already there from moving.
         self.move_traffic(map);
+
+        // The sounds of the damage and of the alarm of the other cars of the
+        // world (`sound_obj::HandleCarDamageSound_4174B0` and
+        // `sound_obj::HandleCarAlarmSound_417680`).
+        self.car_damage_sounds = self.car_damage_sounds_of_tick();
+        self.car_alarm_sounds = self.car_alarm_sounds_of_tick();
 
         let Some(player) = self.player.as_ref() else {
             return;

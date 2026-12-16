@@ -1124,6 +1124,8 @@ impl MapRenderer {
             self.skid_sound = None;
             self.truck_cornering_sound = None;
             self.tank_tracks_sound = None;
+            self.damage_sound = None;
+            self.alarm_sound = None;
             return;
         };
         // The car gets its physics when the player gets into it.
@@ -1263,6 +1265,8 @@ impl MapRenderer {
             // out of it (`Car::HandleCarExplosion_43D840`).
             if self.player.as_ref().and_then(|player| player.car_index()) != Some(index) {
                 self.engine_sound = None;
+                self.damage_sound = None;
+                self.alarm_sound = None;
                 return;
             }
         }
@@ -1319,6 +1323,18 @@ impl MapRenderer {
         // loudness follows the speed of the tank.
         self.tank_tracks_sound =
             crate::cars::car_sounds::tank_tracks_sound(model, status.is_on(), &physics);
+
+        // The engine of a car that takes damage rattles (`sound_obj::
+        // HandleCarDamageSound_4174B0`): the sound is a loop, and it plays
+        // while the engine of the car runs and the car takes more damage
+        // than the 16000 - the damage at which the car catches fire.
+        let damage = self.parked_cars[index].damage.damage;
+        self.damage_sound = crate::cars::car_sounds::car_damage_sound(&physics, status, damage);
+
+        // The alarm of the car rings while the lights of the car flash
+        // (`sound_obj::HandleCarAlarmSound_417680`): the sound is a loop.
+        let ringing = self.parked_cars[index].alarm.is_ringing();
+        self.alarm_sound = crate::cars::car_sounds::car_alarm_sound(model, ringing);
 
         // The velocity of the car decides how far the camera moves away
         // from it (`Camera::ApplyCarVelocityCameraOffset_436200`).

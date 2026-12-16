@@ -557,6 +557,16 @@ impl GameApp {
         // The tracks of the tanks of the traffic: every tank that drives by
         // itself has its own loop.
         let mut tank_sounds = Vec::new();
+        // The sound of the damage of the car of the player: it is a loop
+        // that plays while the engine of the car rattles.
+        let mut damage_sound = None;
+        // The sound of the alarm of the car of the player: it is a loop that
+        // plays while the lights of the car flash.
+        let mut alarm_sound = None;
+        // The sounds of the damage and of the alarm of the other cars: every
+        // car has its own loop.
+        let mut car_damage_sounds = Vec::new();
+        let mut car_alarm_sounds = Vec::new();
         // The sounds of the doors, of the starter motors and of the air
         // brakes of the cars: they are short sounds.
         let mut door_sounds = Vec::new();
@@ -644,6 +654,10 @@ impl GameApp {
                 ai_car_sounds = renderer.ai_car_sounds().to_vec();
                 tank_sounds = renderer.tank_sounds().to_vec();
                 tank_tracks_sound = renderer.tank_tracks_sound();
+                damage_sound = renderer.damage_sound();
+                alarm_sound = renderer.alarm_sound();
+                car_damage_sounds = renderer.car_damage_sounds().to_vec();
+                car_alarm_sounds = renderer.car_alarm_sounds().to_vec();
                 door_sounds = renderer.take_door_sounds();
                 starter_sounds = renderer.take_starter_sounds();
                 air_brake_sounds = renderer.take_air_brake_sounds();
@@ -703,6 +717,18 @@ impl GameApp {
         // The tracks of the tanks of the traffic: every tank that drives by
         // itself has its own loop.
         self.update_tank_sounds(&tank_sounds);
+
+        // The engine of the car of the player rattles when the car takes
+        // damage (`sound_obj::HandleCarDamageSound_4174B0`).
+        self.update_damage_sound(damage_sound);
+
+        // The alarm of the car of the player rings while the lights of the
+        // car flash (`sound_obj::HandleCarAlarmSound_417680`).
+        self.update_alarm_sound(alarm_sound);
+
+        // The engine and the alarm of the other cars of the world.
+        self.update_car_damage_sounds(&car_damage_sounds);
+        self.update_car_alarm_sounds(&car_alarm_sounds);
 
         // The doors of the cars make their sound when they open and when
         // they close (`sound_obj::HandleCarDoorSounds_4182E0`).

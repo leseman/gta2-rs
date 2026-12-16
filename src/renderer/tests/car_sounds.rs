@@ -437,3 +437,141 @@ fn the_player_that_falls_into_the_water_makes_the_splash() {
         "the player that drowns makes the sound of the splash"
     );
 }
+
+/// The engine of a car that takes damage rattles.
+///
+/// `sound_obj::HandleCarDamageSound_4174B0` (reG2
+/// `Source/sound_obj.cpp:2350`): the sound of the damage of a car plays
+/// while the engine of the car runs and the car takes more damage than the
+/// 16000 - the damage at which the car catches fire.
+#[test]
+fn the_engine_of_a_damaged_car_rattles() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    // The engine of the car runs.
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..4 {
+        renderer.update_world(&map, TICK);
+    }
+    // A whole car does not rattle.
+    assert!(
+        renderer.damage_sound().is_none(),
+        "the car is whole: its engine does not rattle"
+    );
+
+    // The car takes damage: its engine rattles.
+    renderer.damage_car(0, 20000);
+    renderer.update_world(&map, TICK);
+    let sound = renderer
+        .damage_sound()
+        .expect("the engine of the damaged car rattles");
+    assert_eq!(sound.entry, 21, "the sound of the damage of a car");
+    // `60 * (20000 - 16000) / 16000` = 15.
+    assert_eq!(sound.volume, 15, "the loudness follows the damage");
+    assert!(sound.rate > 0, "the sound has a pitch");
+}
+
+/// The alarm of a car rings while the lights of the car flash.
+///
+/// `sound_obj::HandleCarAlarmSound_417680` (reG2
+/// `Source/sound_obj.cpp:2280`): the alarm rings while the lights of the
+/// car flash, and it rings for twenty seconds (`mFlashCount` counts down
+/// every twelfth tick).
+#[test]
+fn the_alarm_of_a_stolen_car_rings() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    // A parked car of the level script that has an alarm.
+    renderer.parked_cars.push(test_car(128.5, 128.5, 0.25, 0.5));
+    renderer.parked_cars[0].model = 13;
+    renderer.parked_cars[0].flags |= crate::cars::damage::car_flag::CAR_ALARM;
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+
+    // The car stands still: its alarm does not ring.
+    renderer.update_world(&map, TICK);
+    assert!(
+        renderer.car_alarm_sounds().is_empty(),
+        "the alarm of the car does not ring"
+    );
+
+    // The car is stolen: the alarm rings.
+    renderer.trigger_car_alarm(0);
+    renderer.update_world(&map, TICK);
+    let sounds = renderer.car_alarm_sounds();
+    assert_eq!(sounds.len(), 1, "the alarm of the stolen car rings");
+    assert_eq!(sounds[0].0, 0, "the alarm belongs to the car");
+    assert!(
+        sounds[0].1.entry == 12 || sounds[0].1.entry == 13,
+        "the alarm is one of the two alarm tones"
+    );
+    assert_eq!(
+        sounds[0].1.volume, 50,
+        "the alarm of the engine is loudness 50"
+    );
+
+    // The alarm rings for twenty seconds and then it stops.
+    for _ in 0..(50 * 12) {
+        renderer.update_world(&map, TICK);
+    }
+    assert!(
+        renderer.car_alarm_sounds().is_empty(),
+        "the alarm is over after twenty seconds"
+    );
+}
+
+/// The player who steals a car with an alarm sets it off.
+///
+/// `Ped::EnterCarStateMachine_46BDC0` (reG2 `Source/Ped.cpp:9847`): the
+/// alarm of the car rings when the player gets into it.
+#[test]
+fn the_player_sets_off_the_alarm_of_the_car_they_steal() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(128.5, 128.5, 0.25, 0.5));
+    renderer.parked_cars[0].model = 13;
+    renderer.parked_cars[0].flags |= crate::cars::damage::car_flag::CAR_ALARM;
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+
+    // The player gets into the car: the alarm rings.
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+    renderer.update_world(&map, TICK);
+    assert!(
+        !renderer.car_alarm_sounds().is_empty(),
+        "the alarm of the stolen car rings"
+    );
+}
+
+/// The alarm of the cars of the script.
+///
+/// The level script gives a car an alarm (`GIVE_CAR_ALARM`, reG2
+/// `Source/ScriptThread.cpp:5658`): the flag `car_flag::CarAlarm` (0x80)
+/// is set on the car.
+#[test]
+fn the_script_can_give_a_car_an_alarm() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    let cars = vec![crate::scr::ScrCar {
+        model: 13,
+        x: 128.0,
+        y: 128.0,
+        z: 2.0,
+        rotation_deg: 0.0,
+        remap: 0,
+        trailer_id: -1,
+        alarm: true,
+    }];
+    renderer.set_parked_cars(&cars, &map);
+    assert_eq!(
+        renderer.parked_cars.len(),
+        1,
+        "the car of the script is there"
+    );
+    assert_ne!(
+        renderer.parked_cars[0].flags & crate::cars::damage::car_flag::CAR_ALARM,
+        0,
+        "the car of the script has the alarm"
+    );
+}

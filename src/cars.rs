@@ -12,6 +12,7 @@
 //! byte fields (`model`, `turbo`, `value`, `pad`) and `Fix16` fields
 //! marked with `f`, in the order of the original `ModelPhysics` struct.
 
+pub mod alarm;
 pub mod car_sounds;
 pub mod damage;
 pub mod door_alignment;

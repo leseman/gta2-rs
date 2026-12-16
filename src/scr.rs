@@ -48,6 +48,11 @@ pub const SCRCMD_PARKED_CAR_DECSET_3D: u16 = 426;
 pub const SCRCMD_PARKED_CAR_DECSET_2D_STR: u16 = 427;
 /// `SCRCMD_PARKED_CAR_DECSET_3D_STR` - a parked car with a string name.
 pub const SCRCMD_PARKED_CAR_DECSET_3D_STR: u16 = 428;
+/// `SCRCMD_GIVE_CAR_ALARM` - the car of the command gets an alarm.
+///
+/// `ScriptManager.hpp:347`: the opcode is 310.  The command names the car
+/// by the index of its declaration in the table of the base pointers.
+pub const SCRCMD_GIVE_CAR_ALARM: u16 = 310;
 
 /// The eight byte header every script command starts with
 /// (`SCR_CMD_HEADER`).
@@ -152,6 +157,10 @@ impl<'a> ScrCommand<'a> {
             // `mTrailerId`: -1 = no trailer, -2 = mini car, otherwise the
             // model of the trailer.
             trailer_id: self.i16_at(0x1E)?,
+            // The alarm of the car is given by another command
+            // (`GIVE_CAR_ALARM`); `ScrFile::cars` marks the cars that have
+            // one.
+            alarm: false,
         })
     }
 }
@@ -198,6 +207,11 @@ pub struct ScrCar {
     /// the trailer to hitch.  The rebuild parses it; spawning trailers is
     /// not implemented yet.
     pub trailer_id: i16,
+    /// The car has an alarm (`GIVE_CAR_ALARM`).
+    ///
+    /// The alarm of the car rings when the car is stolen or when it takes
+    /// damage (`Car::TriggerCarAlarm_43A9F0`).
+    pub alarm: bool,
 }
 
 /// A parsed script file.
@@ -262,10 +276,43 @@ impl<'a> ScrFile<'a> {
     }
 
     /// The parked cars the script places in the level.
+    ///
+    /// The cars that have an alarm (`GIVE_CAR_ALARM`) are marked: the
+    /// command names the car by the index of its declaration in the table of
+    /// the base pointers.
     pub fn cars(&self) -> Vec<ScrCar> {
-        self.commands()
+        let commands = self.commands();
+        let alarms = self.alarmed_cars(&commands);
+        commands
             .iter()
-            .filter_map(|command| command.car())
+            .filter_map(|command| {
+                let car = command.car()?;
+                Some(ScrCar {
+                    alarm: alarms.contains(&command.index),
+                    ..car
+                })
+            })
+            .collect()
+    }
+
+    /// The cars that have an alarm (`GIVE_CAR_ALARM`).
+    ///
+    /// `ScriptThread::Handle_GIVE_CAR_ALARM` (reG2
+    /// `Source/ScriptThread.cpp:5658`) gives the alarm to the car whose
+    /// declaration the command names:
+    ///
+    /// ```cpp
+    /// SCR_POINTER* pPointer = static_cast<SCR_POINTER*>(gScriptManager->GetBasePointer(gBasePtr->mIndex));
+    /// pPointer->mCar->mFlags |= car_flag::CarAlarm;
+    /// ```
+    ///
+    /// The name of the car is the index of its declaration in the table of
+    /// the base pointers, which is the index of the command.
+    fn alarmed_cars(&self, commands: &[ScrCommand<'a>]) -> Vec<usize> {
+        commands
+            .iter()
+            .filter(|command| command.kind() == SCRCMD_GIVE_CAR_ALARM)
+            .filter_map(|command| command.u16_at(0x08).map(|index| index as usize))
             .collect()
     }
 
@@ -440,5 +487,22 @@ mod tests {
         assert_eq!(start.remap, 25);
         let lighting = scr.lighting().expect("the script must set the ambient");
         assert!(lighting.ambient > 0.0);
+    }
+
+    /// The level script can give a car an alarm (`GIVE_CAR_ALARM`).
+    ///
+    /// The command names the car by the index of its declaration in the
+    /// table of the base pointers (`ScriptThread::Handle_GIVE_CAR_ALARM`).
+    #[test]
+    fn the_script_can_give_a_car_an_alarm() {
+        let data = std::fs::read(base().join("bil.scr")).unwrap();
+        let scr = ScrFile::parse(&data).unwrap();
+        let cars = scr.cars();
+        let alarmed = cars.iter().filter(|car| car.alarm).count();
+        assert_eq!(alarmed, 7, "bil.scr gives seven cars an alarm");
+        assert!(
+            cars.len() > alarmed,
+            "most of the cars of bil.scr have no alarm"
+        );
     }
 }
