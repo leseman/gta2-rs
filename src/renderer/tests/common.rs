@@ -438,7 +438,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         alarm_sound: None,
         car_damage_sounds: Vec::new(),
         car_alarm_sounds: Vec::new(),
-        car_fire_sounds: Vec::new(),
+        car_burning_sounds: Vec::new(),
         crash_sounds: Vec::new(),
         splash: false,
         car_input: crate::cars::CarInput::none(),

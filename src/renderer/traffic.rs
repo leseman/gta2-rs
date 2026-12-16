@@ -630,6 +630,54 @@ impl MapRenderer {
         }
         sounds
     }
+
+    /// The sound of the cars that burn.
+    ///
+    /// The fire of a car is an explosion of the world (`Car::
+    /// SpawnDamageFireEffect_43B870`), and the explosion makes the sound of a
+    /// burning car (`sound_obj::ProcessOtherObjects`, reG2
+    /// `Source/sound_obj.cpp:5606`).  The fire of the engine lives as long
+    /// as the car (`explosion_timer::forever_9999`), so the sound of the
+    /// burning car does not stop while the car burns: the engine queues it
+    /// again and again, and the sound starts over when it is over.
+    ///
+    /// The loudness of the sound falls off with the distance to the player
+    /// (`VolCalc(volume, Fix16(7), ...)`), so the sound is gone at seven
+    /// tiles.
+    pub(super) fn car_burning_sounds_of_tick(
+        &self,
+    ) -> Vec<(usize, crate::cars::car_sounds::CarFireSound)> {
+        let Some(player) = self.player.as_ref() else {
+            return Vec::new();
+        };
+        let mut sounds = Vec::new();
+        for (index, car) in self.parked_cars.iter().enumerate() {
+            let Some(fire) = car.fire.as_ref() else {
+                // The car does not burn.
+                continue;
+            };
+            let sound = crate::cars::car_sounds::car_fire_sound(fire.level);
+            let dx = car.x - player.x;
+            let dy = car.y - player.y;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let Some(volume) = crate::renderer::sound_volume(
+                sound.volume,
+                distance,
+                crate::renderer::CAR_FIRE_SOUND_DISTANCE,
+            ) else {
+                // The car is too far away to be heard.
+                continue;
+            };
+            sounds.push((
+                index,
+                crate::cars::car_sounds::CarFireSound {
+                    // The loudness that the player hears.
+                    volume,
+                },
+            ));
+        }
+        sounds
+    }
 }
 
 /// A map with a road at the level 0 for the given tiles and arrows.
@@ -1204,6 +1252,11 @@ impl MapRenderer {
         // `sound_obj::HandleCarAlarmSound_417680`).
         self.car_damage_sounds = self.car_damage_sounds_of_tick();
         self.car_alarm_sounds = self.car_alarm_sounds_of_tick();
+
+        // The sound of the cars that burn (`sound_obj::ProcessOtherObjects`):
+        // the fire of a car lives as long as the car, so the sound of the
+        // burning car goes on while the car burns.
+        self.car_burning_sounds = self.car_burning_sounds_of_tick();
 
         let Some(player) = self.player.as_ref() else {
             return;

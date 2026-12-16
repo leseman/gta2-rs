@@ -567,14 +567,16 @@ impl GameApp {
         // car has its own loop.
         let mut car_damage_sounds = Vec::new();
         let mut car_alarm_sounds = Vec::new();
+        // The sounds of the cars that burn: every car that burns has its own
+        // loop, and the sound goes on while the car burns.
+        let mut car_burning_sounds = Vec::new();
         // The sounds of the doors, of the starter motors and of the air
         // brakes of the cars: they are short sounds.
         let mut door_sounds = Vec::new();
         let mut starter_sounds = Vec::new();
         let mut air_brake_sounds = Vec::new();
-        // The sounds of the cars that catch fire, of the crashes of the cars
-        // and of the splash of the player: they are short sounds.
-        let mut car_fire_sounds = Vec::new();
+        // The sounds of the crashes of the cars and of the splash of the
+        // player: they are short sounds.
         let mut crash_sound = None;
         let mut splash = false;
         let dt = self.frame_dt;
@@ -658,10 +660,10 @@ impl GameApp {
                 alarm_sound = renderer.alarm_sound();
                 car_damage_sounds = renderer.car_damage_sounds().to_vec();
                 car_alarm_sounds = renderer.car_alarm_sounds().to_vec();
+                car_burning_sounds = renderer.car_burning_sounds().to_vec();
                 door_sounds = renderer.take_door_sounds();
                 starter_sounds = renderer.take_starter_sounds();
                 air_brake_sounds = renderer.take_air_brake_sounds();
-                car_fire_sounds = renderer.take_car_fire_sounds();
                 crash_sound = renderer.take_crash_sound();
                 splash = renderer.take_splash();
             }
@@ -730,6 +732,11 @@ impl GameApp {
         self.update_car_damage_sounds(&car_damage_sounds);
         self.update_car_alarm_sounds(&car_alarm_sounds);
 
+        // The sound of the cars that burn: the fire of a car lives as long as
+        // the car, so the sound goes on while the car burns (`Car::
+        // SpawnDamageFireEffect_43B870`).
+        self.update_car_burning_sounds(&car_burning_sounds);
+
         // The doors of the cars make their sound when they open and when
         // they close (`sound_obj::HandleCarDoorSounds_4182E0`).
         for sound in door_sounds {
@@ -754,12 +761,6 @@ impl GameApp {
         // stops (`sound_obj::HandleHeavyVehicleStopSound_417E30`).
         for sound in air_brake_sounds {
             self.play_world_sfx_volume(WorldSfx::AirBrakes, sound.volume);
-        }
-
-        // A car that catches fire makes the sound of a burning car
-        // (`Car::SpawnDamageFireEffect_43B870`).
-        for sound in car_fire_sounds {
-            self.play_world_sfx_volume(WorldSfx::CarBurning, sound.volume);
         }
 
         // The crash of the cars makes the sound of the collision: the sound

@@ -204,6 +204,13 @@ pub struct GameApp {
     /// flash (`sound_obj::HandleCarAlarmSound_417680`).  The voice is `None`
     /// when there is no audio device.
     pub(super) car_alarm_voices: Vec<(usize, Option<LoopVoice>)>,
+    /// The voices of the cars that burn: the car and its voice.
+    ///
+    /// The fire of a car lives as long as the car
+    /// (`explosion_timer::forever_9999`), so the sound of a burning car is a
+    /// loop that plays while the car burns (`sound_obj::ProcessOtherObjects`).
+    /// The voice is `None` when there is no audio device.
+    pub(super) car_burning_voices: Vec<(usize, Option<LoopVoice>)>,
     /// The pictures of the front end, read once and then kept.
     pub(super) frontend_textures: FrontendTextures,
     /// The path that was typed on the "find the game" screen.
@@ -455,6 +462,7 @@ impl GameApp {
             alarm_voice: None,
             car_damage_voices: Vec::new(),
             car_alarm_voices: Vec::new(),
+            car_burning_voices: Vec::new(),
             player_slots,
             selected_slot: 0,
             areas,

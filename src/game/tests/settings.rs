@@ -355,6 +355,7 @@ text_speed = 3
         alarm_voice: None,
         car_damage_voices: Vec::new(),
         car_alarm_voices: Vec::new(),
+        car_burning_voices: Vec::new(),
         player_slots: vec![],
         selected_slot: 0,
         areas: vec![],

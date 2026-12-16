@@ -242,3 +242,35 @@ fn the_siren_of_the_emergency_vehicle_sounds_while_the_lights_are_on() {
         "the siren is silent when the lights are off"
     );
 }
+
+/// The siren is as loud as the loudest sound of the world.
+///
+/// `sound_obj::HandleSirenActivationSound_4178C0` (reG2
+/// `Source/sound_obj.cpp:2390`): the siren is played with the volume 70,
+/// and the mixer of the engine clamps the loudness to 63.  The siren is
+/// therefore as loud as the loudest sound of the world - and not louder.
+#[test]
+fn the_siren_is_as_loud_as_the_loudest_sound_of_the_world() {
+    let mut app = test_app();
+    // The sound effects are at their loudest.
+    app.settings.sfx_vol = 127;
+
+    let gain = app.siren_gain();
+    assert!(
+        gain <= 1.0,
+        "the siren is not louder than the full volume: {gain}"
+    );
+    assert_eq!(
+        gain, 1.0,
+        "the siren is as loud as the loudest sound of the world"
+    );
+
+    // The sound of the engine of a car at its loudest is the same loudness:
+    // the engine plays it with the volume 60 at the top speed
+    // (`sound_obj::HandleCarEngineSound_4157C0`).
+    let engine = app.car_sound_gain(60);
+    assert!(
+        engine <= gain,
+        "the siren is not quieter than the engine of the car: {engine}"
+    );
+}

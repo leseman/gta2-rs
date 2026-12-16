@@ -488,6 +488,11 @@ pub struct CarFireSound {
 ///
 /// The level of the fire is the level of the flame: 1 = the small flame, 2 =
 /// the big fire, 3 = the fire of the wreck (`Car::SpawnFire_43BBC0`).
+///
+/// The sound is not an event but a state: the fire of the engine lives as
+/// long as the car (`explosion_timer::forever_9999`), so the engine queues
+/// the sound again and again, and the sound (a one-shot) starts over when it
+/// is over.  The rebuild plays it as a loop while the car burns.
 pub fn car_fire_sound(fire: u8) -> CarFireSound {
     CarFireSound {
         // `explosion_type::car_fire_4` and `car_fire_level1_12` have the

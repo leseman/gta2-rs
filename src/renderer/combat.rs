@@ -578,9 +578,10 @@ impl MapRenderer {
         });
         // The fire of the car is an explosion of the world, and the
         // explosion makes the sound of a burning car
-        // (`sound_obj::HandleExplosionSound`).
-        self.car_fire_sounds
-            .push(crate::cars::car_sounds::car_fire_sound(fire));
+        // (`sound_obj::HandleExplosionSound`).  The fire of the engine lives
+        // as long as the car (`explosion_timer::forever_9999`), so the sound
+        // is not an event but a state: `car_burning_sounds_of_tick` reports
+        // it while the car burns.
     }
 
     /// The place of the fire of a car that burns without a hit at it.

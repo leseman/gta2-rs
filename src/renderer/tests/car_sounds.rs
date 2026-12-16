@@ -314,29 +314,80 @@ fn the_sounds_of_the_cars_are_the_ones_of_the_engine() {
 ///
 /// The fire of a car is an explosion of the world (`Car::
 /// SpawnDamageFireEffect_43B870`), and the explosion makes the sound of a
-/// burning car (`sound_obj::HandleExplosionSound`).
+/// burning car (`sound_obj::ProcessOtherObjects`).  The fire of the engine
+/// lives as long as the car (`explosion_timer::forever_9999`), so the sound
+/// of the burning car does not stop while the car burns.
 #[test]
 fn the_car_that_catches_fire_makes_a_sound() {
+    let map = walkable_flat_map();
     let mut renderer = test_renderer_with_sty();
-    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+    renderer
+        .parked_cars
+        .push(test_car(128.5, 128.5, 0.45, 0.45));
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+
     // A whole car does not burn.
+    renderer.update_world(&map, TICK);
     renderer.damage_car(0, 100);
+    renderer.update_world(&map, TICK);
     assert!(
-        renderer.take_car_fire_sounds().is_empty(),
+        renderer.car_burning_sounds().is_empty(),
         "the car is whole: it does not burn"
     );
 
     // The damage of 16000 makes the car catch fire: the small flame.
     renderer.damage_car(0, 16000);
-    let sounds = renderer.take_car_fire_sounds();
+    renderer.update_world(&map, TICK);
+    let sounds = renderer.car_burning_sounds();
     assert_eq!(sounds.len(), 1, "the car that catches fire makes a sound");
-    assert_eq!(sounds[0].volume, 50, "the small flame is quiet");
+    assert_eq!(sounds[0].0, 0, "the sound belongs to the car");
+    assert_eq!(sounds[0].1.volume, 50, "the small flame is quiet");
+
+    // The sound goes on while the car burns.
+    renderer.update_world(&map, TICK);
+    assert_eq!(
+        renderer.car_burning_sounds().len(),
+        1,
+        "the car that burns keeps on making the sound"
+    );
 
     // The damage of 25000 makes the fire bigger: the big fire.
     renderer.damage_car(0, 25000 - 16000);
-    let sounds = renderer.take_car_fire_sounds();
+    renderer.update_world(&map, TICK);
+    let sounds = renderer.car_burning_sounds();
     assert_eq!(sounds.len(), 1, "the fire that grows makes a sound");
-    assert_eq!(sounds[0].volume, 85, "the big fire is loud");
+    assert_eq!(sounds[0].1.volume, 85, "the big fire is loud");
+}
+
+/// The sound of a burning car is gone when the car is too far away.
+///
+/// `sound_obj::ProcessOtherObjects` (reG2 `Source/sound_obj.cpp:5606`): the
+/// sound of a burning car is heard up to seven tiles
+/// (`CalculateDistance(Fix16(49))` and `VolCalc(volume, Fix16(7), ...)`).
+#[test]
+fn the_sound_of_a_burning_car_falls_off_with_the_distance() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer
+        .parked_cars
+        .push(test_car(140.5, 128.5, 0.45, 0.45));
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.damage_car(0, 16000);
+    renderer.update_world(&map, TICK);
+    // The car is twelve tiles away: too far to be heard.
+    assert!(
+        renderer.car_burning_sounds().is_empty(),
+        "the car that is too far away is not heard"
+    );
+
+    // The car comes close: the sound is heard.
+    renderer.parked_cars[0].x = 132.5;
+    renderer.update_world(&map, TICK);
+    let sounds = renderer.car_burning_sounds();
+    assert_eq!(sounds.len(), 1, "the car that is near is heard");
+    // The loudness falls off with the square of the distance: four tiles of
+    // seven leave a fifth of the loudness.
+    assert_eq!(sounds[0].1.volume, 9, "the sound is quieter when it is far");
 }
 
 /// The crash of a car makes the sound of the collision.

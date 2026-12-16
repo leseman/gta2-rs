@@ -134,6 +134,14 @@ pub(in crate::renderer) const DAMAGE_SOUND_DISTANCE: f32 = 7.0;
 /// twelve and a half tiles).
 pub(in crate::renderer) const ALARM_SOUND_DISTANCE: f32 = 12.5;
 
+/// How far the sound of a burning car is heard (tiles).
+///
+/// `sound_obj::ProcessOtherObjects` (reG2 `Source/sound_obj.cpp:5606`): the
+/// sound of a burning car is heard up to seven tiles
+/// (`CalculateDistance(Fix16(49))` - 49 is seven squared - and
+/// `VolCalc(volume, Fix16(7), ...)`).
+pub(in crate::renderer) const CAR_FIRE_SOUND_DISTANCE: f32 = 7.0;
+
 /// The loudness of a sound of the world at a distance from the player.
 ///
 /// `sound_obj::CalcVolume_41A3F0` (reG2 `Source/sound_obj.cpp:4001`): the
@@ -478,12 +486,14 @@ pub struct MapRenderer {
     /// The engine plays the alarm of every car of the world whose lights
     /// flash (`sound_obj::HandleCarAlarmSound_417680`).
     pub(in crate::renderer) car_alarm_sounds: Vec<(usize, crate::cars::car_sounds::CarAlarmSound)>,
-    /// The sounds of the cars that catch fire since `take_car_fire_sounds`
-    /// was called.
+    /// The sounds of the cars that burn: the car and its sound.
     ///
     /// The fire of a car is an explosion of the world, and the explosion
     /// makes the sound of a burning car (`Car::SpawnDamageFireEffect_43B870`).
-    pub(in crate::renderer) car_fire_sounds: Vec<crate::cars::car_sounds::CarFireSound>,
+    /// The fire of the engine lives as long as the car
+    /// (`explosion_timer::forever_9999`), so the sound of the burning car
+    /// does not stop while the car burns.
+    pub(in crate::renderer) car_burning_sounds: Vec<(usize, crate::cars::car_sounds::CarFireSound)>,
     /// The crashes of the cars since `take_crash_sounds` was called.
     ///
     /// The place of the crash and its sound: the sound of a crash follows
@@ -605,7 +615,7 @@ impl MapRenderer {
             alarm_sound: None,
             car_damage_sounds: Vec::new(),
             car_alarm_sounds: Vec::new(),
-            car_fire_sounds: Vec::new(),
+            car_burning_sounds: Vec::new(),
             crash_sounds: Vec::new(),
             splash: false,
             car_input: crate::cars::CarInput::none(),
@@ -1603,12 +1613,15 @@ impl MapRenderer {
         &self.car_alarm_sounds
     }
 
-    /// The sounds of the cars that catch fire since this was called.
+    /// The sounds of the cars that burn: the car and its sound.
     ///
     /// The fire of a car is an explosion of the world, and the explosion
     /// makes the sound of a burning car (`Car::SpawnDamageFireEffect_43B870`).
-    pub fn take_car_fire_sounds(&mut self) -> Vec<crate::cars::car_sounds::CarFireSound> {
-        std::mem::take(&mut self.car_fire_sounds)
+    /// The fire of the engine lives as long as the car
+    /// (`explosion_timer::forever_9999`), so the sound of the burning car
+    /// goes on while the car burns.
+    pub fn car_burning_sounds(&self) -> &[(usize, crate::cars::car_sounds::CarFireSound)] {
+        &self.car_burning_sounds
     }
 
     /// The sound of the crash of the cars since this was called.
@@ -2019,7 +2032,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         alarm_sound: None,
         car_damage_sounds: Vec::new(),
         car_alarm_sounds: Vec::new(),
-        car_fire_sounds: Vec::new(),
+        car_burning_sounds: Vec::new(),
         crash_sounds: Vec::new(),
         splash: false,
         car_input: crate::cars::CarInput::none(),

@@ -1583,6 +1583,23 @@ impl GameApp {
             }
         });
         self.car_alarm_voices = voices;
+        // The sound of the cars that burn follows the cars as well.
+        let mut voices = std::mem::take(&mut self.car_burning_voices);
+        voices.retain_mut(|(index, voice)| {
+            if *index == removed {
+                // The car is gone: its fire is gone too.
+                if let Some(voice) = voice {
+                    voice.stop();
+                }
+                false
+            } else {
+                if *index > removed {
+                    *index -= 1;
+                }
+                true
+            }
+        });
+        self.car_burning_voices = voices;
     }
 
     /// The tracks of the tank of the player.
@@ -1704,7 +1721,7 @@ impl GameApp {
     /// (`sound_obj::HandleCarTireScrubSound_418720`); the sound of the world
     /// is played with the volume of the settings (`settings.sfx_vol`) and the
     /// loudness of the engine scales it.
-    fn car_sound_gain(&self, volume: u8) -> f32 {
+    pub(super) fn car_sound_gain(&self, volume: u8) -> f32 {
         sfx_volume(&self.settings) * (volume.min(63) as f32 / 63.0)
     }
 
@@ -1962,6 +1979,70 @@ impl GameApp {
         }
     }
 
+    /// The sound of the cars that burn.
+    ///
+    /// The fire of a car is an explosion of the world (`Car::
+    /// SpawnDamageFireEffect_43B870`), and the explosion makes the sound of a
+    /// burning car (`sound_obj::ProcessOtherObjects`, reG2
+    /// `Source/sound_obj.cpp:5606`).  The fire of the engine lives as long
+    /// as the car (`explosion_timer::forever_9999`), so the sound of the
+    /// burning car does not stop while the car burns: the engine queues it
+    /// again and again, and the sound starts over when it is over.  The
+    /// rebuild plays it as a loop.
+    ///
+    /// The cars are remembered by their index, so a car that is taken off
+    /// the road shifts the indices of the cars behind it.
+    pub(super) fn update_car_burning_sounds(
+        &mut self,
+        sounds: &[(usize, crate::cars::car_sounds::CarFireSound)],
+    ) {
+        // The cars that do not burn any more: their sound stops.
+        self.car_burning_voices.retain(|(index, voice)| {
+            if sounds.iter().any(|(car, _)| car == index) {
+                true
+            } else {
+                if let Some(voice) = voice {
+                    voice.stop();
+                }
+                false
+            }
+        });
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        let entry = WorldSfx::CarBurning.entry() as u8;
+        for (index, sound) in sounds {
+            let gain = self.car_sound_gain(sound.volume);
+            if let Some((_, voice)) = self
+                .car_burning_voices
+                .iter_mut()
+                .find(|(car, _)| car == index)
+            {
+                // The car is already heard: only the loudness changes.
+                if let Some(voice) = voice {
+                    voice.set_gain(gain);
+                }
+                continue;
+            }
+            let played = PlayedSound::City {
+                bank,
+                entry: entry as usize,
+            };
+            let Some(sample) = self.sfx.sample_of(&self.game_root, played) else {
+                return;
+            };
+            let voice = self.mixer.start_loop_mono(
+                &sample.pcm,
+                sample.sample_rate,
+                gain,
+                0.0,
+                sample.loop_start,
+                sample.loop_end,
+            );
+            self.car_burning_voices.push((*index, voice));
+        }
+    }
+
     /// The siren of the emergency vehicle of the player.
     ///
     /// The siren is a loop: it plays while the emergency lights of the car
@@ -2035,9 +2116,9 @@ impl GameApp {
     ///
     /// `sound_obj::HandleSirenActivationSound_4178C0` (reG2
     /// `Source/sound_obj.cpp:2390`): the siren is loud (70, which the engine
-    /// clamps to 63).
-    fn siren_gain(&self) -> f32 {
-        63.0 * sfx_volume(&self.settings)
+    /// clamps to 63), so it is as loud as the loudest sound of the world.
+    pub(super) fn siren_gain(&self) -> f32 {
+        self.car_sound_gain(63)
     }
 
     /// The loudness of the sound of the engine (0..=1).
