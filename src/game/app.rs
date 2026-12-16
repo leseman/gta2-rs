@@ -211,6 +211,14 @@ pub struct GameApp {
     /// loop that plays while the car burns (`sound_obj::ProcessOtherObjects`).
     /// The voice is `None` when there is no audio device.
     pub(super) car_burning_voices: Vec<(usize, Option<LoopVoice>)>,
+    /// The voices of the sound objects of the level script: the object and
+    /// its voice.
+    ///
+    /// A sound object of the level plays its sound for as long as the level
+    /// (`objects::sound_object_type_1_278`), and `sound_obj::
+    /// ProcessEffectOnlyObject_41E850` queues it on every tick.  The voice is
+    /// `None` when there is no audio device.
+    pub(super) script_sound_voices: Vec<(usize, ScriptSoundVoice)>,
     /// The pictures of the front end, read once and then kept.
     pub(super) frontend_textures: FrontendTextures,
     /// The path that was typed on the "find the game" screen.
@@ -463,6 +471,7 @@ impl GameApp {
             car_damage_voices: Vec::new(),
             car_alarm_voices: Vec::new(),
             car_burning_voices: Vec::new(),
+            script_sound_voices: Vec::new(),
             player_slots,
             selected_slot: 0,
             areas,
@@ -840,9 +849,10 @@ impl GameApp {
                 self.stop_menu_music();
                 self.stop_credits_music();
                 self.stop_ambient_music();
-                // The engine of the car of the player stops as well: the
-                // world is silent while the game is paused.
-                self.silence_engine_sound();
+                // Every sound of the world stops as well: the world is silent
+                // while the game is paused, and the loops come back when
+                // the player resumes the game.
+                self.silence_world_sounds();
                 // The transmitter of the station stops as well, so the radio
                 // does not jump ahead while the game is paused.
                 self.car_radio.pause();

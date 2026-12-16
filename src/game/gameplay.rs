@@ -164,6 +164,25 @@ pub(super) fn load_map(
         .and_then(ScrFile::parse)
         .map(|scr| scr.cars())
         .unwrap_or_default();
+    // The sound objects the level places (`SOUND` / `CREATE_SOUND`): the
+    // engine turns them into objects that play their sound for as long as the
+    // level (`sound_obj::ProcessEffectOnlyObject_41E850`).
+    let script_sounds: Vec<crate::sounds::SoundObject> = scr_data
+        .as_deref()
+        .and_then(ScrFile::parse)
+        .map(|scr| {
+            scr.sounds()
+                .into_iter()
+                .map(|sound| crate::sounds::SoundObject {
+                    kind: sound.kind,
+                    x: sound.x,
+                    y: sound.y,
+                    z: sound.z,
+                    instant: sound.instant,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let ambient = scr_lighting.map(|s| s.ambient).unwrap_or(0.3);
     let shading_level = scr_lighting.map(|s| s.shading_level).unwrap_or(15);
 
@@ -245,6 +264,7 @@ pub(super) fn load_map(
     renderer.set_map_objects(&gmp_map.map_objects);
     renderer.set_script_objects(&script_objects, &gmp_map);
     renderer.set_parked_cars(&parked_cars, &gmp_map);
+    renderer.set_script_sounds(&script_sounds);
 
     // Spawn the player at the scripted `PLAYER_PED` position (not the map
     // centre). `PLAYER_PED` is the authority for both position and facing.
@@ -570,6 +590,11 @@ impl GameApp {
         // The sounds of the cars that burn: every car that burns has its own
         // loop, and the sound goes on while the car burns.
         let mut car_burning_sounds = Vec::new();
+        // The sounds of the sound objects of the level script: every object
+        // has its own loop.
+        let mut script_sounds = Vec::new();
+        // The sounds of the objects of the script that play now and then.
+        let mut script_sound_events = Vec::new();
         // The sounds of the doors, of the starter motors and of the air
         // brakes of the cars: they are short sounds.
         let mut door_sounds = Vec::new();
@@ -661,6 +686,8 @@ impl GameApp {
                 car_damage_sounds = renderer.car_damage_sounds().to_vec();
                 car_alarm_sounds = renderer.car_alarm_sounds().to_vec();
                 car_burning_sounds = renderer.car_burning_sounds().to_vec();
+                script_sounds = renderer.script_sounds().to_vec();
+                script_sound_events = renderer.take_script_sound_events();
                 door_sounds = renderer.take_door_sounds();
                 starter_sounds = renderer.take_starter_sounds();
                 air_brake_sounds = renderer.take_air_brake_sounds();
@@ -736,6 +763,11 @@ impl GameApp {
         // the car, so the sound goes on while the car burns (`Car::
         // SpawnDamageFireEffect_43B870`).
         self.update_car_burning_sounds(&car_burning_sounds);
+
+        // The sound objects of the level script: their sound plays for as
+        // long as the level (`sound_obj::ProcessEffectOnlyObject_41E850`).
+        self.update_script_sounds(&script_sounds);
+        self.play_script_sound_events(&script_sound_events);
 
         // The doors of the cars make their sound when they open and when
         // they close (`sound_obj::HandleCarDoorSounds_4182E0`).

@@ -53,6 +53,29 @@ pub const SCRCMD_PARKED_CAR_DECSET_3D_STR: u16 = 428;
 /// `ScriptManager.hpp:347`: the opcode is 310.  The command names the car
 /// by the index of its declaration in the table of the base pointers.
 pub const SCRCMD_GIVE_CAR_ALARM: u16 = 310;
+/// `SCRCMD_LEVELSTART` - the level start block starts.
+///
+/// `ScriptManager.hpp:59`.  The engine runs the commands of the block when
+/// the level starts (`ScriptThread::Handle_LEVELSTART_5069C0`).
+pub const SCRCMD_LEVELSTART: u16 = 59;
+/// `SCRCMD_LEVELEND` - the level start block ends.
+pub const SCRCMD_LEVELEND: u16 = 60;
+/// `SCRCMD_SOUND` - a sound object is declared without being created.
+///
+/// `ScriptManager.hpp:363`: the opcode is 326.
+pub const SCRCMD_SOUND: u16 = 326;
+/// `SCRCMD_SOUND_DECSET` - a sound object is declared and created.
+///
+/// `ScriptManager.hpp:364`: the opcode is 327.  `SOUND name = (X, Y, Z)
+/// type playtype` compiles to it, and the engine creates the object for the
+/// level while it reads the declarations (`ScriptThread::ExecOpCode`).
+pub const SCRCMD_SOUND_DECSET: u16 = 327;
+/// `SCRCMD_CREATE_SOUND` - a sound object is created while the script runs.
+///
+/// `ScriptManager.hpp:365`: the opcode is 328.  `name = CREATE_SOUND (...)`
+/// compiles to it, and the engine creates the object when the thread of the
+/// script reaches the command (`ScriptThread::Handle_CREATE_SOUND_50ED80`).
+pub const SCRCMD_CREATE_SOUND: u16 = 328;
 
 /// The eight byte header every script command starts with
 /// (`SCR_CMD_HEADER`).
@@ -163,6 +186,29 @@ impl<'a> ScrCommand<'a> {
             alarm: false,
         })
     }
+
+    /// The sound object this command places (`SCR_SOUND_DECSET`).
+    ///
+    /// `SCRCMD_SOUND_DECSET` and `SCRCMD_CREATE_SOUND` have the same layout:
+    /// the position (`Fix16`, 16.14 fixed point) at 0x0C, the sound type at
+    /// 0x18 and the play type at 0x19 (`ScriptThread::Handle_SOUND_DECSET`
+    /// reads them).  `SCRCMD_SOUND` declares the name only and has no data.
+    pub fn sound(&self) -> Option<ScrSound> {
+        match self.kind() {
+            SCRCMD_SOUND_DECSET | SCRCMD_CREATE_SOUND => {}
+            _ => return None,
+        }
+        Some(ScrSound {
+            kind: *self.bytes.get(0x18)?,
+            x: self.fix16(0x0C)?,
+            y: self.fix16(0x10)?,
+            z: self.fix16(0x14)?,
+            // `mPlayType`: 0 = PLAY_FOREVER (`objects::
+            // sound_object_type_1_278`), 1 = PLAY_INSTANT
+            // (`objects::sound_object_type_2_279`).
+            instant: *self.bytes.get(0x19)? != 0,
+        })
+    }
 }
 
 /// An object placed by a script command.
@@ -214,6 +260,23 @@ pub struct ScrCar {
     pub alarm: bool,
 }
 
+/// A sound object placed by a script command (`SCR_SOUND_DECSET`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrSound {
+    /// The sound object type (`SCR_SOUND_DECSET::mSoundId`).
+    ///
+    /// The names of the scripting document (`GTA2 Scripting.doc`) are the
+    /// ones of the table of [`crate::sounds::rule`].
+    pub kind: u8,
+    /// The position in tiles.
+    pub x: f32,
+    pub y: f32,
+    /// The height in tiles.
+    pub z: f32,
+    /// `PLAY_INSTANT` instead of `PLAY_FOREVER`.
+    pub instant: bool,
+}
+
 /// A parsed script file.
 pub struct ScrFile<'a> {
     base_pointers: &'a [u8],
@@ -243,28 +306,103 @@ impl<'a> ScrFile<'a> {
     pub fn commands(&self) -> Vec<ScrCommand<'a>> {
         let mut commands = Vec::new();
         for index in 0..BASE_POINTERS {
-            let offset = u16::from_le_bytes([
-                self.base_pointers[index * 2],
-                self.base_pointers[index * 2 + 1],
-            ]) as usize;
-            if offset == 0 || offset + 8 > self.script.len() {
-                continue;
+            if let Some(command) = self.command_at(index) {
+                commands.push(command);
             }
-            let bytes = &self.script[offset..];
-            let header = ScrHeader {
-                cmd_this: i16::from_le_bytes([bytes[0], bytes[1]]),
-                kind: u16::from_le_bytes([bytes[2], bytes[3]]),
-                cmd_next: i16::from_le_bytes([bytes[4], bytes[5]]),
-                return_value: i16::from_le_bytes([bytes[6], bytes[7]]),
-            };
-            commands.push(ScrCommand {
-                index,
-                offset,
-                header,
-                bytes,
-            });
         }
         commands
+    }
+
+    /// The command that sits at the base pointer `index`, if there is one.
+    ///
+    /// The engine reaches the commands of the script the same way: the
+    /// `next` link of a command is the index of the next base pointer
+    /// (`ScriptThread::Next_5038E0` sets `mNextCmd = pCmd->mCmdNext`).
+    pub fn command_at(&self, index: usize) -> Option<ScrCommand<'a>> {
+        let bytes = self.base_pointers.get(index * 2..index * 2 + 2)?;
+        let offset = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+        if offset == 0 || offset + 8 > self.script.len() {
+            return None;
+        }
+        let bytes = &self.script[offset..];
+        let header = ScrHeader {
+            cmd_this: i16::from_le_bytes([bytes[0], bytes[1]]),
+            kind: u16::from_le_bytes([bytes[2], bytes[3]]),
+            cmd_next: i16::from_le_bytes([bytes[4], bytes[5]]),
+            return_value: i16::from_le_bytes([bytes[6], bytes[7]]),
+        };
+        Some(ScrCommand {
+            index,
+            offset,
+            header,
+            bytes,
+        })
+    }
+
+    /// The commands of the level start block.
+    ///
+    /// The engine runs the commands of the `LEVELSTART` block when the level
+    /// starts (`ScriptThread::Handle_LEVELSTART_5069C0`, the block starts at
+    /// the base pointer of `SCRCMD_LEVELSTART` and follows the `next` links
+    /// until `SCRCMD_LEVELEND`).  The declarations of the level are *not* in
+    /// the block: the engine creates them from the base pointers while it
+    /// reads the script (`ScriptThread::ExecOpCode_5061C0`).
+    fn level_start(&self) -> Vec<ScrCommand<'a>> {
+        let Some(start) = (0..BASE_POINTERS)
+            .filter_map(|index| self.command_at(index))
+            .find(|command| command.kind() == SCRCMD_LEVELSTART)
+        else {
+            return Vec::new();
+        };
+        let mut commands = Vec::new();
+        let mut index = start.index;
+        // The block is short; the bound only keeps a broken script from
+        // walking in circles.
+        for _ in 0..BASE_POINTERS {
+            let Some(command) = self.command_at(index) else {
+                break;
+            };
+            let next = command.header.cmd_next;
+            commands.push(command);
+            // `0xFFFF` is the terminator of the script (`ScriptThread::Next`).
+            if next < 0
+                || next as usize == usize::from(u16::MAX)
+                || command.kind() == SCRCMD_LEVELEND
+            {
+                break;
+            }
+            index = next as usize;
+        }
+        commands
+    }
+
+    /// The sound objects the script places in the level.
+    ///
+    /// A `SOUND name = (...)` command is a declaration: the engine creates
+    /// the object for the level while it reads the script
+    /// (`ScriptThread::ExecOpCode_5061C0`), so the sound is there from the
+    /// start.  A `name = CREATE_SOUND (...)` command inside the `LEVELSTART`
+    /// block is created when the level starts
+    /// (`ScriptThread::Handle_LEVELSTART_5069C0`), so those are the sounds of
+    /// the level as well.  A `CREATE_SOUND` inside a mission is only created
+    /// while the mission runs, which the rebuild does not do.
+    pub fn sounds(&self) -> Vec<ScrSound> {
+        let commands = self.commands();
+        let mut sounds: Vec<ScrSound> = commands
+            .iter()
+            .filter(|command| command.kind() == SCRCMD_SOUND_DECSET)
+            .filter_map(|command| command.sound())
+            .collect();
+        // The sounds of the level start block.  The commands of the block are
+        // not the declarations, so none of them is a `SOUND_DECSET`; the
+        // commands of the declarations are already in the list above, so a
+        // command is only added once.
+        for command in self.level_start() {
+            if let Some(sound) = command.sound() {
+                sounds.push(sound);
+            }
+        }
+        sounds
     }
 
     /// The objects the script places in the level.
@@ -487,6 +625,57 @@ mod tests {
         assert_eq!(start.remap, 25);
         let lighting = scr.lighting().expect("the script must set the ambient");
         assert!(lighting.ambient > 0.0);
+    }
+
+    /// The level scripts place their sound objects.
+    ///
+    /// `SOUND name = (X, Y, Z) type playtype` is a declaration
+    /// (`SCRCMD_SOUND_DECSET`), which the engine creates while it reads the
+    /// script, and `name = CREATE_SOUND (...)` inside the `LEVELSTART` block
+    /// is created when the level starts.  The other `CREATE_SOUND` commands
+    /// belong to the missions, which the rebuild does not run.
+    #[test]
+    fn the_level_scripts_place_their_sound_objects() {
+        // (script, sound objects, the kinds that play)
+        let cases = [
+            (
+                "wil",
+                22usize,
+                [3u8, 4, 5, 8, 12, 14, 26, 30, 42].as_slice(),
+            ),
+            (
+                "ste",
+                33,
+                &[4, 8, 10, 14, 16, 17, 26, 28, 30, 42, 43, 44, 46, 47, 48],
+            ),
+            ("bil", 78, &[7, 8, 9, 11, 15, 16, 17, 30, 41, 45, 49]),
+        ];
+        for (name, count, kinds) in cases {
+            let data = std::fs::read(base().join(format!("{name}.scr"))).unwrap();
+            let scr = ScrFile::parse(&data).unwrap();
+            let sounds = scr.sounds();
+            assert_eq!(sounds.len(), count, "{name}: sound objects");
+            let mut used: Vec<u8> = sounds.iter().map(|sound| sound.kind).collect();
+            used.sort_unstable();
+            used.dedup();
+            let mut expected = kinds.to_vec();
+            expected.sort_unstable();
+            expected.dedup();
+            assert_eq!(used, expected, "{name}: the kinds of the sounds");
+            // The sounds of the three levels play forever: the mission
+            // scripts of ste.scr also create sounds that play once.
+            assert!(
+                sounds.iter().all(|sound| !sound.instant),
+                "{name}: the sounds of the level play forever"
+            );
+            // They sit on the map.
+            for sound in &sounds {
+                assert!(
+                    (0.0..256.0).contains(&sound.x) && (0.0..256.0).contains(&sound.y),
+                    "{name}: the sound is off the map: {sound:?}"
+                );
+            }
+        }
     }
 
     /// The level script can give a car an alarm (`GIVE_CAR_ALARM`).

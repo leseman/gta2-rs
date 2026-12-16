@@ -118,6 +118,27 @@ pub(super) struct AlarmVoice {
     sample_rate: u32,
 }
 
+/// The loop of one sound object of the level script.
+///
+/// A sound object of the level plays its sound for as long as the level
+/// (`objects::sound_object_type_1_278`), and `sound_obj::
+/// ProcessEffectOnlyObject_41E850` queues it on every tick.
+impl ScriptSoundVoice {
+    /// The sound stops.
+    pub(super) fn stop(&self) {
+        if let Some(voice) = &self.voice {
+            voice.stop();
+        }
+    }
+}
+
+pub(super) struct ScriptSoundVoice {
+    /// The voice that plays the sound; `None` when there is no audio device.
+    voice: Option<LoopVoice>,
+    /// The number of the sound of the bank that it plays.
+    entry: u8,
+}
+
 /// In-game radio stations (GTAudio 1.wav–11.wav). Switchable with [ and ].
 /// Includes a "Radio off" option (no music). Playback is not active yet
 /// (requires car radio implementation); these are definitions and selection.
@@ -1171,10 +1192,17 @@ impl GameApp {
         let Some(bank) = self.current_map.sound_bank() else {
             return;
         };
-        let played = PlayedSound::City {
-            bank,
-            entry: sound.entry(),
-        };
+        self.play_city_sound(bank, sound.entry(), volume);
+    }
+
+    /// Play a sound of the bank of the city with the loudness of the engine.
+    ///
+    /// The loudness of the engine is a number from 0 to 63; the sound of the
+    /// world is played with the volume of the settings (`settings.sfx_vol`)
+    /// and the loudness of the engine scales it.  When there is no audio
+    /// device, the sound is written to a WAV file and played another way.
+    pub(super) fn play_city_sound(&self, bank: Bank, entry: usize, volume: u8) {
+        let played = PlayedSound::City { bank, entry };
         if let Some(sample) = self.sfx.sample_of(&self.game_root, played) {
             let gain = sfx_volume(&self.settings) * (volume.min(63) as f32 / 63.0);
             if self
@@ -1272,6 +1300,71 @@ impl GameApp {
             if let Some(voice) = engine.voice {
                 voice.stop();
             }
+        }
+    }
+
+    /// Every sound of the world stops while the game is paused.
+    ///
+    /// The world is silent behind a menu, and the loops of the world do not
+    /// go on: the engine of the car, the horn, the siren, the tyres, the
+    /// noise of the cars of the traffic, the cars that burn, the alarms and
+    /// the sound objects of the level script.  They come back when the player
+    /// resumes the game: the loops are started again from the sounds of the
+    /// next tick of the world.
+    pub(super) fn silence_world_sounds(&mut self) {
+        self.silence_engine_sound();
+        if let Some(voice) = self.horn_voice.take().and_then(|horn| horn.voice) {
+            voice.stop();
+        }
+        if let Some(voice) = self.siren_voice.take().and_then(|siren| siren.voice) {
+            voice.stop();
+        }
+        if let Some(voice) = self.skid_voice.take().and_then(|skid| skid.voice) {
+            voice.stop();
+        }
+        if let Some(voice) = self
+            .truck_cornering_voice
+            .take()
+            .and_then(|truck| truck.voice)
+        {
+            voice.stop();
+        }
+        if let Some(voice) = self.tank_voice.take().and_then(|tank| tank.voice) {
+            voice.stop();
+        }
+        if let Some(voice) = self.damage_voice.take().and_then(|damage| damage.voice) {
+            voice.stop();
+        }
+        if let Some(voice) = self.alarm_voice.take().and_then(|alarm| alarm.voice) {
+            voice.stop();
+        }
+        for (_, voice) in self.ai_car_voices.drain(..) {
+            if let Some(voice) = voice {
+                voice.stop();
+            }
+        }
+        for (_, voice) in self.tank_voices.drain(..) {
+            if let Some(voice) = voice {
+                voice.stop();
+            }
+        }
+        for (_, voice) in self.car_damage_voices.drain(..) {
+            if let Some(voice) = voice {
+                voice.stop();
+            }
+        }
+        for (_, voice) in self.car_alarm_voices.drain(..) {
+            if let Some(voice) = voice {
+                voice.stop();
+            }
+        }
+        for (_, voice) in self.car_burning_voices.drain(..) {
+            if let Some(voice) = voice {
+                voice.stop();
+            }
+        }
+        for (_, voice) in self.script_sound_voices.drain(..) {
+            voice.stop();
         }
     }
 
@@ -2040,6 +2133,126 @@ impl GameApp {
                 sample.loop_end,
             );
             self.car_burning_voices.push((*index, voice));
+        }
+    }
+
+    /// The sounds of the sound objects of the level script.
+    ///
+    /// A sound object of the level lives as long as the level
+    /// (`objects::sound_object_type_1_278`), so its sound plays on and on:
+    /// `sound_obj::ProcessEffectOnlyObject_41E850` queues it on every tick,
+    /// and a one-shot starts over when it is over (`mLoopCount` is 0).  The
+    /// rebuild plays it as a loop for as long as the object stands near
+    /// enough to the player.
+    ///
+    /// The objects are remembered by their index, the place the script gives
+    /// them, so the loops follow the objects of the level.
+    pub(super) fn update_script_sounds(
+        &mut self,
+        sounds: &[(usize, crate::renderer::ScriptSoundOfTick)],
+    ) {
+        // The objects that are gone: their sound stops.
+        self.script_sound_voices.retain(|(index, voice)| {
+            if sounds.iter().any(|(object, _)| object == index) {
+                true
+            } else {
+                voice.stop();
+                false
+            }
+        });
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        for (index, sound) in sounds {
+            let gain = self.car_sound_gain(sound.volume);
+            let known = self
+                .script_sound_voices
+                .iter()
+                .find(|(object, _)| object == index);
+            match known {
+                // The object is already heard with the same sound: only the
+                // loudness changes.
+                Some((_, voice)) if voice.entry == sound.entry => {
+                    if let Some(loop_voice) = &voice.voice {
+                        loop_voice.set_gain(gain);
+                    }
+                }
+                // The sound of the object changed: the voice starts again.
+                Some((_, voice)) => {
+                    voice.stop();
+                    self.script_sound_voices
+                        .retain(|(object, _)| object != index);
+                    if self.start_script_sound(bank, *index, sound, gain).is_none() {
+                        continue;
+                    }
+                }
+                // The object is heard for the first time.
+                None => {
+                    if self.start_script_sound(bank, *index, sound, gain).is_none() {
+                        continue;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Start the loop of one sound object of the level script.
+    ///
+    /// Returns `None` when the bank or the sample of the sound is not there.
+    fn start_script_sound(
+        &mut self,
+        bank: Bank,
+        index: usize,
+        sound: &crate::renderer::ScriptSoundOfTick,
+        gain: f32,
+    ) -> Option<()> {
+        let played = PlayedSound::City {
+            bank,
+            entry: sound.entry as usize,
+        };
+        let sample = self.sfx.sample_of(&self.game_root, played)?;
+        let voice = self.mixer.start_loop_mono(
+            &sample.pcm,
+            sample.sample_rate,
+            gain,
+            0.0,
+            sample.loop_start,
+            sample.loop_end,
+        );
+        // The electric hum of the kind 45 sounds an octave higher
+        // (`if (kind == 45) msQueueSample.mRate += msQueueSample.mRate`).
+        let rate = if sound.double_rate {
+            2 * sample.sample_rate
+        } else {
+            sample.sample_rate
+        };
+        if let Some(voice) = &voice {
+            voice.set_rate(rate);
+        }
+        self.script_sound_voices.push((
+            index,
+            ScriptSoundVoice {
+                voice,
+                entry: sound.entry,
+            },
+        ));
+        Some(())
+    }
+
+    /// The sounds of the objects of the script that play now and then.
+    ///
+    /// The kinds that play now and then (`gObjSoundDelayKind*`) start their
+    /// sound when their delay runs out; the engine keeps its loop going until
+    /// the delay runs out again, the rebuild plays the sound once.
+    pub(super) fn play_script_sound_events(
+        &self,
+        events: &[(f32, f32, crate::renderer::ScriptSoundOfTick)],
+    ) {
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        for (_, _, sound) in events {
+            self.play_city_sound(bank, sound.entry as usize, sound.volume);
         }
     }
 

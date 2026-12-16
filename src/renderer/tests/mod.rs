@@ -14,6 +14,7 @@
 //! * `peds.rs` - the peds of the streets.
 //! * `cars.rs` - the cars: the driving, the damage, the fire and the wreck.
 //! * `skid.rs` - the skid marks of the cars that slide.
+//! * `sounds.rs` - the sound objects of the level script.
 //! * `horn.rs` - the horn of the cars and the siren of the emergency
 //!   vehicles.
 //! * `car_sounds.rs` - the other sounds of the cars: the starter motor, the
@@ -36,5 +37,6 @@ mod mesh;
 mod peds;
 mod player;
 mod skid;
+mod sounds;
 mod traffic;
 mod world;

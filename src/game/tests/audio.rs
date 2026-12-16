@@ -274,3 +274,54 @@ fn the_siren_is_as_loud_as_the_loudest_sound_of_the_world() {
         "the siren is not quieter than the engine of the car: {engine}"
     );
 }
+
+/// The sounds of the world stop while the game is paused.
+///
+/// The world is silent behind a menu: the loops of the world do not go on,
+/// and they come back when the player resumes the game
+/// (`MusicTrack::Paused`).
+#[test]
+fn the_sounds_of_the_world_stop_while_the_game_is_paused() {
+    let mut app = test_app();
+    app.game_root = game_root();
+
+    // A sound object of the level script next to the player (the kind 3, the
+    // night club).
+    let mut renderer = renderer_in_car(0);
+    renderer.set_script_sounds(&[crate::sounds::SoundObject {
+        kind: 3,
+        x: 132.5,
+        y: 128.5,
+        z: 2.0,
+        instant: false,
+    }]);
+    let sounds = vec![(
+        0usize,
+        crate::renderer::ScriptSoundOfTick {
+            entry: 141,
+            double_rate: false,
+            volume: 50,
+        },
+    )];
+    app.update_script_sounds(&sounds);
+    assert_eq!(
+        app.script_sound_voices.len(),
+        1,
+        "the night club of the level makes a sound"
+    );
+
+    // The player opens the menu of the running game: the world is silent.
+    app.update_the_music(MusicTrack::Paused);
+    assert!(
+        app.script_sound_voices.is_empty(),
+        "the sounds of the world are silent while the game is paused"
+    );
+
+    // The player resumes the game: the sounds of the world come back.
+    app.update_script_sounds(&sounds);
+    assert_eq!(
+        app.script_sound_voices.len(),
+        1,
+        "the sounds of the world come back when the player resumes the game"
+    );
+}

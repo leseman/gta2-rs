@@ -6,6 +6,7 @@ pub mod radio;
 pub mod renderer;
 pub mod save;
 pub mod scr;
+pub mod sounds;
 pub mod sty;
 pub mod sty_font;
 pub mod tile_anim;

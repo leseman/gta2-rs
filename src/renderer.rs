@@ -57,6 +57,7 @@ mod peds;
 mod player;
 mod powerups;
 mod skid;
+mod sounds;
 mod traffic;
 
 pub use self::camera::MapCamera;
@@ -77,6 +78,7 @@ pub use self::player::{FallState, Player, PlayerSprites, MAX_SCORE};
 use self::powerups::POWERUP_DURATION;
 pub use self::powerups::{PowerUp, PowerUps};
 use self::skid::SkidMarks;
+pub(crate) use self::sounds::ScriptSoundOfTick;
 use self::traffic::{CarKind, ParkedCarSprite, TrafficModels};
 
 /// The engine's angle convention (`Ang16`).
@@ -494,6 +496,19 @@ pub struct MapRenderer {
     /// (`explosion_timer::forever_9999`), so the sound of the burning car
     /// does not stop while the car burns.
     pub(in crate::renderer) car_burning_sounds: Vec<(usize, crate::cars::car_sounds::CarFireSound)>,
+    /// The sound objects of the level script (`SOUND` / `CREATE_SOUND`).
+    pub(in crate::renderer) script_sounds: sounds::ScriptSounds,
+    /// The sounds of the objects of the script of this tick: the object and
+    /// its sound.
+    ///
+    /// The sound of a sound object of the level is a loop: it plays for as
+    /// long as the object lives, which is as long as the level
+    /// (`sound_obj::ProcessEffectOnlyObject_41E850`).
+    pub(in crate::renderer) script_sound_list: Vec<(usize, sounds::ScriptSoundOfTick)>,
+    /// The sounds of the objects of the script that play now and then, since
+    /// [`MapRenderer::take_script_sound_events`] was called: the place and
+    /// the sound.
+    pub(in crate::renderer) script_sound_events: Vec<(f32, f32, sounds::ScriptSoundOfTick)>,
     /// The crashes of the cars since `take_crash_sounds` was called.
     ///
     /// The place of the crash and its sound: the sound of a crash follows
@@ -616,6 +631,9 @@ impl MapRenderer {
             car_damage_sounds: Vec::new(),
             car_alarm_sounds: Vec::new(),
             car_burning_sounds: Vec::new(),
+            script_sounds: sounds::ScriptSounds::new(),
+            script_sound_list: Vec::new(),
+            script_sound_events: Vec::new(),
             crash_sounds: Vec::new(),
             splash: false,
             car_input: crate::cars::CarInput::none(),
@@ -1844,6 +1862,9 @@ impl MapRenderer {
             // The alarm of the cars counts down on the logic tick as well
             // (`Car::UpdateLights_441E70`).
             self.service_car_alarms();
+            // The sound objects of the level script are serviced on the
+            // logic tick as well (`sound_obj::ProcessEffectOnlyObject`).
+            self.script_sounds_of_tick();
 
             // The power-ups wear off: their timers run down with the clock
             // of the game.  The timers run while the player is in a car as
@@ -2033,6 +2054,9 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         car_damage_sounds: Vec::new(),
         car_alarm_sounds: Vec::new(),
         car_burning_sounds: Vec::new(),
+        script_sounds: sounds::ScriptSounds::new(),
+        script_sound_list: Vec::new(),
+        script_sound_events: Vec::new(),
         crash_sounds: Vec::new(),
         splash: false,
         car_input: crate::cars::CarInput::none(),
