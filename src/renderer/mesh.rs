@@ -655,6 +655,8 @@ impl MapRenderer {
         layer: i32,
     ) {
         self.render_script_objects(ui, screen, gmp_map, layer);
+        // The traffic lights stand at the crossroads, above the map.
+        self.draw_traffic_lights(ui, screen, gmp_map, layer);
         if self.parked_cars.is_empty() && self.map_objects.is_empty() {
             return;
         }

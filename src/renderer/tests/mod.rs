@@ -10,6 +10,7 @@
 //! * `player.rs` - the player: the movement, the mouse and the punch.
 //! * `jump.rs` - the jump and the fall of the player.
 //! * `death.rs` - the death of the player, the hospital and the respawn.
+//! * `electric.rs` - the floors that kill: the railway tracks and the water.
 //! * `hud.rs` - the head up display and the look of the player.
 //! * `peds.rs` - the peds of the streets.
 //! * `cars.rs` - the cars: the driving, the damage, the fire and the wreck.
@@ -24,12 +25,15 @@
 //!   ramps.
 //! * `traffic.rs` - the traffic: the spawner, the driving and the cap of
 //!   the cars.
+//! * `transport.rs` - the bus stops of the level and the bus that serves
+//!   them.
 
 mod car_sounds;
 mod cars;
 mod combat;
 mod common;
 mod death;
+mod electric;
 mod horn;
 mod hud;
 mod jump;
@@ -39,4 +43,5 @@ mod player;
 mod skid;
 mod sounds;
 mod traffic;
+mod transport;
 mod world;

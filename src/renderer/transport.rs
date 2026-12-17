@@ -1,0 +1,553 @@
+//! The bus stops of the level and the bus that serves them.
+//!
+//! The maps put a zone of the type `gmp_zone_type::Bus_Stop_7` on the
+//! pavement of every bus stop, and `PublicTransport::
+//! SetupTrainAndBusStops_576890` gives every one of them a *marker*: an
+//! object of the model `objects::bus_stop_marker_129` on the road next to
+//! the pavement, at the height of the pavement.  The marker is invisible -
+//! the bus looks for it with a collision (`Car::Hit_4605F0` calls
+//! `PublicTransport::OnBusStopMarkerHit_579A30`).
+//!
+//! The bus is one car per level (`PublicTransport::mBus`): it appears at a
+//! bus stop that is on the screen, drives with the AI of the traffic and
+//! stops at every marker it passes.  `PublicTransport::BusesService_5793A0`
+//! runs its stop sequence:
+//!
+//! | the phase | the ticks | what happens |
+//! |---|---|---|
+//! | 12 | 10 | the bus halts |
+//! | 5 | 10 | the doors open |
+//! | 13 | up to 100 | the passengers get in |
+//! | 9 | 10 | the doors close |
+//! | 14 | 10 | the bus drives on |
+//!
+//! The pedestrians that wait at a bus stop decide to take the bus
+//! (`Ped::EnterPublicTransport_45EE70`): a roll in ten, at most five
+//! customers at a time and no more than ten passengers in the bus
+//! (`PublicTransport::is_bus_full_579B10`).  A customer stands at the stop
+//! and gets into the bus when its doors are open.
+
+use super::peds::PedKind;
+use super::*;
+use crate::cars::models::BUS;
+
+/// The phases of the stop of the bus (`PublicTransport::mBus::mStopPhase`).
+pub(in crate::renderer) mod phase {
+    /// The bus drives: no stop is running.
+    pub const DRIVING: u8 = 0;
+    /// The bus halts (`mBus.mStopPhase = 12`).
+    pub const HALT: u8 = 12;
+    /// The doors open (`mBus.mStopPhase = 5`).
+    pub const DOORS_OPEN: u8 = 5;
+    /// The passengers get in (`mBus.mStopPhase = 13`).
+    pub const BOARDING: u8 = 13;
+    /// The doors close (`mBus.mStopPhase = 9`).
+    pub const DOORS_CLOSE: u8 = 9;
+    /// The bus drives on (`mBus.mStopPhase = 14`).
+    pub const RESUME: u8 = 14;
+}
+
+/// How long the bus halts (`mBus.mWaitTimer = 10`).
+const HALT_TICKS: u32 = 10;
+
+/// How long the doors take to open and to close (10 ticks each).
+const DOORS_TICKS: u32 = 10;
+
+/// How long the passengers have to get in (`mBus.mWaitTimer = 100`).
+const BOARD_TICKS: u32 = 100;
+
+/// The number of passengers the bus takes (`is_bus_full`).
+const BUS_CAPACITY: u32 = 10;
+
+/// The number of customers that may wait at the stops
+/// (`gNumberBusCustomers < 5`).
+const MAX_CUSTOMERS: usize = 5;
+
+/// The roll in a hundred from which a ped takes the bus
+/// (`gRng.get_int(100) > 90`).
+const CUSTOMER_ROLL: u32 = 90;
+
+/// How close the bus has to come to a marker to stop at it.
+const STOP_DISTANCE: f32 = 1.5;
+
+/// How close a customer has to stand to the bus to get in.
+const BOARD_DISTANCE: f32 = 2.0;
+
+/// How long the bus may stay away before it is gone
+/// (`mBus.mCarriages[0]->GetLastSeenTimer() > 200`).
+const BUS_GONE_TICKS: u32 = 200;
+
+/// How long it takes for a new bus to appear (`sBusSpawnDelay`).
+const BUS_SPAWN_DELAY: u32 = 100;
+
+/// The bus stop of the level: the marker on the road.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BusStop {
+    /// The place of the marker in tiles (the middle of the road tile).
+    pub x: f32,
+    pub y: f32,
+    /// The height of the marker.
+    pub z: f32,
+    /// The direction of the road at the marker (1..4).
+    pub direction: u8,
+    /// The rectangle of the zone of the pavement (`gmp_map_zone`).
+    ///
+    /// A pedestrian that stands **in** the zone decides to take the bus
+    /// (`Ped::EnterPublicTransport_45EE70` walks the zones at the position
+    /// of the ped).
+    pub zone_x: u8,
+    pub zone_y: u8,
+    pub zone_w: u8,
+    pub zone_h: u8,
+}
+
+impl BusStop {
+    /// Whether the tile stands in the zone of the pavement.
+    fn zone_contains(&self, x: i32, y: i32) -> bool {
+        x >= self.zone_x as i32
+            && y >= self.zone_y as i32
+            && x < self.zone_x as i32 + self.zone_w as i32
+            && y < self.zone_y as i32 + self.zone_h as i32
+    }
+}
+
+/// The bus of the level (`PublicTransport::mBus`).
+#[derive(Debug, Default)]
+pub(in crate::renderer) struct Bus {
+    /// The index of the car of the bus in the cars of the world.
+    car: Option<usize>,
+    /// The phase of the stop sequence.
+    phase: u8,
+    /// The ticks that are left of the phase.
+    timer: u32,
+    /// The number of passengers in the bus.
+    passengers: u32,
+    /// The stop the bus stands at.
+    at: Option<usize>,
+    /// The ticks nobody has seen the bus.
+    unseen: u32,
+}
+
+/// The bus stops of the level and the bus that serves them.
+#[derive(Debug, Default)]
+pub(in crate::renderer) struct Transport {
+    /// The bus stops of the level.
+    stops: Vec<BusStop>,
+    /// The bus of the level.
+    bus: Bus,
+    /// The ticks until a new bus may appear.
+    spawn_delay: u32,
+}
+
+impl Transport {
+    /// The bus stops of the level.
+    pub(in crate::renderer) fn stops(&self) -> &[BusStop] {
+        &self.stops
+    }
+
+    /// The phase of the stop of the bus.
+    pub(in crate::renderer) fn phase(&self) -> u8 {
+        self.bus.phase
+    }
+
+    /// The index of the car of the bus, when there is one.
+    #[allow(dead_code)]
+    pub(in crate::renderer) fn car_index(&self) -> Option<usize> {
+        self.bus.car
+    }
+
+    /// The number of passengers in the bus.
+    #[allow(dead_code)]
+    pub(in crate::renderer) fn passengers(&self) -> u32 {
+        self.bus.passengers
+    }
+}
+
+impl MapRenderer {
+    /// The bus stops of the level: the zones of the type
+    /// [`crate::map::BUS_STOP_ZONE_TYPE`] with the markers on the road.
+    ///
+    /// `PublicTransport::SetupTrainAndBusStops_576890` looks for a road at
+    /// the four sides of the zone and puts the marker on it: the north first,
+    /// then the east, the south and the west.  The west moves only half a
+    /// tile west, the other three a whole tile.
+    pub fn set_bus_stops(&mut self, zones: &[crate::map::GmpZone], map: &GmpMap) {
+        self.transport.stops = zones
+            .iter()
+            .filter(|zone| zone.zone_type == crate::map::BUS_STOP_ZONE_TYPE)
+            .filter_map(|zone| Self::bus_stop_of(zone, map))
+            .collect();
+    }
+
+    /// The marker of one zone of a bus stop.
+    fn bus_stop_of(zone: &crate::map::GmpZone, map: &GmpMap) -> Option<BusStop> {
+        let (x, y) = (zone.x as f32, zone.y as f32);
+        // The level of the block of the zone (`FindHighestBlockForCoord`).
+        let (level, _) = map.highest_block_at(zone.x as i32, zone.y as i32)?;
+        let zpos = map.ground_z(x, y)?;
+        let road = |dx: i32, dy: i32| {
+            map.block_at(zone.x as i32 + dx, zone.y as i32 + dy, level)
+                .is_some_and(|block| block.block_type() == BlockType::Road)
+        };
+        // The marker sits on the road, in the middle of the tile
+        // (`kFpHalf + xpos`).
+        let (marker_x, marker_y) = if road(0, -1) {
+            (x, y - 1.0)
+        } else if road(1, 0) {
+            (x + 1.0, y)
+        } else if road(0, 1) {
+            (x, y + 1.0)
+        } else if road(-1, 0) {
+            (x - 0.5, y)
+        } else {
+            return None;
+        };
+        let marker_x = marker_x + 0.5;
+        let marker_y = marker_y + 0.5;
+        let direction = self_road_arrow(map, marker_x, marker_y)?;
+        Some(BusStop {
+            x: marker_x,
+            y: marker_y,
+            z: zpos + 1.0,
+            direction,
+            zone_x: zone.x,
+            zone_y: zone.y,
+            zone_w: zone.w,
+            zone_h: zone.h,
+        })
+    }
+
+    /// The stop sequence of the bus, the customers at the stops and the
+    /// passengers that get in and out (`PublicTransport::BusesService`).
+    ///
+    /// The bus is a car of the world that the AI of the traffic drives
+    /// ([`MapRenderer::move_traffic`]); this service decides when it halts
+    /// and when it drives on, and it moves the customers.
+    pub(super) fn service_bus(&mut self, map: &GmpMap) {
+        if self.transport.stops.is_empty() {
+            return;
+        }
+        self.spawn_bus(map);
+        let Some(car) = self.transport.bus.car else {
+            return;
+        };
+        // Nobody has seen the bus for a while: it is gone and a new one
+        // comes (`mBus.mCarriages[0]->GetLastSeenTimer() > 200`).
+        let seen = self.player.as_ref().is_some_and(|player| {
+            let car = &self.parked_cars[car];
+            ((car.x - player.x).powi(2) + (car.y - player.y).powi(2)).sqrt()
+                <= super::traffic::drive::TRAFFIC_DESPAWN_DISTANCE
+        });
+        if seen {
+            self.transport.bus.unseen = 0;
+        } else {
+            self.transport.bus.unseen += 1;
+            if self.transport.bus.unseen > BUS_GONE_TICKS {
+                self.remove_car(car);
+                self.transport.bus = Bus::default();
+                self.transport.spawn_delay = BUS_SPAWN_DELAY;
+                return;
+            }
+        }
+        self.service_bus_phases(map, car);
+        self.service_bus_customers(map, car);
+    }
+
+    /// The bus appears at a bus stop that is on the screen.
+    ///
+    /// `PublicTransport::BusesService_5793A0` waits for a bus stop the
+    /// player can see and spawns the bus on the road next to it, in the
+    /// direction of the green arrow.
+    fn spawn_bus(&mut self, map: &GmpMap) {
+        if self.transport.bus.car.is_some() {
+            return;
+        }
+        if self.transport.spawn_delay > 0 {
+            self.transport.spawn_delay -= 1;
+            return;
+        }
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        let stop = self
+            .transport
+            .stops
+            .iter()
+            .enumerate()
+            .find(|(_, stop)| {
+                // `Game::IsPointOnScreen_4B9330` takes the x and the y of the
+                // point and looks at the height of the camera, so the marker
+                // is measured at the height of the player and not at its own.
+                self.point_on_screen(stop.x, stop.y, player.z)
+                    && ((stop.x - player.x).powi(2) + (stop.y - player.y).powi(2)).sqrt() < 64.0
+            })
+            .map(|(index, _)| index);
+        let Some(stop) = stop else {
+            return;
+        };
+        let stop = self.transport.stops[stop];
+        let _ = map;
+        let car_index = self.parked_cars.len();
+        let max_speed = self.model_physics.max_speed(BUS as u8).unwrap_or(0.2);
+        let (_, speed) = self.traffic_speed_of(max_speed);
+        let info = self.car_info_of(BUS as u8);
+        let physics = self.new_traffic_physics(
+            BUS,
+            info.as_ref()
+                .map(|info| info.w as f32 / 128.0)
+                .unwrap_or(0.4),
+            info.as_ref()
+                .map(|info| info.h as f32 / 128.0)
+                .unwrap_or(0.4),
+        );
+        let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
+        let sprite = info
+            .as_ref()
+            .and_then(|info| {
+                self.sty_file.parse_sprite(
+                    &self.pal_data,
+                    bases[0] as usize + info.sprite as usize,
+                    crate::sty::SpritePalette::Own,
+                )
+            })
+            .unwrap_or_else(|| crate::sty::StySprite {
+                width: 32,
+                height: 32,
+                pixels: vec![255; 32 * 32 * 4],
+            });
+        let mut physics = physics;
+        let angle = super::traffic::arrows::angle_of_direction(stop.direction);
+        physics.place(stop.x, stop.y, angle);
+        physics.z = stop.z;
+        self.parked_cars.push(super::traffic::ParkedCarSprite {
+            model: BUS,
+            x: stop.x,
+            y: stop.y,
+            z: stop.z,
+            rotation: angle,
+            remap: 0,
+            half_w: info
+                .as_ref()
+                .map(|info| info.w as f32 / 128.0)
+                .unwrap_or(0.4),
+            half_h: info
+                .as_ref()
+                .map(|info| info.h as f32 / 128.0)
+                .unwrap_or(0.4),
+            enterable: true,
+            sprite,
+            texture: None,
+            damage_sprite: None,
+            damage_texture: None,
+            traffic: Some(super::traffic::TrafficState::new(
+                stop.direction,
+                speed,
+                0.0,
+            )),
+            hijacked: false,
+            kind: super::traffic::CarKind::Recycled,
+            driver: None,
+            damage: crate::cars::CarDamage::new(),
+            flags: 0,
+            alarm: crate::cars::alarm::CarAlarm::new(),
+            fire: None,
+            is_wreck: false,
+            doors: crate::cars::doors::CarDoors::new(2),
+            physics: Some(physics),
+            engine_status: crate::cars::engine::EngineStatus::new(),
+            horn: crate::cars::horn::Horn::new(),
+            emergency_lights: false,
+            trailer_link: None,
+            scale: 1.0,
+            cargo: None,
+            last_speed: 0.0,
+        });
+        self.transport.bus = Bus {
+            car: Some(car_index),
+            phase: phase::DRIVING,
+            timer: 0,
+            passengers: 0,
+            at: None,
+            unseen: 0,
+        };
+    }
+
+    /// The stop sequence of the bus (`PublicTransport::BusesService_5793A0`).
+    fn service_bus_phases(&mut self, map: &GmpMap, car: usize) {
+        let bus = &mut self.transport.bus;
+        if bus.phase == phase::DRIVING {
+            // The bus drives: it stops when it comes to a marker.
+            let (x, y) = {
+                let car = &self.parked_cars[car];
+                (car.x, car.y)
+            };
+            let at = self.transport.stops.iter().position(|stop| {
+                ((stop.x - x).powi(2) + (stop.y - y).powi(2)).sqrt() < STOP_DISTANCE
+            });
+            if let Some(at) = at {
+                bus.phase = phase::HALT;
+                bus.timer = HALT_TICKS;
+                bus.at = Some(at);
+            }
+            return;
+        }
+        bus.timer = bus.timer.saturating_sub(1);
+        if bus.timer > 0 {
+            return;
+        }
+        match bus.phase {
+            phase::HALT => {
+                bus.phase = phase::DOORS_OPEN;
+                bus.timer = DOORS_TICKS;
+                // `mBus.mCarriages[0]->OpenAllDoors()`.
+                self.parked_cars[car].doors.open_all();
+            }
+            phase::DOORS_OPEN => {
+                bus.phase = phase::BOARDING;
+                bus.timer = BOARD_TICKS;
+            }
+            phase::BOARDING => {
+                bus.phase = phase::DOORS_CLOSE;
+                bus.timer = DOORS_TICKS;
+                // `mBus.mCarriages[0]->CloseAllDoors()`.
+                self.parked_cars[car].doors.close_all();
+            }
+            phase::DOORS_CLOSE => {
+                bus.phase = phase::RESUME;
+                bus.timer = DOORS_TICKS;
+            }
+            _ => {
+                bus.phase = phase::DRIVING;
+                bus.timer = 0;
+                bus.at = None;
+            }
+        }
+        let _ = map;
+    }
+
+    /// The customers at the stops and the passengers that get in
+    /// (`Ped::EnterPublicTransport_45EE70`).
+    fn service_bus_customers(&mut self, map: &GmpMap, car: usize) {
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        let (px, py) = (player.x, player.y);
+        let _ = map;
+        // The peds that walk at a bus stop decide to take the bus: a roll in
+        // ten, at most five customers, and the bus must not be full.
+        let customers = self
+            .peds
+            .iter()
+            .filter(|ped| ped.kind == PedKind::BusCustomer)
+            .count();
+        if customers < MAX_CUSTOMERS && self.transport.bus.passengers < BUS_CAPACITY {
+            for stop in &self.transport.stops {
+                // The stop is only interesting when the player can see it.
+                if !self.point_on_screen(stop.x, stop.y, player.z) {
+                    continue;
+                }
+                let near: Option<usize> = self.peds.iter().position(|ped| {
+                    ped.kind != PedKind::BusCustomer
+                        && ped.dead_timer == 0
+                        && stop.zone_contains(ped.x.floor() as i32, ped.y.floor() as i32)
+                        && (ped.x - px).powi(2) + (ped.y - py).powi(2) < 3600.0
+                });
+                let Some(index) = near else {
+                    continue;
+                };
+                // `gRng.get_int(100) > 90`: one in ten.
+                if self.ped_rng.int(100) <= CUSTOMER_ROLL {
+                    continue;
+                }
+                self.peds[index].kind = PedKind::BusCustomer;
+                self.peds[index].bus_stop = Some(
+                    self.transport
+                        .stops
+                        .iter()
+                        .position(|s| s == stop)
+                        .unwrap_or(0),
+                );
+                break;
+            }
+        }
+        // The customers get in when the doors of the bus are open.
+        if self.transport.bus.phase != phase::BOARDING {
+            return;
+        }
+        let station = self.transport.bus.at;
+        let Some(station) = station else {
+            return;
+        };
+        let stop = self.transport.stops[station];
+        let bus = {
+            let car = &self.parked_cars[car];
+            (car.x, car.y)
+        };
+        let mut boarders: Vec<usize> = self
+            .peds
+            .iter()
+            .enumerate()
+            .filter(|(_, ped)| {
+                ped.kind == PedKind::BusCustomer
+                    && (ped.x - stop.x).powi(2) + (ped.y - stop.y).powi(2) < 4.0
+                    && (ped.x - bus.0).powi(2) + (ped.y - bus.1).powi(2)
+                        < BOARD_DISTANCE * BOARD_DISTANCE
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for index in boarders.drain(..) {
+            self.peds.remove(index);
+            self.transport.bus.passengers += 1;
+        }
+    }
+
+    /// The stops the bus serves.
+    pub fn bus_stops(&self) -> &[BusStop] {
+        self.transport.stops()
+    }
+
+    /// The phase of the stop of the bus (`PublicTransport::mBus::mStopPhase`).
+    ///
+    /// 0 = the bus drives, 12 = it halts, 5 = the doors open, 13 = the
+    /// passengers get in, 9 = the doors close, 14 = it drives on.
+    #[allow(dead_code)]
+    pub(in crate::renderer) fn transport_phase(&self) -> u8 {
+        self.transport.phase()
+    }
+}
+
+/// The arrow of the road at the point.
+fn self_road_arrow(map: &GmpMap, x: f32, y: f32) -> Option<u8> {
+    // The arrows of the block the point stands on.
+    let (level, block) = map.highest_block_at(x.floor() as i32, y.floor() as i32)?;
+    let _ = level;
+    if block.block_type() != BlockType::Road {
+        return None;
+    }
+    let arrows = block.arrows;
+    if arrows == 0 {
+        return None;
+    }
+    // The first arrow of the block.
+    Some(
+        [
+            super::traffic::arrows::ROAD_UP,
+            super::traffic::arrows::ROAD_DOWN,
+            super::traffic::arrows::ROAD_RIGHT,
+            super::traffic::arrows::ROAD_LEFT,
+        ]
+        .into_iter()
+        .find(|arrow| arrows & arrow_bit(*arrow) != 0)
+        .unwrap_or(super::traffic::arrows::ROAD_UP),
+    )
+}
+
+/// The bit of an arrow in the arrows byte.
+fn arrow_bit(arrow: u8) -> u8 {
+    match arrow {
+        2 => 0x01,
+        3 => 0x02,
+        4 => 0x04,
+        _ => 0x04,
+    }
+}

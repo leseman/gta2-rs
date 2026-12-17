@@ -923,7 +923,10 @@ impl MapRenderer {
 
     /// The speed of a traffic car with the given top speed
     /// (`GetRandomTrafficSpeed_583750`).
-    fn traffic_speed_of(&mut self, max_speed: f32) -> (TrafficSpeedBand, f32) {
+    pub(in crate::renderer) fn traffic_speed_of(
+        &mut self,
+        max_speed: f32,
+    ) -> (TrafficSpeedBand, f32) {
         let band = speed_band(max_speed);
         let (lo, hi) = band.range();
         let roll = self.traffic_rng.int(100) as f32 / 100.0;

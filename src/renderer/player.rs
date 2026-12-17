@@ -202,6 +202,13 @@ pub struct Player {
     pub(super) attacking: bool,
     /// The ped's health (0..=100, `Ped::field_216_health`).
     pub health: u32,
+    /// The shock of the ped on an electrified floor (`Ped::mShockCounter`).
+    ///
+    /// Three a tick while the ped stands on a floor of the electrified
+    /// group (the railway tracks), one away otherwise; the ped is
+    /// electrocuted when it reaches
+    /// [`super::electric::ELECTROCUTION_THRESHOLD`].
+    pub(super) shock: u32,
     /// The number of steps the ped has taken.
     ///
     /// A step is taken on frames 0 and 3 of the walking and running
@@ -295,6 +302,7 @@ impl Player {
             y,
             z,
             angle,
+            shock: 0,
             standing: sprites.standing.into_iter().map(PlayerFrame::new).collect(),
             walk: sprites.walk.into_iter().map(PlayerFrame::new).collect(),
             run: sprites.run.into_iter().map(PlayerFrame::new).collect(),

@@ -39,6 +39,8 @@ pub(in crate::game) enum WorldSfx {
     FlameThrower,
     /// The shot of a water cannon.
     WaterCannon,
+    /// A person that is electrocuted.
+    Electrocuted,
     /// The shot of a tazer.
     Tazer,
     /// The sound of an arm bomb.
@@ -181,6 +183,7 @@ impl WorldSfx {
         WorldSfx::RocketLauncher,
         WorldSfx::FlameThrower,
         WorldSfx::WaterCannon,
+        WorldSfx::Electrocuted,
         WorldSfx::Tazer,
         WorldSfx::ArmBomb,
         WorldSfx::RocketLaunchFail,
@@ -277,6 +280,7 @@ impl WorldSfx {
             WorldSfx::WaterCannon => 317,
             WorldSfx::Tazer => 318,
             WorldSfx::ArmBomb => 319,
+            WorldSfx::Electrocuted => 58,
             WorldSfx::RocketLaunchFail => 171,
             WorldSfx::SmallExplosion => 186,
             WorldSfx::MediumExplosion => 187,

@@ -138,6 +138,13 @@ pub(super) enum PedKind {
     Elvis,
     /// The one walking cop (`graphic_type::cop_2`, `ped_remap_blue_police`).
     Cop,
+    /// A customer of the bus (`ped_ocupation_enum::bus_customer_8`).
+    ///
+    /// A pedestrian that stands at a bus stop decides once in ten to take the
+    /// bus (`Ped::EnterPublicTransport_45EE70`); it walks to its stop and
+    /// waits there until it gets into the bus or the bus drives on.  It wears
+    /// the look of an ordinary pedestrian.
+    BusCustomer,
     /// The driver of a car that the player took away from him
     /// (`PedManager::SpawnRunAwayGuy`).
     ///
@@ -306,6 +313,18 @@ pub(super) struct Ped {
     /// A ped dies when health reaches 0.  The body stays on the ground for
     /// `PED_BODY_TIME` ticks before being removed.
     pub(super) health: u32,
+    /// The bus stop the customer of the bus waits at.
+    ///
+    /// `Ped::EnterPublicTransport_45EE70` gives the ped the objective
+    /// `enter_bus_30`; the rebuild keeps the place of its stop here and
+    /// `MapRenderer::service_bus_customer` walks the ped to it.
+    pub(super) bus_stop: Option<usize>,
+    /// The shock of the ped on an electrified floor (`Ped::mShockCounter`).
+    ///
+    /// Three a tick while the ped stands on a floor of the electrified
+    /// group, one away otherwise; the ped is electrocuted when it reaches
+    /// [`super::electric::ELECTROCUTION_THRESHOLD`].
+    pub(super) shock: u32,
     /// Ticks the dead body remains on the ground before being deallocated.
     /// Zero when the ped is alive.
     pub(super) dead_timer: u32,
@@ -810,6 +829,27 @@ impl MapRenderer {
             return;
         }
         self.spawn_peds(map);
+        // The water drowns the pedestrians that stand in it
+        // (`Char::DrownPed`): they are not supposed to walk into the water -
+        // the movement is blocked by it - but a ped that is pushed into it,
+        // or that a bug or a script puts there, dies like the player does.
+        let drowned: Vec<usize> = self
+            .peds
+            .iter()
+            .enumerate()
+            .filter(|(_, ped)| ped.dead_timer == 0 && self.is_water(map, ped.x, ped.y, ped.z))
+            .map(|(index, _)| index)
+            .collect();
+        for index in drowned {
+            // The water is an instant death: the health goes to zero, so the
+            // body is left behind like after every other death
+            // (`PED_BODY_TIME`).
+            let ped = &mut self.peds[index];
+            ped.health = 0;
+            if ped.dead_timer == 0 {
+                ped.dead_timer = PED_BODY_TIME;
+            }
+        }
 
         // Collect ped positions before moving any of them, so that the
         // collision check does not borrow `self.peds` mutably and immutably
@@ -839,6 +879,29 @@ impl MapRenderer {
             let repelled = ped.repulsion > 0;
             if repelled {
                 ped.repulsion -= 1;
+            }
+            // A customer of the bus walks to its stop and waits there
+            // (`Ped::EnterPublicTransport_45EE70`, the objective
+            // `enter_bus_30`): it does not choose a new behaviour while it
+            // waits for the bus.
+            let waiting = ped.bus_stop.is_some();
+            if waiting {
+                let stop = self.transport.stops()[ped.bus_stop.unwrap_or_default()];
+                let distance = ((ped.x - stop.x).powi(2) + (ped.y - stop.y).powi(2)).sqrt();
+                if distance < 0.4 {
+                    // The customer stands and waits
+                    // (`ped_state_1::standing`).
+                    ped.state = 7;
+                    continue;
+                }
+                // The customer walks to its stop.
+                ped.state = 3; // walking
+                ped.angle = angle_between((ped.x, ped.y), (stop.x, stop.y));
+                let step = ped_speed(ped.state);
+                let (sin, cos) = ped.angle.to_radians().sin_cos();
+                ped.x += sin * step;
+                ped.y += cos * step;
+                continue;
             }
             // The driver of a car that the player took runs away from the
             // car (`threat_reaction_enum::run_away_3`).  He runs until he is
@@ -1162,6 +1225,18 @@ impl MapRenderer {
             PedKind::CarThief => (PED_GRAPHIC_CIVILIAN, PED_REMAP_CAR_THIEF, false),
             PedKind::Elvis => (PED_GRAPHIC_CHARACTER, PED_REMAP_ELVIS, true),
             PedKind::Cop => (PED_GRAPHIC_COP, 0, false),
+            // A customer of the bus looks like an ordinary pedestrian: the
+            // engine keeps its type `dummy_3` and its civilian art, and only
+            // its occupation is `bus_customer_8`.
+            PedKind::BusCustomer => {
+                let mut remap = self.ped_rng.int(25) as u8;
+                if remap < 4 {
+                    remap += 18;
+                } else {
+                    remap += 27;
+                }
+                (PED_GRAPHIC_CIVILIAN, remap, false)
+            }
             // The remap of the gang and the art of the characters; the gang
             // dummies after four of them wear the same.
             PedKind::Gang => (
@@ -1205,6 +1280,8 @@ impl MapRenderer {
             kind,
             elvis_leader: false,
             health: 100,
+            shock: 0,
+            bus_stop: None,
             dead_timer: 0,
             anim: FrameAnim::new(),
             state: 1,
@@ -1268,6 +1345,8 @@ impl MapRenderer {
             kind,
             elvis_leader: false,
             health: 100,
+            shock: 0,
+            bus_stop: None,
             dead_timer: 0,
             anim: FrameAnim::new(),
             // The driver runs (`Char::field_10_char_state`: 4 = run).
@@ -1305,6 +1384,8 @@ impl MapRenderer {
             kind: PedKind::Elvis,
             elvis_leader: true,
             health: 100,
+            shock: 0,
+            bus_stop: None,
             dead_timer: 0,
             anim: FrameAnim::new(),
             state: 1,
@@ -1326,6 +1407,8 @@ impl MapRenderer {
                 kind: PedKind::Elvis,
                 elvis_leader: false,
                 health: 100,
+                shock: 0,
+                bus_stop: None,
                 dead_timer: 0,
                 anim: FrameAnim::new(),
                 state: 1,

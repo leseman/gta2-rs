@@ -692,6 +692,7 @@ mod tests {
             (WorldSfx::RocketLauncher, "SFX_ROCKET_LAUNCHER"),
             (WorldSfx::FlameThrower, "SFX_FLAME_THROWER"),
             (WorldSfx::WaterCannon, "SFX_WATER_CANNON"),
+            (WorldSfx::Electrocuted, "SFX_ELECTROCUTED"),
             (WorldSfx::Tazer, "SFX_TAZER"),
             (WorldSfx::ArmBomb, "SFX_ARM_BOMB"),
             (WorldSfx::RocketLaunchFail, "SFX_ROCKET_LAUNCH_FAIL"),

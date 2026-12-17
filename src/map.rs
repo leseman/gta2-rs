@@ -62,6 +62,22 @@ pub struct GmpMap {
 /// nearest one.
 pub const RESTART_ZONE_TYPE: u8 = 16;
 
+/// The type of the zones of the bus stops (`gmp_zone_type::Bus_Stop_7`).
+///
+/// The maps put a zone of this type on the pavement of every bus stop: `wil`
+/// has six of them, `ste` nine and `bil` five.  The bus stop itself has no
+/// picture - the marker of the engine is an invisible object on the road
+/// (`objects::bus_stop_marker_129`).
+pub const BUS_STOP_ZONE_TYPE: u8 = 7;
+
+/// The type of the zones of the traffic lights (`gmp_zone_type::Traffic_light_2`).
+///
+/// The maps put a zone of this type around every crossroads that has lights:
+/// `wil` has seventy-two of them, `ste` thirty-three and `bil` eighty.  A
+/// zone of this type is the *rectangle of the crossroads*, and the light
+/// stands at its sides (`TrafficLights::CreateFromMapZones_5C2A80`).
+pub const TRAFFIC_LIGHT_ZONE_TYPE: u8 = 2;
+
 /// The type of the zones of the gangs (`gmp_zone_type::Gang_14`).
 ///
 /// The maps put zones of this type around the places of the gangs, and the

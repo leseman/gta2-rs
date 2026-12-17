@@ -152,6 +152,7 @@ impl MapRenderer {
             ref model_physics,
             route_graph,
             traffic_rng,
+            ref transport,
             ..
         } = self;
 
@@ -201,7 +202,7 @@ impl MapRenderer {
 
             // 1. The AI reads the map and writes the pedals and the
             //    steering wheel (`CarAI::UpdateDrivingAI_452DF0`).
-            let input = traffic_inputs(
+            let mut input = traffic_inputs(
                 &mut traffic,
                 &mut physics,
                 z,
@@ -227,6 +228,17 @@ impl MapRenderer {
             //    the fields of the physics itself and does not use the
             //    input path of the player
             //    (`CarPhysics::HandleUserInputs_55A860`).
+            //
+            // The bus halts while its doors are open: the engine calls
+            // `HaltAIDriving` and keeps the pedals at zero
+            // (`PublicTransport::BusesService_5793A0`, the phases 12 to 14).
+            let halting = transport.car_index() == Some(index)
+                && transport.phase() != crate::renderer::transport::phase::DRIVING;
+            if halting {
+                input.forward_gas = false;
+                input.foot_brake = true;
+                input.hand_brake = true;
+            }
             apply_inputs(&mut physics, input);
 
             // What the car stands on (`ProcessGroundCollisionAndSurfaceType`).

@@ -191,6 +191,19 @@ pub(super) fn load_map(
         .map(|scr| (scr.zone_sets(), scr.gangs(), scr.strings()))
         .unwrap_or_default();
     let gangs = crate::gangs::Gangs::of_level(&gmp_map.zones, &gang_infos, &string_names);
+    // The zones of the traffic lights and of the bus stops of the map.
+    let light_zones: Vec<crate::map::GmpZone> = gmp_map
+        .zones
+        .iter()
+        .filter(|zone| zone.zone_type == crate::map::TRAFFIC_LIGHT_ZONE_TYPE)
+        .cloned()
+        .collect();
+    let bus_stop_zones: Vec<crate::map::GmpZone> = gmp_map
+        .zones
+        .iter()
+        .filter(|zone| zone.zone_type == crate::map::BUS_STOP_ZONE_TYPE)
+        .cloned()
+        .collect();
     let ambient = scr_lighting.map(|s| s.ambient).unwrap_or(0.3);
     let shading_level = scr_lighting.map(|s| s.shading_level).unwrap_or(15);
 
@@ -286,6 +299,12 @@ pub(super) fn load_map(
     renderer.set_parked_cars(&parked_cars, &gmp_map);
     renderer.set_script_sounds(&script_sounds);
     renderer.set_gangs(gangs);
+    // The traffic lights of the level: the crossroads of the map
+    // (`TrafficLights::CreateFromMapZones_5C2A80`).
+    renderer.set_traffic_lights(&light_zones, &gmp_map);
+    // The bus stops of the level and the bus that serves them
+    // (`PublicTransport::SetupTrainAndBusStops_576890`).
+    renderer.set_bus_stops(&bus_stop_zones, &gmp_map);
 
     // Spawn the player at the scripted `PLAYER_PED` position (not the map
     // centre). `PLAYER_PED` is the authority for both position and facing.
@@ -611,6 +630,8 @@ impl GameApp {
         // The sounds of the cars that burn: every car that burns has its own
         // loop, and the sound goes on while the car burns.
         let mut car_burning_sounds = Vec::new();
+        // The places where a character was electrocuted.
+        let mut electrocutions = Vec::new();
         // The sounds of the sound objects of the level script: every object
         // has its own loop.
         let mut script_sounds = Vec::new();
@@ -714,6 +735,9 @@ impl GameApp {
                 air_brake_sounds = renderer.take_air_brake_sounds();
                 crash_sound = renderer.take_crash_sound();
                 splash = renderer.take_splash();
+                // The places where a character was electrocuted on the
+                // railway tracks of the level.
+                electrocutions = renderer.take_electrocutions();
             }
         }
 
@@ -814,6 +838,14 @@ impl GameApp {
         // stops (`sound_obj::HandleHeavyVehicleStopSound_417E30`).
         for sound in air_brake_sounds {
             self.play_world_sfx_volume(WorldSfx::AirBrakes, sound.volume);
+        }
+
+        // A character that was electrocuted on the railway tracks makes the
+        // sound of the electrocution (`sound_obj::HandlePedVoiceEvent`: the
+        // sound 58 `SFX_ELECTROCUTED`, the volume 40, heard up to thirty-five
+        // tiles).
+        for electrocution in electrocutions {
+            self.play_world_sfx_volume(WorldSfx::Electrocuted, electrocution.volume);
         }
 
         // The crash of the cars makes the sound of the collision: the sound

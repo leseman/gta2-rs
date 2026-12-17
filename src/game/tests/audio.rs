@@ -379,3 +379,54 @@ fn the_levels_come_with_their_gangs_and_their_zone_info() {
         );
     }
 }
+
+/// The levels come with the traffic lights of their crossroads.
+///
+/// `TrafficLights::CreateFromMapZones_5C2A80` gives every zone of the type
+/// 2 (`Traffic_light_2`) a light when at least one of its sides has a road:
+/// `wil` has seventy-two of the zones, `ste` thirty-three and `bil` eighty.
+#[test]
+fn the_levels_come_with_their_traffic_lights() {
+    for area in 0..3usize {
+        let game_root = game_root();
+        let (renderer, _, _) =
+            load_map(&game_root, MapSelection::area(area), false).expect("the level loads");
+        let lights = renderer.traffic_lights();
+        assert!(
+            !lights.is_empty(),
+            "area {area}: the level has traffic lights"
+        );
+    }
+}
+
+/// The levels come with the bus stops of their pavements.
+///
+/// `PublicTransport::SetupTrainAndBusStops_576890` turns every zone of the
+/// type 7 (`Bus_Stop_7`) into a marker on the road next to the pavement:
+/// `wil` has six of the zones, `ste` nine and `bil` five.  A zone whose four
+/// sides have no road gets no marker.
+#[test]
+fn the_levels_come_with_their_bus_stops() {
+    for area in 0..3usize {
+        let game_root = game_root();
+        let (renderer, _, _) =
+            load_map(&game_root, MapSelection::area(area), false).expect("the level loads");
+        let stops = renderer.bus_stops();
+        assert!(
+            !stops.is_empty(),
+            "area {area}: the level has bus stops ({})",
+            stops.len()
+        );
+        // Every marker stands on a road, in the middle of a tile.
+        for stop in stops {
+            assert!(
+                (0.0..256.0).contains(&stop.x) && (0.0..256.0).contains(&stop.y),
+                "area {area}: the stop is on the map"
+            );
+            assert!(
+                (1..=4).contains(&stop.direction),
+                "area {area}: the stop has a road direction"
+            );
+        }
+    }
+}

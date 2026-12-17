@@ -50,6 +50,7 @@ mod car_response;
 mod car_standing;
 mod car_sweep;
 mod combat;
+mod electric;
 mod hud;
 mod lighting;
 mod mesh;
@@ -59,6 +60,8 @@ mod powerups;
 mod skid;
 mod sounds;
 mod traffic;
+mod traffic_lights;
+mod transport;
 
 pub use self::camera::MapCamera;
 use self::car::{can_be_entered_by_ped, CAR_ENTER_SPEED, CAR_NEARLY_STOPPED};
@@ -506,6 +509,22 @@ pub struct MapRenderer {
     pub(in crate::renderer) car_burning_sounds: Vec<(usize, crate::cars::car_sounds::CarFireSound)>,
     /// The sound objects of the level script (`SOUND` / `CREATE_SOUND`).
     pub(in crate::renderer) script_sounds: sounds::ScriptSounds,
+    /// The places where a character was electrocuted since
+    /// [`MapRenderer::take_electrocutions`] was called: the electrified
+    /// floors of the level (`tile_spec::electrified_floor`).
+    pub(in crate::renderer) electrocutions: electric::Electrocutions,
+    /// The bus stops of the level and the bus that serves them
+    /// (`PublicTransport`, reG2 `Source/PublicTransport.cpp`).
+    pub(in crate::renderer) transport: transport::Transport,
+    /// The traffic lights of the level: the zones of the type
+    /// [`crate::map::TRAFFIC_LIGHT_ZONE_TYPE`] with the headlights of their
+    /// sides (`TrafficLights`, reG2 `Source/TrafficLights.cpp`).
+    pub(in crate::renderer) traffic_lights: Vec<traffic_lights::TrafficLight>,
+    /// The phase of the traffic lights of the level
+    /// (`TrafficLights::mPhase`).
+    pub(in crate::renderer) traffic_light_phase: u8,
+    /// The ticks that are left of the phase (`TrafficLights::mTimer`).
+    pub(in crate::renderer) traffic_light_timer: u8,
     /// The sounds of the objects of the script of this tick: the object and
     /// its sound.
     ///
@@ -578,6 +597,8 @@ impl MapRenderer {
         Ok(Self {
             sty_file,
             gangs: crate::gangs::Gangs::default(),
+            transport: transport::Transport::default(),
+            electrocutions: Vec::new(),
             hud_font,
             tiles,
             texture_cache: TileTextureCache::new(),
@@ -641,6 +662,9 @@ impl MapRenderer {
             car_alarm_sounds: Vec::new(),
             car_burning_sounds: Vec::new(),
             script_sounds: sounds::ScriptSounds::new(),
+            traffic_lights: Vec::new(),
+            traffic_light_phase: traffic_lights::phase::NORTH_SOUTH_GREEN,
+            traffic_light_timer: traffic_lights::PHASE_TIMERS[1],
             script_sound_list: Vec::new(),
             script_sound_events: Vec::new(),
             crash_sounds: Vec::new(),
@@ -1651,6 +1675,15 @@ impl MapRenderer {
         &self.car_burning_sounds
     }
 
+    /// The places where a character was electrocuted since this was called.
+    ///
+    /// The sound of the electrocution is played there
+    /// (`sound_obj::HandlePedVoiceEvent`: the sound 58 `SFX_ELECTROCUTED`,
+    /// the volume 40, heard up to thirty-five tiles).
+    pub fn take_electrocutions(&mut self) -> electric::Electrocutions {
+        std::mem::take(&mut self.electrocutions)
+    }
+
     /// The sound of the crash of the cars since this was called.
     ///
     /// The engine plays the sound of the crash that is nearest to the player
@@ -1874,6 +1907,16 @@ impl MapRenderer {
             // The sound objects of the level script are serviced on the
             // logic tick as well (`sound_obj::ProcessEffectOnlyObject`).
             self.script_sounds_of_tick();
+            // The traffic lights of the level change with the clock of the
+            // game (`TrafficLights::TrafficLightsService_5C2950`).
+            self.service_traffic_lights();
+            // The characters that stand on the electrified floors - the
+            // railway tracks of the maps - take a shock
+            // (`Char::Update_54C1A0`).
+            self.service_electric_floors(gmp_map);
+            // The bus stops of the level and the bus that serves them
+            // (`PublicTransport::BusesService_5793A0`).
+            self.service_bus(gmp_map);
 
             // The power-ups wear off: their timers run down with the clock
             // of the game.  The timers run while the player is in a car as
@@ -2065,6 +2108,11 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         car_alarm_sounds: Vec::new(),
         car_burning_sounds: Vec::new(),
         script_sounds: sounds::ScriptSounds::new(),
+        transport: transport::Transport::default(),
+        electrocutions: Vec::new(),
+        traffic_lights: Vec::new(),
+        traffic_light_phase: traffic_lights::phase::NORTH_SOUTH_GREEN,
+        traffic_light_timer: traffic_lights::PHASE_TIMERS[1],
         script_sound_list: Vec::new(),
         script_sound_events: Vec::new(),
         crash_sounds: Vec::new(),

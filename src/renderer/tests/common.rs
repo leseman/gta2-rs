@@ -449,6 +449,11 @@ pub(super) fn bare_renderer() -> MapRenderer {
         traffic_counter: 0,
         traffic_models: TrafficModels::default(),
         gangs: crate::gangs::Gangs::default(),
+        electrocutions: Vec::new(),
+        transport: Default::default(),
+        traffic_lights: Vec::new(),
+        traffic_light_phase: 1,
+        traffic_light_timer: 100,
         model_physics: crate::cars::CarInfoTable::default(),
         route_graph: crate::map::RouteGraph::default(),
         wanted_level: 0,
@@ -487,6 +492,12 @@ pub(super) fn bare_renderer() -> MapRenderer {
         frame_dt: 1.0 / 60.0,
     }
 }
+
+/// The tile of the electrified floor in the styles of the game.
+///
+/// The `SPEC` section of `wil.sty` puts the tiles of the railway tracks in
+/// the group 5 (`tile_spec::electrified_floor`).
+pub(super) const ELECTRIFIED_TILE: u16 = 332;
 
 /// The tile of the water in the styles of the game.
 ///
@@ -584,6 +595,8 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         kind: PedKind::Dummy,
         elvis_leader: false,
         health: 100,
+        shock: 0,
+        bus_stop: None,
         dead_timer: 0,
         anim: FrameAnim::new(),
         state: 1,
@@ -1259,4 +1272,29 @@ pub(super) fn test_car_physics() -> crate::cars::CarPhysics {
     let model = handling_of(13);
     let info = crate::cars::CarInfo::calculate(&model, 32, 64, 20, -14);
     crate::cars::CarPhysics::new(&model, info, true)
+}
+
+/// A map with an electrified floor: the railway tracks of the maps are the
+/// tiles of the `SPEC` group 5 (`tile_spec::electrified_floor`).
+pub(super) fn track_map(track: &[(i32, i32)]) -> GmpMap {
+    let mut map = walkable_flat_map();
+    // A block whose lid tile is in the electrified group of the style.
+    map.blocks.push(BlockInfo {
+        left: 1,
+        right: 2,
+        top: 3,
+        bottom: 4,
+        lid: ELECTRIFIED_TILE,
+        arrows: 0,
+        slope_type: 0x02, // pavement
+    });
+    let track_block = (map.blocks.len() - 1) as u16;
+    for &(x, y) in track {
+        map.columns[y as usize * 256 + x as usize] = Some(crate::map::Column {
+            height: 2,
+            offset: 1,
+            block_ids: vec![track_block],
+        });
+    }
+    map
 }
