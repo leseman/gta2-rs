@@ -267,6 +267,17 @@ pub(super) const PED_BODY_TIME: u32 = 400; // ~13 seconds at 30 Hz
 /// other when their centres are less than 0.2 tiles apart.
 pub(super) const PED_HALF_SIZE: f32 = 0.1;
 
+/// How far a ped looks ahead of itself before it walks into a tile.
+///
+/// `Char::UpdateWalking_54C7E0` moves the ped by a `radius` of three thirty
+/// seconds of a tile (`kFpThreeThirtySeconds` = 3/32) along its heading and
+/// asks `Char::CanMoveToTile_54C580` for the tile that point is in: the
+/// step is refused when the front of the ped would already stand in a tile
+/// that it cannot enter.  A ped whose centre is at a wall would otherwise
+/// have half of its body inside the wall, because the ped is 0.2 tiles
+/// wide (`gDummyW`, `kFpPoint2_678488`).
+pub(super) const PED_WALL_PADDING: f32 = 3.0 / 32.0;
+
 /// How far the driver of a car that the player took runs away from the
 /// car (`threat_reaction_enum::run_away_3`).
 ///
@@ -758,7 +769,15 @@ pub(super) fn ped_can_walk(
     if !(0.0..=255.0).contains(&nx) || !(0.0..=255.0).contains(&ny) {
         return false;
     }
-    if map.wall_blocks_move(px, py, nx, ny, pz) {
+    // `Char::UpdateWalking_54C7E0`: the front of the ped
+    // (`PED_WALL_PADDING` ahead of its centre) decides whether the tile
+    // ahead may be entered, so the ped keeps its body out of the walls.
+    let ahead_x = nx + dx * PED_WALL_PADDING;
+    let ahead_y = ny + dy * PED_WALL_PADDING;
+    if !(0.0..=255.0).contains(&ahead_x) || !(0.0..=255.0).contains(&ahead_y) {
+        return false;
+    }
+    if map.wall_blocks_move(px, py, ahead_x, ahead_y, pz) {
         return false;
     }
     if cars_block_move_index(cars, nx, ny, pz).is_some() {
@@ -887,7 +906,12 @@ impl MapRenderer {
             let waiting = ped.bus_stop.is_some();
             if waiting {
                 let stop = self.transport.stops()[ped.bus_stop.unwrap_or_default()];
-                let distance = ((ped.x - stop.x).powi(2) + (ped.y - stop.y).powi(2)).sqrt();
+                // The customer waits on the pavement of its stop
+                // (`Ped::EnterPublicTransport_45EE70`), not on the road: a
+                // customer that waits on the marker would stand in the way
+                // of the bus.
+                let (stop_x, stop_y) = stop.waiting_place();
+                let distance = ((ped.x - stop_x).powi(2) + (ped.y - stop_y).powi(2)).sqrt();
                 if distance < 0.4 {
                     // The customer stands and waits
                     // (`ped_state_1::standing`).
@@ -896,7 +920,7 @@ impl MapRenderer {
                 }
                 // The customer walks to its stop.
                 ped.state = 3; // walking
-                ped.angle = angle_between((ped.x, ped.y), (stop.x, stop.y));
+                ped.angle = angle_between((ped.x, ped.y), (stop_x, stop_y));
                 let step = ped_speed(ped.state);
                 let (sin, cos) = ped.angle.to_radians().sin_cos();
                 ped.x += sin * step;

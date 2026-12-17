@@ -1163,8 +1163,15 @@ impl MapRenderer {
         }
         self.parked_cars.remove(index);
         // The bus of the level keeps its place: the index of its car shifts
-        // with the cars that were before it.
-        if let Some(car) = self.transport.car_index_mut() {
+        // with the cars that were before it.  A bus that is gone (the
+        // traffic gave it up because it looked for the road for too long,
+        // or the level rebuilt the cars) releases the level
+        // (`PublicTransport::BusesService`: the level gets a new bus a
+        // hundred ticks later).
+        if self.transport.car_index() == Some(index) {
+            // The bus of the level is gone.
+            self.transport.release_bus();
+        } else if let Some(car) = self.transport.car_index_mut() {
             if *car > index {
                 *car -= 1;
             }

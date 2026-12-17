@@ -109,6 +109,20 @@ impl BusStop {
             && x < self.zone_x as i32 + self.zone_w as i32
             && y < self.zone_y as i32 + self.zone_h as i32
     }
+
+    /// The place on the pavement where the customers wait.
+    ///
+    /// `Ped::EnterPublicTransport_45EE70` gives the ped the objective
+    /// `enter_bus_30` on the pavement of the zone; the engine's customer
+    /// waits there and walks to the door of the bus when it arrives.  The
+    /// marker is on the road, so a customer that waited there would stand in
+    /// the way of the bus and of the traffic.
+    pub(super) fn waiting_place(&self) -> (f32, f32) {
+        (
+            self.zone_x as f32 + self.zone_w as f32 / 2.0,
+            self.zone_y as f32 + self.zone_h as f32 / 2.0,
+        )
+    }
 }
 
 /// The bus of the level (`PublicTransport::mBus`).
@@ -156,6 +170,13 @@ impl Transport {
         self.bus.car.as_mut()
     }
 
+    /// The bus of the level is gone: a new one comes a hundred ticks later
+    /// (`PublicTransport::BusesService_5793A0`, `sBusSpawnDelay = 100`).
+    pub(super) fn release_bus(&mut self) {
+        self.bus = Bus::default();
+        self.spawn_delay = BUS_SPAWN_DELAY;
+    }
+
     /// The index of the car of the bus, when there is one.
     pub(in crate::renderer) fn car_index(&self) -> Option<usize> {
         self.bus.car
@@ -185,7 +206,7 @@ impl MapRenderer {
     }
 
     /// The marker of one zone of a bus stop.
-    fn bus_stop_of(zone: &crate::map::GmpZone, map: &GmpMap) -> Option<BusStop> {
+    pub(super) fn bus_stop_of(zone: &crate::map::GmpZone, map: &GmpMap) -> Option<BusStop> {
         let (x, y) = (zone.x as f32, zone.y as f32);
         // The level of the block of the zone (`FindHighestBlockForCoord`).
         let (level, _) = map.highest_block_at(zone.x as i32, zone.y as i32)?;
@@ -233,7 +254,7 @@ impl MapRenderer {
             return;
         }
         self.spawn_bus(map);
-        let Some(car) = self.transport.bus.car else {
+        let Some(car) = self.bus_car() else {
             return;
         };
         // Nobody has seen the bus for a while: it is gone and a new one
@@ -249,8 +270,7 @@ impl MapRenderer {
             self.transport.bus.unseen += 1;
             if self.transport.bus.unseen > BUS_GONE_TICKS {
                 self.remove_car(car);
-                self.transport.bus = Bus::default();
-                self.transport.spawn_delay = BUS_SPAWN_DELAY;
+                self.transport.release_bus();
                 return;
             }
         }
@@ -267,10 +287,6 @@ impl MapRenderer {
         if self.transport.bus.car.is_some() {
             return;
         }
-        if self.transport.spawn_delay > 0 {
-            self.transport.spawn_delay -= 1;
-            return;
-        }
         let Some(player) = self.player.as_ref() else {
             return;
         };
@@ -280,11 +296,12 @@ impl MapRenderer {
             .iter()
             .enumerate()
             .find(|(_, stop)| {
-                // `Game::IsPointOnScreen_4B9330` takes the x and the y of the
-                // point and looks at the height of the camera, so the marker
-                // is measured at the height of the player and not at its own.
-                self.point_on_screen(stop.x, stop.y, player.z)
-                    && ((stop.x - player.x).powi(2) + (stop.y - player.y).powi(2)).sqrt() < 64.0
+                // `PublicTransport::GetBusStopOnScreen_579900` asks
+                // `Game::IsPointOnScreen_4B9330` for the **zone** of the stop
+                // (`pStation->mpZone->mX, mY`), not for its marker, and the
+                // look is at the height of the camera: the stop is measured
+                // at the height of the player.
+                self.point_on_screen(stop.zone_x as f32, stop.zone_y as f32, player.z)
             })
             .map(|(index, _)| index);
         let Some(stop) = stop else {
@@ -385,12 +402,17 @@ impl MapRenderer {
     /// Where the bus appears: a few tiles before the marker, on the road,
     /// the way `CarManager::SpawnBusAtValidRoadPosition_446FE0` walks along
     /// the road.
+    ///
+    /// The bus stands in **its own lane**: the walk goes back along the way
+    /// the bus drives (the opposite of the driving step of the direction),
+    /// and it only steps on tiles that carry the green arrow of the
+    /// direction, so the bus never appears against the traffic.
     fn bus_spawn_position(&self, map: &GmpMap, stop: &BusStop) -> (f32, f32, f32) {
-        let step = super::traffic::arrows::lane_step(stop.direction);
+        let (step_x, step_y) = drive_step(stop.direction);
         let (mut x, mut y) = (stop.x, stop.y);
         for _ in 0..3 {
-            let nx = x - step.0;
-            let ny = y - step.1;
+            let nx = x - step_x;
+            let ny = y - step_y;
             let road = map
                 .highest_block_at(nx.floor() as i32, ny.floor() as i32)
                 .is_some_and(|(_, block)| {
@@ -408,6 +430,21 @@ impl MapRenderer {
         (x, y, stop.z)
     }
 
+    /// The car of the bus, when the index still points at it.
+    ///
+    /// The cars of the world shift when one of them is removed, and the
+    /// index of the bus is moved with them (`MapRenderer::remove_car`); the
+    /// check is a belt and braces for the day a path is missed, so that a
+    /// stale index never reads a car that is not the bus.
+    fn bus_car(&self) -> Option<usize> {
+        let car = self.transport.bus.car?;
+        let is_bus = self
+            .parked_cars
+            .get(car)
+            .is_some_and(|car| car.model == BUS);
+        is_bus.then_some(car)
+    }
+
     /// The stop sequence of the bus (`PublicTransport::BusesService_5793A0`).
     fn service_bus_phases(&mut self, map: &GmpMap, car: usize) {
         let bus = &mut self.transport.bus;
@@ -417,6 +454,20 @@ impl MapRenderer {
                 let car = &self.parked_cars[car];
                 (car.x, car.y)
             };
+            // The bus has served a stop: it drives on and it only looks for
+            // the next marker when it has left the one it has just served.
+            // Without that a bus that stops on top of the marker would halt
+            // again and again, because the marker is under it while it
+            // stands.
+            if let Some(last) = bus.at {
+                if let Some(stop) = self.transport.stops.get(last) {
+                    if ((stop.x - x).powi(2) + (stop.y - y).powi(2)).sqrt() < STOP_DISTANCE {
+                        return;
+                    }
+                }
+                // The bus has left the stop.
+                bus.at = None;
+            }
             let at = self.transport.stops.iter().position(|stop| {
                 ((stop.x - x).powi(2) + (stop.y - y).powi(2)).sqrt() < STOP_DISTANCE
             });
@@ -455,7 +506,8 @@ impl MapRenderer {
             _ => {
                 bus.phase = phase::DRIVING;
                 bus.timer = 0;
-                bus.at = None;
+                // `bus.at` stays: the bus is leaving the stop it has served
+                // (see the arrival check above).
             }
         }
         let _ = map;
@@ -478,8 +530,9 @@ impl MapRenderer {
             .count();
         if customers < MAX_CUSTOMERS && self.transport.bus.passengers < BUS_CAPACITY {
             for stop in &self.transport.stops {
-                // The stop is only interesting when the player can see it.
-                if !self.point_on_screen(stop.x, stop.y, player.z) {
+                // The stop is only interesting when the player can see it:
+                // `IsPointOnScreen_4B9330` looks at the zone of the stop.
+                if !self.point_on_screen(stop.zone_x as f32, stop.zone_y as f32, player.z) {
                     continue;
                 }
                 let near: Option<usize> = self.peds.iter().position(|ped| {
@@ -550,6 +603,15 @@ impl MapRenderer {
     pub(in crate::renderer) fn transport_phase(&self) -> u8 {
         self.transport.phase()
     }
+}
+
+/// The step of a road direction: the way a car drives (tiles per step).
+///
+/// `ReturnAngleFromRoadDirection_4F7940` gives the angle of the direction
+/// and a car drives along its facing, so the step is `(sin, cos)` of it.
+fn drive_step(direction: u8) -> (f32, f32) {
+    let angle = super::traffic::arrows::angle_of_direction(direction).to_radians();
+    (angle.sin(), angle.cos())
 }
 
 /// The arrow of the road at the point.

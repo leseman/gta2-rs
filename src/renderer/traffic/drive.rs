@@ -223,6 +223,8 @@ impl MapRenderer {
                 index,
             );
 
+            let halting = transport.car_index() == Some(index)
+                && transport.phase() != crate::renderer::transport::phase::DRIVING;
             // 2. A car that looked for the road for too long is given up
             //    (`Car::mAbandoned`).
             if traffic.abandoned {
@@ -239,8 +241,6 @@ impl MapRenderer {
             // The bus halts while its doors are open: the engine calls
             // `HaltAIDriving` and keeps the pedals at zero
             // (`PublicTransport::BusesService_5793A0`, the phases 12 to 14).
-            let halting = transport.car_index() == Some(index)
-                && transport.phase() != crate::renderer::transport::phase::DRIVING;
             if halting {
                 input.forward_gas = false;
                 input.foot_brake = true;

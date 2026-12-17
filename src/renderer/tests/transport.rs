@@ -3,6 +3,7 @@
 use super::common::*;
 use crate::map::{GmpMap, GmpZone};
 use crate::renderer::traffic::arrows::BLOCK_ARROW_LEFT;
+use crate::renderer::MapRenderer;
 use crate::renderer::{PlayerInput, GAME_TICK};
 
 /// A map with a road and a bus stop on the pavement next to it.
@@ -202,4 +203,166 @@ fn a_ped_at_a_bus_stop_waits_for_the_bus() {
         }
     }
     assert!(customer, "a ped at the bus stop becomes a customer");
+}
+
+/// The bus drives on and on, and nothing explodes.
+///
+/// The bus is the bus of the level while `PublicTransport::mBus` points at
+/// its car: the traffic does not recycle it, the cars around it come and go
+/// and its own position in the list of the cars shifts with them.  A long
+/// run with the player walking towards the stop catches a stale index.
+#[test]
+fn the_bus_drives_on_and_on() {
+    let (map, zone) = bus_map();
+    let mut renderer = test_renderer();
+    renderer.screen_rect = ped_screen();
+    renderer.set_bus_stops(std::slice::from_ref(&zone), &map);
+    // The player walks to the bus stop from the south: the facing 180 is
+    // north, so the player walks towards the stop.
+    renderer.set_player(
+        128.5,
+        130.5,
+        2.0,
+        180.0,
+        jumping_player_sprites(),
+        Some(&map),
+    );
+
+    let mut stopped = 0;
+    for _ in 0..3_000 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        if renderer.transport_phase() != 0 {
+            stopped += 1;
+        }
+    }
+    assert!(stopped > 0, "the bus stopped at the stop");
+}
+
+/// The bus stands in its own lane, never against the traffic.
+///
+/// `CarManager::SpawnBusAtValidRoadPosition_446FE0` walks the road to find
+/// the place of the bus, and the road of the level carries the arrow of one
+/// direction only, so the bus has to appear behind the marker and in the
+/// lane that drives to it.
+#[test]
+fn the_bus_appears_in_its_own_lane() {
+    let (map, zone) = bus_map();
+    let mut renderer = test_renderer();
+    renderer.screen_rect = ped_screen();
+    renderer.set_bus_stops(std::slice::from_ref(&zone), &map);
+    renderer.set_player(128.5, 119.5, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+
+    // The road of the map runs from west to east (`BLOCK_ARROW_LEFT` is the
+    // arrow "left", a car drives west on it), so the bus appears **east** of
+    // the marker: the way it comes from.
+    let mut spawned: Option<(f32, f32)> = None;
+    for _ in 0..300 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        if let Some(bus) = renderer
+            .parked_cars
+            .iter()
+            .find(|car| car.model == crate::cars::models::BUS)
+        {
+            spawned = Some((bus.x, bus.y));
+            break;
+        }
+    }
+    let (x, y) = spawned.expect("the bus appeared");
+    let stop = renderer.bus_stops()[0];
+    assert_eq!(y, stop.y, "the bus drives along the road");
+    assert!(
+        x > stop.x,
+        "the bus appears east of the marker and drives to it: {x} > {}",
+        stop.x
+    );
+}
+
+/// The bus of the real level drives for a long time without crashing.
+///
+/// The bus is the bus of the level while `PublicTransport::mBus` points at
+/// its car, and the traffic around it comes and goes: a car that explodes
+/// shifts the indices of the cars behind it and the place of the bus has to
+/// follow.  A long run of the real map of Downtown catches what the little
+/// road of the other tests cannot.
+#[test]
+fn the_bus_of_the_real_level_drives_for_a_long_time() {
+    let gmp_data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
+    let map = crate::map::parse_gmp(&gmp_data).expect("wil.gmp should parse");
+    let sty_data = std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty");
+    let sty = crate::sty::StyFile::parse(&sty_data).expect("wil.sty should parse");
+    let pal = sty.extract_palette_data();
+    let mut renderer = MapRenderer::new(sty, pal).expect("the renderer");
+    if let Ok(gci) = std::fs::read(crate::test_data::data_file("nyc.gci")) {
+        let mut physics = crate::cars::parse_gci(&gci).expect("nyc.gci");
+        crate::cars::convert_mass(&mut physics);
+        renderer.set_model_physics(physics);
+    }
+    if let Some(graph) = crate::map::parse_route_graph(&gmp_data) {
+        renderer.set_route_graph(graph);
+    }
+    renderer.screen_rect = ped_screen();
+    // The bus stop of `bus3` of Downtown is at (105, 48); the player stands
+    // next to it, so the bus comes.
+    let zone = map
+        .zones
+        .iter()
+        .find(|zone| zone.zone_type == crate::map::BUS_STOP_ZONE_TYPE && zone.name == "bus3")
+        .expect("bus3 of wil");
+    let stop_zones: Vec<crate::map::GmpZone> = map
+        .zones
+        .iter()
+        .filter(|zone| zone.zone_type == crate::map::BUS_STOP_ZONE_TYPE)
+        .cloned()
+        .collect();
+    renderer.set_bus_stops(&stop_zones, &map);
+    renderer.set_player(
+        zone.x as f32 + 1.5,
+        zone.y as f32 - 2.5,
+        2.0,
+        90.0,
+        jumping_player_sprites(),
+        Some(&map),
+    );
+
+    let mut phases = std::collections::HashSet::new();
+    let mut bus_ever = 0;
+    let mut bus_ticks = 0;
+    for tick in 0..3_000 {
+        renderer.tick_world(&map, 1.0 / 30.0, false);
+        let phase = renderer.transport_phase();
+        if phase != 0 {
+            phases.insert(phase);
+        }
+        let bus = renderer
+            .parked_cars
+            .iter()
+            .find(|car| car.model == crate::cars::models::BUS);
+        if let Some(bus) = bus {
+            bus_ticks += 1;
+            if tick % 250 == 0 {
+                eprintln!(
+                    "tick {tick}: bus at ({:.1},{:.1}) phase {phase}",
+                    bus.x, bus.y
+                );
+            }
+        } else if bus_ticks == 0 && tick % 250 == 0 {
+            eprintln!(
+                "tick {tick}: no bus, phase {phase}, stops {}",
+                renderer.bus_stops().len()
+            );
+        }
+        if bus.is_some() {
+            bus_ever += 1;
+        }
+    }
+
+    // The bus ran its stop sequence, and the world is still in one piece.
+    assert!(!phases.is_empty(), "the bus served the stop of the level");
 }

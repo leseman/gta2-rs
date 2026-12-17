@@ -980,3 +980,48 @@ fn the_members_of_a_gang_walk_in_the_zone_of_their_gang() {
         assert_eq!(ped.remap, 13, "the member wears the remap of its gang");
     }
 }
+
+/// A ped keeps its body out of the walls.
+///
+/// `Char::UpdateWalking_54C7E0` looks three thirty-seconds of a tile ahead
+/// of the ped (`kFpThreeThirtySeconds`) before it walks into a tile: the
+/// centre of a ped may come to the wall, but the ped (which is 0.2 tiles
+/// wide, `gDummyW`) does not stand half inside it.
+#[test]
+fn a_ped_keeps_its_body_out_of_the_walls() {
+    let mut map = walkable_flat_map();
+    // A wall on the west face of the block at (129, 128): a ped that walks
+    // east from (128, 128) may not cross it.
+    let wall_block = 4u16;
+    map.blocks.push(crate::map::BlockInfo {
+        left: 0,
+        right: 0x400, // the wall bit on the west face
+        top: 0,
+        bottom: 0,
+        lid: 5,
+        arrows: 0,
+        slope_type: 0x02, // pavement
+    });
+    map.columns[128 * 256 + 129] = Some(crate::map::Column {
+        height: 1,
+        offset: 1,
+        block_ids: vec![wall_block],
+    });
+    let mut renderer = test_renderer();
+    renderer.screen_rect = ped_screen();
+    renderer.set_player(120.5, 128.5, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.spawn_pedestrian(&map, 128.5, 128.5, 2.0, 0.0);
+
+    for _ in 0..200 {
+        // The ped walks east.
+        renderer.peds[0].angle = 90.0;
+        renderer.peds[0].state = 3;
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+    }
+    let ped = renderer.peds.first().expect("the ped");
+    assert!(
+        ped.x < 129.0,
+        "the ped does not stand inside the wall: x = {}",
+        ped.x
+    );
+}
