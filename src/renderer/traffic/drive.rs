@@ -180,14 +180,21 @@ impl MapRenderer {
 
             // 1. A car that is too far away is gone
             //    (`Car::DespawnSoon_421490`).
+            //
+            // The bus of the level is **not** gone: it drives on and serves
+            // the stops of the level, wherever the player is.  It is gone by
+            // its own rule (`PublicTransport::BusesService_5793A0`, nobody
+            // has seen it for two hundred ticks), and it is the bus of the
+            // level while `PublicTransport::mBus` points at it.
             if let Some((px, py)) = player {
                 let car = &parked_cars[index];
                 let dist = ((car.x - px).powi(2) + (car.y - py).powi(2)).sqrt();
-                if dist > TRAFFIC_DESPAWN_DISTANCE
-                    || car.x < 0.0
-                    || car.x > 255.0
-                    || car.y < 0.0
-                    || car.y > 255.0
+                if transport.car_index() != Some(index)
+                    && (dist > TRAFFIC_DESPAWN_DISTANCE
+                        || car.x < 0.0
+                        || car.x > 255.0
+                        || car.y < 0.0
+                        || car.y > 255.0)
                 {
                     parked_cars[index].traffic = Some(traffic);
                     gone.push(index);

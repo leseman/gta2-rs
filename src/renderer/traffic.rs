@@ -1162,6 +1162,13 @@ impl MapRenderer {
             return;
         }
         self.parked_cars.remove(index);
+        // The bus of the level keeps its place: the index of its car shifts
+        // with the cars that were before it.
+        if let Some(car) = self.transport.car_index_mut() {
+            if *car > index {
+                *car -= 1;
+            }
+        }
         if let Some(player) = self.player.as_mut() {
             if let Some(car_index) = player.car_index() {
                 if car_index == index {

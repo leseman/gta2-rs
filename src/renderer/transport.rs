@@ -150,8 +150,13 @@ impl Transport {
         self.bus.phase
     }
 
+    /// The index of the car of the bus, so that the game can keep it up to
+    /// date when the cars of the world shift.
+    pub(super) fn car_index_mut(&mut self) -> Option<&mut usize> {
+        self.bus.car.as_mut()
+    }
+
     /// The index of the car of the bus, when there is one.
-    #[allow(dead_code)]
     pub(in crate::renderer) fn car_index(&self) -> Option<usize> {
         self.bus.car
     }
@@ -286,7 +291,12 @@ impl MapRenderer {
             return;
         };
         let stop = self.transport.stops[stop];
-        let _ = map;
+        // `CarManager::SpawnBusAtValidRoadPosition_446FE0` walks along the
+        // road from the marker until it finds a tile that carries the arrow
+        // of the direction, so the bus *drives* to its stop and does not
+        // appear on top of it.  The rebuild walks back from the marker, the
+        // other way the bus drives.
+        let spawn = self.bus_spawn_position(map, &stop);
         let car_index = self.parked_cars.len();
         let max_speed = self.model_physics.max_speed(BUS as u8).unwrap_or(0.2);
         let (_, speed) = self.traffic_speed_of(max_speed);
@@ -317,13 +327,13 @@ impl MapRenderer {
             });
         let mut physics = physics;
         let angle = super::traffic::arrows::angle_of_direction(stop.direction);
-        physics.place(stop.x, stop.y, angle);
-        physics.z = stop.z;
+        physics.place(spawn.0, spawn.1, angle);
+        physics.z = spawn.2;
         self.parked_cars.push(super::traffic::ParkedCarSprite {
             model: BUS,
-            x: stop.x,
-            y: stop.y,
-            z: stop.z,
+            x: spawn.0,
+            y: spawn.1,
+            z: spawn.2,
             rotation: angle,
             remap: 0,
             half_w: info
@@ -370,6 +380,32 @@ impl MapRenderer {
             at: None,
             unseen: 0,
         };
+    }
+
+    /// Where the bus appears: a few tiles before the marker, on the road,
+    /// the way `CarManager::SpawnBusAtValidRoadPosition_446FE0` walks along
+    /// the road.
+    fn bus_spawn_position(&self, map: &GmpMap, stop: &BusStop) -> (f32, f32, f32) {
+        let step = super::traffic::arrows::lane_step(stop.direction);
+        let (mut x, mut y) = (stop.x, stop.y);
+        for _ in 0..3 {
+            let nx = x - step.0;
+            let ny = y - step.1;
+            let road = map
+                .highest_block_at(nx.floor() as i32, ny.floor() as i32)
+                .is_some_and(|(_, block)| {
+                    block.block_type() == BlockType::Road
+                        && block.arrows
+                            & super::traffic::arrows::arrow_bit_for_direction(stop.direction)
+                            != 0
+                });
+            if !road {
+                break;
+            }
+            x = nx;
+            y = ny;
+        }
+        (x, y, stop.z)
     }
 
     /// The stop sequence of the bus (`PublicTransport::BusesService_5793A0`).
@@ -537,17 +573,7 @@ fn self_road_arrow(map: &GmpMap, x: f32, y: f32) -> Option<u8> {
             super::traffic::arrows::ROAD_LEFT,
         ]
         .into_iter()
-        .find(|arrow| arrows & arrow_bit(*arrow) != 0)
+        .find(|arrow| arrows & super::traffic::arrows::arrow_bit_for_direction(*arrow) != 0)
         .unwrap_or(super::traffic::arrows::ROAD_UP),
     )
-}
-
-/// The bit of an arrow in the arrows byte.
-fn arrow_bit(arrow: u8) -> u8 {
-    match arrow {
-        2 => 0x01,
-        3 => 0x02,
-        4 => 0x04,
-        _ => 0x04,
-    }
 }

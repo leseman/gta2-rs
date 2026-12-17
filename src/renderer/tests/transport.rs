@@ -135,30 +135,41 @@ fn the_bus_halts_at_a_stop_and_drives_on() {
     renderer.set_player(128.5, 119.5, 2.0, 0.0, jumping_player_sprites(), Some(&map));
 
     // The bus takes a little while to appear: the engine waits for a stop on
-    // the screen and then spawns the car.
+    // the screen and then spawns the car.  The phases of the engine are 12
+    // (halt), 5 (the doors open), 13 (the customers get in), 9 (the doors
+    // close), 14 (drive on) and 0 (driving).
     let mut phases: Vec<u8> = Vec::new();
-    for _ in 0..400 {
+    for _ in 0..600 {
         renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
         let phase = renderer.transport_phase();
         if phases.last() != Some(&phase) {
             phases.push(phase);
         }
-        if phases.len() >= 4 {
+        if phases.last() == Some(&0) && phases.len() > 1 {
             break;
         }
     }
     // The bus appeared and ran its stop sequence: halt, doors open,
-    // boarding, doors close and then it drives on.
+    // boarding, doors close, drive on.
     assert!(
-        phases.len() >= 3,
+        phases.len() >= 4,
         "the bus stops at the bus stop: {phases:?}"
     );
-    let cars_with_doors = renderer
+    // The bus drives on after the customers got in: it is a car of the
+    // traffic, so the traffic of the level keeps it and the bus is not gone
+    // (`PublicTransport::BusesService_5793A0`, the bus is only gone when
+    // nobody has seen it for two hundred ticks).
+    let buses: Vec<&crate::renderer::traffic::ParkedCarSprite> = renderer
         .parked_cars
         .iter()
         .filter(|car| car.model == crate::cars::models::BUS)
-        .count();
-    assert!(cars_with_doors >= 1, "a bus drives the level");
+        .collect();
+    assert_eq!(buses.len(), 1, "the bus drives on after the stop");
+    assert_eq!(
+        renderer.transport_phase(),
+        0,
+        "the bus drives again: {phases:?}"
+    );
 }
 
 /// A pedestrian that stands at a bus stop becomes a customer and waits for
