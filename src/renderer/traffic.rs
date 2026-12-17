@@ -44,9 +44,6 @@ pub(super) struct TrafficModels {
     pub(super) bad: Vec<u8>,
     pub(super) average: Vec<u8>,
     pub(super) good: Vec<u8>,
-    /// The cars of the gangs of the player's current location
-    /// (`Gang::mGangCarModel`); empty until gangs are implemented.
-    pub(super) gang: Vec<u8>,
 }
 
 impl TrafficModels {

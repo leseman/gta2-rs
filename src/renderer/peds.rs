@@ -60,6 +60,12 @@ pub(super) const PED_REMAP_ELVIS: u8 = 12;
 /// The remap of the car thief (`ped_remap_green_shorts`).
 pub(super) const PED_REMAP_CAR_THIEF: u8 = 15;
 
+/// `ped_remap_enum::ped_remap_red_head_redneck`.
+pub(super) const PED_REMAP_RED_HEAD_REDNECK: u8 = 5;
+
+/// `ped_remap_enum::ped_remap_blond_head_redneck`.
+pub(super) const PED_REMAP_BLOND_HEAD_REDNECK: u8 = 6;
+
 /// The remaps of the driver of a car that the player took
 /// (`PedManager::SpawnRunAwayGuy`).
 ///
@@ -108,14 +114,20 @@ pub(super) const PED_RUN_PED: usize = 8;
 pub(super) const PED_STANDING_PED: usize = 53;
 
 /// The pedestrian variants `SpawnPedestrianAt_46E380` can create.
-///
-/// The gang members are not implemented yet: the gang ratio spawns the
-/// engine's "no gang found" dummy, because the GMP has no gang table - the
-/// gangs come from the level script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PedKind {
     /// An ordinary civilian (`ped_type::dummy_3`, `graphic_type::civilian_0`).
     Dummy,
+    /// A member of the gang of the zone (`ped_class::gang_member_1`,
+    /// `ped_type::special_ped_4`, `graphic_type::character_1`) or, after four
+    /// of them, a gang dummy (`ped_class::gang_dummy_0`): the same remap and
+    /// the same art, and the engine only arms the first four - the rebuild
+    /// gives the pedestrians no weapons, so the armed and the unarmed walk
+    /// alike.
+    ///
+    /// A tile outside every gang zone gives the ordinary dummy
+    /// (`ped_graphic_type::civilian_0`, one of the four dummy colours).
+    Gang,
     /// The one mugger of the level (`ped_remap_mugger`, civilian art).
     Mugger,
     /// The one car thief of the level (`ped_remap_green_shorts`).
@@ -1088,8 +1100,7 @@ impl MapRenderer {
     /// `SpawnPedestrianAt_46E380`: pick the kind of pedestrian from the
     /// zone's ratios and give it its sprite set.
     pub(super) fn spawn_pedestrian(&mut self, map: &GmpMap, x: f32, y: f32, z: f32, angle: f32) {
-        let zone = map.zone_info_at(x.floor() as i32, y.floor() as i32);
-        let kind = self.choose_ped_kind(&zone);
+        let kind = self.choose_ped_kind(map, x, y);
         if matches!(kind, PedKind::Elvis)
             && self
                 .peds
@@ -1107,6 +1118,25 @@ impl MapRenderer {
             // is already alive (`goto delloc_ret_2`).
             return;
         }
+        // `SpawnPedestrianAt_46E380`: the members of a gang walk where the
+        // zone of their gang is, they wear the remap of their gang and the
+        // art of the characters; the rednecks are half of them blond.  A tile
+        // outside every gang zone gives the ordinary dummy instead.
+        let gang = match kind {
+            PedKind::Gang => {
+                let mut remap = self
+                    .gang_at(map, x.floor() as i32, y.floor() as i32)
+                    .map(|gang| gang.remap)
+                    // The engine's gang zone always names a gang of the pool;
+                    // the dummy colour is the fallback of the rebuild.
+                    .unwrap_or(PED_REMAP_RED_HEAD_REDNECK);
+                if remap == PED_REMAP_RED_HEAD_REDNECK && self.ped_rng.int(2) == 0 {
+                    remap = PED_REMAP_BLOND_HEAD_REDNECK;
+                }
+                Some(remap)
+            }
+            _ => None,
+        };
         let (graphic, remap, leader) = match kind {
             PedKind::Dummy => match self.dummy_look {
                 // A cheat code gives the dummy peds another look; the peds
@@ -1132,6 +1162,13 @@ impl MapRenderer {
             PedKind::CarThief => (PED_GRAPHIC_CIVILIAN, PED_REMAP_CAR_THIEF, false),
             PedKind::Elvis => (PED_GRAPHIC_CHARACTER, PED_REMAP_ELVIS, true),
             PedKind::Cop => (PED_GRAPHIC_COP, 0, false),
+            // The remap of the gang and the art of the characters; the gang
+            // dummies after four of them wear the same.
+            PedKind::Gang => (
+                PED_GRAPHIC_CHARACTER,
+                gang.unwrap_or(PED_REMAP_RED_HEAD_REDNECK),
+                false,
+            ),
             // The spawner of the dummy peds never makes a robbed driver;
             // the driver of a car that the player took is made by
             // `spawn_robbed_driver`.
@@ -1303,7 +1340,15 @@ impl MapRenderer {
     }
 
     /// Pick the kind of pedestrian from the zone's per-mille ratios.
-    pub(super) fn choose_ped_kind(&mut self, zone: &ZoneInfo) -> PedKind {
+    ///
+    /// `SpawnPedestrianAt_46E380` rolls one value in 0..1000 and compares it
+    /// with the ratios of the zone the ped appears in
+    /// (`Map_0x370::GetZoneInfoAt_4DF830`).  The share of the gang only
+    /// makes a gang member when the tile stands in a gang zone
+    /// (`GetZoneAtPosOfType(..., gmp_zone_type::Gang_14)`); everywhere else it
+    /// is the ordinary dummy.
+    pub(super) fn choose_ped_kind(&mut self, map: &GmpMap, x: f32, y: f32) -> PedKind {
+        let zone = map.zone_info_at(x.floor() as i32, y.floor() as i32);
         let rng_val = self.ped_rng.int(1000) as i32;
         let mugger = zone.mugger_ratio.max(0) as i32;
         let car_thief = zone.car_thief_ratio.max(0) as i32;
@@ -1323,9 +1368,16 @@ impl MapRenderer {
                 PedKind::Dummy
             }
         } else if rng_val < mugger + car_thief + elvis + gang {
-            // The GMP has no gang table, so the engine's "no gang found"
-            // fallback applies: an ordinary dummy.
-            PedKind::Dummy
+            // The zone of the tile names the gang; a tile outside every
+            // gang zone gives the ordinary dummy.
+            if self
+                .gang_at(map, x.floor() as i32, y.floor() as i32)
+                .is_some()
+            {
+                PedKind::Gang
+            } else {
+                PedKind::Dummy
+            }
         } else if rng_val < mugger + car_thief + elvis + gang + cop {
             PedKind::Cop
         } else {

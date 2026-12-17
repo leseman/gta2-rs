@@ -76,6 +76,24 @@ pub const SCRCMD_SOUND_DECSET: u16 = 327;
 /// compiles to it, and the engine creates the object when the thread of the
 /// script reaches the command (`ScriptThread::Handle_CREATE_SOUND_50ED80`).
 pub const SCRCMD_CREATE_SOUND: u16 = 328;
+/// `SCRCMD_MAP_ZONE_SET` - the info of a zone of the map is set.
+///
+/// `ScriptManager.hpp:138`: the opcode is 102.  The command names the zone
+/// by the index of its name in the table of the strings (`mCmdThis` is that
+/// index), and `ScriptThread::Handle_MAP_ZONE_SET_504150` writes the values
+/// into the record of the zone (`Map_0x370::SetZoneInfo_4DF0F0`).  A value of
+/// -1 leaves the record alone.
+pub const SCRCMD_MAP_ZONE_SET: u16 = 102;
+/// `SCRCMD_SET_GANG_INFO1` / `SCRCMD_SET_GANG_INFO2` - a gang of the level.
+///
+/// `ScriptManager.hpp:259` and `:359`: the opcodes are 223 and 322.  The two
+/// commands are the same command (a level script may give a gang its info
+/// twice - the missions of `ste.scr` do).
+/// `ScriptThread::ApplyGangInfo_504830` fills in the remap, the weapons, the
+/// car and the arrow colour of the gang the command names.
+pub const SCRCMD_SET_GANG_INFO1: u16 = 223;
+/// `SCRCMD_SET_GANG_INFO2` - the same command as [`SCRCMD_SET_GANG_INFO1`].
+pub const SCRCMD_SET_GANG_INFO2: u16 = 322;
 
 /// The eight byte header every script command starts with
 /// (`SCR_CMD_HEADER`).
@@ -127,6 +145,12 @@ impl<'a> ScrCommand<'a> {
     fn i16_at(&self, offset: usize) -> Option<i16> {
         let b = self.bytes.get(offset..offset + 2)?;
         Some(i16::from_le_bytes([b[0], b[1]]))
+    }
+
+    /// Read an `i8` at `offset` in the command.
+    fn i8_at(&self, offset: usize) -> Option<i8> {
+        let b = self.bytes.get(offset)?;
+        Some(*b as i8)
     }
 
     /// The object this command places (`SCR_OBJ_DATA`).
@@ -209,6 +233,56 @@ impl<'a> ScrCommand<'a> {
             instant: *self.bytes.get(0x19)? != 0,
         })
     }
+
+    /// The info of a zone of the map this command sets (`SCR_MAP_ZONE_SET`).
+    ///
+    /// The command holds eleven `s16` values from 0x08, and the name of the
+    /// zone is the index of the string that `mCmdThis` holds.
+    pub fn zone_set(&self) -> Option<ScrZoneSet> {
+        if self.kind() != SCRCMD_MAP_ZONE_SET {
+            return None;
+        }
+        let mut values = [0i16; ZONE_INFO_VALUES];
+        for (index, value) in values.iter_mut().enumerate() {
+            *value = self.i16_at(0x08 + index * 2)?;
+        }
+        Some(ScrZoneSet {
+            // `SCR_MAP_ZONE_SET` has no name field of its own: the name of
+            // the zone is the index of the string that `mCmdThis` holds
+            // (`Handle_MAP_ZONE_SET` reads it with `FindStringById`).
+            name: self.header.cmd_this,
+            values,
+        })
+    }
+
+    /// The info of a gang this command sets (`SCR_SET_GANG_INFO`).
+    pub fn gang_info(&self) -> Option<ScrGangInfo> {
+        match self.kind() {
+            SCRCMD_SET_GANG_INFO1 | SCRCMD_SET_GANG_INFO2 => {}
+            _ => return None,
+        }
+        Some(ScrGangInfo {
+            // `SCR_SET_GANG_INFO::mGangname`: the index of the string with
+            // the name of the gang.
+            name: self.u16_at(0x08)?,
+            // `mRemap`: the remap of the members of the gang.
+            remap: self.i8_at(0x0A)? as u8,
+            // `mWeapon1..3`: the weapons of the gang.
+            weapons: [
+                *self.bytes.get(0x0B)?,
+                *self.bytes.get(0x0C)?,
+                *self.bytes.get(0x0D)?,
+            ],
+            // `mArrowId`: the colour of the gang on the map and the HUD.
+            arrow_colour: *self.bytes.get(0x0E)?,
+            // `mKillRespectChange`: the respect a kill of a member gives.
+            kill_respect: self.i8_at(0x0F)?,
+            // `mCarModel` and `mCarRemap`: the car of the gang and its
+            // remap (255 is the car's own palette).
+            car_model: self.u16_at(0x1C)?,
+            car_remap: self.i16_at(0x1E)?,
+        })
+    }
 }
 
 /// An object placed by a script command.
@@ -277,6 +351,51 @@ pub struct ScrSound {
     pub instant: bool,
 }
 
+/// The number of values of a zone info (`SCR_MAP_ZONE_SET`).
+pub const ZONE_INFO_VALUES: usize = 11;
+
+/// The info of a zone of the map that a script command sets
+/// (`SCR_MAP_ZONE_SET`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrZoneSet {
+    /// The index of the string with the name of the zone.
+    ///
+    /// The names of the zones of the map are in the table of the strings of
+    /// the script, and the command names its zone with the index of its
+    /// name (`ScriptThread::Handle_MAP_ZONE_SET_504150` reads it with
+    /// `FindStringById`).
+    pub name: i16,
+    /// The eleven values of the info, in the order of [`ScrZoneSet`] and of
+    /// `Map_0x370::SetZoneInfo_4DF0F0`: the car density, the good car ratio,
+    /// the bad car ratio, the police car ratio, the ped density, the mugger
+    /// ratio, the car thief ratio, the elvis ratio, the gang char ratio, the
+    /// police ped ratio and the gang car ratio.
+    ///
+    /// A value of -1 leaves the record of the zone alone.
+    pub values: [i16; ZONE_INFO_VALUES],
+}
+
+/// The info of a gang that a script command sets (`SCR_SET_GANG_INFO`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrGangInfo {
+    /// The index of the string with the name of the gang.
+    pub name: u16,
+    /// The remap of the members of the gang (`Gang::mRemap`).
+    pub remap: u8,
+    /// The weapons of the gang: the basic, the angry and the hate one
+    /// (`Gang::mWeapon1..3`).
+    pub weapons: [u8; 3],
+    /// The colour of the gang on the map and the HUD (`Gang::mArrowColour`).
+    pub arrow_colour: u8,
+    /// The respect a kill of a member gives (`Gang::mKillRespectChange`).
+    pub kill_respect: i8,
+    /// The car of the gang (`Gang::mGangCarModel`).
+    pub car_model: u16,
+    /// The remap of the cars of the gang (`Gang::mGangCarRemap`); 255 gives
+    /// the car its own palette.
+    pub car_remap: i16,
+}
+
 /// A parsed script file.
 pub struct ScrFile<'a> {
     base_pointers: &'a [u8],
@@ -290,11 +409,49 @@ impl<'a> ScrFile<'a> {
         if data.len() < SCRIPT_DATA_OFFSET + SCRIPT_DATA_LEN + 2 + STRING_TABLE_LEN {
             return None;
         }
+        // `u16 string_table_size` sits between the script data and the
+        // strings (`ScriptManager::Load_512330` reads it first and then only
+        // walks that many bytes of the table).
+        let strings_start = SCRIPT_DATA_OFFSET + SCRIPT_DATA_LEN;
+        let string_table_size =
+            u16::from_le_bytes([data[strings_start], data[strings_start + 1]]) as usize;
+        let strings_end = (strings_start + 2 + string_table_size).min(data.len());
         Some(Self {
             base_pointers: &data[..SCRIPT_DATA_OFFSET],
             script: &data[SCRIPT_DATA_OFFSET..SCRIPT_DATA_OFFSET + SCRIPT_DATA_LEN],
-            strings: &data[SCRIPT_DATA_OFFSET + SCRIPT_DATA_LEN + 2..],
+            strings: &data[strings_start + 2..strings_end],
         })
+    }
+
+    /// The names of the strings of the script: the index of the string and
+    /// its name.
+    ///
+    /// The table is a sequence of variable length records
+    /// (`ScriptManager::Load_512330`): nine bytes of header
+    /// (`str_table_entry`: the index of the string at 0, the index of the
+    /// zone the name belongs to at 2, the type at 4, the length at 8) and
+    /// the name behind it, padded with zeros to an even record.
+    pub fn strings(&self) -> Vec<(i16, String)> {
+        let mut strings = Vec::new();
+        let mut offset = 0usize;
+        while offset + 9 <= self.strings.len() {
+            let index = i16::from_le_bytes([self.strings[offset], self.strings[offset + 1]]);
+            let length = self.strings[offset + 8] as usize;
+            let end = offset + 9 + length;
+            if end > self.strings.len() {
+                break;
+            }
+            // The name is padded with zeros to an even record (the padding
+            // is part of the record, not of the name).
+            let name: Vec<u8> = self.strings[offset + 9..end]
+                .iter()
+                .copied()
+                .take_while(|byte| *byte != 0)
+                .collect();
+            strings.push((index, String::from_utf8_lossy(&name).into_owned()));
+            offset = end;
+        }
+        strings
     }
 
     /// The commands at the base pointers.
@@ -403,6 +560,26 @@ impl<'a> ScrFile<'a> {
             }
         }
         sounds
+    }
+
+    /// The zones of the map whose info the script sets (`MAP_ZONE_SET`).
+    ///
+    /// `ScriptThread::ExecOpCode_5061C0` runs the command while it reads the
+    /// declarations, so the values are there when the level starts.
+    pub fn zone_sets(&self) -> Vec<ScrZoneSet> {
+        self.commands()
+            .iter()
+            .filter_map(|command| command.zone_set())
+            .collect()
+    }
+
+    /// The gangs of the level whose info the script sets
+    /// (`SET_GANG_INFO1` / `SET_GANG_INFO2`).
+    pub fn gangs(&self) -> Vec<ScrGangInfo> {
+        self.commands()
+            .iter()
+            .filter_map(|command| command.gang_info())
+            .collect()
     }
 
     /// The objects the script places in the level.

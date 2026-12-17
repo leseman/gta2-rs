@@ -602,7 +602,6 @@ fn traffic_model_selection_includes_police_and_gang_ratios() {
         renderer.traffic_models.good = vec![1];
         renderer.traffic_models.bad = vec![2];
         renderer.traffic_models.average = vec![3];
-        renderer.traffic_models.gang = vec![4];
         let seed = (1u32..1_000_000)
             .find(|&seed| {
                 let mut probe = PedRng(seed);
@@ -613,14 +612,55 @@ fn traffic_model_selection_includes_police_and_gang_ratios() {
         renderer
     }
 
-    assert_eq!(renderer_with_roll(249).pick_traffic_model(&zone), Some(1)); // good
-    assert_eq!(renderer_with_roll(499).pick_traffic_model(&zone), Some(2)); // bad
     assert_eq!(
-        renderer_with_roll(699).pick_traffic_model(&zone),
+        renderer_with_roll(249).pick_traffic_model(&zone, None),
+        Some(1)
+    ); // good
+    assert_eq!(
+        renderer_with_roll(499).pick_traffic_model(&zone, None),
+        Some(2)
+    ); // bad
+    assert_eq!(
+        renderer_with_roll(699).pick_traffic_model(&zone, None),
         Some(crate::renderer::traffic::spawn::POLICE_CAR_MODEL) // police
     );
-    assert_eq!(renderer_with_roll(799).pick_traffic_model(&zone), Some(4)); // gang
-    assert_eq!(renderer_with_roll(800).pick_traffic_model(&zone), Some(3)); // average
+    assert_eq!(
+        renderer_with_roll(799).pick_traffic_model(&zone, None),
+        None
+    ); // no gang at the player's place: no car
+    assert_eq!(
+        renderer_with_roll(800).pick_traffic_model(&zone, None),
+        Some(3)
+    ); // average
+
+    // The car of the gang at the player's place: the zaibatsu of `bil` drive
+    // the model 70 with the remap 2 (`SET_GANG_INFO`, reG2
+    // `Source/Gang.cpp`).
+    let gang = crate::gangs::Gang {
+        name: "zaibgang".to_string(),
+        remap: 8,
+        weapons: [0; 3],
+        arrow_colour: 0,
+        kill_respect: 1,
+        car_model: 70,
+        car_remap: 2,
+    };
+    assert_eq!(
+        renderer_with_roll(799).pick_traffic_model(&zone, Some(&gang)),
+        Some(70),
+        "the car of the gang at the player's place"
+    );
+    // A gang without a respect change gives no car at all
+    // (`CarManager::SpawnCarOnRoadNetwork_444A70`).
+    let quiet = crate::gangs::Gang {
+        kill_respect: 0,
+        ..gang.clone()
+    };
+    assert_eq!(
+        renderer_with_roll(799).pick_traffic_model(&zone, Some(&quiet)),
+        None,
+        "a gang without a respect change gives no car"
+    );
 }
 
 /// The wanted level of the player scales the traffic density.
@@ -804,7 +844,8 @@ fn a_blocked_direction_cannot_spawn() {
         ROAD_DOWN,
         ROAD_DOWN,
         0,
-        view
+        view,
+        None
     ));
 }
 

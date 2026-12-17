@@ -62,6 +62,14 @@ pub struct GmpMap {
 /// nearest one.
 pub const RESTART_ZONE_TYPE: u8 = 16;
 
+/// The type of the zones of the gangs (`gmp_zone_type::Gang_14`).
+///
+/// The maps put zones of this type around the places of the gangs, and the
+/// name of the zone is the name of the gang
+/// (`Map_0x370::AllocZones_4DFCA0`).  `wil` has thirteen of them, `ste` eleven
+/// and `bil` fourteen.
+pub const GANG_ZONE_TYPE: u8 = 14;
+
 /// A zone from the GMP `ZONE` chunk.
 ///
 /// The records are variable length (`Map_0x370::build_zone_list_4E90E0`):
@@ -159,6 +167,47 @@ impl Default for ZoneInfo {
             elvis_ratio: 10,
             gang_char_ratio: 200,
             police_ped_ratio: 40,
+        }
+    }
+}
+
+impl ZoneInfo {
+    /// Set the values of the record; a value of -1 leaves the field alone
+    /// (`Map_0x370::SetZoneInfo_4DF0F0`).
+    pub fn set_values(&mut self, values: &[i16; crate::scr::ZONE_INFO_VALUES]) {
+        let keep = |value: i16| (value != -1).then_some(value);
+        if let Some(value) = keep(values[0]) {
+            self.car_density = value;
+        }
+        if let Some(value) = keep(values[1]) {
+            self.good_car_ratio = value;
+        }
+        if let Some(value) = keep(values[2]) {
+            self.bad_car_ratio = value;
+        }
+        if let Some(value) = keep(values[3]) {
+            self.police_car_ratio = value;
+        }
+        if let Some(value) = keep(values[4]) {
+            self.ped_density = value;
+        }
+        if let Some(value) = keep(values[5]) {
+            self.mugger_ratio = value;
+        }
+        if let Some(value) = keep(values[6]) {
+            self.car_thief_ratio = value;
+        }
+        if let Some(value) = keep(values[7]) {
+            self.elvis_ratio = value;
+        }
+        if let Some(value) = keep(values[8]) {
+            self.gang_char_ratio = value;
+        }
+        if let Some(value) = keep(values[9]) {
+            self.police_ped_ratio = value;
+        }
+        if let Some(value) = keep(values[10]) {
+            self.gang_car_ratio = value;
         }
     }
 }
@@ -1073,6 +1122,45 @@ impl GmpMap {
         };
         let info_index = self.zone_info_indices.get(zone_index).copied().unwrap_or(0) as usize;
         self.zone_infos.get(info_index).copied().unwrap_or_default()
+    }
+
+    /// The zones of the map with the given name.
+    ///
+    /// `Map_0x370::FindZoneIdxByName_4DF050` compares the length of the name
+    /// and the name itself, case-insensitively (`_strnicmp`), and gives the
+    /// first zone that matches.
+    pub fn zones_by_name<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a GmpZone> {
+        self.zones.iter().filter(move |zone| {
+            zone.name.len() == name.len() && zone.name.eq_ignore_ascii_case(name)
+        })
+    }
+
+    /// The script sets the info of the zones with the given name.
+    ///
+    /// `ScriptThread::Handle_MAP_ZONE_SET_504150` names the zone with the
+    /// index of a string and writes the values into the record of the zone
+    /// (`Map_0x370::SetZoneInfo_4DF0F0`); a value of -1 leaves the record
+    /// alone, so a command that only changes the density of the cars keeps
+    /// the rest.
+    ///
+    /// The zones that share a name share one record, so every zone with the
+    /// name gets the values.
+    pub fn set_zone_info_by_name(
+        &mut self,
+        name: &str,
+        values: &[i16; crate::scr::ZONE_INFO_VALUES],
+    ) {
+        for (zone_index, zone) in self.zones.iter().enumerate() {
+            if zone.name.len() != name.len() || !zone.name.eq_ignore_ascii_case(name) {
+                continue;
+            }
+            let Some(&info_index) = self.zone_info_indices.get(zone_index) else {
+                continue;
+            };
+            if let Some(info) = self.zone_infos.get_mut(info_index as usize) {
+                info.set_values(values);
+            }
+        }
     }
 
     /// The block level of the topmost non-air block at (x, y) when it is

@@ -358,6 +358,14 @@ pub struct MapRenderer {
     /// from the `CARI` `rating` byte; the rebuild keeps them together and
     /// picks by the zone's good/bad ratios.
     pub(in crate::renderer) traffic_models: TrafficModels,
+    /// The gangs of the level.
+    ///
+    /// A gang belongs to a zone of the map of the type
+    /// [`crate::map::GANG_ZONE_TYPE`], and the level script gives it its
+    /// remap, its weapons and its car (`SET_GANG_INFO`, reG2
+    /// `Source/Gang.cpp`).  The members of a gang walk where its zone is,
+    /// and its cars drive there.
+    pub(in crate::renderer) gangs: crate::gangs::Gangs,
     /// The per-model handling read from the city's `.gci` file
     /// (`nyc.gci`, `ModelPhysics`).
     pub(in crate::renderer) model_physics: crate::cars::CarInfoTable,
@@ -569,6 +577,7 @@ impl MapRenderer {
         // Build traffic models before moving sty_file into the struct
         Ok(Self {
             sty_file,
+            gangs: crate::gangs::Gangs::default(),
             hud_font,
             tiles,
             texture_cache: TileTextureCache::new(),
@@ -2026,6 +2035,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         dummy_look: None,
         traffic_counter: 0,
         traffic_models: TrafficModels::default(),
+        gangs: crate::gangs::Gangs::default(),
         model_physics: crate::cars::CarInfoTable::default(),
         route_graph: crate::map::RouteGraph::default(),
         wanted_level: 0,

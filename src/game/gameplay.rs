@@ -143,7 +143,7 @@ pub(super) fn load_map(
 
     let sty = StyFile::parse(&sty_data)
         .map_err(|e| format!("failed to parse {}: {e}", sty_path.display()))?;
-    let gmp_map =
+    let mut gmp_map =
         parse_gmp(&gmp_data).map_err(|e| format!("failed to parse {}: {e}", gmp_path.display()))?;
 
     // Shipped levels always have a script; fall back to the engine's common
@@ -183,9 +183,29 @@ pub(super) fn load_map(
                 .collect()
         })
         .unwrap_or_default();
+    // The zones of the map whose info the script sets (`MAP_ZONE_SET`) and
+    // the gangs of the level (`SET_GANG_INFO`).
+    let (zone_sets, gang_infos, string_names) = scr_data
+        .as_deref()
+        .and_then(ScrFile::parse)
+        .map(|scr| (scr.zone_sets(), scr.gangs(), scr.strings()))
+        .unwrap_or_default();
+    let gangs = crate::gangs::Gangs::of_level(&gmp_map.zones, &gang_infos, &string_names);
     let ambient = scr_lighting.map(|s| s.ambient).unwrap_or(0.3);
     let shading_level = scr_lighting.map(|s| s.shading_level).unwrap_or(15);
 
+    // The zones of the map whose info the script sets (`MAP_ZONE_SET`):
+    // `ScriptThread::ExecOpCode_5061C0` runs the commands while it reads the
+    // script, so the densities and the ratios of the level are the ones of
+    // the script, not the defaults of the map.
+    for zone_set in &zone_sets {
+        if let Some((_, name)) = string_names
+            .iter()
+            .find(|(index, _)| *index == zone_set.name)
+        {
+            gmp_map.set_zone_info_by_name(name, &zone_set.values);
+        }
+    }
     let pal_data = sty.extract_palette_data();
     let player_sprites = {
         let remap = player_start.map(|s| s.remap).unwrap_or(PLAYER_REMAP);
@@ -265,6 +285,7 @@ pub(super) fn load_map(
     renderer.set_script_objects(&script_objects, &gmp_map);
     renderer.set_parked_cars(&parked_cars, &gmp_map);
     renderer.set_script_sounds(&script_sounds);
+    renderer.set_gangs(gangs);
 
     // Spawn the player at the scripted `PLAYER_PED` position (not the map
     // centre). `PLAYER_PED` is the authority for both position and facing.

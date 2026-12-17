@@ -211,6 +211,43 @@ pub(super) fn run_car_transition(renderer: &mut MapRenderer, map: &GmpMap) {
     }
 }
 
+/// A map with the zones of a gang and of a navigation zone.
+///
+/// The yakuza of `wil` walk in a zone of the type
+/// [`crate::map::GANG_ZONE_TYPE`] that is named `yakuzagang`, and the
+/// engine reads the densities and the ratios of the navigation zones.
+pub(super) fn gang_map() -> GmpMap {
+    let mut map = walkable_flat_map();
+    map.zones.push(crate::map::GmpZone {
+        zone_type: crate::map::GANG_ZONE_TYPE,
+        x: 128,
+        y: 128,
+        w: 16,
+        h: 16,
+        name: "yakuzagang".to_string(),
+    });
+    map.zones.push(crate::map::GmpZone {
+        zone_type: 1,
+        x: 128,
+        y: 128,
+        w: 16,
+        h: 16,
+        name: "yakuzazone".to_string(),
+    });
+    map.zone_info_indices = vec![0, 0];
+    // The default record with the whole share of the peds on the gang: the
+    // roll of `SpawnPedestrianAt_46E380` always lands in it, so the tests of
+    // the zones are not at the mercy of the random.
+    let mut info = ZoneInfo::default();
+    info.mugger_ratio = 0;
+    info.car_thief_ratio = 0;
+    info.elvis_ratio = 0;
+    info.gang_char_ratio = 1000;
+    info.police_ped_ratio = 0;
+    map.zone_infos = vec![info];
+    map
+}
+
 /// A map with a hospital: the restart zone of `wil` is at (122, 91) 8x9.
 pub(super) fn hospital_map() -> GmpMap {
     let mut map = walkable_flat_map();
@@ -411,6 +448,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         dummy_look: None,
         traffic_counter: 0,
         traffic_models: TrafficModels::default(),
+        gangs: crate::gangs::Gangs::default(),
         model_physics: crate::cars::CarInfoTable::default(),
         route_graph: crate::map::RouteGraph::default(),
         wanted_level: 0,

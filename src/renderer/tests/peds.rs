@@ -921,3 +921,62 @@ fn a_walking_ped_takes_steps() {
     }
     assert_eq!(ped.steps_taken, count);
 }
+
+/// The members of a gang walk where the zone of their gang is.
+///
+/// `Char_Pool::SpawnPedestrianAt_46E380`: the share of the gang of the zone
+/// makes a member of the gang whose zone the tile stands in - the yakuza of
+/// `wil` wear the remap 13 (`ped_remap_yakuza`) and the art of the
+/// characters.
+#[test]
+fn the_members_of_a_gang_walk_in_the_zone_of_their_gang() {
+    let map = gang_map();
+    let mut renderer = test_renderer_with_sty();
+    // The yakuza of wil: the remap of the members is 13, the car is the
+    // model 37 and the gang gives respect.
+    let gang = crate::gangs::Gang {
+        name: "yakuzagang".to_string(),
+        remap: 13,
+        weapons: [0; 3],
+        arrow_colour: 1,
+        kill_respect: 1,
+        car_model: 37,
+        car_remap: 15,
+    };
+    // The gang of the zone is the yakuza of the script of `wil`.
+    renderer.set_gangs(crate::gangs::Gangs::of_list(vec![gang]));
+
+    // A ped in the zone of the gang: the kind of the ped comes from the
+    // ratios of the zone, and the gang share of the default zone is 200 per
+    // mille, so a roll in it makes a member of the gang.
+    let kinds: Vec<PedKind> = (0..200)
+        .map(|_| renderer.choose_ped_kind(&map, 128.5, 128.5))
+        .collect();
+    assert!(
+        kinds.iter().any(|kind| *kind == PedKind::Gang),
+        "the zone of the gang gives members of the gang: {:?}",
+        &kinds[..8.min(kinds.len())]
+    );
+
+    // Outside every gang zone the same share gives the ordinary dummy.
+    let kinds: Vec<PedKind> = (0..200)
+        .map(|_| renderer.choose_ped_kind(&map, 200.5, 200.5))
+        .collect();
+    assert!(
+        kinds.iter().all(|kind| *kind != PedKind::Gang),
+        "outside the gang zone there is no gang: {:?}",
+        &kinds[..8.min(kinds.len())]
+    );
+
+    // A member of the gang wears the remap of its gang and the art of the
+    // characters.
+    renderer.spawn_pedestrian(&map, 128.5, 128.5, 2.0, 0.0);
+    let ped = renderer.peds.first().expect("the ped is spawned");
+    assert!(matches!(ped.kind, PedKind::Gang | PedKind::Dummy));
+    if ped.kind == PedKind::Gang {
+        assert_eq!(ped.graphic, PED_GRAPHIC_CHARACTER);
+        // The yakuza wear the remap 13; the rednecks are half of them blond,
+        // but the yakuza are not.
+        assert_eq!(ped.remap, 13, "the member wears the remap of its gang");
+    }
+}

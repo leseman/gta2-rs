@@ -482,6 +482,14 @@ impl MapRenderer {
         let Some(player) = self.player.as_ref() else {
             return false;
         };
+        // `CarManager::SpawnCarOnRoadNetwork_444A70`: the car of the gang at
+        // the player's place (`mPlayer->get_gang_curr_location()`), so the
+        // gang of a car is decided once per spawn and not at the place the
+        // car appears.
+        let gang = self
+            .gang_at(map, player.x.floor() as i32, player.y.floor() as i32)
+            .cloned();
+        let gang = gang.as_ref();
         let view = self.view_bounds(player.z);
         let density_scale = traffic_density_scale(view) * wanted_traffic_scale(self.wanted_level);
         let threshold = traffic_spawn_threshold(zone, density_scale);
@@ -505,6 +513,7 @@ impl MapRenderer {
                 blocked_direction,
                 case.side,
                 view,
+                gang,
             ) {
                 self.reset_traffic_counter(threshold);
                 return true;
@@ -523,6 +532,7 @@ impl MapRenderer {
                 blocked_direction,
                 case.side,
                 view,
+                gang,
             ) {
                 self.reset_traffic_counter(threshold);
                 return true;
@@ -537,6 +547,7 @@ impl MapRenderer {
                 blocked_direction,
                 case.side,
                 view,
+                gang,
             ) {
                 self.reset_traffic_counter(threshold);
                 return true;
@@ -583,6 +594,7 @@ impl MapRenderer {
         blocked_direction: u8,
         side: u8,
         view: (f32, f32, f32, f32),
+        gang: Option<&crate::gangs::Gang>,
     ) -> bool {
         // `SpawnTrafficCar_582480`: this direction may not come in.
         if arrow_direction == blocked_direction {
@@ -596,7 +608,7 @@ impl MapRenderer {
             if !(0.0..255.0).contains(&x) || !(0.0..255.0).contains(&y) {
                 return false;
             }
-            if self.spawn_at(map, zone, x, y, arrow_direction, view, lane_roll) {
+            if self.spawn_at(map, zone, x, y, arrow_direction, view, lane_roll, gang) {
                 return true;
             }
             x += step_x;
@@ -617,6 +629,7 @@ impl MapRenderer {
     /// `lane_roll` is the roll of the engine that picks the lane
     /// (`DAT_006FF8C4`): the engine draws it once, before it walks along the
     /// edge of the view.
+    #[allow(clippy::too_many_arguments)]
     fn spawn_at(
         &mut self,
         map: &GmpMap,
@@ -626,6 +639,7 @@ impl MapRenderer {
         arrow_direction: u8,
         view: (f32, f32, f32, f32),
         lane_roll: u32,
+        gang: Option<&crate::gangs::Gang>,
     ) -> bool {
         let tile_x = x.floor() as i32;
         let tile_y = y.floor() as i32;
@@ -643,7 +657,7 @@ impl MapRenderer {
         // width and the height of a car that drives sideways
         // (`SwapIf3or4_41FE40`) and makes its rectangle a half longer
         // along the way it drives.
-        let Some(model) = self.pick_traffic_model(zone) else {
+        let Some(model) = self.pick_traffic_model(zone, gang) else {
             return false;
         };
         let car_info = self.car_info_of(model);
@@ -797,15 +811,23 @@ impl MapRenderer {
             return false;
         }
 
-        // `AssignRandomRemap_43A7D0`: with `num_remaps` remaps, roll
-        // `num_remaps + 1`; the last choice restores the car's own palette.
-        let remap_choice = pick_remap(
-            &mut self.traffic_rng,
-            car_info
-                .as_ref()
-                .map(|c| c.remaps.as_slice())
-                .unwrap_or(&[]),
-        );
+        // A car of the gang wears the remap of its gang
+        // (`NewCar->mCarSprite->SetRemap(gang_car_remap)`; 255 gives the car
+        // its own palette, `SetPaletteSprites_420700`), and every other car
+        // takes one of its own (`AssignRandomRemap_43A7D0`: with `num_remaps`
+        // remaps, roll `num_remaps + 1`; the last choice restores the car's
+        // own palette).
+        let gang_car = gang.filter(|gang| model == gang.car_model as u8);
+        let remap_choice = match gang_car {
+            Some(gang) if gang.car_remap != 0xFF => Some(gang.car_remap as u8),
+            _ => pick_remap(
+                &mut self.traffic_rng,
+                car_info
+                    .as_ref()
+                    .map(|c| c.remaps.as_slice())
+                    .unwrap_or(&[]),
+            ),
+        };
 
         // Decode the sprite of the car.
         let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
@@ -916,7 +938,11 @@ impl MapRenderer {
     /// player's current location, which are not implemented yet, so the
     /// gang share can leave a roll unfilled.  The wanted-level scaling of
     /// the density is applied in [`MapRenderer::spawn_traffic`].
-    pub(in crate::renderer) fn pick_traffic_model(&mut self, zone: &ZoneInfo) -> Option<u8> {
+    pub(in crate::renderer) fn pick_traffic_model(
+        &mut self,
+        zone: &ZoneInfo,
+        gang: Option<&crate::gangs::Gang>,
+    ) -> Option<u8> {
         let value = self.traffic_rng.int(1000);
         let good_ratio = zone.good_car_ratio.max(0) as u32;
         let bad_ratio = zone.bad_car_ratio.max(0) as u32;
@@ -929,7 +955,13 @@ impl MapRenderer {
         } else if value < good_ratio + bad_ratio + police_ratio {
             Some(POLICE_CAR_MODEL)
         } else if value < good_ratio + bad_ratio + police_ratio + gang_ratio {
-            pick_from_list(&mut self.traffic_rng, &self.traffic_models.gang)
+            // The car of the gang at the player's place
+            // (`CarManager::SpawnCarOnRoadNetwork_444A70`); a gang without a
+            // respect change gives no car at all.
+            match gang {
+                Some(gang) if gang.kill_respect != 0 => Some(gang.car_model as u8),
+                _ => None,
+            }
         } else {
             pick_from_list(&mut self.traffic_rng, &self.traffic_models.average)
         }

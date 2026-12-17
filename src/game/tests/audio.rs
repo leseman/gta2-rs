@@ -325,3 +325,57 @@ fn the_sounds_of_the_world_stop_while_the_game_is_paused() {
         "the sounds of the world come back when the player resumes the game"
     );
 }
+
+/// The levels come with the gangs of their zones and the info their script
+/// sets.
+///
+/// `Map_0x370::AllocZones_4DFCA0` gives every gang zone of the map a gang,
+/// `ScriptThread::ApplyGangInfo_504830` gives it its remap and its car, and
+/// `ScriptThread::Handle_MAP_ZONE_SET_504150` writes the densities and the
+/// ratios of the zones of the level.
+#[test]
+fn the_levels_come_with_their_gangs_and_their_zone_info() {
+    // (area, gangs, the zone, the car density, the ped density)
+    let cases = [
+        (0usize, 3usize, "bank", 0i16, 0i16),
+        (1, 5, "s08", 100, 250),
+        (2, 4, "B01", 0, 200),
+    ];
+    for (area, gangs, zone_name, car_density, ped_density) in cases {
+        let game_root = game_root();
+        let (renderer, map, _) =
+            load_map(&game_root, MapSelection::area(area), false).expect("the level loads");
+        assert_eq!(
+            renderer.gangs().all().len(),
+            gangs,
+            "area {area}: the gangs of the level"
+        );
+        // Every gang of the three levels has its info from the script.
+        assert!(
+            renderer
+                .gangs()
+                .all()
+                .iter()
+                .all(|gang| gang.remap != 0 || gang.car_model != 0),
+            "area {area}: every gang has its info"
+        );
+        // The record of the zone: the values of the script are in it.  A bank
+        // has no traffic at all, and a zone of the Industrial area has no cars
+        // but ten times the share of the gang members.
+        let zone_index = map
+            .zones
+            .iter()
+            .position(|zone| zone.name.eq_ignore_ascii_case(zone_name))
+            .unwrap_or_else(|| panic!("area {area}: the zone {zone_name}"));
+        let record = map.zone_info_indices[zone_index] as usize;
+        let info = map.zone_infos[record];
+        assert_eq!(
+            info.car_density, car_density,
+            "area {area}: the car density of {zone_name}"
+        );
+        assert_eq!(
+            info.ped_density, ped_density,
+            "area {area}: the ped density of {zone_name}"
+        );
+    }
+}

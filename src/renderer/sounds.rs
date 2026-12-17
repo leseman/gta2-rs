@@ -145,6 +145,27 @@ impl MapRenderer {
         self.script_sounds.set(sounds);
     }
 
+    /// The gangs of the level (`GangPool` of the engine).
+    ///
+    /// `Map_0x370::AllocZones_4DFCA0` gives every gang zone of the map a
+    /// gang, and `ScriptThread::ApplyGangInfo_504830` fills in the remap,
+    /// the weapons and the car of the gang the script names.  The zones
+    /// themselves are in the map, so the gangs only carry the names and the
+    /// info.
+    pub fn set_gangs(&mut self, gangs: crate::gangs::Gangs) {
+        self.gangs = gangs;
+    }
+
+    /// The gangs of the level.
+    pub fn gangs(&self) -> &crate::gangs::Gangs {
+        &self.gangs
+    }
+
+    /// The gang of the zone at the tile (`Map_0x370::GetGangAtCoords_4DFB50`).
+    pub(super) fn gang_at(&self, map: &GmpMap, x: i32, y: i32) -> Option<&crate::gangs::Gang> {
+        self.gangs.at(map, x, y)
+    }
+
     /// The sounds of the objects of the script of this tick.
     ///
     /// The loops are the state of the renderer, like the noise of the cars
