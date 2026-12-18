@@ -251,15 +251,14 @@ impl MapRenderer {
         {
             self.respawn_player(gmp_map);
         }
-        // A player that was knocked down (or died, or was shoved by a car)
-        // does not walk, punch or jump: the world ticks on and the fall
-        // plays out (`ped_state_2::lying_on_floor_22`,
+        // A player that was knocked down (or died, was shoved by a car or
+        // paralyzed by the shock) does not walk, punch or jump: the world
+        // ticks on and the fall plays out
+        // (`ped_state_2::lying_on_floor_22`, `ped_state_2::electrocuted_27`,
         // `Char::HandleCarImpact_5538A0`, `Char::UpdateDead_552E90`).
-        if self
-            .player
-            .as_ref()
-            .is_some_and(|player| player.down.is_some() || player.shoved.is_some())
-        {
+        if self.player.as_ref().is_some_and(|player| {
+            player.down.is_some() || player.shoved.is_some() || player.electrocuted > 0
+        }) {
             self.tick_world(gmp_map, dt, true);
             return;
         }

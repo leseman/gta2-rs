@@ -8,6 +8,7 @@ use super::mesh::{
     angle_difference, draw_beam, draw_flat_sprite, draw_flat_sprite_beam, segment_hit_sprite,
     sprite_layer,
 };
+use super::peds::angle_between;
 use super::peds::Ped;
 use super::peds::PedDeath;
 use super::*;
@@ -288,6 +289,22 @@ pub(super) struct Explosion {
     pub(super) textures: Vec<Option<egui::TextureHandle>>,
 }
 
+/// One segment of an electric arc (`ParticleManager::
+/// EmitElectricArcParticle_540320`): a particle of the sprites 175..178
+/// of the object 112, turned along the segment.
+pub(super) struct ArcSegment {
+    /// The position in tiles.
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) z: f32,
+    /// The direction of the segment in degrees.
+    pub(super) angle: f32,
+    /// The graphic of the segment.
+    pub(super) sprite: StySprite,
+    /// The uploaded texture.
+    pub(super) texture: Option<egui::TextureHandle>,
+}
+
 /// The HUD icon of a weapon.
 pub(super) struct WeaponIcon {
     /// The decoded graphic.
@@ -490,6 +507,196 @@ impl MapRenderer {
             origin_x: x,
             origin_y: y,
         });
+    }
+
+    /// Emit one particle of an electric arc
+    /// (`ParticleManager::EmitElectricArcParticle_540320`): one of the
+    /// sprites 175..178 of the object 112, turned along the segment.
+    fn emit_arc_segment(&mut self, x: f32, y: f32, z: f32, angle: f32) {
+        let offset = 175 + self.ped_rng.int(4) as usize;
+        let Some(sprite) = self.explosion_sprite(offset) else {
+            return;
+        };
+        self.electro_arcs.push(ArcSegment {
+            x,
+            y,
+            z,
+            angle,
+            sprite,
+            texture: None,
+        });
+    }
+
+    /// An electric arc from (x0, y0) to (x1, y1)
+    /// (`DrawElectricArc_4CCBD0`): quarter-tile segments with a random
+    /// kink first, then straight for the rest of the way.
+    pub(super) fn push_arc(&mut self, x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32) {
+        let z = z0.max(z1);
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 0.01 {
+            return;
+        }
+        let base_angle = angle_between((0.0, 0.0), (dx, dy));
+        let seg_len = 0.25;
+        let count = (len / seg_len) as usize;
+        let (mut cx, mut cy) = (x0, y0);
+        for _ in 0..count {
+            // The kink of the engine: a random turn of up to a radian,
+            // scaled by the roll.
+            let spread = (self.ped_rng.int(4) + 1) * 32;
+            let jitter = (self.ped_rng.int(spread) as i32 - (spread / 2) as i32) as f32 / 64.0;
+            let step_angle = (base_angle.to_radians() + jitter)
+                .to_degrees()
+                .rem_euclid(360.0);
+            let (sin, cos) = step_angle.to_radians().sin_cos();
+            let (nx, ny) = (cx + sin * seg_len, cy + cos * seg_len);
+            self.emit_arc_segment((cx + nx) / 2.0, (cy + ny) / 2.0, z, step_angle);
+            cx = nx;
+            cy = ny;
+        }
+        // Straight for the rest of the way.
+        let rx = x1 - cx;
+        let ry = y1 - cy;
+        let rest = (rx * rx + ry * ry).sqrt();
+        if rest > 0.01 {
+            let (sin, cos) = base_angle.to_radians().sin_cos();
+            let steps = (rest / seg_len).ceil() as usize;
+            for _ in 0..steps {
+                let left = (x1 - cx).hypot(y1 - cy);
+                if left < 0.01 {
+                    break;
+                }
+                let step = seg_len.min(left);
+                let (nx, ny) = (cx + sin * step, cy + cos * step);
+                self.emit_arc_segment((cx + nx) / 2.0, (cy + ny) / 2.0, z, base_angle);
+                cx = nx;
+                cy = ny;
+            }
+        }
+    }
+
+    /// The electro gun fires (`Weapon::shocker_5E06B0`): jolts of
+    /// electric charge among the peds and cars nearby, chained from the
+    /// first hit.
+    pub(super) fn apply_electrogun(&mut self, map: &GmpMap, x: f32, y: f32, z: f32, angle: f32) {
+        // The arc starts at the muzzle of the gun
+        // (`DrawElectricArc_4CCBD0`): a little ahead of the shooter.
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let mx = x + (-0.03 * cos + 0.22 * sin);
+        let my = y + (0.03 * sin + 0.22 * cos);
+        let mut hit_peds: Vec<usize> = Vec::new();
+        let mut hit_cars: Vec<usize> = Vec::new();
+        self.chain_shock(
+            map,
+            mx,
+            my,
+            z,
+            angle,
+            2.0,
+            true,
+            &mut hit_peds,
+            &mut hit_cars,
+        );
+    }
+
+    /// One hop of the chain of the electro gun
+    /// (`Weapon::ChainShockTargets_5DFB60`): every ped and car in the
+    /// square of `reach` tiles around (x, y), inside the cone of 45
+    /// degrees around `angle` with a clear probe path, takes the shock -
+    /// and, at the first hop only, chains to the neighbours of each hit.
+    #[allow(clippy::too_many_arguments)]
+    fn chain_shock(
+        &mut self,
+        map: &GmpMap,
+        x: f32,
+        y: f32,
+        z: f32,
+        angle: f32,
+        reach: f32,
+        first: bool,
+        hit_peds: &mut Vec<usize>,
+        hit_cars: &mut Vec<usize>,
+    ) {
+        // The peds first, nearest first (the engine takes them closest
+        // first from its sprite list).
+        let mut candidates: Vec<(usize, f32)> = self
+            .peds
+            .iter()
+            .enumerate()
+            .filter(|(_, ped)| {
+                (ped.x - x).abs() <= reach
+                    && (ped.y - y).abs() <= reach
+                    && (ped.z - z).abs() <= 1.0
+                    && ped.dead_timer == 0
+            })
+            .map(|(index, ped)| (index, (ped.x - x).powi(2) + (ped.y - y).powi(2)))
+            .collect();
+        candidates.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        for (index, _) in candidates {
+            if hit_peds.contains(&index) {
+                continue;
+            }
+            let (tx, ty, tz) = {
+                let ped = &self.peds[index];
+                (ped.x, ped.y, ped.z)
+            };
+            let to_target = angle_between((x, y), (tx, ty));
+            let diff = (to_target - angle).rem_euclid(360.0);
+            if (45.0..=315.0).contains(&diff) {
+                continue;
+            }
+            if shot_hits_wall(map, x, y, tx, ty, crate::map::collision_level(z)) {
+                continue;
+            }
+            self.push_arc(x, y, z, tx, ty, tz);
+            hit_peds.push(index);
+            if first {
+                self.chain_shock(map, tx, ty, tz, to_target, 1.0, false, hit_peds, hit_cars);
+            }
+            let ped = &mut self.peds[index];
+            ped.shock_by_player = true;
+            ped.shock = ped.shock.saturating_add(5);
+        }
+        // Then the cars: an arc and the damage of the shock
+        // (`AccumulateDamage(300)` in the engine).
+        let mut candidates: Vec<(usize, f32)> = self
+            .parked_cars
+            .iter()
+            .enumerate()
+            .filter(|(_, car)| {
+                (car.x - x).abs() <= reach
+                    && (car.y - y).abs() <= reach
+                    && (car.z - z).abs() <= 1.0
+                    && !car.is_wreck
+            })
+            .map(|(index, car)| (index, (car.x - x).powi(2) + (car.y - y).powi(2)))
+            .collect();
+        candidates.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        for (index, _) in candidates {
+            if hit_cars.contains(&index) {
+                continue;
+            }
+            let (tx, ty, tz) = {
+                let car = &self.parked_cars[index];
+                (car.x, car.y, car.z)
+            };
+            let to_target = angle_between((x, y), (tx, ty));
+            let diff = (to_target - angle).rem_euclid(360.0);
+            if (45.0..=315.0).contains(&diff) {
+                continue;
+            }
+            if shot_hits_wall(map, x, y, tx, ty, crate::map::collision_level(z)) {
+                continue;
+            }
+            self.push_arc(x, y, z, tx, ty, tz);
+            hit_cars.push(index);
+            if first {
+                self.chain_shock(map, tx, ty, tz, to_target, 1.0, false, hit_peds, hit_cars);
+            }
+            self.damage_car_hit(index, 300, Some((tx, ty)));
+        }
     }
 
     /// An explosion (`Object_5C::CreateExplosion_52A3D0`).
@@ -1195,6 +1402,45 @@ impl MapRenderer {
                     1.0,
                 );
             }
+        }
+
+        // The jolts of the electro gun (`EmitElectricArcParticle`):
+        // segments of the object 112 turned along the arc.
+        for arc in &mut self.electro_arcs {
+            if sprite_layer(gmp_map, arc.x, arc.y, arc.z) != layer {
+                continue;
+            }
+            let width = arc.sprite.width as usize;
+            let height = arc.sprite.height as usize;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            if arc.texture.is_none() {
+                let image =
+                    egui::ColorImage::from_rgba_unmultiplied([width, height], &arc.sprite.pixels);
+                arc.texture = Some(ui.ctx().load_texture(
+                    "electro_arc",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+            let Some(texture) = arc.texture.as_ref().map(|t| t.id()) else {
+                continue;
+            };
+            let z = (arc.z * 64.0).round() / 64.0;
+            draw_flat_sprite(
+                ui,
+                screen,
+                &camera,
+                screen_scale,
+                texture,
+                &arc.sprite,
+                arc.x,
+                arc.y,
+                z,
+                arc.angle,
+                1.0,
+            );
         }
     }
 

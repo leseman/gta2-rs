@@ -2,7 +2,7 @@
 //! and the water that drowns the pedestrians.
 
 use super::common::*;
-use crate::renderer::electric::{ELECTROCUTION_THRESHOLD, SPEC_ELECTRIFIED_GROUP};
+use crate::renderer::electric::SPEC_ELECTRIFIED_GROUP;
 use crate::renderer::{PlayerInput, GAME_TICK};
 
 /// A character that stands on the railway tracks is electrocuted.
@@ -17,23 +17,37 @@ fn a_character_on_the_tracks_is_electrocuted() {
     let mut renderer = test_renderer_with_sty();
     renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), Some(&map));
 
-    // The player stands on the tracks: the counter grows by three a tick, so
-    // the hundred (`Ped::mElectrocutionThreshold`) are reached after
-    // thirty-four ticks.
-    for _ in 0..ELECTROCUTION_THRESHOLD.div_ceil(3) {
+    // The player stands on the tracks: the counter grows by three a tick
+    // and drains one a tick (`Ped::ManageShocking_45BC70`), so the hundred
+    // (`Ped::mElectrocutionThreshold`) are reached after fifty ticks - and
+    // the player is paralyzed, jolting in place, not dead yet
+    // (`ped_state_2::electrocuted_27`).
+    for _ in 0..60 {
         renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
     }
     let player = renderer.player().expect("player");
     assert!(
-        player.health == 0,
-        "the player that stays on the tracks is electrocuted ({})",
+        player.electrocuted > 0,
+        "the player is paralyzed by the shock ({})",
         player.shock
     );
+    assert!(player.health > 0, "the paralyzed player is not dead yet");
     // The sound of the electrocution was played.
     assert_eq!(
         renderer.take_electrocutions().len(),
         1,
         "the electrocution makes a sound"
+    );
+    // After the paralysis ticks the player dies as the charred corpse.
+    for _ in 0..150 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        if renderer.player().expect("player").health == 0 {
+            break;
+        }
+    }
+    assert!(
+        renderer.player().expect("player").health == 0,
+        "the paralyzed player dies"
     );
 }
 
@@ -71,9 +85,14 @@ fn a_ped_on_the_tracks_is_electrocuted() {
     let map = track_map(&[(128, 128)]);
     let mut renderer = test_renderer_with_sty();
     renderer.set_player(128.5, 130.5, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.screen_rect = ped_screen();
     renderer.spawn_pedestrian(&map, 128.5, 128.5, 2.0, 0.0);
 
-    for _ in 0..ELECTROCUTION_THRESHOLD {
+    // Fifty ticks to charge, a hundred paralyzed: by two hundred ticks
+    // the ped is dead.  The ped stands on the tracks.
+    for _ in 0..200 {
+        renderer.peds[0].state = 7;
+        renderer.peds[0].timer = 400;
         renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
     }
     let ped = renderer.peds.first().expect("the ped");

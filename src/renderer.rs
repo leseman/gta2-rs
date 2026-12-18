@@ -320,6 +320,9 @@ pub struct MapRenderer {
     pub(in crate::renderer) thrown: Vec<ThrownObject>,
     /// The explosions.
     pub(in crate::renderer) explosions: Vec<Explosion>,
+    /// The segments of the electric arcs of this tick
+    /// (`DrawElectricArc_4CCBD0`).
+    pub(in crate::renderer) electro_arcs: Vec<crate::renderer::combat::ArcSegment>,
     /// The time of the day in minutes since midnight.
     ///
     /// One real second is one in-game minute, like in GTA San Andreas.
@@ -628,6 +631,7 @@ impl MapRenderer {
             bullets: Vec::new(),
             thrown: Vec::new(),
             explosions: Vec::new(),
+            electro_arcs: Vec::new(),
             clock: 0.0,
             pal_data: pal_data.clone(),
             tick_accum: 0.0,
@@ -1762,10 +1766,14 @@ impl MapRenderer {
         while self.tick_accum >= GAME_TICK {
             self.tick_accum -= GAME_TICK;
             self.tile_animations.update();
+            // The arcs of the electro gun live for one tick.
+            self.electro_arcs.clear();
             let mut shots = Vec::new();
             let mut throw = None;
             let mut explode_in_hand = None;
             let mut punch_at: Option<(f32, f32, f32)> = None;
+            let mut electro_at: Option<(f32, f32, f32, f32)> = None;
+            let mut electrocution_at: Option<(f32, f32)> = None;
             if player_active {
                 // The jump only comes down on an open spot: when the ped
                 // would land on a parked car, the jump is extended and the
@@ -1785,6 +1793,11 @@ impl MapRenderer {
                     // lands as the impact decided
                     // (`Char::HandleCarImpact_5538A0`).
                     player.tick_shove(gmp_map);
+                    // The shock counter of the player
+                    // (`Ped::ManageShocking_45BC70`).
+                    if player.tick_electrocution() {
+                        electrocution_at = Some((player.x, player.y));
+                    }
                     // `Char::Attack_54DD70`: the punch hits on the tick its
                     // animation enters the contact frame - once per punch
                     // cycle, on the logic tick, not per rendered frame.
@@ -1806,12 +1819,17 @@ impl MapRenderer {
                     if player.attacking && player.has_weapon() {
                         if player.weapons.current_kind()
                             == Some(crate::weapons::WeaponType::ElectroGun)
-                            && player.attack_edge
                         {
                             // The electro gun shocks without shots; its
-                            // sound plays when it is pulled.
-                            self.weapon_sounds
-                                .push(WeaponSound::Fire(crate::weapons::WeaponType::ElectroGun));
+                            // sound plays when it is pulled, and the jolts
+                            // run while the button is held
+                            // (`Weapon::shocker_5E06B0` has no reload).
+                            if player.attack_edge {
+                                self.weapon_sounds.push(WeaponSound::Fire(
+                                    crate::weapons::WeaponType::ElectroGun,
+                                ));
+                            }
+                            electro_at = Some((player.x, player.y, player.z, player.angle));
                         }
                         if player.has_throwable() {
                             // The throwable weapons are charged while the button
@@ -1887,6 +1905,15 @@ impl MapRenderer {
                     self.weapon_sounds.push(WeaponSound::PunchHit);
                 }
             }
+            // The electro gun jolts the peds and cars around the player
+            // (`Weapon::shocker_5E06B0`).
+            if let Some((px, py, pz, angle)) = electro_at {
+                self.apply_electrogun(gmp_map, px, py, pz, angle);
+            }
+            // The sound of the paralysis of the player.
+            if let Some((x, y)) = electrocution_at {
+                self.push_electrocution(x, y);
+            }
             // The shots leave the ped at its muzzle (`Weapon::pistol_5DD860`).
             for shot in &shots {
                 let (sin, cos) = shot.angle.to_radians().sin_cos();
@@ -1959,6 +1986,9 @@ impl MapRenderer {
             // railway tracks of the maps - take a shock
             // (`Char::Update_54C1A0`).
             self.service_electric_floors(gmp_map);
+            // The electrify power-up shocks the peds that touch the
+            // player (`Ped::ManageShocking_45BC70`).
+            self.service_electro_fingers(gmp_map);
             // The bus stops of the level and the bus that serves them
             // (`PublicTransport::BusesService_5793A0`).
             self.service_bus(gmp_map);
@@ -2118,6 +2148,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         bullets: Vec::new(),
         thrown: Vec::new(),
         explosions: Vec::new(),
+        electro_arcs: Vec::new(),
         clock: 0.0,
         pal_data: None,
         tick_accum: 0.0,

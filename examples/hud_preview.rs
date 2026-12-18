@@ -79,6 +79,7 @@ impl App {
                 .iter()
                 .map(|index| frames(*index, 1).into_iter().next())
                 .collect(),
+            electrocuted: frames(309, 5),
         };
         let [x, y, z] = start.position(&map);
         renderer.set_player(x, y, z, start.rotation, sprites, Some(&map));

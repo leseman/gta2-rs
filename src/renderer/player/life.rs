@@ -1,9 +1,10 @@
 //! The life of the player: the health, the armour, the money and the hospital.
 
 use super::*;
+use crate::renderer::electric::ELECTROCUTION_THRESHOLD;
 use crate::renderer::peds::{
-    Corpse, Knockdown, PedDeath, ShoveOutcome, Shoved, KNOCKDOWN_FRAMES, PLAYER_DEATH_TICKS,
-    PLAYER_LYING_TIME, SHOVE_FRICTION, SHOVE_GRAVITY,
+    Corpse, Knockdown, PedDeath, ShoveOutcome, Shoved, ELECTROCUTED_DEATH_TICKS, KNOCKDOWN_FRAMES,
+    PLAYER_DEATH_TICKS, PLAYER_LYING_TIME, SHOVE_FRICTION, SHOVE_GRAVITY,
 };
 
 impl Player {
@@ -154,7 +155,7 @@ impl Player {
     /// (`mRotation = mRotation + kAng180_6FD936`).  A player that is
     /// already down or dead keeps the fall (or the corpse) it has.
     pub(in crate::renderer) fn knock_down(&mut self, front: bool, lying_left: u32) {
-        if self.is_dead() || self.down.is_some() || self.shoved.is_some() {
+        if self.is_dead() || self.down.is_some() || self.shoved.is_some() || self.electrocuted > 0 {
             return;
         }
         if !front {
@@ -180,6 +181,7 @@ impl Player {
         self.attacking = false;
         self.car_transition = None;
         self.fall = None;
+        self.electrocuted = 0;
         self.shoved = Some(shoved);
     }
 
@@ -235,6 +237,45 @@ impl Player {
         }
     }
 
+    /// One tick of the shock counter (`Ped::ManageShocking_45BC70` for
+    /// the player): at the threshold the player is paralyzed in the
+    /// jolting animation (`ped_state_2::electrocuted_27`), the counter
+    /// drains one a tick either way, and after
+    /// [`ELECTROCUTED_DEATH_TICKS`] paralyzed ticks the player dies as
+    /// the charred corpse.  Returns true on the tick the paralysis
+    /// begins, for the sound of the electrocution.
+    ///
+    /// The invulnerability power-up - and the grace period after the
+    /// respawn - holds the shock off completely, as it did before.
+    pub(in crate::renderer) fn tick_electrocution(&mut self) -> bool {
+        if self.is_invulnerable() {
+            self.shock = 0;
+            self.electrocuted = 0;
+            return false;
+        }
+        if self.electrocuted > 0 {
+            self.electrocuted += 1;
+            if self.shock > 0 {
+                self.shock -= 1;
+            }
+            if self.electrocuted > ELECTROCUTED_DEATH_TICKS {
+                self.begin_death(PedDeath::Charred, None);
+            }
+            return false;
+        }
+        if self.shock >= ELECTROCUTION_THRESHOLD {
+            self.electrocuted = 1;
+            if self.shock > 0 {
+                self.shock -= 1;
+            }
+            return true;
+        }
+        if self.shock > 0 {
+            self.shock -= 1;
+        }
+        false
+    }
+
     /// The death begins: the health goes to zero and the player falls (when
     /// the killing hit came from a side) and lies as its corpse for
     /// [`PLAYER_DEATH_TICKS`] ticks before the hospital takes it
@@ -246,6 +287,7 @@ impl Player {
     pub(in crate::renderer) fn begin_death(&mut self, death: PedDeath, fall: Option<bool>) {
         self.health = 0;
         self.shoved = None;
+        self.electrocuted = 0;
         if self.down.as_ref().is_some_and(|down| down.fatal) {
             return;
         }
@@ -293,6 +335,7 @@ impl Player {
         self.armour = 0;
         self.down = None;
         self.shoved = None;
+        self.electrocuted = 0;
         self.death_left = 0;
         self.weapons.clear();
         self.powerups.clear();

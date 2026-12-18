@@ -306,6 +306,12 @@ pub(in crate::renderer) enum PlayerDraw {
         /// [`crate::renderer::peds::Corpse`].
         corpse: usize,
     },
+    /// A jolting frame of a ped that the shock paralyzes
+    /// (`Char_Anim_state::Electrocuted_17`).
+    Electrocuted {
+        /// Index into the electrocuted frame list.
+        frame: usize,
+    },
 }
 
 impl Player {
@@ -351,6 +357,19 @@ impl Player {
     /// blocked: the jump is then extended and the ped keeps flying until
     /// it reaches an open spot (a rebuild extension, see the notes §36).
     pub(in crate::renderer) fn tick_anim(&mut self, can_land: bool) {
+        // A ped that the shock paralyzed jolts in place
+        // (`Char_Anim_state::Electrocuted_17`, five frames, four ticks
+        // each); the counter itself advances in
+        // `Player::tick_electrocution`.
+        if self.electrocuted > 0 {
+            let frame = (((self.electrocuted - 1) / 4) as usize)
+                % crate::renderer::peds::ELECTROCUTED_FRAMES;
+            self.draw = match self.electrocuted_frames.get(frame) {
+                Some(_) => PlayerDraw::Electrocuted { frame },
+                None => PlayerDraw::Standing { frame: 0 },
+            };
+            return;
+        }
         // A ped that a car shoved flies or slides in the lethal fall
         // (`Char_Anim_state::Lethal_Fall_12`); the shove itself advances in
         // `Player::tick_shove`.
@@ -675,6 +694,9 @@ impl Player {
                 .get_mut(corpse)
                 .and_then(|frame| frame.as_mut())
                 .map(|f| (f, 1.0)),
+            PlayerDraw::Electrocuted { frame } => {
+                self.electrocuted_frames.get_mut(frame).map(|f| (f, 1.0))
+            }
         }
     }
 
@@ -708,6 +730,9 @@ impl Player {
                 .get(corpse)
                 .and_then(|frame| frame.as_ref())
                 .map(|f| &f.sprite),
+            PlayerDraw::Electrocuted { frame } => {
+                self.electrocuted_frames.get(frame).map(|f| &f.sprite)
+            }
         }
     }
 }

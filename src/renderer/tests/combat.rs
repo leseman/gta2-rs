@@ -461,6 +461,7 @@ fn only_the_opaque_pixels_of_the_ped_are_solid() {
             knockdown_front: Vec::new(),
             knockdown_behind: Vec::new(),
             fall: Vec::new(),
+            electrocuted: Vec::new(),
         },
     );
     let ped = &renderer.peds[0];
@@ -1043,6 +1044,179 @@ fn the_electro_gun_makes_a_sound() {
     assert!(
         sounds.contains(&WeaponSound::Fire(crate::weapons::WeaponType::ElectroGun)),
         "the electro gun was pulled: {sounds:?}"
+    );
+}
+
+/// The electro gun jolts the peds in front of the player within two
+/// tiles, and chains to the neighbors of a hit ped
+/// (`Weapon::ChainShockTargets_5DFB60`).
+#[test]
+fn the_electrogun_jolts_the_peds_in_front_and_chains() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    // The player faces east (90 degrees).
+    renderer.set_player(128.5, 128.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    if let Some(player) = renderer.player.as_mut() {
+        player
+            .weapons
+            .set_ammo_rounds(crate::weapons::WeaponType::ElectroGun, 30);
+        player
+            .weapons
+            .set_current_index(crate::weapons::WeaponType::ElectroGun.index() as i16);
+    }
+    // One ped in front of the gun, one behind the first (in the chain),
+    // one behind the player (outside the cone).
+    renderer.peds.push(test_ped(129.5, 128.5, 2.0, 0.0));
+    renderer.peds.push(test_ped(130.2, 128.6, 2.0, 0.0));
+    renderer.peds.push(test_ped(127.5, 128.5, 2.0, 0.0));
+
+    for _ in 0..10 {
+        // Keep the peds where they are: the test is about the cone.
+        for (index, ped) in renderer.peds.iter_mut().enumerate() {
+            ped.state = 7;
+            ped.timer = 400;
+            let _ = index;
+        }
+        renderer.update_player(
+            PlayerInput {
+                attack: true,
+                ..PlayerInput::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        renderer.take_weapon_sounds();
+    }
+    assert!(
+        renderer.peds[0].shock >= 30,
+        "the ped in front takes the shock: {}",
+        renderer.peds[0].shock
+    );
+    assert!(
+        renderer.peds[1].shock >= 30,
+        "the chain reaches the second ped: {}",
+        renderer.peds[1].shock
+    );
+    assert_eq!(
+        renderer.peds[2].shock, 0,
+        "the ped behind the player is outside the cone"
+    );
+    assert!(
+        !renderer.electro_arcs.is_empty(),
+        "the arcs of the jolts are drawn"
+    );
+}
+
+/// A ped that the electro gun holds on its jolts is paralyzed at the
+/// threshold and dies as the charred corpse; a gang member's death costs
+/// the shot respect.
+#[test]
+fn the_electrogun_paralyzes_and_kills_a_gang_member() {
+    use crate::renderer::peds::Corpse;
+
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    if let Some(player) = renderer.player.as_mut() {
+        player
+            .weapons
+            .set_ammo_rounds(crate::weapons::WeaponType::ElectroGun, 30);
+        player
+            .weapons
+            .set_current_index(crate::weapons::WeaponType::ElectroGun.index() as i16);
+    }
+    // A member of the yakuza in front of the gun, standing still.
+    renderer.set_gangs(crate::gangs::Gangs::of_list(vec![crate::gangs::Gang {
+        name: "yakuzagang".to_string(),
+        remap: 13,
+        weapons: [0; 3],
+        arrow_colour: 2,
+        kill_respect: 1,
+        car_model: 37,
+        car_remap: 15,
+        respect: 0,
+    }]));
+    let mut ped = test_ped(129.5, 128.5, 2.0, 270.0);
+    ped.kind = crate::renderer::peds::PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    renderer.peds.push(ped);
+
+    // Hold the gun on him: the shock climbs five a tick (one away), the
+    // hundred paralyzes him, and the paralysis ends in the charred corpse.
+    let mut paralyzed = false;
+    for _ in 0..300 {
+        renderer.peds[0].state = 7;
+        renderer.peds[0].timer = 400;
+        renderer.update_player(
+            PlayerInput {
+                attack: true,
+                ..PlayerInput::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        renderer.take_weapon_sounds();
+        if renderer.peds[0].electrocuted > 0 {
+            paralyzed = true;
+            assert_eq!(
+                renderer.peds[0].health, 100,
+                "the paralyzed ped is not dead yet"
+            );
+            break;
+        }
+    }
+    assert!(paralyzed, "the ped is paralyzed by the shock");
+    for _ in 0..200 {
+        if renderer.peds[0].health == 0 {
+            break;
+        }
+        renderer.peds[0].state = 7;
+        renderer.peds[0].timer = 400;
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+    }
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.health, 0, "the ped died of the shock");
+    assert_eq!(ped.corpse, Some(Corpse::Charred), "the charred corpse");
+    assert_eq!(
+        renderer.gangs.by_name("yakuzagang").unwrap().respect,
+        -5,
+        "the electrocution costs the shot respect"
+    );
+}
+
+/// The electrify power-up shocks the peds that touch the player
+/// (`Ped::ManageShocking_45BC70`, `ShockPedsAroundSprite`).
+#[test]
+fn the_electrify_powerup_shocks_peds_that_touch_the_player() {
+    use crate::renderer::powerups::PowerUp;
+
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer
+        .player_mut()
+        .expect("player")
+        .powerups
+        .start(PowerUp::Electrify, 30.0);
+    renderer.peds.push(test_ped(128.9, 128.5, 2.0, 270.0));
+
+    for _ in 0..10 {
+        renderer.peds[0].state = 7;
+        renderer.peds[0].timer = 400;
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+    }
+    let ped = &renderer.peds[0];
+    assert!(
+        ped.health < 100,
+        "the touching ped takes the shock: health {}",
+        ped.health
+    );
+    assert!(
+        !renderer.electro_arcs.is_empty(),
+        "the arc of the touch is drawn"
     );
 }
 

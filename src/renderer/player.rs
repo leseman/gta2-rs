@@ -151,6 +151,9 @@ pub struct PlayerSprites {
     /// [`crate::renderer::peds::Corpse`]; a `None` is a body the style file
     /// does not have.
     pub corpses: Vec<Option<StySprite>>,
+    /// The five jolting frames of a ped that the shock paralyzes
+    /// (`Char_Anim_state::Electrocuted_17`: `baseId + 151 + frame`).
+    pub electrocuted: Vec<StySprite>,
 }
 
 /// The player character: a single top-down ped sprite drawn flat on the
@@ -197,6 +200,12 @@ pub struct Player {
     /// The bodies of the dead player, one per
     /// [`crate::renderer::peds::Corpse`].
     pub(super) corpses: Vec<Option<PlayerFrame>>,
+    /// The jolting frames of a ped that the shock paralyzes
+    /// (`Char_Anim_state::Electrocuted_17`).
+    pub(super) electrocuted_frames: Vec<PlayerFrame>,
+    /// Ticks the ped has been paralyzed by the shock
+    /// (`ped_state_2::electrocuted_27`); zero when it is not.
+    pub(super) electrocuted: u32,
     /// A ped that was knocked down or that died and falls or lies on the
     /// ground (`ped_state_2::lying_on_floor_22`, `Char::UpdateDead_552E90`).
     pub(super) down: Option<crate::renderer::peds::Knockdown>,
@@ -371,6 +380,12 @@ impl Player {
                 .into_iter()
                 .map(|sprite| sprite.map(PlayerFrame::new))
                 .collect(),
+            electrocuted_frames: sprites
+                .electrocuted
+                .into_iter()
+                .map(PlayerFrame::new)
+                .collect(),
+            electrocuted: 0,
             down: None,
             shoved: None,
             death_left: 0,

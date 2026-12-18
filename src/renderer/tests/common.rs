@@ -199,6 +199,7 @@ pub(super) fn jumping_player_sprites() -> PlayerSprites {
         knockdown_front: (0..8).map(|_| frame(20, 20)).collect(),
         knockdown_behind: (0..8).map(|_| frame(20, 20)).collect(),
         corpses: (0..5).map(|_| Some(frame(24, 20))).collect(),
+        electrocuted: (0..5).map(|_| frame(20, 20)).collect(),
     }
 }
 
@@ -440,6 +441,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         bullets: Vec::new(),
         thrown: Vec::new(),
         explosions: Vec::new(),
+        electro_arcs: Vec::new(),
         clock: 0.0,
         pal_data: None,
         tick_accum: 0.0,
@@ -600,6 +602,8 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         elvis_leader: false,
         health: 100,
         shock: 0,
+        electrocuted: 0,
+        shock_by_player: false,
         bus_stop: None,
         dead_timer: 0,
         corpse: None,
@@ -973,6 +977,7 @@ pub(super) fn test_ped_sprite_set(width: u16, height: u16) -> PedSpriteSet {
         knockdown_front: (0..8).map(|_| PlayerFrame::new(sprite.clone())).collect(),
         knockdown_behind: (0..8).map(|_| PlayerFrame::new(sprite.clone())).collect(),
         fall: (0..17).map(|_| PlayerFrame::new(sprite.clone())).collect(),
+        electrocuted: (0..5).map(|_| PlayerFrame::new(sprite.clone())).collect(),
     }
 }
 

@@ -26,6 +26,7 @@
 //! the tracks in the group 5 of their style, and the zones of the type 6
 //! (`railway_station_platform`, `trak...`) only mark where the trains stop.
 
+use super::combat::shot_hits_wall;
 use super::peds::PedDeath;
 use super::*;
 
@@ -73,11 +74,13 @@ impl MapRenderer {
     /// The characters that walk on the electrified floors take a shock.
     ///
     /// `Char::Update_54C1A0` looks at the block the character stands on and
-    /// `Ped::ManageShocking_45BC70` watches the counter: a character that
-    /// stands on the floor is electrocuted when the counter reaches the
-    /// threshold.  The engine paralyzes the character and lets it zap the
-    /// characters around it; the rebuild kills it, as the water drowns the
-    /// player.
+    /// `Ped::ManageShocking_45BC70` watches the counter: at the threshold
+    /// the character is paralyzed in the electrocuted state
+    /// (`ped_state_2::electrocuted_27`) and dies as the charred corpse
+    /// when the paralysis has run its ticks (`Char::UpdateStates`); the
+    /// counter drains one a tick either way, so a character that only
+    /// crosses the tracks comes away with nothing.  The player is
+    /// paralyzed the same way (`Player::tick_electrocution`).
     ///
     /// The shock only reaches a character on **foot**: a driver sits in a
     /// car and the car does not take the shock (`bLeftVehicle` and the
@@ -94,19 +97,28 @@ impl MapRenderer {
             shocks.push((index, shocked));
         }
         for (index, shocked) in shocks {
-            let mut electrocuted = false;
+            let mut entry = false;
             {
                 let ped = &mut self.peds[index];
                 if shocked {
                     ped.shock = ped.shock.saturating_add(SHOCK_PER_TICK);
-                } else if ped.shock > 0 {
-                    ped.shock = ped.shock.saturating_sub(SHOCK_DECAY);
                 }
+                // `Ped::ManageShocking_45BC70`: at the threshold the ped
+                // is paralyzed (`electrocuted_27`), and the counter
+                // drains one a tick either way.
                 if ped.shock >= ELECTROCUTION_THRESHOLD {
-                    electrocuted = true;
+                    if ped.electrocuted == 0 {
+                        ped.electrocuted = 1;
+                        entry = true;
+                    }
+                    if ped.shock > 0 {
+                        ped.shock -= SHOCK_DECAY;
+                    }
+                } else if ped.shock > 0 {
+                    ped.shock -= SHOCK_DECAY;
                 }
             }
-            if !electrocuted {
+            if !entry {
                 continue;
             }
             // The characters around the electrocuted one take the damage of
@@ -134,12 +146,8 @@ impl MapRenderer {
                     );
                 }
             }
-            let ped = &mut self.peds[index];
-            ped.shock = 0;
-            // The electrocution kills the ped: the health goes to zero, so
-            // the body is left behind like after every other death - and it
-            // is the charred corpse (`char.cpp:6233`).
-            ped.take_damage(ped.health, PedDeath::Charred, None, &mut self.ped_rng);
+            // The ped is paralyzed now (`ped_state_2::electrocuted_27`);
+            // `tick_peds` counts it down to the charred corpse.
         }
 
         // The player: the shock only reaches them on foot.
@@ -152,28 +160,69 @@ impl MapRenderer {
         let Some(player) = self.player.as_mut() else {
             return;
         };
+        // The floor gives the shock; the counter, the paralysis and the
+        // death are `Player::tick_electrocution`
+        // (`Ped::ManageShocking_45BC70` for the player too).
         if player_shocked {
             player.shock = player.shock.saturating_add(SHOCK_PER_TICK);
-        } else if player.shock > 0 {
-            player.shock = player.shock.saturating_sub(SHOCK_DECAY);
         }
-        if player.shock < ELECTROCUTION_THRESHOLD {
+    }
+
+    /// The electrify power-up (`Ped::ManageShocking_45BC70`): while the
+    /// player carries it, the peds that touch him take the shock
+    /// (`ShockPedsAroundSprite` with `kFpHalf` - an arc and 3 damage a
+    /// tick, `TakeDamage(3)`).
+    pub(super) fn service_electro_fingers(&mut self, gmp_map: &GmpMap) {
+        use crate::renderer::powerups::PowerUp;
+
+        let Some((px, py, pz)) = self.player.as_ref().and_then(|player| {
+            (player.powerups.is_active(PowerUp::Electrify) && player.car_index().is_none())
+                .then_some((player.x, player.y, player.z))
+        }) else {
             return;
+        };
+        // Collect first: the arc and the damage need the renderer.
+        let mut targets: Vec<usize> = Vec::new();
+        for (index, ped) in self.peds.iter().enumerate() {
+            if ped.dead_timer > 0 || ped.shoved.is_some() {
+                continue;
+            }
+            if (ped.x - px).abs() > 0.5 || (ped.y - py).abs() > 0.5 || (ped.z - pz).abs() > 1.0 {
+                continue;
+            }
+            if shot_hits_wall(
+                gmp_map,
+                px,
+                py,
+                ped.x,
+                ped.y,
+                crate::map::collision_level(pz),
+            ) {
+                continue;
+            }
+            targets.push(index);
         }
-        let (x, y, protected) = (player.x, player.y, player.is_invulnerable());
-        player.shock = 0;
-        // The tracks are an instant death, like the water that drowns the
-        // player: the power-up of the invulnerability saves the player, the
-        // grace period after the respawn does not (`Char::DrownPed`).
-        if !protected {
-            player.begin_death(PedDeath::Charred, None);
+        for index in targets {
+            let gang = self.peds[index].gang.clone();
+            let health_before = self.peds[index].health;
+            let (tx, ty, tz) = {
+                let ped = &self.peds[index];
+                (ped.x, ped.y, ped.z)
+            };
+            self.push_arc(px, py, pz, tx, ty, tz);
+            self.peds[index].take_damage(3, PedDeath::Killed, None, &mut self.ped_rng);
+            if health_before > 0 && self.peds[index].health == 0 {
+                if let Some(gang) = gang {
+                    self.gangs
+                        .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);
+                }
+            }
         }
-        self.push_electrocution(x, y);
     }
 
     /// Remember the place of an electrocution, with the loudness the player
     /// hears at the distance of the place.
-    fn push_electrocution(&mut self, x: f32, y: f32) {
+    pub(super) fn push_electrocution(&mut self, x: f32, y: f32) {
         let Some(player) = self.player.as_ref() else {
             return;
         };

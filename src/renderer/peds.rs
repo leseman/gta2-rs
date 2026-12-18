@@ -130,6 +130,18 @@ pub(super) const PED_KNOCKDOWN_BEHIND_PED: usize = 73;
 /// 0..=7 and settle at the eighth).
 pub(super) const KNOCKDOWN_FRAMES: usize = 8;
 
+/// The local sprite index of the first frame of a ped that the shock
+/// paralyzes (`Char_Anim_state::Electrocuted_17`: `baseId + 151 + frame`,
+/// five frames).
+pub(super) const PED_ELECTROCUTED_PED: usize = 151;
+
+/// How many frames the electrocuted animation has.
+pub(super) const ELECTROCUTED_FRAMES: usize = 5;
+
+/// The ticks a character stays paralyzed by the shock before it dies
+/// (`ped_state_2::electrocuted_27`: `mTimer > 100` kills it).
+pub(super) const ELECTROCUTED_DEATH_TICKS: u32 = 100;
+
 /// The local sprite index of the body of a ped that was killed
 /// (`Char_Anim_state::Lying_Pose_13` / `Lying_On_Floor_10`: `baseId + 72`,
 /// the last frame of the fall from the front, and the pose the fall
@@ -697,12 +709,23 @@ pub(super) struct Ped {
     /// `enter_bus_30`; the rebuild keeps the place of its stop here and
     /// `MapRenderer::service_bus_customer` walks the ped to it.
     pub(super) bus_stop: Option<usize>,
-    /// The shock of the ped on an electrified floor (`Ped::mShockCounter`).
+    /// The shock of the ped (`Ped::mShockCounter`).
     ///
-    /// Three a tick while the ped stands on a floor of the electrified
-    /// group, one away otherwise; the ped is electrocuted when it reaches
-    /// [`super::electric::ELECTROCUTION_THRESHOLD`].
+    /// Three a tick on an electrified floor, five a tick from the
+    /// electro gun of the player; one away a tick otherwise
+    /// (`Ped::ManageShocking_45BC70`).  At
+    /// [`super::electric::ELECTROCUTION_THRESHOLD`] the ped is paralyzed
+    /// (`ped_state_2::electrocuted_27`).
     pub(super) shock: u32,
+    /// Ticks the ped has been paralyzed by the shock
+    /// (`ped_state_2::electrocuted_27`, `mTimer`); zero when it is not.
+    /// After [`ELECTROCUTED_DEATH_TICKS`] the ped dies as the charred
+    /// corpse.
+    pub(super) electrocuted: u32,
+    /// The shock of the ped came from the electro gun of the player: its
+    /// death costs the respect of its gang like a shot
+    /// (`Ped::ApplyGangRespectForKill_46F680`).
+    pub(super) shock_by_player: bool,
     /// Ticks the dead body remains on the ground before being deallocated.
     /// Zero when the ped is alive.
     pub(super) dead_timer: u32,
@@ -782,6 +805,9 @@ pub(super) struct PedSpriteSet {
     /// The lethal fall of a ped that a car hit
     /// (`Char_Anim_state::Lethal_Fall_12`, `baseId + 81 + frame`).
     pub(super) fall: Vec<PlayerFrame>,
+    /// The jolting frames of a ped that the shock paralyzed
+    /// (`Char_Anim_state::Electrocuted_17`, `baseId + 151 + frame`).
+    pub(super) electrocuted: Vec<PlayerFrame>,
 }
 
 impl PedSpriteSet {
@@ -802,6 +828,7 @@ impl PedSpriteSet {
                 knockdown_front: Vec::new(),
                 knockdown_behind: Vec::new(),
                 fall: Vec::new(),
+                electrocuted: Vec::new(),
             };
         };
         let base = bases[1] as usize + graphic as usize;
@@ -832,6 +859,7 @@ impl PedSpriteSet {
             knockdown_front: frames(PED_KNOCKDOWN_FRONT_PED, KNOCKDOWN_FRAMES),
             knockdown_behind: frames(PED_KNOCKDOWN_BEHIND_PED, KNOCKDOWN_FRAMES),
             fall: frames(PED_FALL_PED, FALL_FRAMES),
+            electrocuted: frames(PED_ELECTROCUTED_PED, ELECTROCUTED_FRAMES),
         }
     }
 
@@ -866,6 +894,12 @@ impl PedSpriteSet {
         if let Some(shoved) = ped.shoved {
             return self.fall.get(shoved.frame as usize);
         }
+        if ped.electrocuted > 0 {
+            // `Char_Anim_state::Electrocuted_17`: five frames, four ticks
+            // each (`mFrameTimer > 3` advances).
+            let frame = (((ped.electrocuted - 1) / 4) as usize) % ELECTROCUTED_FRAMES;
+            return self.electrocuted.get(frame);
+        }
         if let Some(down) = ped.knockdown {
             if !down.settled() {
                 let frames = if down.front {
@@ -888,6 +922,10 @@ impl PedSpriteSet {
     pub(super) fn frame_mut(&mut self, ped: &Ped) -> Option<&mut PlayerFrame> {
         if let Some(shoved) = ped.shoved {
             return self.fall.get_mut(shoved.frame as usize);
+        }
+        if ped.electrocuted > 0 {
+            let frame = (((ped.electrocuted - 1) / 4) as usize) % ELECTROCUTED_FRAMES;
+            return self.electrocuted.get_mut(frame);
         }
         if let Some(down) = ped.knockdown {
             if !down.settled() {
@@ -1136,7 +1174,11 @@ impl Ped {
     /// has.  A hit from behind turns the ped by 180 degrees first
     /// (`Char::UpdateStates`: `mRotation = mRotation + kAng180_6FD936`).
     pub(super) fn knock_down(&mut self, front: bool, lying_left: u32, rng: &mut PedRng) {
-        if self.dead_timer > 0 || self.knockdown.is_some() || self.shoved.is_some() {
+        if self.dead_timer > 0
+            || self.knockdown.is_some()
+            || self.shoved.is_some()
+            || self.electrocuted > 0
+        {
             return;
         }
         if !front {
@@ -1165,6 +1207,7 @@ impl Ped {
         self.health = 0;
         self.dead_timer = PED_BODY_TIME;
         self.shoved = None;
+        self.electrocuted = 0;
         match (death, fall) {
             (PedDeath::Killed, Some(front)) => {
                 if !front {
@@ -1479,6 +1522,7 @@ impl MapRenderer {
                 let dummy = matches!(ped.kind, PedKind::Dummy | PedKind::BusCustomer);
                 if speed < CAR_PUSH_SPEED {
                     let dir = floored / speed;
+                    ped.electrocuted = 0;
                     ped.shoved = Some(Shoved::new(
                         vx * dir,
                         vy * dir,
@@ -1501,6 +1545,7 @@ impl MapRenderer {
                     // the direction of the hit.
                     let dir = (floored * 0.5) / speed;
                     ped.angle = impact_angle;
+                    ped.electrocuted = 0;
                     ped.shoved = Some(Shoved::new(
                         vx * dir,
                         vy * dir,
@@ -1704,6 +1749,25 @@ impl MapRenderer {
                     }
                 }
                 ped.knockdown = Some(down);
+                continue;
+            }
+            // A ped that the shock paralyzed jolts in place
+            // (`ped_state_2::electrocuted_27`): it does not walk or choose
+            // a new behaviour, and after the death ticks it dies as the
+            // charred corpse.
+            if ped.electrocuted > 0 {
+                ped.electrocuted += 1;
+                if ped.electrocuted > ELECTROCUTED_DEATH_TICKS {
+                    let by_player = ped.shock_by_player;
+                    let gang = ped.gang.clone();
+                    ped.die(PedDeath::Charred, None, &mut self.ped_rng);
+                    if by_player {
+                        if let Some(gang) = gang {
+                            self.gangs
+                                .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);
+                        }
+                    }
+                }
                 continue;
             }
             // A dead ped stays on the ground as a body; its body timer counts
@@ -2322,6 +2386,8 @@ impl MapRenderer {
             elvis_leader: false,
             health: 100,
             shock: 0,
+            electrocuted: 0,
+            shock_by_player: false,
             bus_stop: None,
             dead_timer: 0,
             corpse: None,
@@ -2393,6 +2459,8 @@ impl MapRenderer {
             elvis_leader: false,
             health: 100,
             shock: 0,
+            electrocuted: 0,
+            shock_by_player: false,
             bus_stop: None,
             dead_timer: 0,
             corpse: None,
@@ -2438,6 +2506,8 @@ impl MapRenderer {
             elvis_leader: true,
             health: 100,
             shock: 0,
+            electrocuted: 0,
+            shock_by_player: false,
             bus_stop: None,
             dead_timer: 0,
             corpse: None,
@@ -2467,6 +2537,8 @@ impl MapRenderer {
                 elvis_leader: false,
                 health: 100,
                 shock: 0,
+                electrocuted: 0,
+                shock_by_player: false,
                 bus_stop: None,
                 dead_timer: 0,
                 corpse: None,

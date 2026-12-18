@@ -136,6 +136,16 @@ pub(super) const PLAYER_KNOCKDOWN_BEHIND_PED: usize = 231;
 /// Number of frames in a knockdown fall.
 pub(super) const PLAYER_KNOCKDOWN_FRAMES: usize = 8;
 
+/// Local ped sprite for the player's first electrocuted frame.
+///
+/// `Char_Anim_state::Electrocuted_17` uses `baseId + 151 + frame`
+/// (`Char::UpdateAnimState_546360`), so the jolting animation is
+/// 158 + 151 + 0 ..= 158 + 151 + 4 = 309..=313.
+pub(super) const PLAYER_ELECTROCUTED_PED: usize = 309;
+
+/// Number of frames in the electrocuted animation.
+pub(super) const PLAYER_ELECTROCUTED_FRAMES: usize = 5;
+
 /// Default ped remap used by the player (`player_2`), per `SCRCMD_PLAYER_PED`.
 pub(super) const PLAYER_REMAP: u8 = 25;
 
@@ -284,6 +294,7 @@ pub(super) fn load_map(
                     .iter()
                     .map(|offset| frames(PLAYER_WALK_PED + offset, 1).into_iter().next())
                     .collect();
+                let electrocuted = frames(PLAYER_ELECTROCUTED_PED, PLAYER_ELECTROCUTED_FRAMES);
                 PlayerSprites {
                     standing,
                     walk,
@@ -299,6 +310,7 @@ pub(super) fn load_map(
                     knockdown_front,
                     knockdown_behind,
                     corpses,
+                    electrocuted,
                 }
             })
             .unwrap_or_default()
