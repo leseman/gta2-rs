@@ -11,6 +11,7 @@ use super::mesh::{
 use super::peds::angle_between;
 use super::peds::Ped;
 use super::peds::PedDeath;
+use super::peds::{FLAME_STREAM_FRAMES, FLAME_STREAM_LIFE};
 use super::*;
 
 /// Does the bullet hit a wall between its position and the new one?
@@ -305,6 +306,27 @@ pub(super) struct ArcSegment {
     pub(super) texture: Option<egui::TextureHandle>,
 }
 
+/// One segment of the flame stream of the flamethrower
+/// (`ParticleManager::EmitFlameStreamSegment_53F4C0`): a particle of the
+/// sprites 73..78 of the object 112, rising and dying
+/// (`Particle_4C` state 31).
+pub(super) struct FlameSegment {
+    /// The position in tiles.
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) z: f32,
+    /// The direction of the shot in degrees.
+    pub(super) angle: f32,
+    /// The frame of the flame (0..6).
+    pub(super) frame: usize,
+    /// The ticks the segment lives.
+    pub(super) life: u32,
+    /// The graphic of the frame (decoded at the draw).
+    pub(super) sprite: Option<StySprite>,
+    /// The uploaded texture.
+    pub(super) texture: Option<egui::TextureHandle>,
+}
+
 /// The HUD icon of a weapon.
 pub(super) struct WeaponIcon {
     /// The decoded graphic.
@@ -404,6 +426,56 @@ impl MapRenderer {
         self.spawn_bullet_owned(shot, x, y, z, false);
     }
 
+    /// The flame stream of the flamethrower (`Weapon::flamethrower_5DD0F0`).
+    ///
+    /// The gun spawns an invisible bullet a tile a tick
+    /// (`flamethrower_bullet_195`); the flame stream follows it: the
+    /// segments of `EmitFlameStreamSegment_53F4C0` are the sprites
+    /// 73..78 of the object 112, rising and dying (`Particle_4C` state
+    /// 31).  The shot dies on the first wall it meets
+    /// (`sbAllowFlameSegment`), so the stream stops at it; the stream is
+    /// the beam that burns the peds it covers - the engine's flame stream
+    /// sets them on fire (`fire_hitting_194` → `Ped::SetOnFire_45BE70`).
+    fn emit_flame_stream(&mut self, x: f32, y: f32, z: f32, angle: f32, reach: f32) {
+        let (sin, cos) = angle.to_radians().sin_cos();
+        // The segments of the stream: every 0.15 tiles, the frame of the
+        // flame cycles as it goes.  `x`, `y` is the muzzle of the gun; the
+        // stream starts a quarter tile ahead of it.
+        let mut frame = self.ped_rng.int(FLAME_STREAM_FRAMES as u32) as usize;
+        let mut at = 0.25f32;
+        while at <= reach + 0.01 {
+            let sx = x + sin * at;
+            let sy = y + cos * at;
+            self.flame_stream.push(FlameSegment {
+                x: sx,
+                y: sy,
+                z: z + 0.1,
+                angle,
+                frame: frame % FLAME_STREAM_FRAMES,
+                life: FLAME_STREAM_LIFE,
+                sprite: None,
+                texture: None,
+            });
+            // The peds in the flame burn
+            // (`fire_hitting_194` → `Ped::SetOnFire_45BE70`).
+            self.burn_peds_in(sx, sy, z + 0.1);
+            frame += 1;
+            at += 0.15;
+        }
+    }
+
+    /// Set the peds within half a tile of the flame segment on fire.
+    fn burn_peds_in(&mut self, x: f32, y: f32, z: f32) {
+        for ped in self.peds.iter_mut() {
+            if ped.dead_timer > 0 || ped.on_fire {
+                continue;
+            }
+            if (ped.x - x).abs() <= 0.5 && (ped.y - y).abs() <= 0.5 && (ped.z - z).abs() <= 1.0 {
+                ped.set_on_fire();
+            }
+        }
+    }
+
     /// Spawn a bullet and say who shot it.
     pub(super) fn spawn_bullet_owned(
         &mut self,
@@ -421,30 +493,35 @@ impl MapRenderer {
             return;
         };
         let index = bases[2] as usize + definition.base_sprite as usize;
-        let Some(mut sprite) =
+        let Some(sprite) =
             self.sty_file
                 .parse_sprite(&self.pal_data, index, crate::sty::SpritePalette::Own)
         else {
             return;
         };
-        // The flame thrower: `flamethrower_bullet_195` has no sprites of
-        // its own in the style file; the flames are the flame sprites of
-        // the explosions (`Explosion::EmitFireTrail_5`, sprites 96..99
-        // of object 112).  The flame shots fly a little slower but stay
-        // in the air long enough to be seen and to hit.
+        // The flame shot of the flamethrower (`flamethrower_bullet_195`)
+        // has no sprite of its own in the style file and is invisible in
+        // the engine - the flame stream (`EmitFlameStreamSegment_53F4C0`)
+        // is what shows - and it flies at a tile a tick and dies after a
+        // tick (`Object::UpdateMovement_522560`, the lifetime of 1).
         let is_flame = shot.model == crate::weapons::bullet::FLAMETHROWER;
-        if is_flame {
-            if let Some(flame) = self.explosion_sprite(96) {
-                sprite = flame;
-            }
-        }
         let (speed, lifetime) = if is_flame {
-            (0.5, 12)
+            (1.0, 1)
         } else {
             (
                 definition.template.speed,
                 definition.template.lifetime as i32,
             )
+        };
+        let sprite = if is_flame {
+            // The invisible flame shot shows nothing.
+            StySprite {
+                width: 0,
+                height: 0,
+                pixels: Vec::new(),
+            }
+        } else {
+            sprite
         };
         self.bullets.push(Bullet {
             x,
@@ -874,6 +951,77 @@ impl MapRenderer {
         }
     }
 
+    /// The segments of the flame stream rise and die
+    /// (`Particle_4C` state 31: the substates step every tick, the sprite
+    /// rises and the segment is gone after the frames).
+    pub(super) fn update_flame_stream(&mut self) {
+        self.flame_stream.retain_mut(|segment| {
+            segment.life = segment.life.saturating_sub(1);
+            segment.z += 0.015625;
+            segment.life > 0
+        });
+    }
+
+    /// Draw the fire over a burning ped or player (`Char::
+    /// DrawFlamesAndStartScreamTimer_545430`).
+    ///
+    /// The engine attaches the `fire_197` object to the ped; the rebuild
+    /// draws the flames of the explosion sprites 96..99 of the object 112
+    /// over the picture of the ped.  The four sprites and their textures
+    /// are decoded and uploaded once and then shared by every fire, and
+    /// the frame changes from call to call so the flame flickers.
+    pub(super) fn draw_ped_fire_at(&mut self, ui: &mut egui::Ui, x: f32, y: f32, z: f32) {
+        if self.ped_fire_sprites.is_empty() {
+            self.ped_fire_sprites = (0..4)
+                .filter_map(|frame| self.explosion_sprite(96 + frame))
+                .collect();
+            self.ped_fire_textures = vec![None; self.ped_fire_sprites.len()];
+        }
+        let count = self.ped_fire_sprites.len();
+        if count == 0 {
+            return;
+        }
+        let frame = (self.ped_rng.int(4) as usize) % count;
+        let width = self.ped_fire_sprites[frame].width as usize;
+        let height = self.ped_fire_sprites[frame].height as usize;
+        if width == 0 || height == 0 {
+            return;
+        }
+        if self.ped_fire_textures[frame].is_none() {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [width, height],
+                &self.ped_fire_sprites[frame].pixels,
+            );
+            self.ped_fire_textures[frame] = Some(ui.ctx().load_texture(
+                "ped_fire",
+                image,
+                egui::TextureOptions::NEAREST,
+            ));
+        }
+        let Some(texture) = self.ped_fire_textures[frame].clone() else {
+            return;
+        };
+        let camera = self.camera;
+        let screen = self.screen_rect;
+        let screen_scale = self.screen_scale(screen.width());
+        let z = (z * 64.0).round() / 64.0;
+        for (dx, dy) in [(0.0, 0.0), (-0.1, -0.08), (0.1, -0.08), (0.0, 0.12)] {
+            draw_flat_sprite(
+                ui,
+                screen,
+                &camera,
+                screen_scale,
+                texture.id(),
+                &self.ped_fire_sprites[frame],
+                x + dx,
+                y + dy,
+                z,
+                0.0,
+                2.0,
+            );
+        }
+    }
+
     /// Advance the fire of the damaged cars.
     ///
     /// The engine emits the fire as a trail of particles
@@ -1016,12 +1164,28 @@ impl MapRenderer {
         let mut impacts = Vec::new();
         // The cars that are hit and the damage they take.
         let mut car_hits: Vec<(usize, i32, (f32, f32))> = Vec::new();
+        // The flame streams of the flamethrower shots of this tick, each
+        // with the muzzle it starts at and whether a wall stopped it.
+        let mut flames: Vec<(f32, f32, f32, f32, bool)> = Vec::new();
         for (index, bullet) in self.bullets.iter().enumerate() {
             let (sin, cos) = bullet.angle.to_radians().sin_cos();
             let nx = bullet.x + sin * bullet.speed;
             let ny = bullet.y + cos * bullet.speed;
             let hit_wall = bullet_hits_wall(gmp_map, bullet, nx, ny);
             let hit_object = bullet_hits_object(self, bullet, nx, ny);
+            // The flamethrower: the flame stream is the beam of the gun and
+            // it is emitted every tick the shot flies, whatever the shot
+            // hits.  The shot (`flamethrower_bullet_195`) is the invisible
+            // carrier; the stream is the flame
+            // (`EmitFlameStreamSegment_53F4C0`).  The shot dies on the
+            // first wall it meets, so the beam stops at it.
+            if bullet.model == crate::weapons::bullet::FLAMETHROWER {
+                let (sx, sy) = (
+                    bullet.origin_x + sin * crate::renderer::peds::PED_MUZZLE,
+                    bullet.origin_y + cos * crate::renderer::peds::PED_MUZZLE,
+                );
+                flames.push((sx, sy, bullet.z, bullet.angle, hit_wall));
+            }
             // The damage the bullet does.  The bullets of the player do
             // double damage while the double damage power-up is active.
             let damage = self.bullet_damage(bullet);
@@ -1047,6 +1211,12 @@ impl MapRenderer {
                         Some(front),
                         &mut self.ped_rng,
                     );
+                    // The flame shot sets the ped on fire
+                    // (`Ped::HandlePedHitByObject_45D000` → the flame stream
+                    // particle `fire_hitting_194`, `Ped::SetOnFire_45BE70`).
+                    if bullet.model == crate::weapons::bullet::FLAMETHROWER {
+                        self.peds[ped_index].set_on_fire();
+                    }
                     if bullet.from_player && health > 0 && self.peds[ped_index].health == 0 {
                         if let Some(gang) = gang {
                             self.gangs
@@ -1065,6 +1235,11 @@ impl MapRenderer {
                         // that a bullet kills falls before it lies down.
                         let front = angle_difference(bullet.angle, player.angle).abs() > 90.0;
                         player.take_damage(damage, Some(front));
+                        // The flame shot sets the player on fire
+                        // (`Ped::SetOnFire_45BE70`).
+                        if bullet.model == crate::weapons::bullet::FLAMETHROWER {
+                            player.set_on_fire();
+                        }
                     }
                     dead.push(index);
                     if bullet.model == crate::weapons::bullet::ROCKET {
@@ -1129,6 +1304,16 @@ impl MapRenderer {
             bullet.lifetime -= 1;
             if bullet.lifetime <= 0 {
                 bullet.speed = 0.0;
+            }
+        }
+        for (sx, sy, sz, angle, hit_wall) in flames {
+            let mut reach = crate::renderer::peds::FLAME_RANGE;
+            if hit_wall {
+                // The shot died on a wall: the beam stops before it.
+                reach -= 0.2;
+            }
+            if reach > 0.0 {
+                self.emit_flame_stream(sx, sy, sz, angle, reach);
             }
         }
         self.bullets.retain(|bullet| bullet.lifetime > 0);
@@ -1278,7 +1463,11 @@ impl MapRenderer {
         gmp_map: &GmpMap,
         layer: i32,
     ) {
-        if self.thrown.is_empty() && self.explosions.is_empty() && self.electro_arcs.is_empty() {
+        if self.thrown.is_empty()
+            && self.explosions.is_empty()
+            && self.electro_arcs.is_empty()
+            && self.flame_stream.is_empty()
+        {
             return;
         }
         let camera = self.camera;
@@ -1402,6 +1591,64 @@ impl MapRenderer {
                     1.0,
                 );
             }
+        }
+
+        // The flame stream of the flamethrower
+        // (`EmitFlameStreamSegment`): the sprites 73..78 of the object
+        // 112, rising and dying.
+        for index in 0..self.flame_stream.len() {
+            let layer_ok = {
+                let segment = &self.flame_stream[index];
+                sprite_layer(gmp_map, segment.x, segment.y, segment.z) == layer
+            };
+            if !layer_ok {
+                continue;
+            }
+            if self.flame_stream[index].sprite.is_none() {
+                let frame = self.flame_stream[index].frame;
+                self.flame_stream[index].sprite = self.explosion_sprite(73 + frame);
+            }
+            let Some(sprite) = self.flame_stream[index].sprite.as_ref() else {
+                continue;
+            };
+            let width = sprite.width as usize;
+            let height = sprite.height as usize;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            if self.flame_stream[index].texture.is_none() {
+                let image =
+                    egui::ColorImage::from_rgba_unmultiplied([width, height], &sprite.pixels);
+                self.flame_stream[index].texture = Some(ui.ctx().load_texture(
+                    "flame_stream",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+            let Some(texture) = self.flame_stream[index].texture.as_ref().map(|t| t.id()) else {
+                continue;
+            };
+            let Some(sprite) = self.flame_stream[index].sprite.as_ref() else {
+                continue;
+            };
+            let (sx, sy, sz, sangle) = {
+                let segment = &self.flame_stream[index];
+                (segment.x, segment.y, segment.z, segment.angle)
+            };
+            let z = (sz * 64.0).round() / 64.0;
+            draw_flat_sprite(
+                ui,
+                screen,
+                &camera,
+                screen_scale,
+                texture,
+                sprite,
+                sx,
+                sy,
+                z,
+                sangle,
+                1.5,
+            );
         }
 
         // The jolts of the electro gun (`EmitElectricArcParticle`):

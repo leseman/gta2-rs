@@ -323,6 +323,15 @@ pub struct MapRenderer {
     /// The segments of the electric arcs of this tick
     /// (`DrawElectricArc_4CCBD0`).
     pub(in crate::renderer) electro_arcs: Vec<crate::renderer::combat::ArcSegment>,
+    /// The segments of the flame stream of the flamethrower
+    /// (`EmitFlameStreamSegment_53F4C0`).
+    pub(in crate::renderer) flame_stream: Vec<crate::renderer::combat::FlameSegment>,
+    /// The flame sprites of the fire that burns a ped or the player
+    /// (`Char::DrawFlamesAndStartScreamTimer_545430`): the explosion
+    /// sprites 96..99 of the object 112, decoded once.
+    pub(in crate::renderer) ped_fire_sprites: Vec<crate::sty::StySprite>,
+    /// The uploaded textures of the [`ped_fire_sprites`](Self::ped_fire_sprites).
+    pub(in crate::renderer) ped_fire_textures: Vec<Option<egui::TextureHandle>>,
     /// The time of the day in minutes since midnight.
     ///
     /// One real second is one in-game minute, like in GTA San Andreas.
@@ -632,6 +641,9 @@ impl MapRenderer {
             thrown: Vec::new(),
             explosions: Vec::new(),
             electro_arcs: Vec::new(),
+            flame_stream: Vec::new(),
+            ped_fire_sprites: Vec::new(),
+            ped_fire_textures: Vec::new(),
             clock: 0.0,
             pal_data: pal_data.clone(),
             tick_accum: 0.0,
@@ -1766,8 +1778,10 @@ impl MapRenderer {
         while self.tick_accum >= GAME_TICK {
             self.tick_accum -= GAME_TICK;
             self.tile_animations.update();
-            // The arcs of the electro gun live for one tick.
+            // The arcs of the electro gun live for one tick; the flame
+            // stream lives a few ticks and rises.
             self.electro_arcs.clear();
+            self.update_flame_stream();
             let mut shots = Vec::new();
             let mut throw = None;
             let mut explode_in_hand = None;
@@ -1786,6 +1800,13 @@ impl MapRenderer {
                 // A footstep: which sound it makes depends on the floor
                 // under the ped; which variant it has on which step it is.
                 let mut step_event = None;
+                let in_water = {
+                    let (bx, by, bz) = match self.player.as_ref() {
+                        Some(player) => (player.x, player.y, player.z),
+                        None => (0.0, 0.0, 0.0),
+                    };
+                    self.is_water(gmp_map, bx, by, bz)
+                };
                 if let Some(player) = self.player.as_mut() {
                     let steps_before = player.steps_taken;
                     player.tick_anim(can_land);
@@ -1798,6 +1819,8 @@ impl MapRenderer {
                     if player.tick_electrocution() {
                         electrocution_at = Some((player.x, player.y));
                     }
+                    // The burning of the player (`Ped::ManageBurning_45BE90`).
+                    player.tick_burning(in_water);
                     // `Char::Attack_54DD70`: the punch hits on the tick its
                     // animation enters the contact frame - once per punch
                     // cycle, on the logic tick, not per rendered frame.
@@ -2149,6 +2172,9 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         thrown: Vec::new(),
         explosions: Vec::new(),
         electro_arcs: Vec::new(),
+        flame_stream: Vec::new(),
+        ped_fire_sprites: Vec::new(),
+        ped_fire_textures: Vec::new(),
         clock: 0.0,
         pal_data: None,
         tick_accum: 0.0,

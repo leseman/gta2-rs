@@ -237,6 +237,48 @@ impl Player {
         }
     }
 
+    /// The player is on fire (`Ped::SetOnFire_45BE70`).
+    ///
+    /// The flames come from the `fire_197` object the engine attaches to
+    /// the ped (`Char::DrawFlamesAndStartScreamTimer_545430`); the
+    /// rebuild draws them over the picture of the player.  The water
+    /// puts the fire out (`Char::DrownPed`) and the invulnerability
+    /// power-up holds it off.
+    pub(in crate::renderer) fn set_on_fire(&mut self) {
+        if !self.is_invulnerable() {
+            self.on_fire = true;
+        }
+    }
+
+    /// One tick of the burning (`Ped::ManageBurning_45BE90`): one
+    /// damage a tick until the water puts it out or the player dies as
+    /// the charred corpse.
+    pub(in crate::renderer) fn tick_burning(&mut self, in_water: bool) {
+        if !self.on_fire {
+            return;
+        }
+        if self.is_invulnerable() {
+            // The invulnerability power-up puts the fire out.
+            self.on_fire = false;
+            return;
+        }
+        if self.car_index().is_some() {
+            // A burning player in a car: the engine sets the car on fire
+            // (`mCar->HandleCarExplosion`); the rebuild puts out the fire.
+            self.on_fire = false;
+            return;
+        }
+        // `Char::DrownPed` puts out the fire of a ped that stands in the
+        // water.
+        if in_water {
+            self.on_fire = false;
+        }
+        self.health = self.health.saturating_sub(1);
+        if self.health == 0 {
+            self.begin_death(PedDeath::Burned, None);
+        }
+    }
+
     /// One tick of the shock counter (`Ped::ManageShocking_45BC70` for
     /// the player): at the threshold the player is paralyzed in the
     /// jolting animation (`ped_state_2::electrocuted_27`), the counter

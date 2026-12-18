@@ -206,6 +206,10 @@ pub struct Player {
     /// Ticks the ped has been paralyzed by the shock
     /// (`ped_state_2::electrocuted_27`); zero when it is not.
     pub(super) electrocuted: u32,
+    /// The player is on fire (`Ped::mBf21C.bOnFire`, `Ped::SetOnFire_45BE70`):
+    /// it burns a tick until the water puts it out or it dies
+    /// (`Ped::ManageBurning_45BE90`).
+    pub(super) on_fire: bool,
     /// A ped that was knocked down or that died and falls or lies on the
     /// ground (`ped_state_2::lying_on_floor_22`, `Char::UpdateDead_552E90`).
     pub(super) down: Option<crate::renderer::peds::Knockdown>,
@@ -386,6 +390,7 @@ impl Player {
                 .map(PlayerFrame::new)
                 .collect(),
             electrocuted: 0,
+            on_fire: false,
             down: None,
             shoved: None,
             death_left: 0,

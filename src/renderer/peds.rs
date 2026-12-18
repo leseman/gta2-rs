@@ -142,6 +142,27 @@ pub(super) const ELECTROCUTED_FRAMES: usize = 5;
 /// (`ped_state_2::electrocuted_27`: `mTimer > 100` kills it).
 pub(super) const ELECTROCUTED_DEATH_TICKS: u32 = 100;
 
+/// How far the stream of the flamethrower reaches, in tiles.
+///
+/// The flame shots fly at a tile a tick and die after a tick
+/// (`flamethrower_bullet_195`), so the stream reaches one tile in front
+/// of the gun; the muzzle sits a quarter tile ahead of the ped
+/// (`kFP16Quarter_706CF4`).  The rebuild lets the shots reach a little
+/// further so that the flame is a beam and not a spot at the muzzle.
+pub(super) const FLAME_RANGE: f32 = 1.25;
+
+/// How far in front of the ped the flame shot leaves, in tiles
+/// (`kFP16Quarter_706CF4`).
+pub(super) const PED_MUZZLE: f32 = 0.25;
+
+/// The ticks a segment of the flame stream lives.
+pub(super) const FLAME_STREAM_LIFE: u32 = 4;
+
+/// How many frames the flame stream has
+/// (`ParticleManager::EmitFlameStreamSegment_53F4C0`: the particles are
+/// the sprites 73..78 of the object 112).
+pub(super) const FLAME_STREAM_FRAMES: usize = 6;
+
 /// The local sprite index of the body of a ped that was killed
 /// (`Char_Anim_state::Lying_Pose_13` / `Lying_On_Floor_10`: `baseId + 72`,
 /// the last frame of the fall from the front, and the pose the fall
@@ -254,6 +275,9 @@ pub(super) enum PedDeath {
     /// The ped was electrocuted: it stays as the charred corpse
     /// (`Char_Anim_state::Charred_Corpse_21`, `char.cpp:6233`).
     Charred,
+    /// The ped burned to death: `Ped::Kill` leaves it as the charred
+    /// corpse when it dies on fire (`Ped.cpp:11671`).
+    Burned,
 }
 
 impl Corpse {
@@ -261,7 +285,7 @@ impl Corpse {
     pub(super) fn of_death(death: PedDeath, rng: &mut PedRng) -> Corpse {
         match death {
             PedDeath::Killed => Corpse::ALL[rng.int(Corpse::KILL_POSES as u32) as usize],
-            PedDeath::Charred => Corpse::Charred,
+            PedDeath::Charred | PedDeath::Burned => Corpse::Charred,
         }
     }
 }
@@ -726,6 +750,9 @@ pub(super) struct Ped {
     /// death costs the respect of its gang like a shot
     /// (`Ped::ApplyGangRespectForKill_46F680`).
     pub(super) shock_by_player: bool,
+    /// The ped is on fire (`Ped::mBf21C.bOnFire`, `Ped::SetOnFire_45BE70`):
+    /// it burns a tick, panics and flees, and dies as the charred corpse.
+    pub(super) on_fire: bool,
     /// Ticks the dead body remains on the ground before being deallocated.
     /// Zero when the ped is alive.
     pub(super) dead_timer: u32,
@@ -1166,6 +1193,15 @@ impl Ped {
         }
     }
 
+    /// Set the ped on fire (`Ped::SetOnFire_45BE70`).
+    ///
+    /// The flames come from the `fire_197` object the engine attaches to
+    /// the ped (`Char::DrawFlamesAndStartScreamTimer_545430`); the rebuild
+    /// draws them over the picture of the ped.
+    pub(super) fn set_on_fire(&mut self) {
+        self.on_fire = true;
+    }
+
     /// Knock the ped down without killing it
     /// (`ped_state_2::lying_on_floor_22`): it plays the fall, lies for
     /// `lying_left` ticks and gets up again.
@@ -1220,13 +1256,17 @@ impl Ped {
                     Corpse::fall_pose(front, rng),
                 ));
             }
-            (death, None) => {
+            // The charred corpse of `die(PedDeath::Burned, None)` is set
+            // by `of_death` (`Ped::Kill` on a ped on fire).
+            (PedDeath::Killed, None) => {
                 // A ped that was lying knocked down and dies another way
                 // (the water) keeps no fall: the body is there at once.
                 self.knockdown = None;
                 self.corpse = Some(Corpse::of_death(death, rng));
             }
-            (PedDeath::Charred, Some(_)) => {
+            // The electrocuted and the burned ped stay as the charred
+            // corpse whatever the fall says.
+            (PedDeath::Charred | PedDeath::Burned, _) => {
                 self.knockdown = None;
                 self.corpse = Some(Corpse::Charred);
             }
@@ -1648,6 +1688,16 @@ impl MapRenderer {
         // are spawned after the walk, because the walk borrows the peds.
         let mut gang_shots: Vec<(crate::weapons::Shot, f32, f32, f32)> = Vec::new();
         let mut gang_throws: Vec<(Throw, f32, f32, f32, f32)> = Vec::new();
+        // The peds that die of the burning, with the gang of their respect
+        // (`Ped::ApplyGangRespectForKill_46F680`).
+        let mut burned_out: Vec<(Option<String>, bool)> = Vec::new();
+        // The water the peds stand in before the walk
+        // (`Char::DrownPed` puts out the fire).
+        let drowned: Vec<bool> = self
+            .peds
+            .iter()
+            .map(|ped| ped.dead_timer == 0 && self.is_water(map, ped.x, ped.y, ped.z))
+            .collect();
         for (ped_index, ped) in self.peds.iter_mut().enumerate() {
             // A ped that a car shoved flies or slides in the lethal fall
             // (`Char::HandleCarImpact_5538A0` attaches it to a
@@ -1777,6 +1827,46 @@ impl MapRenderer {
                 ped.dead_timer -= 1;
                 continue;
             }
+            // The ped that is on fire burns a tick, panics and flees
+            // (`Ped::ManageBurning_45BE90`): one damage a tick, and the
+            // death of it is the charred corpse.  The fire goes out in the
+            // water and in the car (the car explodes in the engine).
+            if ped.on_fire && !ped.shoved.is_some() && !ped.knockdown.is_some() {
+                let (bx, by) = (ped.x, ped.y);
+                // `Ped::ManageBurning_45BE90`: the burning ped panics and
+                // flees the one that set it on fire, `flee_on_foot_till_safe_1`.
+                let away = match self.player.as_ref() {
+                    Some(player) if !player.is_dead() && player.car_index().is_none() => {
+                        angle_between((bx, by), (player.x, player.y)) + 180.0
+                    }
+                    _ => ped.angle + 180.0,
+                };
+                ped.state = 4; // the run
+                ped.angle = away;
+                // The burning ped does not choose a new behaviour while it
+                // flees (`Ped::set_objective_timer`): the run below moves it.
+                ped.timer = PED_FLEE_TICKS;
+                // `Char::DrownPed` puts out the fire of a ped that stands
+                // in the water; the water check of the tick runs before the
+                // loop.
+                if drowned[ped_index] {
+                    ped.on_fire = false;
+                }
+                ped.health = ped.health.saturating_sub(1);
+                if ped.health == 0 {
+                    let gang = ped.gang.clone();
+                    let by_player = self
+                        .player
+                        .as_ref()
+                        .is_some_and(|player| player.car_index().is_none());
+                    ped.die(PedDeath::Burned, None, &mut self.ped_rng);
+                    burned_out.push((gang, by_player));
+                    // A ped that burned to death lies on the ground as a body.
+                    continue;
+                }
+                // The fleeing ped runs: it falls through to the movement code
+                // below, which moves it away from the one that set it alight.
+            }
             match ped.state {
                 4 => ped.anim.tick(RUN_FRAME_DELAY, RUN_FRAMES),
                 7 => ped.anim.tick(STANDING_FRAME_DELAY, STANDING_FRAMES),
@@ -1840,10 +1930,11 @@ impl MapRenderer {
             // The engine searches for the player in a line of sight
             // (`threat_search_enum::line_of_sight_1`), so a wall between the
             // two ends the hunt.
-            let chasing = ped
-                .gang
-                .as_ref()
-                .is_some_and(|name| hostile.iter().any(|gang| gang == name))
+            let chasing = !ped.on_fire
+                && ped
+                    .gang
+                    .as_ref()
+                    .is_some_and(|name| hostile.iter().any(|gang| gang == name))
                 && self.player.as_ref().is_some_and(|player| {
                     let distance = ((ped.x - player.x).powi(2) + (ped.y - player.y).powi(2)).sqrt();
                     distance <= GANG_ATTACK_RANGE
@@ -2126,6 +2217,16 @@ impl MapRenderer {
         for (throw, x, y, z, angle) in gang_throws {
             self.spawn_thrown(&throw, x, y, z, angle);
         }
+        // A member of a gang that burned to death costs the respect of
+        // its gang like a shot (`Ped::ApplyGangRespectForKill_46F680`).
+        for (gang, by_player) in burned_out {
+            if by_player {
+                if let Some(gang) = gang {
+                    self.gangs
+                        .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);
+                }
+            }
+        }
 
         // `Ped::StateMachineTick_4626B0`: a dummy that stays off screen for
         // `gPedOffscreenDespawnTime_678656` ticks is deallocated.
@@ -2388,6 +2489,7 @@ impl MapRenderer {
             shock: 0,
             electrocuted: 0,
             shock_by_player: false,
+            on_fire: false,
             bus_stop: None,
             dead_timer: 0,
             corpse: None,
@@ -2461,6 +2563,7 @@ impl MapRenderer {
             shock: 0,
             electrocuted: 0,
             shock_by_player: false,
+            on_fire: false,
             bus_stop: None,
             dead_timer: 0,
             corpse: None,
@@ -2508,6 +2611,7 @@ impl MapRenderer {
             shock: 0,
             electrocuted: 0,
             shock_by_player: false,
+            on_fire: false,
             bus_stop: None,
             dead_timer: 0,
             corpse: None,
@@ -2539,6 +2643,7 @@ impl MapRenderer {
                 shock: 0,
                 electrocuted: 0,
                 shock_by_player: false,
+                on_fire: false,
                 bus_stop: None,
                 dead_timer: 0,
                 corpse: None,
@@ -2641,17 +2746,30 @@ impl MapRenderer {
         }
         let camera = self.camera;
         let screen_scale = self.screen_scale(screen.width());
-        let Self {
-            peds, ped_sprites, ..
-        } = self;
-        for ped in peds.iter() {
-            if sprite_layer(gmp_map, ped.x, ped.y, ped.z) != layer {
+        for index in 0..self.peds.len() {
+            let (px, py, pz, on_fire, graphic, remap) = {
+                let ped = &self.peds[index];
+                (
+                    ped.x,
+                    ped.y,
+                    ped.z,
+                    ped.on_fire && ped.dead_timer == 0,
+                    ped.graphic,
+                    ped.remap,
+                )
+            };
+            if sprite_layer(gmp_map, px, py, pz) != layer {
                 continue;
             }
-            let Some(set) = ped_sprites.get_mut(&(ped.graphic, ped.remap)) else {
+            // The fire of a ped that burns is drawn over its picture
+            // (`Char::DrawFlamesAndStartScreamTimer_545430`).
+            if on_fire {
+                self.draw_ped_fire_at(ui, px, py, pz + 0.3);
+            }
+            let Some(set) = self.ped_sprites.get_mut(&(graphic, remap)) else {
                 continue;
             };
-            let Some(frame) = set.frame_mut(ped) else {
+            let Some(frame) = set.frame_mut(&self.peds[index]) else {
                 continue;
             };
             let width = frame.sprite.width as usize;
@@ -2671,7 +2789,8 @@ impl MapRenderer {
             let Some(texture) = frame.texture.as_ref().map(|t| t.id()) else {
                 continue;
             };
-            let z = (ped.z * 64.0).round() / 64.0;
+            let angle = self.peds[index].angle;
+            let z = (pz * 64.0).round() / 64.0;
             draw_flat_sprite(
                 ui,
                 screen,
@@ -2679,10 +2798,10 @@ impl MapRenderer {
                 screen_scale,
                 texture,
                 &frame.sprite,
-                ped.x,
-                ped.y,
+                px,
+                py,
                 z,
-                ped.angle,
+                angle,
                 1.0,
             );
         }

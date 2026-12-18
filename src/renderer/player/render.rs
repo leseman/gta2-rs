@@ -79,6 +79,7 @@ impl MapRenderer {
             }
 
             let (x, y, z, angle) = (player.x, player.y, player.z, player.angle);
+            let on_fire = player.on_fire;
             // The invisible player is drawn grey (the notes §28.9).
             let invisible = player.is_invisible();
             let Some((frame, anim_scale)) = player.current_frame() else {
@@ -139,6 +140,11 @@ impl MapRenderer {
                 angle,
                 anim_scale,
             );
+            // The fire of a player that burns is drawn over its picture
+            // (`Char::DrawFlamesAndStartScreamTimer_545430`).
+            if on_fire {
+                self.draw_ped_fire_at(ui, x, y, z + 0.3);
+            }
         }
     }
 }

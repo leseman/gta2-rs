@@ -1238,6 +1238,179 @@ fn the_electrify_powerup_shocks_peds_that_touch_the_player() {
     );
 }
 
+/// The flamethrower burns the peds in front of it
+/// (`Weapon::flamethrower_5DD0F0` → `Ped::SetOnFire_45BE70`).
+#[test]
+fn the_flamethrower_sets_the_peds_on_fire() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    // The player faces east (90 degrees).
+    renderer.set_player(128.5, 128.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    if let Some(player) = renderer.player.as_mut() {
+        player
+            .weapons
+            .set_ammo_rounds(crate::weapons::WeaponType::Flamethrower, 20);
+        player
+            .weapons
+            .set_current_index(crate::weapons::WeaponType::Flamethrower.index() as i16);
+    }
+    renderer.peds.push(test_ped(129.4, 128.5, 2.0, 270.0));
+    // A ped out of the range: no fire.
+    renderer.peds.push(test_ped(134.5, 128.5, 2.0, 270.0));
+
+    for _ in 0..20 {
+        renderer.peds[0].state = 7;
+        renderer.peds[0].timer = 400;
+        renderer.peds[1].state = 7;
+        renderer.peds[1].timer = 400;
+        renderer.update_player(
+            PlayerInput {
+                attack: true,
+                ..PlayerInput::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        renderer.take_weapon_sounds();
+        if renderer.peds[0].on_fire {
+            break;
+        }
+    }
+    assert!(
+        renderer.peds[0].on_fire,
+        "the ped in the flame stream burns"
+    );
+    assert!(
+        !renderer.peds[1].on_fire,
+        "the ped out of the range does not burn"
+    );
+    // The flame beam is drawn every tick the gun fires, even when the
+    // shot hits the close ped and dies on it: the stream does not depend
+    // on the shot surviving the hit.
+    assert!(
+        !renderer.flame_stream.is_empty(),
+        "the flame beam is drawn even when the shot hits the ped: {}",
+        renderer.flame_stream.len()
+    );
+}
+
+/// The ped that burns panics and flees, burns a tick a time and dies as
+/// the charred corpse (`Ped::ManageBurning_45BE90`).
+#[test]
+fn a_burning_ped_flees_and_dies() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(126.5, 128.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A member of the yakuza on fire, east of the player.
+    renderer.set_gangs(crate::gangs::Gangs::of_list(vec![crate::gangs::Gang {
+        name: "yakuzagang".to_string(),
+        remap: 13,
+        weapons: [0; 3],
+        arrow_colour: 2,
+        kill_respect: 1,
+        car_model: 37,
+        car_remap: 15,
+        respect: 0,
+    }]));
+    let mut ped = test_ped(128.5, 128.5, 2.0, 270.0);
+    ped.kind = crate::renderer::peds::PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    renderer.peds.push(ped);
+    renderer.peds[0].set_on_fire();
+    let start_x = renderer.peds[0].x;
+
+    // The ped runs away from the player: east, away from the player at
+    // 128.5... it flees, so its x grows, and it burns a tick a time.
+    for _ in 0..20 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+    }
+    assert!(
+        renderer.peds[0].x > start_x,
+        "the burning ped flees the player: x {} -> {}",
+        start_x,
+        renderer.peds[0].x
+    );
+    assert_eq!(
+        renderer.peds[0].health,
+        100 - 20,
+        "the ped burns a tick a time"
+    );
+    // The ped dies as the charred corpse, and the gang loses the shot
+    // respect.  A ped on fire burns for a hundred ticks in all, but it has
+    // fled off the screen by then and the engine deallocates a ped that
+    // stays off screen for `gPedOffscreenDespawnTime_678656` ticks
+    // (`Ped::StateMachineTick_4626B0`); little health is left so the burn to
+    // death is reached before the despawn.
+    renderer.peds[0].health = 5;
+    for _ in 0..20 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        if renderer.peds[0].health == 0 {
+            break;
+        }
+    }
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.health, 0, "the ped burned to death");
+    assert_eq!(ped.corpse, Some(crate::renderer::peds::Corpse::Charred));
+    assert_eq!(
+        renderer.gangs.by_name("yakuzagang").unwrap().respect,
+        -5,
+        "the fire death costs the shot respect"
+    );
+}
+
+/// The flame stream is drawn: the sprites 73..78 of the object 112 rise
+/// and die (`EmitFlameStreamSegment_53F4C0`).
+#[test]
+fn the_flame_stream_is_drawn() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.screen_rect = ped_screen();
+    renderer.set_player(128.5, 128.5, 2.0, 90.0, jumping_player_sprites(), None);
+    if let Some(player) = renderer.player.as_mut() {
+        player
+            .weapons
+            .set_ammo_rounds(crate::weapons::WeaponType::Flamethrower, 20);
+        player
+            .weapons
+            .set_current_index(crate::weapons::WeaponType::Flamethrower.index() as i16);
+    }
+    renderer.update_player(
+        PlayerInput {
+            attack: true,
+            ..PlayerInput::default()
+        },
+        &map,
+        GAME_TICK,
+    );
+    // The flame shot died after a tick: the stream lives on.
+    assert!(
+        !renderer.flame_stream.is_empty(),
+        "the flame stream was emitted: {}",
+        renderer.flame_stream.len()
+    );
+    let layer = crate::renderer::mesh::sprite_layer(&map, 129.0, 128.5, 2.0);
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            renderer.render_thrown(ui, ped_screen(), &map, layer);
+        });
+    });
+    let pictures = frame_pictures(&output);
+    let manager = ctx.tex_manager();
+    let manager = manager.read();
+    let uploaded = pictures
+        .keys()
+        .filter_map(|id| manager.meta(*id).map(|meta| meta.name.clone()))
+        .collect::<Vec<_>>();
+    output.textures_delta.clear();
+    assert!(
+        uploaded.iter().any(|name| name == "flame_stream"),
+        "the flame stream texture was uploaded: {uploaded:?}"
+    );
+}
+
 /// The arcs of the electro gun are drawn.
 ///
 /// `render_thrown` used to return early when nothing was thrown and
@@ -1295,12 +1468,10 @@ fn the_arcs_of_the_electrogun_are_drawn() {
     );
 }
 
-/// A flame thrower shot shows a flame; the `flamethrower_bullet_195`
-/// object has no sprite of its own, the flames are the flame sprites of
-/// the explosions.  The flame shot stays in the air long enough to be
-/// seen.
+/// The flame shot of the flamethrower is invisible: the flame stream
+/// (`apply_flamethrower` draws it) is what shows, not the bullet.
 #[test]
-fn a_flamethrower_shot_shows_a_flame() {
+fn a_flamethrower_shot_is_invisible() {
     let mut renderer = test_renderer_with_sty();
     renderer.spawn_bullet(
         &crate::weapons::Shot {
@@ -1312,19 +1483,15 @@ fn a_flamethrower_shot_shows_a_flame() {
         10.0,
         2.0,
     );
-    let flame = renderer.explosion_sprite(96).expect("a flame sprite");
     let Some(bullet) = renderer.bullets.first() else {
         panic!("the flame shot was not spawned");
     };
-    assert!(bullet.sprite.width > 0 && bullet.sprite.height > 0);
-    assert!(
-        bullet.sprite.pixels.chunks(4).any(|pixel| pixel[3] > 0),
-        "the flame has pixels"
-    );
-    assert!(bullet.lifetime > 1, "it stays in the air");
+    // The bullet itself shows nothing; the stream shows the flames
+    // (`apply_flamethrower`).
+    assert_eq!(bullet.sprite.width, 0, "the shot is invisible");
+    assert_eq!(bullet.sprite.height, 0);
+    // The shot flies a tile a tick and dies after a tick
+    // (`flamethrower_bullet_195`).
+    assert_eq!(bullet.lifetime, 1, "the shot dies after a tick");
     assert!(bullet.speed > 0.0);
-    // The flame sprite is the one of the flames, not the sprite of
-    // another object.
-    assert_eq!(bullet.sprite.width, flame.width);
-    assert_eq!(bullet.sprite.height, flame.height);
 }
