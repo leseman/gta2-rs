@@ -438,11 +438,12 @@ impl MapRenderer {
     /// sets them on fire (`fire_hitting_194` → `Ped::SetOnFire_45BE70`).
     fn emit_flame_stream(&mut self, x: f32, y: f32, z: f32, angle: f32, reach: f32) {
         let (sin, cos) = angle.to_radians().sin_cos();
-        // The segments of the stream: every 0.15 tiles, the frame of the
-        // flame cycles as it goes.  `x`, `y` is the muzzle of the gun; the
-        // stream starts a quarter tile ahead of it.
+        // The segments of the stream: every tenth of a tile, the frame of
+        // the flame cycles as it goes.  `x`, `y` is the nozzle of the gun
+        // (the muzzle the shot leaves), so the beam starts at the nozzle and
+        // the dense segments overlap into one fluent stream.
         let mut frame = self.ped_rng.int(FLAME_STREAM_FRAMES as u32) as usize;
-        let mut at = 0.25f32;
+        let mut at = 0.0f32;
         while at <= reach + 0.01 {
             let sx = x + sin * at;
             let sy = y + cos * at;
@@ -460,7 +461,7 @@ impl MapRenderer {
             // (`fire_hitting_194` → `Ped::SetOnFire_45BE70`).
             self.burn_peds_in(sx, sy, z + 0.1);
             frame += 1;
-            at += 0.15;
+            at += 0.1;
         }
     }
 
@@ -1178,13 +1179,17 @@ impl MapRenderer {
             // hits.  The shot (`flamethrower_bullet_195`) is the invisible
             // carrier; the stream is the flame
             // (`EmitFlameStreamSegment_53F4C0`).  The shot dies on the
-            // first wall it meets, so the beam stops at it.
+            // first wall it meets, so the beam stops at it.  The shot leaves
+            // the hand at the nozzle (`player + shot.muzzle`, its `origin`),
+            // so the stream starts there - the beam grows out of the gun.
             if bullet.model == crate::weapons::bullet::FLAMETHROWER {
-                let (sx, sy) = (
-                    bullet.origin_x + sin * crate::renderer::peds::PED_MUZZLE,
-                    bullet.origin_y + cos * crate::renderer::peds::PED_MUZZLE,
-                );
-                flames.push((sx, sy, bullet.z, bullet.angle, hit_wall));
+                flames.push((
+                    bullet.origin_x,
+                    bullet.origin_y,
+                    bullet.z,
+                    bullet.angle,
+                    hit_wall,
+                ));
             }
             // The damage the bullet does.  The bullets of the player do
             // double damage while the double damage power-up is active.

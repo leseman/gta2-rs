@@ -151,10 +151,6 @@ pub(super) const ELECTROCUTED_DEATH_TICKS: u32 = 100;
 /// further so that the flame is a beam and not a spot at the muzzle.
 pub(super) const FLAME_RANGE: f32 = 1.25;
 
-/// How far in front of the ped the flame shot leaves, in tiles
-/// (`kFP16Quarter_706CF4`).
-pub(super) const PED_MUZZLE: f32 = 0.25;
-
 /// The ticks a segment of the flame stream lives.
 pub(super) const FLAME_STREAM_LIFE: u32 = 4;
 
