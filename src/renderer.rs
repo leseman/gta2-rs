@@ -1820,15 +1820,15 @@ impl MapRenderer {
                         if player.weapons.current_kind()
                             == Some(crate::weapons::WeaponType::ElectroGun)
                         {
-                            // The electro gun shocks without shots; its
-                            // sound plays when it is pulled, and the jolts
-                            // run while the button is held
-                            // (`Weapon::shocker_5E06B0` has no reload).
-                            if player.attack_edge {
-                                self.weapon_sounds.push(WeaponSound::Fire(
-                                    crate::weapons::WeaponType::ElectroGun,
-                                ));
-                            }
+                            // The electro gun shocks without shots
+                            // (`Weapon::shocker_5E06B0` has no reload): the
+                            // jolts run while the button is held, and its
+                            // sound is queued on every pull - the engine's
+                            // sample 318 is a releasing sound, so the
+                            // crackle runs while the trigger is held, hit
+                            // or miss (`sound_obj.cpp:6918`).
+                            self.weapon_sounds
+                                .push(WeaponSound::Fire(crate::weapons::WeaponType::ElectroGun));
                             electro_at = Some((player.x, player.y, player.z, player.angle));
                         }
                         if player.has_throwable() {

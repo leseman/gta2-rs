@@ -1045,6 +1045,24 @@ fn the_electro_gun_makes_a_sound() {
         sounds.contains(&WeaponSound::Fire(crate::weapons::WeaponType::ElectroGun)),
         "the electro gun was pulled: {sounds:?}"
     );
+    // Held down, the crackle runs on every tick, hit or miss (the engine
+    // queues sample 318 as a releasing sound on every pull).
+    for _ in 0..2 {
+        renderer.update_player(
+            PlayerInput {
+                attack: true,
+                ..PlayerInput::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+    }
+    let held = renderer
+        .take_weapon_sounds()
+        .into_iter()
+        .filter(|sound| *sound == WeaponSound::Fire(crate::weapons::WeaponType::ElectroGun))
+        .count();
+    assert_eq!(held, 2, "one crackle a tick while the gun is held");
 }
 
 /// The electro gun jolts the peds in front of the player within two
@@ -1217,6 +1235,63 @@ fn the_electrify_powerup_shocks_peds_that_touch_the_player() {
     assert!(
         !renderer.electro_arcs.is_empty(),
         "the arc of the touch is drawn"
+    );
+}
+
+/// The arcs of the electro gun are drawn.
+///
+/// `render_thrown` used to return early when nothing was thrown and
+/// nothing exploded - which is exactly the electro gun's case - so the
+/// jolts were emitted but never painted.
+#[test]
+fn the_arcs_of_the_electrogun_are_drawn() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.screen_rect = ped_screen();
+    renderer.set_player(128.5, 128.5, 2.0, 90.0, jumping_player_sprites(), None);
+    if let Some(player) = renderer.player.as_mut() {
+        player
+            .weapons
+            .set_ammo_rounds(crate::weapons::WeaponType::ElectroGun, 30);
+        player
+            .weapons
+            .set_current_index(crate::weapons::WeaponType::ElectroGun.index() as i16);
+    }
+    renderer.peds.push(test_ped(129.5, 128.5, 2.0, 270.0));
+    renderer.update_player(
+        PlayerInput {
+            attack: true,
+            ..PlayerInput::default()
+        },
+        &map,
+        GAME_TICK,
+    );
+    assert!(
+        !renderer.electro_arcs.is_empty(),
+        "the jolt emitted its arc segments"
+    );
+    renderer.take_weapon_sounds();
+
+    let layer = crate::renderer::mesh::sprite_layer(&map, 129.0, 128.5, 2.0);
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            renderer.render_thrown(ui, ped_screen(), &map, layer);
+        });
+    });
+    let pictures = frame_pictures(&output);
+    let manager = ctx.tex_manager();
+    let manager = manager.read();
+    let uploaded = pictures
+        .keys()
+        .filter_map(|id| manager.meta(*id).map(|meta| meta.name.clone()))
+        .collect::<Vec<_>>();
+    // The pictures of a frame are applied by the renderer; this frame is
+    // only run to draw the arc, so its pictures are dropped with it.
+    output.textures_delta.clear();
+    assert!(
+        uploaded.iter().any(|name| name == "electro_arc"),
+        "the arc segment texture was uploaded: {uploaded:?}"
     );
 }
 

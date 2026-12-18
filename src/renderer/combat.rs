@@ -1278,7 +1278,7 @@ impl MapRenderer {
         gmp_map: &GmpMap,
         layer: i32,
     ) {
-        if self.thrown.is_empty() && self.explosions.is_empty() {
+        if self.thrown.is_empty() && self.explosions.is_empty() && self.electro_arcs.is_empty() {
             return;
         }
         let camera = self.camera;
