@@ -487,10 +487,10 @@ pub(super) enum PedKind {
     Dummy,
     /// A member of the gang of the zone (`ped_class::gang_member_1`,
     /// `ped_type::special_ped_4`, `graphic_type::character_1`) or, after four
-    /// of them, a gang dummy (`ped_class::gang_dummy_0`): the same remap and
-    /// the same art, and the engine only arms the first four - the rebuild
-    /// gives the pedestrians no weapons, so the armed and the unarmed walk
-    /// alike.
+    /// of them are alive, a gang dummy (`ped_class::gang_dummy_0`): the same
+    /// remap and the same art.  The engine only arms the first four
+    /// (`gNumberArmedGangMembers < 4`); the rebuild arms those four and lets
+    /// the unarmed gang dummies fight with their fists.
     ///
     /// A tile outside every gang zone gives the ordinary dummy
     /// (`ped_graphic_type::civilian_0`, one of the four dummy colours).
@@ -696,6 +696,15 @@ pub(super) const GANG_THROW_DELAY: u32 = 40;
 /// punch animation of their own, so the delay is the rhythm only.
 pub(super) const GANG_PUNCH_DELAY: u32 = 20;
 
+/// How many gang members the engine arms at a time.
+///
+/// `gNumberArmedGangMembers` counts the living armed gang members and a
+/// gang member spawns armed only while that count is under four
+/// (`Char_Pool.cpp:282`); the gang members beyond it are unarmed
+/// `gang_dummy_0`s.  The rebuild arms the first four and lets the unarmed
+/// ones fight with their fists.
+pub(super) const MAX_ARMED_GANG_MEMBERS: usize = 4;
+
 /// A pedestrian walking around the map (`Ped` + `Char`).
 ///
 /// This is the dummy half of the engine's pedestrians: it walks, stands and
@@ -800,10 +809,13 @@ pub(super) struct Ped {
     /// [`crate::weapons::WeaponType`] number the gang gave it at its spawn
     /// (`Char_Pool.cpp`: `ForceWeapon(mpGang->GetCurrentWeapon())`).
     ///
-    /// `None` when the gang carries no weapon of the game; the engine
-    /// hands every gang member a pistol on top of the weapon of its gang
+    /// The engine arms only the first four gang members that are alive
+    /// (`gNumberArmedGangMembers < 4`, `Char_Pool.cpp:282`) and hands each
+    /// of them a pistol on top of the weapon of its gang
     /// (`GiveWeapon(weapon_type::pistol)`), so the members of the almas of
-    /// `ste`, whose weapon number is none, still carry one.
+    /// `ste`, whose weapon number is none, still carry one.  The gang
+    /// members beyond the four are unarmed (`None`) and fight with their
+    /// fists; a ped that is not in a gang is unarmed as well.
     pub(super) weapon: Option<u8>,
     /// The ticks until the ped shoots again
     /// (`Weapon::field_2_reload_timer` of the weapon in its hands).
@@ -2373,10 +2385,11 @@ impl MapRenderer {
         // art of the characters; the rednecks are half of them blond.  A tile
         // outside every gang zone gives the ordinary dummy instead.
         //
-        // `k_spawn_gang_member` (`Char_Pool.cpp:281`) also arms them: the
-        // weapon of their gang at that moment (`ForceWeapon(mpGang->
-        // GetCurrentWeapon())`), and every one of them a pistol on top of it
-        // (`GiveWeapon(weapon_type::pistol)`).
+        // `k_spawn_gang_member` (`Char_Pool.cpp:281`) also arms them - but
+        // only the first four that are alive (`gNumberArmedGangMembers < 4`):
+        // the weapon of their gang at that moment (`ForceWeapon(mpGang->
+        // GetCurrentWeapon())`) and a pistol on top of it
+        // (`GiveWeapon(weapon_type::pistol)`).  The rest are unarmed.
         let (gang, gang_name, gang_weapon) = match kind {
             PedKind::Gang => {
                 let gang = self.gang_at(map, x.floor() as i32, y.floor() as i32);
@@ -2391,14 +2404,28 @@ impl MapRenderer {
                 if remap == PED_REMAP_RED_HEAD_REDNECK && self.ped_rng.int(2) == 0 {
                     remap = PED_REMAP_BLOND_HEAD_REDNECK;
                 }
-                // The weapon of the gang, or the pistol every gang member
-                // carries when its gang has no weapon of the game.
-                let weapon = name
-                    .as_ref()
-                    .and_then(|name| self.gangs.by_name(name))
-                    .and_then(|gang| gang.current_weapon())
-                    .unwrap_or(crate::weapons::WeaponType::Pistol as u8);
-                (Some(remap), name, Some(weapon))
+                // The engine arms only the first four gang members that are
+                // alive (`gNumberArmedGangMembers < 4`, `Char_Pool.cpp:282`);
+                // the gang members beyond them are unarmed `gang_dummy_0`s
+                // and fight with their fists.  An armed member carries the
+                // weapon of his gang, or a pistol when the gang has no
+                // weapon of the game.
+                let armed = self
+                    .peds
+                    .iter()
+                    .filter(|p| p.gang.is_some() && p.weapon.is_some() && p.dead_timer == 0)
+                    .count();
+                let weapon = if armed < MAX_ARMED_GANG_MEMBERS {
+                    Some(
+                        name.as_ref()
+                            .and_then(|name| self.gangs.by_name(name))
+                            .and_then(|gang| gang.current_weapon())
+                            .unwrap_or(crate::weapons::WeaponType::Pistol as u8),
+                    )
+                } else {
+                    None
+                };
+                (Some(remap), name, weapon)
             }
             _ => (None, None, None),
         };

@@ -368,3 +368,56 @@ fn a_hostile_gang_member_does_not_punch_a_player_that_is_down() {
         "the ped does not shoot either"
     );
 }
+
+/// The engine arms only the first four gang members that are alive
+/// (`gNumberArmedGangMembers < 4`, `Char_Pool.cpp:282`); the gang members
+/// beyond them are unarmed `gang_dummy_0`s.
+#[test]
+fn only_the_first_four_gang_members_are_armed() {
+    let map = gang_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_gangs(Gangs::of_list(vec![yakuza()]));
+    // `gang_map` gives the whole ped share of the gang zone to the gang
+    // (`gang_char_ratio` 1000), so every spawn there is a gang member and the
+    // test is about the armed count alone.
+    for _ in 0..6 {
+        renderer.spawn_pedestrian(&map, 128.5, 128.5, 2.0, 0.0);
+    }
+    let armed = renderer.peds.iter().filter(|p| p.weapon.is_some()).count();
+    let unarmed = renderer
+        .peds
+        .iter()
+        .filter(|p| p.gang.is_some() && p.weapon.is_none())
+        .count();
+    assert_eq!(armed, 4, "the engine arms only four gang members");
+    assert_eq!(unarmed, 2, "the rest fight with their fists");
+}
+
+/// A weaponless member of a gang that is angry about the player fights with
+/// his fists: he punches the player and does not shoot.
+#[test]
+fn a_weaponless_gang_member_fights_with_his_fists() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    let mut gang = yakuza();
+    gang.respect = HOSTILE_RESPECT;
+    renderer.set_gangs(Gangs::of_list(vec![gang]));
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, PlayerSprites::default(), None);
+    // A weaponless member of the yakuza right beside the player, facing him.
+    renderer.peds.push(test_ped(10.15, 10.0, 2.0, 270.0));
+    let ped = renderer.peds.last_mut().expect("the ped");
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    ped.weapon = None;
+    let bullets = renderer.bullet_count();
+
+    renderer.tick_peds(&map);
+
+    let player = renderer.player().expect("player");
+    assert_eq!(player.health(), 90, "the punch does 10 damage");
+    assert_eq!(
+        renderer.bullet_count(),
+        bullets,
+        "the weaponless member does not shoot"
+    );
+}
