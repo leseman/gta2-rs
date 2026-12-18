@@ -627,7 +627,8 @@ pub(super) fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSpr
         y,
         z: 2.0,
         rotation: 0.0,
-        remap: 0,
+        // The own palette (255): the fabricated sprite has no remap.
+        remap: 255,
         half_w,
         half_h,
         enterable: true,

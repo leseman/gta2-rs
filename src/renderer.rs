@@ -866,12 +866,6 @@ impl MapRenderer {
         car: &crate::scr::ScrCar,
         gmp_map: &GmpMap,
     ) -> Option<crate::renderer::traffic::ParkedCarSprite> {
-        let sprite_index = self.sty_file.car_sprite(car.model as u8)?;
-        let sprite = self.sty_file.parse_sprite(
-            &self.pal_data,
-            sprite_index,
-            crate::sty::SpritePalette::CarRemap(car.remap),
-        )?;
         // Look up the car's collision footprint from CARI (w/h in pixels,
         // converted to half-tile extents).
         //
@@ -888,6 +882,29 @@ impl MapRenderer {
             .car_info()
             .map(|infos| infos.iter().find(|c| c.model == car.model as u8).cloned())
             .flatten();
+        // The palette of the car (`Car::SetCarRemap_43A780`): the script
+        // gives the remap -1 (255) for "the car's own palette"
+        // (`ScriptThread::SCRCMD_CAR_DECSET_503BC0` skips `SetCarRemap`
+        // then), and a car without remaps (`car_info::has_remaps`) keeps
+        // its own palette whatever the script asks - the ambulance and
+        // the tank have none.  The effective choice is stored in the car:
+        // 255 for the own palette, the palette number otherwise.
+        let has_remaps = car_info.as_ref().is_some_and(|info| info.num_remaps > 0);
+        let effective_remap = if car.remap == 255 || !has_remaps {
+            255
+        } else {
+            car.remap
+        };
+        let sprite_index = self.sty_file.car_sprite(car.model as u8)?;
+        let sprite = self.sty_file.parse_sprite(
+            &self.pal_data,
+            sprite_index,
+            if effective_remap == 255 {
+                crate::sty::SpritePalette::Own
+            } else {
+                crate::sty::SpritePalette::CarRemap(effective_remap)
+            },
+        )?;
         let half_w = car_info.as_ref().map(|c| c.w as f32 / 128.0).unwrap_or(0.4);
         let half_h = car_info.as_ref().map(|c| c.h as f32 / 128.0).unwrap_or(0.4);
         // `Car::IsEnterable_445360`: a trailer (the `trailer` bit of the
@@ -904,7 +921,7 @@ impl MapRenderer {
             y: car.y,
             z,
             rotation: car.rotation_deg,
-            remap: car.remap,
+            remap: effective_remap,
             half_w,
             half_h,
             enterable,

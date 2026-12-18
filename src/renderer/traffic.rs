@@ -315,7 +315,9 @@ pub(super) struct ParkedCarSprite {
     pub(super) z: f32,
     /// The rotation in degrees.
     pub(super) rotation: f32,
-    /// The car remap palette (`car_remap_enum`).
+    /// The car remap palette (`car_remap_enum`): the shared palette
+    /// number, or 255 for the car's own palette
+    /// (`Sprite::SetPaletteSprites_420700`).
     pub(super) remap: u8,
     /// Half-width of the car collision box in tiles (from CARI `w` pixels / 128).
     pub(super) half_w: f32,
@@ -930,7 +932,8 @@ impl MapRenderer {
             return;
         };
         let sprite_index = info.sprite as usize + bases[0] as usize;
-        let palette = if car.remap == 0 {
+        // 255 is the own palette (`ParkedCarSprite::remap`).
+        let palette = if car.remap == 255 {
             crate::sty::SpritePalette::Own
         } else {
             crate::sty::SpritePalette::CarRemap(car.remap)
@@ -1125,7 +1128,8 @@ impl MapRenderer {
             };
             let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
             let sprite_index = info.sprite as usize + bases[0] as usize;
-            let sprite_palette = if remap == 0 {
+            // 255 is the own palette (`ParkedCarSprite::remap`).
+            let sprite_palette = if remap == 255 {
                 crate::sty::SpritePalette::Own
             } else {
                 crate::sty::SpritePalette::CarRemap(remap)

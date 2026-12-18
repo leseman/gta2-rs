@@ -820,6 +820,9 @@ impl MapRenderer {
         let gang_car = gang.filter(|gang| model == gang.car_model as u8);
         let remap_choice = match gang_car {
             Some(gang) if gang.car_remap != 0xFF => Some(gang.car_remap as u8),
+            // A gang remap of 255 keeps the car's own palette
+            // (`Sprite::SetPaletteSprites_420700`).
+            Some(_) => None,
             _ => pick_remap(
                 &mut self.traffic_rng,
                 car_info
@@ -869,7 +872,8 @@ impl MapRenderer {
             y: spawn_y,
             z,
             rotation: angle,
-            remap: remap_choice.unwrap_or(0),
+            // 255 is the own palette (`ParkedCarSprite::remap`).
+            remap: remap_choice.unwrap_or(255),
             half_w,
             half_h,
             enterable: true,

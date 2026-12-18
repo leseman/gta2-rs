@@ -473,6 +473,82 @@ fn a_car_of_the_script_pulls_its_trailer() {
     );
 }
 
+/// A parked car of the script keeps its own palette when it has no
+/// remaps - the ambulance and the tank (`Car::SetCarRemap_43A780` does
+/// nothing without `has_remaps`, and a script remap of -1 keeps the own
+/// palette too).
+#[test]
+fn a_parked_ambulance_keeps_its_own_palette() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    let cars = vec![
+        crate::scr::ScrCar {
+            model: crate::cars::models::MEDICAR,
+            x: 128.0,
+            y: 128.0,
+            z: 2.0,
+            rotation_deg: 0.0,
+            remap: 0,
+            trailer_id: -1,
+            alarm: false,
+        },
+        crate::scr::ScrCar {
+            model: crate::cars::models::TANK,
+            x: 130.0,
+            y: 128.0,
+            z: 2.0,
+            rotation_deg: 0.0,
+            remap: 255,
+            trailer_id: -1,
+            alarm: false,
+        },
+        crate::scr::ScrCar {
+            model: 13,
+            x: 132.0,
+            y: 128.0,
+            z: 2.0,
+            rotation_deg: 0.0,
+            remap: 3,
+            trailer_id: -1,
+            alarm: false,
+        },
+    ];
+    renderer.set_parked_cars(&cars, &map);
+    assert_eq!(renderer.parked_cars.len(), 3, "the three cars are placed");
+
+    let bases = renderer.sty_file.sprite_graphic_bases().expect("SPRB");
+    let decoded = |model: u8, palette| {
+        let info = renderer.car_info_of(model).expect("the model");
+        let index = info.sprite as usize + bases[0] as usize;
+        renderer
+            .sty_file
+            .parse_sprite(&renderer.pal_data, index, palette)
+            .expect("the picture")
+    };
+    // The ambulance with a script remap of 0: it has no remaps, so it
+    // keeps its own palette (stored as 255).
+    let own = decoded(
+        crate::cars::models::MEDICAR as u8,
+        crate::sty::SpritePalette::Own,
+    );
+    assert_eq!(
+        renderer.parked_cars[0].sprite.pixels, own.pixels,
+        "the ambulance keeps its own palette"
+    );
+    assert_eq!(renderer.parked_cars[0].remap, 255);
+    // The tank with a script remap of 255 (-1): its own palette.
+    let own_tank = decoded(
+        crate::cars::models::TANK as u8,
+        crate::sty::SpritePalette::Own,
+    );
+    assert_eq!(renderer.parked_cars[1].sprite.pixels, own_tank.pixels);
+    assert_eq!(renderer.parked_cars[1].remap, 255);
+    // An ordinary car with remap 3: the shared palette 3.
+    let remapped = decoded(13, crate::sty::SpritePalette::CarRemap(3));
+    assert_eq!(renderer.parked_cars[2].sprite.pixels, remapped.pixels);
+    assert_eq!(renderer.parked_cars[2].remap, 3);
+}
+
 /// A car of the script with a trailer id of -2 is a small car.
 ///
 /// `ScriptThread::SCRCMD_CAR_DECSET_503BC0` (reG2

@@ -352,7 +352,8 @@ impl MapRenderer {
             y: spawn.1,
             z: spawn.2,
             rotation: angle,
-            remap: 0,
+            // The bus keeps its own palette (255).
+            remap: 255,
             half_w: info
                 .as_ref()
                 .map(|info| info.w as f32 / 128.0)
