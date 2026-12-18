@@ -1,7 +1,7 @@
 //! The tests of the death of the player, the hospital and the respawn.
 
 use super::common::*;
-use crate::renderer::player::{DEATH_HOURS, GAME_TICK, RESPAWN_INVINCIBILITY};
+use crate::renderer::player::{PlayerDraw, DEATH_HOURS, GAME_TICK, RESPAWN_INVINCIBILITY};
 use crate::renderer::powerups::{PowerUp, POWERUP_DURATION};
 use crate::renderer::*;
 
@@ -32,12 +32,12 @@ fn the_armour_absorbs_the_damage() {
     assert_eq!(player.health(), 100, "the ped starts healthy");
     assert_eq!(player.armour(), 0, "the ped starts without armour");
 
-    player.take_damage(30);
+    player.take_damage(30, None);
     assert_eq!(player.health(), 70, "without armour the health takes it");
     assert_eq!(player.armour(), 0);
 
     player.add_armour(50);
-    player.take_damage(30);
+    player.take_damage(30, None);
     assert_eq!(player.armour(), 20, "the armour absorbs the damage");
     assert_eq!(player.health(), 70, "the health is untouched");
 
@@ -55,11 +55,29 @@ fn a_dead_player_is_taken_to_the_hospital() {
     renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
 
     // The accident: the health is gone and the player is dead.
-    renderer.player_mut().expect("player").take_damage(100);
+    renderer
+        .player_mut()
+        .expect("player")
+        .take_damage(100, None);
     assert!(renderer.player().expect("player").is_dead());
 
-    // The next tick takes the player to the hospital.
-    renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
+    // The corpse stays where the player died while the death countdown
+    // runs (`Player::Wasted`: `mDeathCountdown = 70`).
+    for _ in 0..10 {
+        renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
+    }
+    let player = renderer.player().expect("player");
+    assert!(player.is_dead(), "the corpse is still on the ground");
+    assert!(player.is_down(), "the player lies down");
+    assert_eq!((player.x, player.y), (50.0, 50.0), "the player died here");
+
+    // When the countdown is over the hospital takes the player.
+    for _ in 0..100 {
+        if !renderer.player().expect("player").is_dead() {
+            break;
+        }
+        renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
+    }
 
     let player = renderer.player().expect("player");
     assert!(!player.is_dead(), "the player is alive again");
@@ -95,7 +113,7 @@ fn the_player_loses_the_weapons_at_the_hospital() {
     );
     assert!(player.weapons.has_any_ammo(), "the player is armed");
 
-    player.take_damage(100);
+    player.take_damage(100, None);
     renderer.respawn_player(&map);
 
     let player = renderer.player().expect("player");
@@ -138,7 +156,7 @@ fn the_death_takes_the_pickups_away() {
 
     // The accident: the armour takes the first of the damage, so the
     // player needs more than the health to die.
-    player.take_damage(100 + 60);
+    player.take_damage(100 + 60, None);
     assert!(renderer.player().expect("player").is_dead());
     renderer.respawn_player(&map);
 
@@ -165,7 +183,10 @@ fn the_death_costs_the_player_eight_hours() {
     renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
     renderer.clock = 600.0;
 
-    renderer.player_mut().expect("player").take_damage(100);
+    renderer
+        .player_mut()
+        .expect("player")
+        .take_damage(100, None);
     renderer.respawn_player(&map);
 
     assert_eq!(
@@ -183,7 +204,10 @@ fn the_death_costs_the_player_eight_hours_at_night() {
     renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
     renderer.clock = 23.0 * 60.0;
 
-    renderer.player_mut().expect("player").take_damage(100);
+    renderer
+        .player_mut()
+        .expect("player")
+        .take_damage(100, None);
     renderer.respawn_player(&map);
 
     assert_eq!(
@@ -216,7 +240,10 @@ fn the_player_is_invulnerable_after_the_respawn() {
     let mut renderer = test_renderer();
     renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
 
-    renderer.player_mut().expect("player").take_damage(100);
+    renderer
+        .player_mut()
+        .expect("player")
+        .take_damage(100, None);
     renderer.respawn_player(&map);
 
     let player = renderer.player().expect("player");
@@ -231,7 +258,10 @@ fn the_player_is_invulnerable_after_the_respawn() {
     );
 
     // The bullets do nothing to the player.
-    renderer.player_mut().expect("player").take_damage(100);
+    renderer
+        .player_mut()
+        .expect("player")
+        .take_damage(100, None);
     assert_eq!(
         renderer.player().expect("player").health(),
         100,
@@ -246,7 +276,10 @@ fn the_grace_period_after_the_respawn_wears_off() {
     let mut renderer = test_renderer();
     renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
 
-    renderer.player_mut().expect("player").take_damage(100);
+    renderer
+        .player_mut()
+        .expect("player")
+        .take_damage(100, None);
     renderer.respawn_player(&map);
 
     // The world ticks for a little longer than the grace period.
@@ -256,7 +289,7 @@ fn the_grace_period_after_the_respawn_wears_off() {
 
     let player = renderer.player().expect("player");
     assert!(!player.is_invulnerable(), "the grace period is over");
-    renderer.player_mut().expect("player").take_damage(25);
+    renderer.player_mut().expect("player").take_damage(25, None);
     assert_eq!(
         renderer.player().expect("player").health(),
         75,
@@ -297,4 +330,91 @@ fn the_money_never_goes_past_the_maximum() {
     assert_eq!(player.score(), MAX_SCORE, "the money is capped");
     player.set_score(100);
     assert_eq!(player.score(), 100, "the money can be set lower");
+}
+
+/// A player killed from the front plays the fall and then lies as its
+/// corpse (`Char::UpdateDead_552E90`, like the peds).
+#[test]
+fn a_player_killed_from_the_front_falls_and_lies_down() {
+    use crate::renderer::peds::Corpse;
+
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+
+    // Two pistol bullets from the south travelling north into the
+    // south-facing player: from the front (180 degrees).
+    for _ in 0..2 {
+        let mut bullet = test_ped_bullet(128.5, 128.7, 2.0, 180.0, crate::weapons::bullet::PISTOL);
+        bullet.speed = 0.2;
+        renderer.bullets.push(bullet);
+        renderer.update_bullets(&map);
+    }
+    let player = renderer.player().expect("player");
+    assert!(player.is_dead(), "the bullets killed the player");
+    let down = player.down.expect("the death fall");
+    assert!(
+        down.fatal && down.front,
+        "the fall from the front: {down:?}"
+    );
+    assert!(
+        matches!(down.pose, Corpse::Lying19 | Corpse::Lying13),
+        "the pose of the front fall: {:?}",
+        down.pose
+    );
+
+    // The fall plays out and the player lies as its corpse, still dead.
+    for _ in 0..45 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+    }
+    let player = renderer.player().expect("player");
+    assert!(player.is_dead(), "the countdown is not over yet");
+    assert!(
+        matches!(player.draw, PlayerDraw::Corpse { .. }),
+        "the corpse is drawn: {:?}",
+        player.draw
+    );
+}
+
+/// A player that was knocked down by a punch gets up again after his
+/// lying time (`mLyingOnFloorTimer = 20` for the player).
+#[test]
+fn a_knocked_down_player_gets_up_again() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+
+    renderer
+        .player_mut()
+        .expect("player")
+        .knock_down(true, crate::renderer::peds::PLAYER_LYING_TIME);
+    assert!(renderer.player().expect("player").is_down());
+
+    // While down the player does not move.
+    for _ in 0..10 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+    }
+    let player = renderer.player().expect("player");
+    assert_eq!(
+        (player.x, player.y),
+        (128.5, 128.5),
+        "no walking while down"
+    );
+    assert!(player.is_down(), "still down");
+
+    // After the lying time the player is up and walks again.
+    for _ in 0..25 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+    }
+    assert!(
+        !renderer.player().expect("player").is_down(),
+        "the player got up"
+    );
 }

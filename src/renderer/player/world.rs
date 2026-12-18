@@ -9,6 +9,7 @@ use super::movement::{
 };
 use super::peds::{
     angle_between, ped_blocks_move_index, ped_repulsion_angle, set_ped_repulsion, PedDeath,
+    PED_LYING_TIME,
 };
 use super::*;
 
@@ -200,9 +201,27 @@ impl MapRenderer {
     pub fn update_player(&mut self, input: PlayerInput, gmp_map: &GmpMap, dt: f32) {
         let dt = dt.clamp(0.0, 0.1);
 
-        // A dead player is taken to the hospital and comes back to life
-        // there, so the rest of the tick works with a living player again.
-        self.respawn_player(gmp_map);
+        // A dead player is taken to the hospital when the death countdown
+        // is over (`Player::Wasted`: `mDeathCountdown = 70`); until then
+        // the corpse lies on the ground where the player died.
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.is_dead() && player.death_left == 0)
+        {
+            self.respawn_player(gmp_map);
+        }
+        // A player that was knocked down (or died) does not walk, punch or
+        // jump: the world ticks on and the fall plays out
+        // (`ped_state_2::lying_on_floor_22`, `Char::UpdateDead_552E90`).
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.down.is_some())
+        {
+            self.tick_world(gmp_map, dt, true);
+            return;
+        }
 
         // The ped at the door of a car owns the ped: while it walks to the
         // door of the car, while it climbs into a car or out of it, the
@@ -317,7 +336,18 @@ impl MapRenderer {
                     && ped.z >= player.z - 0.5
                     && ped.z < player.z + 1.5
                 {
-                    ped.take_damage(25, PedDeath::Killed, &mut self.ped_rng);
+                    // The punch of the player (`Ped.cpp:1662`): the ped
+                    // takes the damage, and a ped whose health was already
+                    // at 30 or below - or one roll in twenty - is knocked
+                    // down from the front and lies on the ground.
+                    let health_before = ped.health;
+                    ped.take_damage(25, PedDeath::Killed, Some(true), &mut self.ped_rng);
+                    if ped.dead_timer == 0
+                        && ped.knockdown.is_none()
+                        && (health_before <= 30 || self.ped_rng.int(20) < 2)
+                    {
+                        ped.knock_down(true, PED_LYING_TIME, &mut self.ped_rng);
+                    }
                     // Repulse the ped away from the player.
                     let angle = angle_between((player.x, player.y), (ped.x, ped.y));
                     set_ped_repulsion(ped, angle);

@@ -73,6 +73,12 @@ impl App {
             jump: frames(174, 8),
             fall: frames(239, 17),
             car_door: frames(158, 37),
+            knockdown_front: frames(223, 8),
+            knockdown_behind: frames(231, 8),
+            corpses: [238, 314, 315, 313, 230]
+                .iter()
+                .map(|index| frames(*index, 1).into_iter().next())
+                .collect(),
         };
         let [x, y, z] = start.position(&map);
         renderer.set_player(x, y, z, start.rotation, sprites, Some(&map));

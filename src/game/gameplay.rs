@@ -119,6 +119,23 @@ pub(super) const PLAYER_CAR_DOOR_PED: usize = 158;
 /// The number of sprites of the ped at the door of a car.
 pub(super) const PLAYER_CAR_DOOR_FRAMES: usize = 37;
 
+/// Local ped sprite for the player's first knockdown frame from the front.
+///
+/// `Char_Anim_state::Knocked_Down_Hit_Front_15` uses
+/// `baseId + 65 + frame` (`Char::UpdateAnimState_546360`), so the fall is
+/// 158 + 65 + 0 ..= 158 + 65 + 7 = 223..=230.
+pub(super) const PLAYER_KNOCKDOWN_FRONT_PED: usize = 223;
+
+/// Local ped sprite for the player's first knockdown frame from behind.
+///
+/// `Char_Anim_state::Knocked_Down_Hit_Behind_16` uses
+/// `baseId + 73 + frame`, so the fall is
+/// 158 + 73 + 0 ..= 158 + 73 + 7 = 231..=238.
+pub(super) const PLAYER_KNOCKDOWN_BEHIND_PED: usize = 231;
+
+/// Number of frames in a knockdown fall.
+pub(super) const PLAYER_KNOCKDOWN_FRAMES: usize = 8;
+
 /// Default ped remap used by the player (`player_2`), per `SCRCMD_PLAYER_PED`.
 pub(super) const PLAYER_REMAP: u8 = 25;
 
@@ -255,6 +272,18 @@ pub(super) fn load_map(
                 let jump = frames(PLAYER_JUMP_PED, PLAYER_JUMP_FRAMES);
                 let fall = frames(PLAYER_FALL_PED, PLAYER_FALL_FRAMES);
                 let car_door = frames(PLAYER_CAR_DOOR_PED, PLAYER_CAR_DOOR_FRAMES);
+                let knockdown_front = frames(PLAYER_KNOCKDOWN_FRONT_PED, PLAYER_KNOCKDOWN_FRAMES);
+                let knockdown_behind = frames(PLAYER_KNOCKDOWN_BEHIND_PED, PLAYER_KNOCKDOWN_FRAMES);
+                // The bodies of the dead player, one per `Corpse` of
+                // `src/renderer/peds.rs`, in the order of its
+                // discriminants: the local sprite `baseId + offset` of
+                // `Lying_Pose_14` (80), `Lying_Pose_19` (156),
+                // `Lying_Pose_20` (157), `Charred_Corpse_21` (155) and
+                // `Lying_Pose_13` (72).
+                let corpses = [80usize, 156, 157, 155, 72]
+                    .iter()
+                    .map(|offset| frames(PLAYER_WALK_PED + offset, 1).into_iter().next())
+                    .collect();
                 PlayerSprites {
                     standing,
                     walk,
@@ -267,6 +296,9 @@ pub(super) fn load_map(
                     jump,
                     fall,
                     car_door,
+                    knockdown_front,
+                    knockdown_behind,
+                    corpses,
                 }
             })
             .unwrap_or_default()

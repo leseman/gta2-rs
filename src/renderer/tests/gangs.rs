@@ -253,3 +253,75 @@ fn the_pager_keeps_the_places_of_the_engine() {
         "the last segment of the negative side"
     );
 }
+
+/// A member of a gang that is angry about the player punches him when it
+/// reaches him (`Ped::Attack_54DD70`): 10 damage, and a player at low
+/// health goes down (`Ped.cpp:1662`).
+#[test]
+fn a_hostile_gang_member_punches_the_player_down() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    let mut gang = yakuza();
+    gang.respect = HOSTILE_RESPECT;
+    renderer.set_gangs(Gangs::of_list(vec![gang]));
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, PlayerSprites::default(), None);
+    // At 25 health the punch knocks the player down for sure.
+    renderer.player_mut().expect("player").take_damage(75, None);
+    assert_eq!(renderer.player().expect("player").health(), 25);
+    // A member of the yakuza right beside the player, facing him.
+    renderer.peds.push(test_ped(10.15, 10.0, 2.0, 270.0));
+    let ped = renderer.peds.last_mut().expect("the ped");
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    ped.weapon = Some(0);
+
+    renderer.tick_peds(&map);
+
+    let player = renderer.player().expect("player");
+    assert_eq!(player.health(), 15, "the punch does 10 damage");
+    assert!(player.is_down(), "the player is knocked down");
+
+    // The player lies for his lying time (20 ticks) and gets up again.
+    let mut up = false;
+    for _ in 0..40 {
+        renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
+        if !renderer.player().expect("player").is_down() {
+            up = true;
+            break;
+        }
+    }
+    assert!(up, "the player got up again");
+}
+
+/// A member of a gang that is angry about the player does not punch him
+/// while he is already down.
+#[test]
+fn a_hostile_gang_member_does_not_punch_a_player_that_is_down() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    let mut gang = yakuza();
+    gang.respect = HOSTILE_RESPECT;
+    renderer.set_gangs(Gangs::of_list(vec![gang]));
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, PlayerSprites::default(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .knock_down(true, crate::renderer::peds::PLAYER_LYING_TIME);
+    renderer.peds.push(test_ped(10.15, 10.0, 2.0, 270.0));
+    let ped = renderer.peds.last_mut().expect("the ped");
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    ped.weapon = Some(0);
+    let bullets = renderer.bullet_count();
+
+    renderer.tick_peds(&map);
+
+    let player = renderer.player().expect("player");
+    assert_eq!(player.health(), 100, "no punch on a lying player");
+    assert!(player.is_down(), "the player is still down");
+    assert_eq!(
+        renderer.bullet_count(),
+        bullets,
+        "the ped does not shoot either"
+    );
+}

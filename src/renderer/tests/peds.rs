@@ -5,8 +5,9 @@ use crate::renderer::mesh::sprite_world_corners;
 use crate::renderer::peds::{
     angle_between, ped_blocks_move_index, ped_ground, set_ped_repulsion, Corpse, DummyLook, Ped,
     PedDeath, PedKind, PedRng, PedSpriteSet, ELVIS_FOLLOWERS, ELVIS_FOLLOW_OFFSET, PED_BODY_TIME,
-    PED_GRAPHIC_CHARACTER, PED_GRAPHIC_CIVILIAN, PED_GRAPHIC_COP, PED_OFFSCREEN_DESPAWN,
-    PED_REMAP_ELVIS, PED_REMAP_MUGGER, PED_REMAP_NAKED, PED_REPULSION_SPEED, PED_REPULSION_TIME,
+    PED_GRAPHIC_CHARACTER, PED_GRAPHIC_CIVILIAN, PED_GRAPHIC_COP, PED_LYING_TIME,
+    PED_OFFSCREEN_DESPAWN, PED_REMAP_ELVIS, PED_REMAP_MUGGER, PED_REMAP_NAKED, PED_REPULSION_SPEED,
+    PED_REPULSION_TIME,
 };
 use crate::renderer::player::{
     FrameAnim, PlayerAnim, PlayerDraw, GAME_TICK, RUN_FRAMES, STANDING_FRAMES, WALK_FRAMES,
@@ -734,7 +735,7 @@ fn a_dead_ped_stays_as_a_body() {
     renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
 
     assert_eq!(renderer.peds.len(), 1);
-    renderer.peds[0].take_damage(100, PedDeath::Killed, &mut renderer.ped_rng);
+    renderer.peds[0].take_damage(100, PedDeath::Killed, None, &mut renderer.ped_rng);
     assert_eq!(renderer.peds[0].health, 0);
     // The ped becomes a body with a body timer instead of being removed.
     assert_eq!(renderer.peds[0].dead_timer, PED_BODY_TIME);
@@ -762,7 +763,7 @@ fn a_dead_body_is_removed_when_timer_expires() {
     renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
     renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
-    renderer.peds[0].take_damage(100, PedDeath::Killed, &mut renderer.ped_rng);
+    renderer.peds[0].take_damage(100, PedDeath::Killed, None, &mut renderer.ped_rng);
     assert_eq!(renderer.peds[0].dead_timer, PED_BODY_TIME);
 
     // Manually expire the body timer.
@@ -1036,26 +1037,37 @@ fn a_ped_keeps_its_body_out_of_the_walls() {
 #[test]
 fn the_bodies_are_the_sprites_of_the_engine() {
     use crate::renderer::peds::{
-        PED_CHARRED_PED, PED_LYING_14_PED, PED_LYING_19_PED, PED_LYING_20_PED,
+        PED_CHARRED_PED, PED_KNOCKDOWN_BEHIND_PED, PED_KNOCKDOWN_FRONT_PED, PED_LYING_13_PED,
+        PED_LYING_14_PED, PED_LYING_19_PED, PED_LYING_20_PED,
     };
     assert_eq!(PED_LYING_14_PED, 80, "Lying_Pose_14 is baseId + 80");
     assert_eq!(PED_LYING_19_PED, 156, "Lying_Pose_19 is baseId + 156");
     assert_eq!(PED_LYING_20_PED, 157, "Lying_Pose_20 is baseId + 157");
     assert_eq!(PED_CHARRED_PED, 155, "Charred_Corpse_21 is baseId + 155");
+    assert_eq!(
+        PED_LYING_13_PED, 72,
+        "Lying_Pose_13 shares the sprite of Lying_On_Floor_10 (baseId + 72)"
+    );
+    // The falls (`Char_Anim_state::Knocked_Down_Hit_Front_15` and
+    // `_Behind_16`).
+    assert_eq!(PED_KNOCKDOWN_FRONT_PED, 65, "the fall from the front");
+    assert_eq!(PED_KNOCKDOWN_BEHIND_PED, 73, "the fall from behind");
     // The three poses of a kill are the first three of the list, the
-    // charred corpse is not one of them (`Char::UpdateDead_552E90`).
+    // charred corpse is not one of them (`Char::UpdateDead_552E90` picks
+    // with `gRng.get_int(3)`); `Lying_Pose_13` is the pose the fall from
+    // the front settles into.
     let corpses = Corpse::ALL;
-    assert_eq!(corpses.len(), 4, "three poses and the charred corpse");
+    assert_eq!(
+        corpses.len(),
+        5,
+        "three poses, the charred corpse and the pose of the front fall"
+    );
     assert_eq!(
         corpses[0..3].to_vec(),
         vec![Corpse::Lying14, Corpse::Lying19, Corpse::Lying20]
     );
     assert_eq!(corpses[3], Corpse::Charred);
-    // `Char_Anim_state::Lying_Pose_13` is also a pose of the engine (it
-    // shares the sprite of `Lying_On_Floor_10`, `baseId + 72`), but only as
-    // the end of the knockdown fall of a ped that was hit from the front
-    // (`Knocked_Down_Hit_Front_15`), which the rebuild does not play; the
-    // three poses above are the ones `Char::UpdateDead_552E90` picks.
+    assert_eq!(corpses[4], Corpse::Lying13);
 }
 
 /// A ped that dies leaves one of the three lying poses
@@ -1074,7 +1086,7 @@ fn a_dead_ped_leaves_one_of_the_lying_poses() {
     let mut seen = Vec::new();
     for _ in 0..60 {
         let mut ped = test_ped(128.5, 128.5, 2.0, 0.0);
-        ped.take_damage(100, PedDeath::Killed, &mut rng);
+        ped.take_damage(100, PedDeath::Killed, None, &mut rng);
         let corpse = ped.corpse.expect("the body of the ped");
         if !seen.contains(&corpse) {
             seen.push(corpse);
@@ -1119,7 +1131,7 @@ fn an_electrocuted_ped_stays_as_the_charred_corpse() {
     renderer.ensure_ped_sprites(PED_GRAPHIC_CIVILIAN, 27);
     let mut rng = PedRng(3);
     let mut ped = test_ped(128.5, 128.5, 2.0, 0.0);
-    ped.take_damage(100, PedDeath::Charred, &mut rng);
+    ped.take_damage(100, PedDeath::Charred, None, &mut rng);
     assert_eq!(ped.corpse, Some(Corpse::Charred));
     renderer.peds.push(ped);
     let body = renderer.ped_sprite(&renderer.peds[0]).expect("the body");
@@ -1137,11 +1149,164 @@ fn a_drowned_ped_leaves_a_body() {
     let mut renderer = test_renderer_with_sty();
     renderer.ensure_ped_sprites(PED_GRAPHIC_CIVILIAN, 27);
     let mut ped = test_ped(128.5, 128.5, 2.0, 0.0);
-    ped.die(PedDeath::Killed, &mut PedRng(5));
+    ped.die(PedDeath::Killed, None, &mut PedRng(5));
     assert!(ped.corpse.is_some(), "the drowned ped has a body");
     assert!(ped.dead_timer > 0, "the body stays on the ground");
     // A ped that is already dead keeps the body it has.
     let first = ped.corpse;
-    ped.die(PedDeath::Charred, &mut PedRng(5));
+    ped.die(PedDeath::Charred, None, &mut PedRng(5));
     assert_eq!(ped.corpse, first, "the body does not change");
+}
+
+/// A ped that was knocked down plays the fall, lies on the ground and
+/// gets up again (`ped_state_2::lying_on_floor_22`).
+#[test]
+fn a_knocked_down_ped_falls_lies_and_gets_up() {
+    let mut map = walkable_flat_map();
+    map.zone_infos = vec![ZoneInfo {
+        ped_density: 0,
+        ..ZoneInfo::default()
+    }];
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.ensure_ped_sprites(PED_GRAPHIC_CIVILIAN, 27);
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+
+    // Knocked down from the front, like the punch of the player does.
+    renderer.peds[0].knock_down(true, PED_LYING_TIME, &mut renderer.ped_rng);
+    let down = renderer.peds[0].knockdown.expect("the knockdown");
+    assert!(down.front && !down.fatal, "the fall from the front");
+    assert!(
+        matches!(down.pose, Corpse::Lying19 | Corpse::Lying13),
+        "the pose of the front fall: {:?}",
+        down.pose
+    );
+
+    // The fall plays: the sprite is the first fall frame, not a walking
+    // frame (`Char_Anim_state::Knocked_Down_Hit_Front_15`).
+    let frame = renderer
+        .ped_sprite(&renderer.peds[0])
+        .expect("the fall frame");
+    let set = renderer
+        .ped_sprites
+        .get(&(PED_GRAPHIC_CIVILIAN, 27))
+        .expect("the sprite set");
+    assert_eq!(frame.pixels, set.knockdown_front[0].sprite.pixels);
+
+    // The lying time runs out and the ped gets up, alive.
+    for _ in 0..(PED_LYING_TIME + 10) {
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+    assert!(ped.knockdown.is_none(), "the ped is up again");
+    assert_eq!(ped.health, 100, "the ped was not hurt");
+    assert_eq!(ped.state, 1, "the ped walks again");
+}
+
+/// A ped that a bullet kills plays the fall of the side the hit came from
+/// (`Char::UpdateDead_552E90` with `Hit_From_Front_33` / `_Behind_34`).
+#[test]
+fn a_ped_killed_by_a_bullet_falls_before_it_lies_down() {
+    let mut map = walkable_flat_map();
+    map.zone_infos = vec![ZoneInfo {
+        ped_density: 0,
+        ..ZoneInfo::default()
+    }];
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(200.0, 200.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.ensure_ped_sprites(PED_GRAPHIC_CIVILIAN, 27);
+
+    // From the front: bullets from the south travelling north into the
+    // south-facing ped (the angle between the bullet and the facing is
+    // 180 degrees, more than 90).
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    for _ in 0..2 {
+        let mut bullet = test_bullet(128.5, 128.7);
+        bullet.angle = 180.0;
+        bullet.from_player = true;
+        bullet.model = crate::weapons::bullet::PISTOL;
+        renderer.bullets.push(bullet);
+        renderer.update_bullets(&map);
+    }
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.health, 0, "the bullets killed the ped");
+    let down = ped.knockdown.expect("the fatal fall");
+    assert!(
+        down.fatal && down.front,
+        "the fall from the front: {down:?}"
+    );
+    assert!(ped.corpse.is_none(), "the body is not down while it falls");
+    for _ in 0..60 {
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+    assert!(
+        matches!(ped.corpse, Some(Corpse::Lying19) | Some(Corpse::Lying13)),
+        "the pose of the front fall: {:?}",
+        ped.corpse
+    );
+    renderer.peds.clear();
+    renderer.bullets.clear();
+
+    // From behind: bullets from the north travelling south into the back
+    // of the south-facing ped.  The ped is turned by 180 degrees first.
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    for _ in 0..2 {
+        let mut bullet = test_bullet(128.5, 128.3);
+        bullet.angle = 0.0;
+        bullet.from_player = true;
+        bullet.model = crate::weapons::bullet::PISTOL;
+        renderer.bullets.push(bullet);
+        renderer.update_bullets(&map);
+    }
+    let ped = &renderer.peds[0];
+    let down = ped.knockdown.expect("the fatal fall");
+    assert!(down.fatal && !down.front, "the fall from behind: {down:?}");
+    assert_eq!(ped.angle, 180.0, "the ped was turned by 180 degrees");
+    for _ in 0..60 {
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+    assert!(
+        matches!(
+            ped.corpse,
+            Some(Corpse::Lying14) | Some(Corpse::Lying19) | Some(Corpse::Lying20)
+        ),
+        "one of the three poses of a kill: {:?}",
+        ped.corpse
+    );
+}
+
+/// The punch of the player knocks a weakened ped down
+/// (`Ped.cpp:1662`: a ped at 30 health or below - or one roll in twenty -
+/// goes to `lying_on_floor_22`).
+#[test]
+fn a_punch_knocks_a_weakened_ped_down() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // At 28 health the ped survives the punch (25 damage) with 3 left.
+    let mut ped = test_ped(128.65, 128.5, 2.0, 0.0);
+    ped.health = 28;
+    renderer.peds.push(ped);
+
+    renderer.update_player(
+        PlayerInput {
+            attack: true,
+            ..Default::default()
+        },
+        &map,
+        GAME_TICK,
+    );
+
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.health, 3, "the punch did its damage");
+    let down = ped.knockdown.expect("the knockdown of the punch");
+    assert!(
+        down.front && !down.fatal,
+        "knocked down from the front, alive: {down:?}"
+    );
 }

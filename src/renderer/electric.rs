@@ -129,6 +129,7 @@ impl MapRenderer {
                     self.peds[other].take_damage(
                         CHAIN_DAMAGE,
                         PedDeath::Charred,
+                        None,
                         &mut self.ped_rng,
                     );
                 }
@@ -138,7 +139,7 @@ impl MapRenderer {
             // The electrocution kills the ped: the health goes to zero, so
             // the body is left behind like after every other death - and it
             // is the charred corpse (`char.cpp:6233`).
-            ped.take_damage(ped.health, PedDeath::Charred, &mut self.ped_rng);
+            ped.take_damage(ped.health, PedDeath::Charred, None, &mut self.ped_rng);
         }
 
         // The player: the shock only reaches them on foot.
@@ -165,7 +166,7 @@ impl MapRenderer {
         // player: the power-up of the invulnerability saves the player, the
         // grace period after the respawn does not (`Char::DrownPed`).
         if !protected {
-            player.health = 0;
+            player.begin_death(PedDeath::Charred, None);
         }
         self.push_electrocution(x, y);
     }

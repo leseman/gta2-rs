@@ -350,6 +350,7 @@ fn a_bullet_that_hits_a_ped_damages_it() {
     ped.take_damage(
         bullet_ped_damage(crate::weapons::bullet::MACHINE_GUN),
         PedDeath::Killed,
+        None,
         &mut rng,
     );
     assert_eq!(ped.health, 100 - 25, "a machine gun bullet does 25 damage");
@@ -358,6 +359,7 @@ fn a_bullet_that_hits_a_ped_damages_it() {
     ped.take_damage(
         bullet_ped_damage(crate::weapons::bullet::PISTOL),
         PedDeath::Killed,
+        None,
         &mut rng,
     );
     assert_eq!(ped.health, 100 - 25 - 50, "a pistol bullet does 50 damage");
@@ -456,6 +458,8 @@ fn only_the_opaque_pixels_of_the_ped_are_solid() {
             run: Vec::new(),
             standing: Vec::new(),
             corpses: Vec::new(),
+            knockdown_front: Vec::new(),
+            knockdown_behind: Vec::new(),
         },
     );
     let ped = &renderer.peds[0];
@@ -961,9 +965,24 @@ fn a_player_killed_by_a_bullet_is_taken_to_the_hospital() {
         renderer.player().expect("player").is_dead(),
         "the bullets killed the player"
     );
+    // The killing bullet travels south into the back of the south-facing
+    // player: the angle between the bullet and the facing is 0, not more
+    // than 90 degrees, so the fall is from behind
+    // (`Ped::HandlePedHitByObject_45D000`).
+    let down = renderer
+        .player()
+        .expect("player")
+        .down
+        .expect("the death fall");
+    assert!(down.fatal && !down.front, "the fall from behind: {down:?}");
 
-    // The next tick takes the player to the hospital.
-    renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
+    // The corpse stays for the death countdown, then the hospital.
+    for _ in 0..100 {
+        if !renderer.player().expect("player").is_dead() {
+            break;
+        }
+        renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
+    }
     let player = renderer.player().expect("player");
     assert!(!player.is_dead(), "the player is alive again");
     assert_eq!(player.health(), 100, "the player comes back healthy");

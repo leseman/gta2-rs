@@ -5,7 +5,7 @@
 //! pushed aside by the player.
 
 use super::combat::{shot_hits_wall, Throw};
-use super::mesh::{draw_flat_sprite, sprite_layer};
+use super::mesh::{angle_difference, draw_flat_sprite, sprite_layer};
 use super::player::{
     FrameAnim, PlayerFrame, RUN_FRAMES, RUN_FRAME_DELAY, STANDING_FRAMES, STANDING_FRAME_DELAY,
     WALK_FRAMES, WALK_FRAME_DELAY,
@@ -115,6 +115,27 @@ pub(super) const PED_RUN_PED: usize = 8;
 /// (`Char_Anim_state::Standing_2`: `baseId + 53 + frame`).
 pub(super) const PED_STANDING_PED: usize = 53;
 
+/// The local sprite index of the first frame of the fall of a ped that
+/// was hit from the front (`Char_Anim_state::Knocked_Down_Hit_Front_15`:
+/// `baseId + 65 + frame`, eight frames).
+pub(super) const PED_KNOCKDOWN_FRONT_PED: usize = 65;
+
+/// The local sprite index of the first frame of the fall of a ped that
+/// was hit from behind (`Char_Anim_state::Knocked_Down_Hit_Behind_16`:
+/// `baseId + 73 + frame`, eight frames).
+pub(super) const PED_KNOCKDOWN_BEHIND_PED: usize = 73;
+
+/// How many frames the fall of a knocked-down ped has
+/// (`Char::UpdateAnimState_546360`, the cases 15 and 16 run the frames
+/// 0..=7 and settle at the eighth).
+pub(super) const KNOCKDOWN_FRAMES: usize = 8;
+
+/// The local sprite index of the body of a ped that was killed
+/// (`Char_Anim_state::Lying_Pose_13` / `Lying_On_Floor_10`: `baseId + 72`,
+/// the last frame of the fall from the front, and the pose the fall
+/// settles into half of the time).
+pub(super) const PED_LYING_13_PED: usize = 72;
+
 /// The local sprite index of the body of a ped that was killed
 /// (`Char_Anim_state::Lying_Pose_14`: `baseId + 80`).
 pub(super) const PED_LYING_14_PED: usize = 80;
@@ -153,15 +174,19 @@ pub(super) enum Corpse {
     Lying20 = 2,
     /// `Char_Anim_state::Charred_Corpse_21` (`baseId + 155`).
     Charred = 3,
+    /// `Char_Anim_state::Lying_Pose_13` (`baseId + 72`): the pose the fall
+    /// from the front settles into half of the time.
+    Lying13 = 4,
 }
 
 impl Corpse {
     /// The bodies of the game, in the order of their discriminant.
-    pub(super) const ALL: [Corpse; 4] = [
+    pub(super) const ALL: [Corpse; 5] = [
         Corpse::Lying14,
         Corpse::Lying19,
         Corpse::Lying20,
         Corpse::Charred,
+        Corpse::Lying13,
     ];
 
     /// How many of the bodies a kill picks from
@@ -180,6 +205,29 @@ impl Corpse {
             Corpse::Lying19 => PED_LYING_19_PED,
             Corpse::Lying20 => PED_LYING_20_PED,
             Corpse::Charred => PED_CHARRED_PED,
+            Corpse::Lying13 => PED_LYING_13_PED,
+        }
+    }
+
+    /// The pose the fall of a knocked-down ped settles into
+    /// (`Char::UpdateAnimState_546360`, the cases 15 and 16).
+    ///
+    /// * hit from the front (`Knocked_Down_Hit_Front_15`, `gRng.get_int(2)`):
+    ///   `Lying_Pose_19` or `Lying_Pose_13`;
+    /// * hit from behind (`Knocked_Down_Hit_Behind_16`, `gRng.get_int(3)` -
+    ///   the ped is turned by 180 degrees first, so the fall plays the
+    ///   other way round): `Lying_Pose_14`, `Lying_Pose_19` or
+    ///   `Lying_Pose_20`.
+    pub(super) fn fall_pose(front: bool, rng: &mut PedRng) -> Corpse {
+        if front {
+            // `switch (gRng.get_int(2))`: 0 → Lying_Pose_19, 1 → Lying_Pose_13.
+            if rng.int(2) == 0 {
+                Corpse::Lying19
+            } else {
+                Corpse::Lying13
+            }
+        } else {
+            Corpse::ALL[rng.int(3) as usize]
         }
     }
 }
@@ -202,6 +250,89 @@ impl Corpse {
         match death {
             PedDeath::Killed => Corpse::ALL[rng.int(Corpse::KILL_POSES as u32) as usize],
             PedDeath::Charred => Corpse::Charred,
+        }
+    }
+}
+
+/// How long a pedestrian stays lying on the ground after a knockdown that
+/// did not kill it (`Char::UpdateStates`, `ped_state_2::lying_on_floor_22`:
+/// `mLyingOnFloorTimer = 60` for a ped that is not the player).
+pub(super) const PED_LYING_TIME: u32 = 60;
+
+/// How long the player stays lying on the ground after a knockdown
+/// (`mLyingOnFloorTimer = 20` for `ped_type::player_2`).
+pub(super) const PLAYER_LYING_TIME: u32 = 20;
+
+/// The ticks the corpse of the player stays on the ground before the
+/// player comes back at the hospital (`Player::Wasted`:
+/// `mDeathCountdown = 70`).
+pub(super) const PLAYER_DEATH_TICKS: u32 = 70;
+
+/// A ped that was knocked down: it plays the fall
+/// (`Char_Anim_state::Knocked_Down_Hit_Front_15` or `_Behind_16`), lies in
+/// the pose the fall settles into, and - when the hit did not kill it -
+/// gets up again after `lying_left` ticks
+/// (`ped_state_2::lying_on_floor_22`, `Char::UpdateStates`).
+///
+/// A fatal knockdown (a lethal hit from the front or from behind) is the
+/// same fall inside `Char::UpdateDead_552E90`: the ped slides backwards
+/// while it falls and stays as the pose - its `corpse`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Knockdown {
+    /// Hit from the front (`Char_B4_state::Hit_From_Front_33`): the fall
+    /// plays the frames `baseId + 65 + frame` and settles into
+    /// `Lying_Pose_19` or `Lying_Pose_13`.  From behind
+    /// (`Hit_From_Behind_34`): the ped is turned by 180 degrees first, the
+    /// fall plays `baseId + 73 + frame` and settles into one of the three
+    /// poses of a kill.
+    pub(super) front: bool,
+    /// The frame of the fall, 0..8; 8 is the settled pose.
+    pub(super) frame: u8,
+    /// Ticks in the current fall frame (`Char::field_70_frame_timer`).
+    pub(super) frame_timer: u32,
+    /// The ticks left lying on the ground before getting up; unused for a
+    /// fatal knockdown.
+    pub(super) lying_left: u32,
+    /// The hit killed the ped: the fall ends in the corpse and there is no
+    /// getting up.
+    pub(super) fatal: bool,
+    /// The pose the fall settles into (`Corpse::fall_pose`).
+    pub(super) pose: Corpse,
+}
+
+impl Knockdown {
+    /// A knockdown that starts to fall from `front`.
+    pub(super) fn new(front: bool, lying_left: u32, fatal: bool, pose: Corpse) -> Self {
+        Self {
+            front,
+            frame: 0,
+            frame_timer: 0,
+            lying_left,
+            fatal,
+            pose,
+        }
+    }
+
+    /// The fall has settled into the pose.
+    pub(super) fn settled(&self) -> bool {
+        self.frame as usize >= KNOCKDOWN_FRAMES
+    }
+
+    /// Advance the fall by one logic tick
+    /// (`Char::UpdateAnimState_546360`, the cases 15 and 16).
+    ///
+    /// The frame advances when the frame timer passes the frame delay -
+    /// 4 ticks for the frames 0..6, 3 ticks from frame 6 (`FrameDelay`):
+    /// a frame is shown for 5 ticks, the last two for 4.
+    pub(super) fn tick(&mut self) {
+        if self.settled() {
+            return;
+        }
+        self.frame_timer += 1;
+        let delay = if self.frame > 5 { 3 } else { 4 };
+        if self.frame_timer > delay {
+            self.frame_timer = 0;
+            self.frame += 1;
         }
     }
 }
@@ -415,6 +546,13 @@ pub(super) const GANG_CHASE_TICKS: u32 = 30;
 /// that the molotovs and the grenades of a gang are not a wall of fire.
 pub(super) const GANG_THROW_DELAY: u32 = 40;
 
+/// The ticks between two punches of a gang member that reached the player.
+///
+/// The engine's punch cycle is the punch animation
+/// (`Char_Anim_state::Punching_4`, eight frames); the rebuild peds have no
+/// punch animation of their own, so the delay is the rhythm only.
+pub(super) const GANG_PUNCH_DELAY: u32 = 20;
+
 /// A pedestrian walking around the map (`Ped` + `Char`).
 ///
 /// This is the dummy half of the engine's pedestrians: it walks, stands and
@@ -460,6 +598,10 @@ pub(super) struct Ped {
     /// The body the ped leaves behind when it dies
     /// ([`Corpse`], `Char::UpdateDead_552E90`); `None` while it lives.
     pub(super) corpse: Option<Corpse>,
+    /// A ped that was knocked down and is falling or lying on the ground
+    /// (`ped_state_2::lying_on_floor_22`, the fall of
+    /// `Char::UpdateDead_552E90` for a fatal hit).
+    pub(super) knockdown: Option<Knockdown>,
     /// The current animation frame (`Char::field_68_animation_frame`).
     pub(super) anim: FrameAnim,
     /// `Char::field_10_char_state`: 1 = walk, 3 = brisk walk, 4 = run,
@@ -515,11 +657,18 @@ pub(super) struct PedSpriteSet {
     /// The bodies of the dead peds, one per [`Corpse`]; a `None` is a body
     /// the style file does not have.
     pub(super) corpses: Vec<Option<PlayerFrame>>,
+    /// The fall of a ped that was hit from the front
+    /// (`Char_Anim_state::Knocked_Down_Hit_Front_15`, `baseId + 65 + frame`).
+    pub(super) knockdown_front: Vec<PlayerFrame>,
+    /// The fall of a ped that was hit from behind
+    /// (`Char_Anim_state::Knocked_Down_Hit_Behind_16`,
+    /// `baseId + 73 + frame`).
+    pub(super) knockdown_behind: Vec<PlayerFrame>,
 }
 
 impl PedSpriteSet {
-    /// Load the walk, run, standing and body frames of a ped graphic and
-    /// remap.
+    /// Load the walk, run, standing, body and knockdown frames of a ped
+    /// graphic and remap.
     pub(super) fn load(
         sty: &StyFile,
         pal_data: &Option<crate::sty::PaletteData>,
@@ -532,6 +681,8 @@ impl PedSpriteSet {
                 run: Vec::new(),
                 standing: Vec::new(),
                 corpses: Vec::new(),
+                knockdown_front: Vec::new(),
+                knockdown_behind: Vec::new(),
             };
         };
         let base = bases[1] as usize + graphic as usize;
@@ -559,6 +710,8 @@ impl PedSpriteSet {
                 .iter()
                 .map(|corpse| frames(corpse.sprite(), 1).into_iter().next())
                 .collect(),
+            knockdown_front: frames(PED_KNOCKDOWN_FRONT_PED, KNOCKDOWN_FRAMES),
+            knockdown_behind: frames(PED_KNOCKDOWN_BEHIND_PED, KNOCKDOWN_FRAMES),
         }
     }
 
@@ -586,9 +739,21 @@ impl PedSpriteSet {
         }
     }
 
-    /// The frame the ped is shown with: the body of a dead ped
+    /// The frame the ped is shown with: the fall or the lying pose of a
+    /// knocked-down ped ([`Knockdown`]), the body of a dead ped
     /// ([`Corpse`]) or the frame of its animation.
     pub(super) fn frame(&self, ped: &Ped) -> Option<&PlayerFrame> {
+        if let Some(down) = ped.knockdown {
+            if !down.settled() {
+                let frames = if down.front {
+                    &self.knockdown_front
+                } else {
+                    &self.knockdown_behind
+                };
+                return frames.get(down.frame as usize);
+            }
+            return self.corpses.get(down.pose as usize)?.as_ref();
+        }
         if let Some(corpse) = ped.corpse {
             return self.corpses.get(corpse as usize)?.as_ref();
         }
@@ -598,6 +763,17 @@ impl PedSpriteSet {
 
     /// The frame the ped is shown with, ready to be uploaded.
     pub(super) fn frame_mut(&mut self, ped: &Ped) -> Option<&mut PlayerFrame> {
+        if let Some(down) = ped.knockdown {
+            if !down.settled() {
+                let frames = if down.front {
+                    &mut self.knockdown_front
+                } else {
+                    &mut self.knockdown_behind
+                };
+                return frames.get_mut(down.frame as usize);
+            }
+            return self.corpses.get_mut(down.pose as usize)?.as_mut();
+        }
         if let Some(corpse) = ped.corpse {
             return self.corpses.get_mut(corpse as usize)?.as_mut();
         }
@@ -807,29 +983,84 @@ pub(super) fn ped_choose_behavior(ped: &mut Ped, rng: &mut PedRng) {
 /// The ped dies when health reaches 0.  The body stays on the ground for
 /// `PED_BODY_TIME` ticks before being removed, and it shows one of the
 /// bodies of [`Corpse`] instead of a walking frame
-/// (`Char::UpdateDead_552E90`).
+/// (`Char::UpdateDead_552E90`).  `fall` says whether the killing hit came
+/// from the front or from behind (`Char_B4_state::Hit_From_Front_33` /
+/// `Hit_From_Behind_34`, set by `Ped::HandlePedHitByObject_45D000` and by
+/// the punch): a fatal hit like that plays the fall before the body lies
+/// down, and `None` (the water, the shock) leaves the body at once.
 impl Ped {
-    pub fn take_damage(&mut self, damage: u32, death: PedDeath, rng: &mut PedRng) {
+    pub fn take_damage(
+        &mut self,
+        damage: u32,
+        death: PedDeath,
+        fall: Option<bool>,
+        rng: &mut PedRng,
+    ) {
         self.health = self.health.saturating_sub(damage);
         if self.health == 0 {
-            self.die(death, rng);
+            self.die(death, fall, rng);
         }
+    }
+
+    /// Knock the ped down without killing it
+    /// (`ped_state_2::lying_on_floor_22`): it plays the fall, lies for
+    /// `lying_left` ticks and gets up again.
+    ///
+    /// A ped that is already down or dead keeps the fall (or the body) it
+    /// has.  A hit from behind turns the ped by 180 degrees first
+    /// (`Char::UpdateStates`: `mRotation = mRotation + kAng180_6FD936`).
+    pub(super) fn knock_down(&mut self, front: bool, lying_left: u32, rng: &mut PedRng) {
+        if self.dead_timer > 0 || self.knockdown.is_some() {
+            return;
+        }
+        if !front {
+            self.angle = (self.angle + 180.0).rem_euclid(360.0);
+        }
+        self.knockdown = Some(Knockdown::new(
+            front,
+            lying_left,
+            false,
+            Corpse::fall_pose(front, rng),
+        ));
     }
 
     /// Kill the ped and leave its body on the ground.
     ///
-    /// `Char::UpdateDead_552E90` runs once, when the ped dies: the body is
-    /// one of the three lying poses for a kill and the charred corpse for
-    /// an electrocution (`gRng.get_int(3)` for the pose), and the body
-    /// stays for `PED_BODY_TIME` ticks.  A ped that is already dead keeps
-    /// the body it has.
-    pub(super) fn die(&mut self, death: PedDeath, rng: &mut PedRng) {
+    /// `Char::UpdateDead_552E90` runs once, when the ped dies: a hit from
+    /// the front or from behind plays the fall and ends in the pose of
+    /// [`Corpse::fall_pose`], every other death picks one of the three
+    /// lying poses at random (`gRng.get_int(3)`) and the electrocution
+    /// leaves the charred corpse.  The body stays for `PED_BODY_TIME`
+    /// ticks.  A ped that is already dead keeps the body it has.
+    pub(super) fn die(&mut self, death: PedDeath, fall: Option<bool>, rng: &mut PedRng) {
         if self.dead_timer > 0 {
             return;
         }
         self.health = 0;
         self.dead_timer = PED_BODY_TIME;
-        self.corpse = Some(Corpse::of_death(death, rng));
+        match (death, fall) {
+            (PedDeath::Killed, Some(front)) => {
+                if !front {
+                    self.angle = (self.angle + 180.0).rem_euclid(360.0);
+                }
+                self.knockdown = Some(Knockdown::new(
+                    front,
+                    0,
+                    true,
+                    Corpse::fall_pose(front, rng),
+                ));
+            }
+            (death, None) => {
+                // A ped that was lying knocked down and dies another way
+                // (the water) keeps no fall: the body is there at once.
+                self.knockdown = None;
+                self.corpse = Some(Corpse::of_death(death, rng));
+            }
+            (PedDeath::Charred, Some(_)) => {
+                self.knockdown = None;
+                self.corpse = Some(Corpse::Charred);
+            }
+        }
     }
 
     /// The animation the ped is showing.
@@ -1055,7 +1286,7 @@ impl MapRenderer {
             // The water is an instant death: the health goes to zero, so the
             // body is left behind like after every other death
             // (`PED_BODY_TIME`).
-            self.peds[index].die(PedDeath::Killed, &mut self.ped_rng);
+            self.peds[index].die(PedDeath::Killed, None, &mut self.ped_rng);
         }
 
         // Collect ped positions before moving any of them, so that the
@@ -1075,6 +1306,46 @@ impl MapRenderer {
         let mut gang_shots: Vec<(crate::weapons::Shot, f32, f32, f32)> = Vec::new();
         let mut gang_throws: Vec<(Throw, f32, f32, f32, f32)> = Vec::new();
         for (ped_index, ped) in self.peds.iter_mut().enumerate() {
+            // A ped that was knocked down plays the fall and lies on the
+            // ground (`ped_state_2::lying_on_floor_22`, and for a fatal hit
+            // `Char::UpdateDead_552E90`): it does not walk, choose a new
+            // behaviour or shoot.  A fatal fall slides the body backwards
+            // while it falls, inside the map; a knockdown that did not
+            // kill the ped gets up when its lying time is over.
+            if ped.knockdown.is_some() {
+                let mut down = ped.knockdown.take().expect("the knockdown");
+                down.tick();
+                if down.fatal {
+                    ped.dead_timer = ped.dead_timer.saturating_sub(1);
+                    // `Char::UpdateDead_552E90`: while the body falls it
+                    // slides backwards at the repulsion speed (inside the
+                    // map).
+                    if !down.settled()
+                        && ped.x.floor() > 1.0
+                        && ped.x.floor() < 254.0
+                        && ped.y.floor() > 1.0
+                        && ped.y.floor() < 254.0
+                    {
+                        let (sin, cos) = ped.angle.to_radians().sin_cos();
+                        ped.x -= sin * PED_REPULSION_SPEED;
+                        ped.y -= cos * PED_REPULSION_SPEED;
+                    }
+                    if down.settled() {
+                        ped.corpse = Some(down.pose);
+                    }
+                } else if down.lying_left > 0 {
+                    down.lying_left -= 1;
+                    if down.lying_left == 0 {
+                        // The ped gets up (`Char::UpdateStates`: the state
+                        // walks again).
+                        ped.state = 1;
+                        ped.timer = 30;
+                        continue;
+                    }
+                }
+                ped.knockdown = Some(down);
+                continue;
+            }
             // A dead ped stays on the ground as a body; its body timer counts
             // down until it is removed.  It does not animate, move, or
             // choose new behaviour.
@@ -1153,17 +1424,45 @@ impl MapRenderer {
                 });
             if chasing {
                 let player = self.player.as_ref().expect("the player is there");
-                let (px, py) = (player.x, player.y);
+                let (px, py, pz) = (player.x, player.y, player.z);
                 ped.state = 4; // the run
                 ped.angle = angle_between((ped.x, ped.y), (px, py));
                 // The ped does not choose a new behaviour while it hunts
                 // (`Ped::set_objective_timer`).
                 ped.timer = GANG_CHASE_TICKS;
+                // At arm's reach the ped punches instead of shooting
+                // (`Ped::Attack_54DD70`): 10 damage, and the player goes
+                // down like a ped that was punched - when its health was
+                // already at 30 or below, or one roll in twenty
+                // (`Ped.cpp:1662`, the rule of the punch).
+                let in_punch_range = (ped.x - px).abs() < PED_HALF_SIZE + 0.1
+                    && (ped.y - py).abs() < PED_HALF_SIZE + 0.1
+                    && pz >= ped.z - 0.5
+                    && pz < ped.z + 1.5;
                 // `Ped::ManageWeapon_46F390`: the ped shoots at the player
                 // when the reload of its weapon is over
                 // (`Weapon::field_2_reload_timer`).
                 if ped.fire_timer > 0 {
                     ped.fire_timer -= 1;
+                } else if in_punch_range {
+                    if let Some(player) = self.player.as_mut() {
+                        if !player.is_down()
+                            && !player.is_dead()
+                            && !player.is_jumping()
+                            && player.car_index().is_none()
+                        {
+                            let front = angle_difference(ped.angle, player.angle).abs() > 90.0;
+                            let health_before = player.health();
+                            player.take_damage(10, Some(front));
+                            if !player.is_dead()
+                                && !player.is_down()
+                                && (health_before <= 30 || self.ped_rng.int(20) < 2)
+                            {
+                                player.knock_down(front, PLAYER_LYING_TIME);
+                            }
+                        }
+                    }
+                    ped.fire_timer = GANG_PUNCH_DELAY;
                 } else if let Some(weapon) = ped.weapon {
                     // `Ped::ApplyAimJitter_46F1E0` with
                     // `ped_fire_mode::random_shots_0`, the mode of the gang
@@ -1648,6 +1947,7 @@ impl MapRenderer {
             bus_stop: None,
             dead_timer: 0,
             corpse: None,
+            knockdown: None,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
@@ -1717,6 +2017,7 @@ impl MapRenderer {
             bus_stop: None,
             dead_timer: 0,
             corpse: None,
+            knockdown: None,
             anim: FrameAnim::new(),
             // The driver runs (`Char::field_10_char_state`: 4 = run).
             state: 4,
@@ -1760,6 +2061,7 @@ impl MapRenderer {
             bus_stop: None,
             dead_timer: 0,
             corpse: None,
+            knockdown: None,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
@@ -1787,6 +2089,7 @@ impl MapRenderer {
                 bus_stop: None,
                 dead_timer: 0,
                 corpse: None,
+                knockdown: None,
                 anim: FrameAnim::new(),
                 state: 1,
                 timer: self.ped_rng.int(400),

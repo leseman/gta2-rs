@@ -12,7 +12,10 @@ fn the_water_kills_the_player_during_the_grace_period() {
     let mut renderer = test_renderer();
     renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
 
-    renderer.player_mut().expect("player").take_damage(100);
+    renderer
+        .player_mut()
+        .expect("player")
+        .take_damage(100, None);
     renderer.respawn_player(&map);
     assert!(
         renderer.player().expect("player").is_invulnerable(),

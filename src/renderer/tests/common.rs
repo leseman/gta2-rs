@@ -196,6 +196,9 @@ pub(super) fn jumping_player_sprites() -> PlayerSprites {
         jump: (0..8).map(|_| frame(20, 20)).collect(),
         fall: (0..17).map(|_| frame(14, 10)).collect(),
         car_door: (0..37).map(|_| frame(18, 16)).collect(),
+        knockdown_front: (0..8).map(|_| frame(20, 20)).collect(),
+        knockdown_behind: (0..8).map(|_| frame(20, 20)).collect(),
+        corpses: (0..5).map(|_| Some(frame(24, 20))).collect(),
     }
 }
 
@@ -600,6 +603,7 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         bus_stop: None,
         dead_timer: 0,
         corpse: None,
+        knockdown: None,
         anim: FrameAnim::new(),
         state: 1,
         timer: 400,
@@ -961,7 +965,11 @@ pub(super) fn test_ped_sprite_set(width: u16, height: u16) -> PedSpriteSet {
         standing: vec![PlayerFrame::new(sprite.clone())],
         // No body sprites: the tests that need a dead ped build their own
         // set with them (`renderer_with_sty` reads the real ones).
-        corpses: std::iter::repeat_with(|| None).take(4).collect(),
+        corpses: std::iter::repeat_with(|| None)
+            .take(crate::renderer::peds::Corpse::ALL.len())
+            .collect(),
+        knockdown_front: (0..8).map(|_| PlayerFrame::new(sprite.clone())).collect(),
+        knockdown_behind: (0..8).map(|_| PlayerFrame::new(sprite.clone())).collect(),
     }
 }
 

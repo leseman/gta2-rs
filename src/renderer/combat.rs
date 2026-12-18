@@ -5,7 +5,8 @@
 //! render steps.
 
 use super::mesh::{
-    draw_beam, draw_flat_sprite, draw_flat_sprite_beam, segment_hit_sprite, sprite_layer,
+    angle_difference, draw_beam, draw_flat_sprite, draw_flat_sprite_beam, segment_hit_sprite,
+    sprite_layer,
 };
 use super::peds::Ped;
 use super::peds::PedDeath;
@@ -826,7 +827,19 @@ impl MapRenderer {
                     // gang five times the respect change of a kill.
                     let gang = self.peds[ped_index].gang.clone();
                     let health = self.peds[ped_index].health;
-                    self.peds[ped_index].take_damage(damage, PedDeath::Killed, &mut self.ped_rng);
+                    // `Ped::HandlePedHitByObject_45D000`: the hit comes from
+                    // the front when the direction of the bullet is more
+                    // than 90 degrees from the facing of the ped - a ped
+                    // that a bullet kills plays the fall of that side
+                    // before it lies down.
+                    let front =
+                        angle_difference(bullet.angle, self.peds[ped_index].angle).abs() > 90.0;
+                    self.peds[ped_index].take_damage(
+                        damage,
+                        PedDeath::Killed,
+                        Some(front),
+                        &mut self.ped_rng,
+                    );
                     if bullet.from_player && health > 0 && self.peds[ped_index].health == 0 {
                         if let Some(gang) = gang {
                             self.gangs
@@ -840,7 +853,11 @@ impl MapRenderer {
                 }
                 Some(BulletHit::Player) => {
                     if let Some(player) = self.player.as_mut() {
-                        player.take_damage(damage);
+                        // The same front/behind of the hit as for the peds
+                        // (`Ped::HandlePedHitByObject_45D000`): a player
+                        // that a bullet kills falls before it lies down.
+                        let front = angle_difference(bullet.angle, player.angle).abs() > 90.0;
+                        player.take_damage(damage, Some(front));
                     }
                     dead.push(index);
                     if bullet.model == crate::weapons::bullet::ROCKET {

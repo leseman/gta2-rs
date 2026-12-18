@@ -1763,6 +1763,12 @@ impl MapRenderer {
                 if let Some(player) = self.player.as_mut() {
                     let steps_before = player.steps_taken;
                     player.tick_anim(can_land);
+                    // `Player::Wasted`: the death countdown - the corpse
+                    // stays on the ground (`PLAYER_DEATH_TICKS`) before the
+                    // hospital takes the player.
+                    if player.is_dead() && player.death_left > 0 {
+                        player.death_left -= 1;
+                    }
                     if player.steps_taken > steps_before {
                         let variant = ((player.steps_taken - 1) % 4 + 1) as u8;
                         step_event = Some(((player.x, player.y, player.z), variant));

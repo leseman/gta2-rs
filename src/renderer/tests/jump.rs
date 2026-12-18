@@ -132,6 +132,8 @@ fn jump_runs_through_its_frames_and_lands() {
             PlayerDraw::PunchMove { frame } => Some(frame),
             PlayerDraw::EnterCar { frame } => Some(frame),
             PlayerDraw::ExitCar { frame } => Some(frame),
+            PlayerDraw::Knockdown { frame, .. } => Some(frame),
+            PlayerDraw::Corpse { .. } => None,
         });
     }
 
@@ -202,6 +204,8 @@ fn jump_scales_the_ped_up_and_back_down() {
             PlayerDraw::PunchMove { .. } => 1.0,
             PlayerDraw::EnterCar { .. } => 1.0,
             PlayerDraw::ExitCar { .. } => 1.0,
+            PlayerDraw::Knockdown { .. } => 1.0,
+            PlayerDraw::Corpse { .. } => 1.0,
         });
     }
 

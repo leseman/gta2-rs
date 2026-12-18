@@ -140,6 +140,17 @@ pub struct PlayerSprites {
     /// from the base of the ped is loaded, because a door in the middle of
     /// the car uses the walking art of the ped (`baseId + frame`).
     pub car_door: Vec<StySprite>,
+    /// The eight frames of the fall of a ped that was hit from the front
+    /// (`Char_Anim_state::Knocked_Down_Hit_Front_15`: `baseId + 65 + frame`).
+    pub knockdown_front: Vec<StySprite>,
+    /// The eight frames of the fall of a ped that was hit from behind
+    /// (`Char_Anim_state::Knocked_Down_Hit_Behind_16`:
+    /// `baseId + 73 + frame`).
+    pub knockdown_behind: Vec<StySprite>,
+    /// The bodies of the dead player, one per
+    /// [`crate::renderer::peds::Corpse`]; a `None` is a body the style file
+    /// does not have.
+    pub corpses: Vec<Option<StySprite>>,
 }
 
 /// The player character: a single top-down ped sprite drawn flat on the
@@ -177,6 +188,23 @@ pub struct Player {
     /// The frames of the ped at the door of a car, in the order of the
     /// animation.
     pub(super) car_door: Vec<PlayerFrame>,
+    /// The fall of a ped that was hit from the front
+    /// (`Char_Anim_state::Knocked_Down_Hit_Front_15`).
+    pub(super) knockdown_front: Vec<PlayerFrame>,
+    /// The fall of a ped that was hit from behind
+    /// (`Char_Anim_state::Knocked_Down_Hit_Behind_16`).
+    pub(super) knockdown_behind: Vec<PlayerFrame>,
+    /// The bodies of the dead player, one per
+    /// [`crate::renderer::peds::Corpse`].
+    pub(super) corpses: Vec<Option<PlayerFrame>>,
+    /// A ped that was knocked down or that died and falls or lies on the
+    /// ground (`ped_state_2::lying_on_floor_22`, `Char::UpdateDead_552E90`).
+    pub(super) down: Option<crate::renderer::peds::Knockdown>,
+    /// The ticks the corpse stays before the hospital takes the player
+    /// (`Player::Wasted`: `mDeathCountdown = 70`).
+    pub(super) death_left: u32,
+    /// The random of the poses of the deaths and the knockdowns.
+    pub(super) rng: crate::renderer::peds::PedRng,
     /// The current animation state.
     pub(super) anim: PlayerAnim,
     /// What to draw right now.
@@ -326,6 +354,24 @@ impl Player {
             jump: sprites.jump.into_iter().map(PlayerFrame::new).collect(),
             fall_frames: sprites.fall.into_iter().map(PlayerFrame::new).collect(),
             car_door: sprites.car_door.into_iter().map(PlayerFrame::new).collect(),
+            knockdown_front: sprites
+                .knockdown_front
+                .into_iter()
+                .map(PlayerFrame::new)
+                .collect(),
+            knockdown_behind: sprites
+                .knockdown_behind
+                .into_iter()
+                .map(PlayerFrame::new)
+                .collect(),
+            corpses: sprites
+                .corpses
+                .into_iter()
+                .map(|sprite| sprite.map(PlayerFrame::new))
+                .collect(),
+            down: None,
+            death_left: 0,
+            rng: crate::renderer::peds::PedRng(0x2545_F491),
             anim: PlayerAnim::Standing(FrameAnim::new()),
             draw: PlayerDraw::Standing { frame: 0 },
             step: None,

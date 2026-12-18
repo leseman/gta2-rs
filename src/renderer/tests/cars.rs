@@ -34,7 +34,10 @@ fn the_destroyed_parked_cars_are_back_after_the_death() {
     );
 
     // The accident and the hospital.
-    renderer.player_mut().expect("player").take_damage(100);
+    renderer
+        .player_mut()
+        .expect("player")
+        .take_damage(100, None);
     renderer.respawn_player(&map);
 
     assert_eq!(
@@ -73,7 +76,10 @@ fn the_destroyed_traffic_cars_are_not_restored() {
         renderer.parked_cars[0].traffic.is_none(),
         "the wreck does not drive any more"
     );
-    renderer.player_mut().expect("player").take_damage(100);
+    renderer
+        .player_mut()
+        .expect("player")
+        .take_damage(100, None);
     renderer.respawn_player(&map);
 
     assert!(
@@ -90,7 +96,10 @@ fn the_grace_period_after_the_respawn_saves_the_player_from_the_car_explosion() 
     let mut renderer = test_renderer();
     renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
 
-    renderer.player_mut().expect("player").take_damage(100);
+    renderer
+        .player_mut()
+        .expect("player")
+        .take_damage(100, None);
     renderer.respawn_player(&map);
 
     // The player gets into a car and it explodes.
@@ -1720,8 +1729,18 @@ fn the_explosion_of_the_car_kills_the_player_inside() {
         "the wreck of the car is still there"
     );
 
-    // The next tick takes the player to the hospital.
+    // The corpse stays for the death countdown, then the hospital.
     renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
+    assert!(
+        renderer.player().expect("player").is_dead(),
+        "the corpse is still there after one tick"
+    );
+    for _ in 0..100 {
+        if !renderer.player().expect("player").is_dead() {
+            break;
+        }
+        renderer.update_player(PlayerInput::default(), &map, 1.0 / 30.0);
+    }
     let player = renderer.player().expect("player");
     assert!(!player.is_dead(), "the player is alive again");
     assert_eq!(player.health(), 100, "the player comes back healthy");

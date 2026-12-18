@@ -290,6 +290,22 @@ pub(in crate::renderer) enum PlayerDraw {
         /// Index into the frame list of the ped at the door.
         frame: usize,
     },
+    /// A frame of the fall of a ped that was knocked down
+    /// (`Char_Anim_state::Knocked_Down_Hit_Front_15` from the front,
+    /// `_Behind_16` from behind).
+    Knockdown {
+        /// Hit from the front: the frames at `baseId + 65`.
+        front: bool,
+        /// Index into the fall frame list.
+        frame: usize,
+    },
+    /// The body of the dead ped (`Char_Anim_state::Lying_Pose_*`,
+    /// `Charred_Corpse_21`).
+    Corpse {
+        /// Index into the corpses, the discriminant of
+        /// [`crate::renderer::peds::Corpse`].
+        corpse: usize,
+    },
 }
 
 impl Player {
@@ -335,6 +351,42 @@ impl Player {
     /// blocked: the jump is then extended and the ped keeps flying until
     /// it reaches an open spot (a rebuild extension, see the notes §36).
     pub(in crate::renderer) fn tick_anim(&mut self, can_land: bool) {
+        // A ped that was knocked down or died does not walk, punch or jump:
+        // it plays the fall and lies on the ground
+        // (`ped_state_2::lying_on_floor_22`, and for a death the fall of
+        // `Char::UpdateDead_552E90`).  A knockdown that did not kill the
+        // ped gets up when its lying time is over.
+        if self.down.is_some() {
+            let mut down = self.down.take().expect("the knockdown");
+            down.tick();
+            let get_up = if down.fatal {
+                false
+            } else {
+                if down.lying_left > 0 {
+                    down.lying_left -= 1;
+                }
+                down.lying_left == 0
+            };
+            if get_up {
+                // The ped gets up (`Char::UpdateStates`: the state walks
+                // again).
+                self.anim = PlayerAnim::Standing(FrameAnim::new());
+                self.draw = PlayerDraw::Standing { frame: 0 };
+            } else {
+                self.draw = if down.settled() {
+                    PlayerDraw::Corpse {
+                        corpse: down.pose as usize,
+                    }
+                } else {
+                    PlayerDraw::Knockdown {
+                        front: down.front,
+                        frame: down.frame as usize,
+                    }
+                };
+                self.down = Some(down);
+            }
+            return;
+        }
         // `Char::UpdateAnimState_546360`: the throwable weapons use the
         // punch animation - the throw - when the attack button goes down.
         if self.attack_edge && self.has_throwable() {
@@ -587,6 +639,17 @@ impl Player {
             PlayerDraw::PunchMove { frame } => self.punch_move.get_mut(frame).map(|f| (f, 1.0)),
             PlayerDraw::EnterCar { frame } => self.car_door.get_mut(frame).map(|f| (f, 1.0)),
             PlayerDraw::ExitCar { frame } => self.car_door.get_mut(frame).map(|f| (f, 1.0)),
+            PlayerDraw::Knockdown { front, frame } => if front {
+                self.knockdown_front.get_mut(frame)
+            } else {
+                self.knockdown_behind.get_mut(frame)
+            }
+            .map(|f| (f, 1.0)),
+            PlayerDraw::Corpse { corpse } => self
+                .corpses
+                .get_mut(corpse)
+                .and_then(|frame| frame.as_mut())
+                .map(|f| (f, 1.0)),
         }
     }
 
@@ -609,6 +672,17 @@ impl Player {
             PlayerDraw::PunchMove { frame } => self.punch_move.get(frame).map(|f| &f.sprite),
             PlayerDraw::EnterCar { frame } => self.car_door.get(frame).map(|f| &f.sprite),
             PlayerDraw::ExitCar { frame } => self.car_door.get(frame).map(|f| &f.sprite),
+            PlayerDraw::Knockdown { front, frame } => if front {
+                self.knockdown_front.get(frame)
+            } else {
+                self.knockdown_behind.get(frame)
+            }
+            .map(|f| &f.sprite),
+            PlayerDraw::Corpse { corpse } => self
+                .corpses
+                .get(corpse)
+                .and_then(|frame| frame.as_ref())
+                .map(|f| &f.sprite),
         }
     }
 }

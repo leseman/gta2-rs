@@ -72,6 +72,9 @@ fn player_sprite_is_drawn_between_its_layer_and_the_layer_above() {
             jump: Vec::new(),
             fall: Vec::new(),
             car_door: Vec::new(),
+            knockdown_front: Vec::new(),
+            knockdown_behind: Vec::new(),
+            corpses: Vec::new(),
         },
         None,
     );
