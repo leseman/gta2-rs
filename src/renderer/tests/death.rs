@@ -114,6 +114,8 @@ fn the_player_loses_the_weapons_at_the_hospital() {
     assert!(player.weapons.has_any_ammo(), "the player is armed");
 
     player.take_damage(100, None);
+    // The death countdown is over (the timing has its own tests).
+    renderer.player_mut().expect("player").death_left = 0;
     renderer.respawn_player(&map);
 
     let player = renderer.player().expect("player");
@@ -158,6 +160,8 @@ fn the_death_takes_the_pickups_away() {
     // player needs more than the health to die.
     player.take_damage(100 + 60, None);
     assert!(renderer.player().expect("player").is_dead());
+    // The death countdown is over (the timing has its own tests).
+    renderer.player_mut().expect("player").death_left = 0;
     renderer.respawn_player(&map);
 
     let player = renderer.player().expect("player");
@@ -187,6 +191,8 @@ fn the_death_costs_the_player_eight_hours() {
         .player_mut()
         .expect("player")
         .take_damage(100, None);
+    // The death countdown is over (the timing has its own tests).
+    renderer.player_mut().expect("player").death_left = 0;
     renderer.respawn_player(&map);
 
     assert_eq!(
@@ -208,6 +214,8 @@ fn the_death_costs_the_player_eight_hours_at_night() {
         .player_mut()
         .expect("player")
         .take_damage(100, None);
+    // The death countdown is over (the timing has its own tests).
+    renderer.player_mut().expect("player").death_left = 0;
     renderer.respawn_player(&map);
 
     assert_eq!(
@@ -244,6 +252,8 @@ fn the_player_is_invulnerable_after_the_respawn() {
         .player_mut()
         .expect("player")
         .take_damage(100, None);
+    // The death countdown is over (the timing has its own tests).
+    renderer.player_mut().expect("player").death_left = 0;
     renderer.respawn_player(&map);
 
     let player = renderer.player().expect("player");
@@ -280,6 +290,8 @@ fn the_grace_period_after_the_respawn_wears_off() {
         .player_mut()
         .expect("player")
         .take_damage(100, None);
+    // The death countdown is over (the timing has its own tests).
+    renderer.player_mut().expect("player").death_left = 0;
     renderer.respawn_player(&map);
 
     // The world ticks for a little longer than the grace period.

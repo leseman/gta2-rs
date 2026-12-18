@@ -1,6 +1,5 @@
 //! The player in the world: the pickups, the tick and the respawn.
 
-use super::anim::{PlayerAnim, PUNCH_CONTACT_FRAME};
 use super::mesh::angle_difference;
 use super::movement::{
     falls_ahead, land_player, try_move, try_move_with_ground, StepState, PLAYER_AIM_DEAD_ZONE,
@@ -159,6 +158,10 @@ impl MapRenderer {
     /// their weapons.  Returns true when the player was dead and has been
     /// brought back to life.
     ///
+    /// The corpse stays on the ground for the death countdown first
+    /// (`Player::Wasted`: `mDeathCountdown = 70`): while it runs the player
+    /// is not taken anywhere, whichever path asks - on foot or in a car.
+    ///
     /// The map without a restart zone is handled by bringing the player back
     /// to life where they are, so a death never leaves the player stuck.
     ///
@@ -170,7 +173,7 @@ impl MapRenderer {
         let Some(player) = self.player.as_ref() else {
             return false;
         };
-        if !player.is_dead() {
+        if !player.is_dead() || player.death_left > 0 {
             return false;
         }
         // The car the player sat in is left behind.
@@ -196,6 +199,43 @@ impl MapRenderer {
         // The cars that were destroyed are back (the notes §28.9).
         self.restore_destroyed_cars();
         true
+    }
+
+    /// The punch of the player hits the peds around it
+    /// (`Ped::HandleClosePedInteraction_46F720`, called by
+    /// `Char::Attack_54DD70` when the punch animation reaches its contact
+    /// frame).
+    ///
+    /// The ped takes 20 damage (`Ped.cpp:1681`); a ped whose health was
+    /// already at 30 or below - or one roll in twenty - is knocked down
+    /// from the front and lies on the ground (`Ped.cpp:1662`).  Returns
+    /// true when a ped was hit.
+    pub(in crate::renderer) fn apply_player_punch(&mut self, px: f32, py: f32, pz: f32) -> bool {
+        let mut hit_any = false;
+        for ped in self.peds.iter_mut() {
+            if ped.dead_timer > 0 {
+                continue;
+            }
+            if (ped.x - px).abs() < PED_HALF_SIZE + 0.1
+                && (ped.y - py).abs() < PED_HALF_SIZE + 0.1
+                && ped.z >= pz - 0.5
+                && ped.z < pz + 1.5
+            {
+                let health_before = ped.health;
+                ped.take_damage(20, PedDeath::Killed, Some(true), &mut self.ped_rng);
+                if ped.dead_timer == 0
+                    && ped.knockdown.is_none()
+                    && (health_before <= 30 || self.ped_rng.int(20) < 2)
+                {
+                    ped.knock_down(true, PED_LYING_TIME, &mut self.ped_rng);
+                }
+                // Repulse the ped away from the player.
+                let angle = angle_between((px, py), (ped.x, ped.y));
+                set_ped_repulsion(ped, angle);
+                hit_any = true;
+            }
+        }
+        hit_any
     }
 
     pub fn update_player(&mut self, input: PlayerInput, gmp_map: &GmpMap, dt: f32) {
@@ -308,57 +348,9 @@ impl MapRenderer {
             player.start_jump();
         }
 
-        // `Char::Attack_54DD70`: when unarmed, the attack is a punch.
-        // The punch hits on the rising edge of the attack button and
-        // damages peds within one tile in front of the player.  While
-        // the button is held, every punch of the repeated punching
-        // animation checks again (`PUNCH_CONTACT_FRAME`).
-        let punch_trigger = if player.weapons.current().is_some() {
-            false
-        } else if player.attack_edge {
-            true
-        } else {
-            match player.anim {
-                PlayerAnim::Punching(anim) => player.attacking && anim.frame == PUNCH_CONTACT_FRAME,
-                _ => false,
-            }
-        };
-        if punch_trigger {
-            // The punch reaches about one tile in front of the player.
-            let (px, py) = (player.x, player.y);
-            let mut hit_any = false;
-            for ped in self.peds.iter_mut() {
-                if ped.dead_timer > 0 {
-                    continue;
-                }
-                if (ped.x - px).abs() < PED_HALF_SIZE + 0.1
-                    && (ped.y - py).abs() < PED_HALF_SIZE + 0.1
-                    && ped.z >= player.z - 0.5
-                    && ped.z < player.z + 1.5
-                {
-                    // The punch of the player (`Ped.cpp:1662`): the ped
-                    // takes the damage, and a ped whose health was already
-                    // at 30 or below - or one roll in twenty - is knocked
-                    // down from the front and lies on the ground.
-                    let health_before = ped.health;
-                    ped.take_damage(25, PedDeath::Killed, Some(true), &mut self.ped_rng);
-                    if ped.dead_timer == 0
-                        && ped.knockdown.is_none()
-                        && (health_before <= 30 || self.ped_rng.int(20) < 2)
-                    {
-                        ped.knock_down(true, PED_LYING_TIME, &mut self.ped_rng);
-                    }
-                    // Repulse the ped away from the player.
-                    let angle = angle_between((player.x, player.y), (ped.x, ped.y));
-                    set_ped_repulsion(ped, angle);
-                    hit_any = true;
-                }
-            }
-            if hit_any {
-                // The sound of a punch that hits.
-                self.weapon_sounds.push(WeaponSound::PunchHit);
-            }
-        }
+        // The punch itself hits in `tick_world`, on the logic tick its
+        // animation enters the contact frame (`MapRenderer::
+        // apply_player_punch`): once per punch cycle, not per frame.
 
         // The mouse steers the ped: the wanted turn speed is proportional
         // to the angle that is still missing and limited by the engine's

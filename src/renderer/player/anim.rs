@@ -624,6 +624,20 @@ impl Player {
         }
     }
 
+    /// Does the punch reach its contact frame on this tick?
+    ///
+    /// `Char::Attack_54DD70` hits once per punch cycle, on the tick the
+    /// animation enters the contact frame (`PUNCH_CONTACT_FRAME` with the
+    /// frame timer just reset by the advance).  The punch plays out after
+    /// the button is released, so the hit does not need the button held.
+    pub(in crate::renderer) fn punch_contact_now(&self) -> bool {
+        matches!(
+            self.anim,
+            PlayerAnim::Punching(anim)
+                if anim.frame == PUNCH_CONTACT_FRAME && anim.timer == 0
+        ) && !self.has_weapon()
+    }
+
     /// The frame to draw and the scale the engine applies to it.
     pub(in crate::renderer) fn current_frame(&mut self) -> Option<(&mut PlayerFrame, f32)> {
         match self.draw {

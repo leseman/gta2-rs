@@ -38,6 +38,8 @@ fn the_destroyed_parked_cars_are_back_after_the_death() {
         .player_mut()
         .expect("player")
         .take_damage(100, None);
+    // The death countdown is over (the timing has its own tests).
+    renderer.player_mut().expect("player").death_left = 0;
     renderer.respawn_player(&map);
 
     assert_eq!(
@@ -80,6 +82,8 @@ fn the_destroyed_traffic_cars_are_not_restored() {
         .player_mut()
         .expect("player")
         .take_damage(100, None);
+    // The death countdown is over (the timing has its own tests).
+    renderer.player_mut().expect("player").death_left = 0;
     renderer.respawn_player(&map);
 
     assert!(
@@ -100,6 +104,8 @@ fn the_grace_period_after_the_respawn_saves_the_player_from_the_car_explosion() 
         .player_mut()
         .expect("player")
         .take_damage(100, None);
+    // The death countdown is over (the timing has its own tests).
+    renderer.player_mut().expect("player").death_left = 0;
     renderer.respawn_player(&map);
 
     // The player gets into a car and it explodes.

@@ -1140,11 +1140,19 @@ pub(super) fn cars_block_move_index(
     z: f32,
 ) -> Option<usize> {
     cars.iter().enumerate().find_map(|(i, car)| {
-        if (x - car.x).abs() < car.half_w
-            && (y - car.y).abs() < car.half_h
-            && z >= car.z
-            && z < car.z + 1.0
-        {
+        if z < car.z || z >= car.z + 1.0 {
+            return None;
+        }
+        // The box of the car turns with it (`Sprite::Draw_59EFF0` rotates
+        // the picture by the rotation): the point is tested in the frame
+        // of the car - `half_w` across it, `half_h` along it.  A car that
+        // stands across the street blocks its length, not its width.
+        let (sin, cos) = car.rotation.to_radians().sin_cos();
+        let dx = x - car.x;
+        let dy = y - car.y;
+        let along = dx * sin + dy * cos;
+        let across = dx * cos - dy * sin;
+        if along.abs() < car.half_h && across.abs() < car.half_w {
             Some(i)
         } else {
             None
@@ -1390,8 +1398,19 @@ impl MapRenderer {
                 ped.angle = angle_between((ped.x, ped.y), (stop_x, stop_y));
                 let step = ped_speed(ped.state);
                 let (sin, cos) = ped.angle.to_radians().sin_cos();
-                ped.x += sin * step;
-                ped.y += cos * step;
+                let nx = ped.x + sin * step;
+                let ny = ped.y + cos * step;
+                // The walk is the ped's own (`Char::UpdateWalking_54C7E0`):
+                // a wall or a car in the way stops the customer for this
+                // tick instead of letting it walk through.
+                let ahead_x = nx + sin * PED_WALL_PADDING;
+                let ahead_y = ny + cos * PED_WALL_PADDING;
+                if !map.wall_blocks_move(ped.x, ped.y, ahead_x, ahead_y, ped.z)
+                    && cars_block_move_index(&self.parked_cars, nx, ny, ped.z).is_none()
+                {
+                    ped.x = nx;
+                    ped.y = ny;
+                }
                 continue;
             }
             // A member of a gang that is angry about the player hunts him
@@ -1595,7 +1614,14 @@ impl MapRenderer {
             let (sin, cos) = move_angle.to_radians().sin_cos();
             let nx = ped.x + sin * step;
             let ny = ped.y + cos * step;
-            if map.wall_blocks_move(ped.x, ped.y, nx, ny, ped.z)
+            // `Char::UpdateWalking_54C7E0`: the front of the ped
+            // (`PED_WALL_PADDING` ahead of the place it walks to) decides
+            // whether the tile ahead may be entered, so the body of the
+            // ped stays out of the walls - the same check as
+            // `ped_can_walk`.
+            let ahead_x = nx + sin * PED_WALL_PADDING;
+            let ahead_y = ny + cos * PED_WALL_PADDING;
+            if map.wall_blocks_move(ped.x, ped.y, ahead_x, ahead_y, ped.z)
                 || cars_block_move_index(&self.parked_cars, nx, ny, ped.z).is_some()
             {
                 if repelled {

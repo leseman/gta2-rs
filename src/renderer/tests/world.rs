@@ -16,6 +16,8 @@ fn the_water_kills_the_player_during_the_grace_period() {
         .player_mut()
         .expect("player")
         .take_damage(100, None);
+    // The death countdown is over (the timing has its own tests).
+    renderer.player_mut().expect("player").death_left = 0;
     renderer.respawn_player(&map);
     assert!(
         renderer.player().expect("player").is_invulnerable(),

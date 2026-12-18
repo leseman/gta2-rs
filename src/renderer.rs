@@ -1748,6 +1748,7 @@ impl MapRenderer {
             let mut shots = Vec::new();
             let mut throw = None;
             let mut explode_in_hand = None;
+            let mut punch_at: Option<(f32, f32, f32)> = None;
             if player_active {
                 // The jump only comes down on an open spot: when the ped
                 // would land on a parked car, the jump is extended and the
@@ -1763,11 +1764,11 @@ impl MapRenderer {
                 if let Some(player) = self.player.as_mut() {
                     let steps_before = player.steps_taken;
                     player.tick_anim(can_land);
-                    // `Player::Wasted`: the death countdown - the corpse
-                    // stays on the ground (`PLAYER_DEATH_TICKS`) before the
-                    // hospital takes the player.
-                    if player.is_dead() && player.death_left > 0 {
-                        player.death_left -= 1;
+                    // `Char::Attack_54DD70`: the punch hits on the tick its
+                    // animation enters the contact frame - once per punch
+                    // cycle, on the logic tick, not per rendered frame.
+                    if player.punch_contact_now() {
+                        punch_at = Some((player.x, player.y, player.z));
                     }
                     if player.steps_taken > steps_before {
                         let variant = ((player.steps_taken - 1) % 4 + 1) as u8;
@@ -1858,6 +1859,13 @@ impl MapRenderer {
                 // `Char_Anim_state::Exiting_Car_7`).
                 self.service_player_car_transition(gmp_map);
             }
+            // The punch of the player hits the peds around it
+            // (`Ped::HandleClosePedInteraction_46F720`).
+            if let Some((px, py, pz)) = punch_at {
+                if self.apply_player_punch(px, py, pz) {
+                    self.weapon_sounds.push(WeaponSound::PunchHit);
+                }
+            }
             // The shots leave the ped at its muzzle (`Weapon::pistol_5DD860`).
             for shot in &shots {
                 let (sin, cos) = shot.angle.to_radians().sin_cos();
@@ -1938,6 +1946,12 @@ impl MapRenderer {
                 player.powerups.tick(GAME_TICK);
                 // The grace period after the respawn wears off, too.
                 player.tick_respawn_invulnerability(GAME_TICK);
+                // `Player::Wasted`: the death countdown runs on the logic
+                // tick, in a car as well as on foot - the corpse stays on
+                // the ground (`PLAYER_DEATH_TICKS`) before the hospital.
+                if player.is_dead() && player.death_left > 0 {
+                    player.death_left -= 1;
+                }
             }
 
             // The water kills: the engine drowns a ped that stands on a

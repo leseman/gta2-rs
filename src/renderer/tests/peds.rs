@@ -3,11 +3,11 @@
 use super::common::*;
 use crate::renderer::mesh::sprite_world_corners;
 use crate::renderer::peds::{
-    angle_between, ped_blocks_move_index, ped_ground, set_ped_repulsion, Corpse, DummyLook, Ped,
-    PedDeath, PedKind, PedRng, PedSpriteSet, ELVIS_FOLLOWERS, ELVIS_FOLLOW_OFFSET, PED_BODY_TIME,
-    PED_GRAPHIC_CHARACTER, PED_GRAPHIC_CIVILIAN, PED_GRAPHIC_COP, PED_LYING_TIME,
-    PED_OFFSCREEN_DESPAWN, PED_REMAP_ELVIS, PED_REMAP_MUGGER, PED_REMAP_NAKED, PED_REPULSION_SPEED,
-    PED_REPULSION_TIME,
+    angle_between, cars_block_move_index, ped_blocks_move_index, ped_ground, set_ped_repulsion,
+    Corpse, DummyLook, Ped, PedDeath, PedKind, PedRng, PedSpriteSet, ELVIS_FOLLOWERS,
+    ELVIS_FOLLOW_OFFSET, PED_BODY_TIME, PED_GRAPHIC_CHARACTER, PED_GRAPHIC_CIVILIAN,
+    PED_GRAPHIC_COP, PED_LYING_TIME, PED_OFFSCREEN_DESPAWN, PED_REMAP_ELVIS, PED_REMAP_MUGGER,
+    PED_REMAP_NAKED, PED_REPULSION_SPEED, PED_REPULSION_TIME,
 };
 use crate::renderer::player::{
     FrameAnim, PlayerAnim, PlayerDraw, GAME_TICK, RUN_FRAMES, STANDING_FRAMES, WALK_FRAMES,
@@ -1288,25 +1288,103 @@ fn a_punch_knocks_a_weakened_ped_down() {
     let mut renderer = test_renderer();
     renderer.set_player(128.5, 128.5, 2.0, 90.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    // At 28 health the ped survives the punch (25 damage) with 3 left.
+    // At 28 health the ped survives the punch (20 damage) with 8 left.
     let mut ped = test_ped(128.65, 128.5, 2.0, 0.0);
     ped.health = 28;
     renderer.peds.push(ped);
 
-    renderer.update_player(
-        PlayerInput {
-            attack: true,
-            ..Default::default()
-        },
-        &map,
-        GAME_TICK,
-    );
+    // Hold the attack until the punch reaches its contact frame.
+    for _ in 0..40 {
+        if renderer.peds[0].knockdown.is_some() {
+            break;
+        }
+        renderer.update_player(
+            PlayerInput {
+                attack: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+    }
 
     let ped = &renderer.peds[0];
-    assert_eq!(ped.health, 3, "the punch did its damage");
+    assert_eq!(ped.health, 8, "the punch did its damage");
     let down = ped.knockdown.expect("the knockdown of the punch");
     assert!(
         down.front && !down.fatal,
         "knocked down from the front, alive: {down:?}"
+    );
+}
+
+/// The collision box of a car turns with the car.
+///
+/// A car that stands across the street (rotation 90 degrees, facing east)
+/// blocks its length along the street: the ends of the car are solid, and
+/// the ground beside the car is free.  The old axis-aligned box blocked
+/// the phantom sides and let the peds walk into the ends of the car.
+#[test]
+fn the_box_of_a_car_turns_with_the_car() {
+    // A long car: 0.7 tiles across (`half_w`), 2.2 tiles along it
+    // (`half_h`); turned east at (100, 100).
+    let mut car = test_car(100.0, 100.0, 0.35, 1.1);
+    car.rotation = 90.0;
+    let cars = vec![car];
+    // Inside the ends of the car (east and west of the centre).
+    assert!(
+        cars_block_move_index(&cars, 101.0, 100.0, 2.0).is_some(),
+        "the front end of the car is solid"
+    );
+    assert!(
+        cars_block_move_index(&cars, 99.0, 100.0, 2.0).is_some(),
+        "the rear end of the car is solid"
+    );
+    // Beside the car (north and south) is free.
+    assert!(
+        cars_block_move_index(&cars, 100.0, 101.2, 2.0).is_none(),
+        "beside the car is free to the north"
+    );
+    assert!(
+        cars_block_move_index(&cars, 100.0, 98.8, 2.0).is_none(),
+        "beside the car is free to the south"
+    );
+    // A car that was not turned keeps its box.
+    let mut car = test_car(100.0, 100.0, 0.35, 1.1);
+    car.rotation = 0.0;
+    let cars = vec![car];
+    assert!(cars_block_move_index(&cars, 100.0, 101.0, 2.0).is_some());
+    assert!(cars_block_move_index(&cars, 101.2, 100.0, 2.0).is_none());
+}
+
+/// A ped that walks into the end of a turned car stops before it instead
+/// of walking over the car.
+#[test]
+fn a_ped_stops_before_the_end_of_a_turned_car() {
+    let mut map = walkable_flat_map();
+    map.zone_infos = vec![ZoneInfo {
+        ped_density: 0,
+        ..ZoneInfo::default()
+    }];
+    let mut renderer = test_renderer();
+    renderer.set_player(126.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A long car across the street at (130.5, 128.5), facing east: its
+    // west end is at x = 130.5 - 1.1 = 129.4.
+    let mut car = test_car(130.5, 128.5, 0.35, 1.1);
+    car.rotation = 90.0;
+    renderer.parked_cars.push(car);
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 90.0));
+
+    for _ in 0..200 {
+        // The ped walks east.
+        renderer.peds[0].angle = 90.0;
+        renderer.peds[0].state = 3;
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+    assert!(
+        ped.x < 129.4,
+        "the ped stops before the end of the car: x = {}",
+        ped.x
     );
 }

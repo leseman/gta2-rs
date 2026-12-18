@@ -1092,24 +1092,71 @@ fn a_punch_that_hits_is_reported() {
         "a punch that hits nothing makes no sound"
     );
 
-    // A punch that hits a ped.
+    // A punch that hits a ped: the hit lands when the animation reaches
+    // its contact frame, a few ticks after the button goes down.
     renderer.spawn_pedestrian(&map, 10.55, 10.5, 2.0, 0.0);
-    // Let the rising edge reset.
-    renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
-    renderer.update_player(
-        PlayerInput {
-            attack: true,
-            ..PlayerInput::default()
-        },
-        &map,
-        GAME_TICK,
-    );
-    assert!(
-        renderer
+    let mut heard = false;
+    for _ in 0..40 {
+        renderer.update_player(
+            PlayerInput {
+                attack: true,
+                ..PlayerInput::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        if renderer
             .take_weapon_sounds()
-            .contains(&WeaponSound::PunchHit),
-        "a punch that hits a ped makes a sound"
+            .contains(&WeaponSound::PunchHit)
+        {
+            heard = true;
+            break;
+        }
+        // Keep the ped in range: put it back when it was pushed out.
+        if let Some(ped) = renderer.peds.first_mut() {
+            ped.x = 10.55;
+            ped.y = 10.5;
+            ped.dead_timer = 0;
+        }
+    }
+    assert!(heard, "a punch that hits a ped makes a sound");
+}
+
+/// A held punch hits once per punch cycle, on the logic tick its
+/// animation enters the contact frame - not on every rendered frame while
+/// the contact frame shows.
+///
+/// The ped is kept in range (cornered): with the old per-frame check a
+/// held punch killed it within a third of a second at a high frame rate.
+#[test]
+fn a_held_punch_hits_once_per_cycle() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.65, 128.5, 2.0, 0.0));
+
+    // Hold the attack for one second of logic ticks (30 ticks).
+    for _ in 0..30 {
+        renderer.peds[0].x = 128.65;
+        renderer.peds[0].y = 128.5;
+        renderer.peds[0].dead_timer = 0;
+        renderer.update_player(
+            PlayerInput {
+                attack: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        renderer.take_weapon_sounds();
+    }
+    let ped = &renderer.peds[0];
+    assert_eq!(
+        ped.health, 80,
+        "one punch of 20 damage in the first second, not a death"
     );
+    assert_eq!(ped.dead_timer, 0, "the ped is alive");
 }
 
 /// Holding punch and walking through peds punches again per punch,
@@ -1122,9 +1169,11 @@ fn holding_punch_punches_again() {
     renderer.spawn_pedestrian(&map, 10.55, 10.5, 2.0, 0.0);
 
     let mut hits = 0;
-    for _ in 0..24 {
+    // A punch cycle is eight frames of three ticks; the hit lands at the
+    // contact frame of each cycle.
+    for _ in 0..64 {
         // The ped stays in range: put it back when it was pushed out.
-        if let Some(ped) = renderer.peds.iter_mut().next() {
+        if let Some(ped) = renderer.peds.first_mut() {
             ped.x = 10.55;
             ped.y = 10.5;
             ped.dead_timer = 0;
