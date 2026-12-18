@@ -263,6 +263,117 @@ pub(super) const PED_LYING_TIME: u32 = 60;
 /// (`mLyingOnFloorTimer = 20` for `ped_type::player_2`).
 pub(super) const PLAYER_LYING_TIME: u32 = 20;
 
+/// The car speed bands of a car-ped impact (`Char::HandleCarImpact_5538A0`,
+/// in tiles per logic tick): under `CAR_PUSH_SPEED` the ped is pushed and
+/// recovers, a dummy ped dies from `CAR_PUSH_SPEED` on, and from
+/// `CAR_KILL_SPEED` on every ped dies.
+pub(super) const CAR_PUSH_SPEED: f32 = 0.1;
+
+/// The middle band of a car-ped impact (`kFpPoint2_6FD82C`).
+pub(super) const CAR_MID_SPEED: f32 = 0.2;
+
+/// From this car speed every ped that is hit dies (`kFpPoint3_6FD830`).
+pub(super) const CAR_KILL_SPEED: f32 = 0.3;
+
+/// The least impact speed of a car-ped hit (`sRunOrJumpSpeed` = 4/64 of a
+/// tile): the engine floors the impact velocity to it before it spawns
+/// the pushed object.
+pub(super) const CAR_MIN_IMPACT_SPEED: f32 = 4.0 / 64.0;
+
+/// How long the forced stop of a traffic car lasts after it hit a ped
+/// (`CarAI::mForcedStopTimer = 100` for a dummy driver).
+pub(super) const CAR_FORCED_STOP_TICKS: u32 = 100;
+
+/// How much the fall speed of a shoved ped grows per tick, in tiles per
+/// logic tick squared (`kFpPoint01_6FD9A0`, the falling update of
+/// `char.cpp`).
+pub(super) const SHOVE_GRAVITY: f32 = 0.01;
+
+/// How much of its horizontal speed a shoved ped keeps per tick (the
+/// friction of the `ped_pushed_110` object).
+pub(super) const SHOVE_FRICTION: f32 = 0.9;
+
+/// The local sprite index of the first frame of the lethal fall
+/// (`Char_Anim_state::Lethal_Fall_12` / `Normal_Fall_11`:
+/// `baseId + 81 + frame`, seventeen frames).
+pub(super) const PED_FALL_PED: usize = 81;
+
+/// How many frames the fall of a ped that a car hit has.
+pub(super) const FALL_FRAMES: usize = 17;
+
+/// What happens to a ped (or the player) that a car shoved when the shove
+/// ends (`Char::HandleCarImpact_5538A0` picks the next state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ShoveOutcome {
+    /// The ped slides with the car and gets up at once
+    /// (`ped_state_2::knocked_recover_24`).
+    Recover,
+    /// The ped lands and lies on the ground (`knocked_down_25` into
+    /// `lying_on_floor_22`), then gets up.
+    Down,
+    /// The ped lands and dies (`knocked_fatal_26` into `Ped::Kill`).
+    Fatal,
+}
+
+/// A ped (or the player) that a car hit and shoved along
+/// (`Char::HandleCarImpact_5538A0` attaches the ped to a `ped_pushed_110`
+/// moving object) - it flies or slides in the lethal fall
+/// (`Char_Anim_state::Lethal_Fall_12`, `baseId + 81 + frame`) and ends as
+/// its [`ShoveOutcome`] says.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Shoved {
+    /// The horizontal velocity, in tiles per logic tick.
+    pub(super) vx: f32,
+    /// The horizontal velocity, in tiles per logic tick.
+    pub(super) vy: f32,
+    /// The vertical velocity, in tiles per logic tick (positive up).
+    pub(super) vz: f32,
+    /// The frame of the fall, 0..17 (17 frames, capped at the last one).
+    pub(super) frame: u8,
+    /// Ticks in the current fall frame (`field_70_frame_timer`).
+    pub(super) frame_timer: u32,
+    /// How long the shove has run (the engine gives it up after 300 ticks
+    /// and kills the ped - `mTimeout`).
+    pub(super) age: u32,
+    /// What happens when the shove stops.
+    pub(super) outcome: ShoveOutcome,
+    /// The car was driven by the player: a death costs the respect of the
+    /// gang of the ped (`Ped::ApplyGangRespectForKill_46F680`, the run
+    /// over).
+    pub(super) by_player: bool,
+}
+
+impl Shoved {
+    /// A shove with the given velocities.
+    pub(super) fn new(vx: f32, vy: f32, vz: f32, outcome: ShoveOutcome, by_player: bool) -> Self {
+        Self {
+            vx,
+            vy,
+            vz,
+            frame: 0,
+            frame_timer: 0,
+            age: 0,
+            outcome,
+            by_player,
+        }
+    }
+
+    /// Advance the fall by one logic tick
+    /// (`Char::UpdateAnimState_546360`, the cases 11 and 12: the frame
+    /// delay is 1, every frame shows for two ticks, capped at the last
+    /// frame).
+    pub(super) fn tick(&mut self) {
+        self.age += 1;
+        if (self.frame as usize) < FALL_FRAMES - 1 {
+            self.frame_timer += 1;
+            if self.frame_timer > 1 {
+                self.frame_timer = 0;
+                self.frame += 1;
+            }
+        }
+    }
+}
+
 /// The ticks the corpse of the player stays on the ground before the
 /// player comes back at the hospital (`Player::Wasted`:
 /// `mDeathCountdown = 70`).
@@ -602,6 +713,10 @@ pub(super) struct Ped {
     /// (`ped_state_2::lying_on_floor_22`, the fall of
     /// `Char::UpdateDead_552E90` for a fatal hit).
     pub(super) knockdown: Option<Knockdown>,
+    /// A ped that a car hit and shoved along
+    /// (`ped_state_2::knocked_recover_24` / `knocked_down_25` /
+    /// `knocked_fatal_26` with its `ped_pushed_110` object).
+    pub(super) shoved: Option<Shoved>,
     /// The current animation frame (`Char::field_68_animation_frame`).
     pub(super) anim: FrameAnim,
     /// `Char::field_10_char_state`: 1 = walk, 3 = brisk walk, 4 = run,
@@ -664,6 +779,9 @@ pub(super) struct PedSpriteSet {
     /// (`Char_Anim_state::Knocked_Down_Hit_Behind_16`,
     /// `baseId + 73 + frame`).
     pub(super) knockdown_behind: Vec<PlayerFrame>,
+    /// The lethal fall of a ped that a car hit
+    /// (`Char_Anim_state::Lethal_Fall_12`, `baseId + 81 + frame`).
+    pub(super) fall: Vec<PlayerFrame>,
 }
 
 impl PedSpriteSet {
@@ -683,6 +801,7 @@ impl PedSpriteSet {
                 corpses: Vec::new(),
                 knockdown_front: Vec::new(),
                 knockdown_behind: Vec::new(),
+                fall: Vec::new(),
             };
         };
         let base = bases[1] as usize + graphic as usize;
@@ -712,6 +831,7 @@ impl PedSpriteSet {
                 .collect(),
             knockdown_front: frames(PED_KNOCKDOWN_FRONT_PED, KNOCKDOWN_FRAMES),
             knockdown_behind: frames(PED_KNOCKDOWN_BEHIND_PED, KNOCKDOWN_FRAMES),
+            fall: frames(PED_FALL_PED, FALL_FRAMES),
         }
     }
 
@@ -743,6 +863,9 @@ impl PedSpriteSet {
     /// knocked-down ped ([`Knockdown`]), the body of a dead ped
     /// ([`Corpse`]) or the frame of its animation.
     pub(super) fn frame(&self, ped: &Ped) -> Option<&PlayerFrame> {
+        if let Some(shoved) = ped.shoved {
+            return self.fall.get(shoved.frame as usize);
+        }
         if let Some(down) = ped.knockdown {
             if !down.settled() {
                 let frames = if down.front {
@@ -763,6 +886,9 @@ impl PedSpriteSet {
 
     /// The frame the ped is shown with, ready to be uploaded.
     pub(super) fn frame_mut(&mut self, ped: &Ped) -> Option<&mut PlayerFrame> {
+        if let Some(shoved) = ped.shoved {
+            return self.fall.get_mut(shoved.frame as usize);
+        }
         if let Some(down) = ped.knockdown {
             if !down.settled() {
                 let frames = if down.front {
@@ -1010,7 +1136,7 @@ impl Ped {
     /// has.  A hit from behind turns the ped by 180 degrees first
     /// (`Char::UpdateStates`: `mRotation = mRotation + kAng180_6FD936`).
     pub(super) fn knock_down(&mut self, front: bool, lying_left: u32, rng: &mut PedRng) {
-        if self.dead_timer > 0 || self.knockdown.is_some() {
+        if self.dead_timer > 0 || self.knockdown.is_some() || self.shoved.is_some() {
             return;
         }
         if !front {
@@ -1038,6 +1164,7 @@ impl Ped {
         }
         self.health = 0;
         self.dead_timer = PED_BODY_TIME;
+        self.shoved = None;
         match (death, fall) {
             (PedDeath::Killed, Some(front)) => {
                 if !front {
@@ -1139,25 +1266,34 @@ pub(super) fn cars_block_move_index(
     y: f32,
     z: f32,
 ) -> Option<usize> {
-    cars.iter().enumerate().find_map(|(i, car)| {
-        if z < car.z || z >= car.z + 1.0 {
-            return None;
-        }
-        // The box of the car turns with it (`Sprite::Draw_59EFF0` rotates
-        // the picture by the rotation): the point is tested in the frame
-        // of the car - `half_w` across it, `half_h` along it.  A car that
-        // stands across the street blocks its length, not its width.
-        let (sin, cos) = car.rotation.to_radians().sin_cos();
-        let dx = x - car.x;
-        let dy = y - car.y;
-        let along = dx * sin + dy * cos;
-        let across = dx * cos - dy * sin;
-        if along.abs() < car.half_h && across.abs() < car.half_w {
-            Some(i)
-        } else {
-            None
-        }
-    })
+    cars.iter()
+        .enumerate()
+        .find_map(|(i, car)| point_in_car_box(car, x, y, z, 0.0).then_some(i))
+}
+
+/// Is the point (x, y, z) inside the collision box of the car, grown by
+/// `inflate` on every side?
+///
+/// The box of the car turns with it (`Sprite::Draw_59EFF0` rotates the
+/// picture by the rotation): the point is tested in the frame of the car -
+/// `half_w` across it, `half_h` along it.  A car that stands across the
+/// street blocks its length, not its width.
+pub(super) fn point_in_car_box(
+    car: &ParkedCarSprite,
+    x: f32,
+    y: f32,
+    z: f32,
+    inflate: f32,
+) -> bool {
+    if z < car.z || z >= car.z + 1.0 {
+        return false;
+    }
+    let (sin, cos) = car.rotation.to_radians().sin_cos();
+    let dx = x - car.x;
+    let dy = y - car.y;
+    let along = dx * sin + dy * cos;
+    let across = dx * cos - dy * sin;
+    along.abs() < car.half_h + inflate && across.abs() < car.half_w + inflate
 }
 
 /// The direction from one point to another, in degrees.
@@ -1274,6 +1410,160 @@ impl MapRenderer {
     /// `SpawnDummies_46EB60`: pedestrians appear along the edge of the view,
     /// on pavement only, up to the zone's `ped_density / 25` on screen and
     /// the engine's maximum of 50 dummies.
+    /// The cars that drive into the peds and the player
+    /// (`Char::HandleCarImpact_5538A0`).
+    ///
+    /// The speed of the car decides, in tiles per logic tick:
+    ///
+    /// * under [`CAR_PUSH_SPEED`] (0.1): the ped is pushed aside and
+    ///   recovers (`knocked_recover_24`);
+    /// * a dummy ped dies from 0.1 on at once; the other peds are flung
+    ///   in the lethal fall - fatal when the car is driven by the player
+    ///   (`knocked_fatal_26`), recoverable after lying on the floor when
+    ///   a traffic car drives (`knocked_down_25`);
+    /// * from [`CAR_MID_SPEED`] (0.2) every ped dies; the player is
+    ///   flung down by a traffic car up to [`CAR_KILL_SPEED`] (0.3) and
+    ///   dies from there on.
+    ///
+    /// A ped (or the player) that is already lying dies under every band.
+    /// A traffic car that hits stops for [`CAR_FORCED_STOP_TICKS`] ticks
+    /// (`CarAI::mForcedStopTimer`).
+    pub(super) fn service_car_ped_impacts(&mut self) {
+        let player_car = self.player.as_ref().and_then(|player| player.car_index());
+        let mut forced_stops: Vec<usize> = Vec::new();
+        for (index, car) in self.parked_cars.iter().enumerate() {
+            let by_player = Some(index) == player_car;
+            let traffic = car.traffic.is_some();
+            if !by_player && !traffic {
+                continue;
+            }
+            // The velocity of the car (`CarPhysics::mLinvel1`).
+            let (vx, vy) = match &car.physics {
+                Some(physics) => physics.linvel,
+                None => {
+                    let speed = car.traffic.as_ref().map(|state| state.speed).unwrap_or(0.0);
+                    let (sin, cos) = car.rotation.to_radians().sin_cos();
+                    (sin * speed, cos * speed)
+                }
+            };
+            let speed = (vx * vx + vy * vy).sqrt();
+            if speed < 0.005 {
+                continue;
+            }
+            let impact_angle = angle_between((0.0, 0.0), (vx, vy));
+            // The least impact speed (`sRunOrJumpSpeed`).
+            let floored = speed.max(CAR_MIN_IMPACT_SPEED);
+            let mut hit_anyone = false;
+            for ped in self.peds.iter_mut() {
+                if ped.dead_timer > 0 || ped.shoved.is_some() {
+                    continue;
+                }
+                if !point_in_car_box(car, ped.x, ped.y, ped.z, PED_HALF_SIZE) {
+                    continue;
+                }
+                hit_anyone = true;
+                // A lying ped dies under a car at every speed.
+                if ped.knockdown.is_some() {
+                    let gang = ped.gang.clone();
+                    ped.die(PedDeath::Killed, None, &mut self.ped_rng);
+                    if by_player {
+                        if let Some(gang) = gang {
+                            self.gangs
+                                .apply_kill(&gang, crate::gangs::KILL_RESPECT_RUN_OVER);
+                        }
+                    }
+                    continue;
+                }
+                // An ordinary dummy (`ped_type::dummy_3`) dies from the
+                // push band on; every ped dies from the kill band on.
+                let dummy = matches!(ped.kind, PedKind::Dummy | PedKind::BusCustomer);
+                if speed < CAR_PUSH_SPEED {
+                    let dir = floored / speed;
+                    ped.shoved = Some(Shoved::new(
+                        vx * dir,
+                        vy * dir,
+                        0.0,
+                        ShoveOutcome::Recover,
+                        by_player,
+                    ));
+                } else if dummy || speed >= CAR_MID_SPEED {
+                    let gang = ped.gang.clone();
+                    ped.die(PedDeath::Killed, None, &mut self.ped_rng);
+                    if by_player {
+                        if let Some(gang) = gang {
+                            self.gangs
+                                .apply_kill(&gang, crate::gangs::KILL_RESPECT_RUN_OVER);
+                        }
+                    }
+                } else {
+                    // Flung in the lethal fall, at half the impact speed
+                    // (`SPAWN_KNOCKDOWN_OBJ(vecLen / 2)`), turned along
+                    // the direction of the hit.
+                    let dir = (floored * 0.5) / speed;
+                    ped.angle = impact_angle;
+                    ped.shoved = Some(Shoved::new(
+                        vx * dir,
+                        vy * dir,
+                        0.05,
+                        if by_player {
+                            ShoveOutcome::Fatal
+                        } else {
+                            ShoveOutcome::Down
+                        },
+                        by_player,
+                    ));
+                }
+            }
+            // The player on foot.
+            if !by_player {
+                if let Some(player) = self.player.as_mut() {
+                    if player.car_index().is_none()
+                        && player.shoved.is_none()
+                        && !player.is_dead()
+                        && point_in_car_box(car, player.x, player.y, player.z, PED_HALF_SIZE)
+                    {
+                        hit_anyone = true;
+                        if player.is_down() {
+                            player.begin_death(PedDeath::Killed, None);
+                        } else if player.is_invulnerable() || speed < CAR_PUSH_SPEED {
+                            let dir = floored / speed;
+                            player.shove_by_car(Shoved::new(
+                                vx * dir,
+                                vy * dir,
+                                0.0,
+                                ShoveOutcome::Recover,
+                                false,
+                            ));
+                        } else if speed < CAR_KILL_SPEED {
+                            // Flung down by a traffic car (the player
+                            // cannot be hit by his own car).
+                            let dir = (floored * 0.5) / speed;
+                            let vz = if speed < CAR_MID_SPEED { 0.05 } else { 0.1 };
+                            player.angle = impact_angle;
+                            player.shove_by_car(Shoved::new(
+                                vx * dir,
+                                vy * dir,
+                                vz,
+                                ShoveOutcome::Down,
+                                false,
+                            ));
+                        } else {
+                            player.begin_death(PedDeath::Killed, None);
+                        }
+                    }
+                }
+            }
+            if hit_anyone && traffic {
+                forced_stops.push(index);
+            }
+        }
+        for index in forced_stops {
+            if let Some(state) = &mut self.parked_cars[index].traffic {
+                state.forced_stop = CAR_FORCED_STOP_TICKS;
+            }
+        }
+    }
+
     pub(super) fn tick_peds(&mut self, map: &GmpMap) {
         if self.player.is_none() {
             return;
@@ -1314,6 +1604,68 @@ impl MapRenderer {
         let mut gang_shots: Vec<(crate::weapons::Shot, f32, f32, f32)> = Vec::new();
         let mut gang_throws: Vec<(Throw, f32, f32, f32, f32)> = Vec::new();
         for (ped_index, ped) in self.peds.iter_mut().enumerate() {
+            // A ped that a car shoved flies or slides in the lethal fall
+            // (`Char::HandleCarImpact_5538A0` attaches it to a
+            // `ped_pushed_110` object): it does not walk or choose a new
+            // behaviour, and when the shove stops it recovers, lies down
+            // or dies as the impact decided.
+            if ped.shoved.is_some() {
+                let mut shoved = ped.shoved.take().expect("the shove");
+                shoved.tick();
+                ped.x += shoved.vx;
+                ped.y += shoved.vy;
+                // The fall speed grows by `kFpPoint01` (0.01) a tick.
+                shoved.vz -= SHOVE_GRAVITY;
+                ped.z += shoved.vz;
+                let ground = map.ground_z(ped.x, ped.y).unwrap_or(ped.z);
+                let on_ground = ped.z <= ground;
+                if on_ground {
+                    ped.z = ground;
+                    if shoved.vz < 0.0 {
+                        shoved.vz = 0.0;
+                    }
+                }
+                // The pushed object slows down.
+                shoved.vx *= SHOVE_FRICTION;
+                shoved.vy *= SHOVE_FRICTION;
+                let speed = (shoved.vx * shoved.vx + shoved.vy * shoved.vy).sqrt();
+                if (on_ground && speed < 0.005) || shoved.age > 300 {
+                    match shoved.outcome {
+                        ShoveOutcome::Recover => {
+                            // The ped gets up at once
+                            // (`knocked_recover_24` restores it).
+                        }
+                        ShoveOutcome::Down => {
+                            // It lands and lies on the floor
+                            // (`knocked_down_25` into
+                            // `ped_state_2::lying_on_floor_22`, the pose
+                            // `Lying_On_Floor_10`).
+                            ped.knockdown = Some(Knockdown {
+                                front: true,
+                                frame: KNOCKDOWN_FRAMES as u8,
+                                frame_timer: 0,
+                                lying_left: PED_LYING_TIME,
+                                fatal: false,
+                                pose: Corpse::Lying13,
+                            });
+                        }
+                        ShoveOutcome::Fatal => {
+                            let by_player = shoved.by_player;
+                            let gang = ped.gang.clone();
+                            ped.die(PedDeath::Killed, None, &mut self.ped_rng);
+                            if by_player {
+                                if let Some(gang) = gang {
+                                    self.gangs
+                                        .apply_kill(&gang, crate::gangs::KILL_RESPECT_RUN_OVER);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    ped.shoved = Some(shoved);
+                }
+                continue;
+            }
             // A ped that was knocked down plays the fall and lies on the
             // ground (`ped_state_2::lying_on_floor_22`, and for a fatal hit
             // `Char::UpdateDead_552E90`): it does not walk, choose a new
@@ -1974,6 +2326,7 @@ impl MapRenderer {
             dead_timer: 0,
             corpse: None,
             knockdown: None,
+            shoved: None,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
@@ -2044,6 +2397,7 @@ impl MapRenderer {
             dead_timer: 0,
             corpse: None,
             knockdown: None,
+            shoved: None,
             anim: FrameAnim::new(),
             // The driver runs (`Char::field_10_char_state`: 4 = run).
             state: 4,
@@ -2088,6 +2442,7 @@ impl MapRenderer {
             dead_timer: 0,
             corpse: None,
             knockdown: None,
+            shoved: None,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
@@ -2116,6 +2471,7 @@ impl MapRenderer {
                 dead_timer: 0,
                 corpse: None,
                 knockdown: None,
+                shoved: None,
                 anim: FrameAnim::new(),
                 state: 1,
                 timer: self.ped_rng.int(400),

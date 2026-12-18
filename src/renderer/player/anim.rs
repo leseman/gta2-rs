@@ -351,6 +351,17 @@ impl Player {
     /// blocked: the jump is then extended and the ped keeps flying until
     /// it reaches an open spot (a rebuild extension, see the notes §36).
     pub(in crate::renderer) fn tick_anim(&mut self, can_land: bool) {
+        // A ped that a car shoved flies or slides in the lethal fall
+        // (`Char_Anim_state::Lethal_Fall_12`); the shove itself advances in
+        // `Player::tick_shove`.
+        if self.shoved.is_some() {
+            let frame = self.shoved.map_or(0, |shoved| shoved.frame as usize);
+            self.draw = match self.fall_frames.get(frame) {
+                Some(_) => PlayerDraw::Fall { frame },
+                None => PlayerDraw::Standing { frame: 0 },
+            };
+            return;
+        }
         // A ped that was knocked down or died does not walk, punch or jump:
         // it plays the fall and lies on the ground
         // (`ped_state_2::lying_on_floor_22`, and for a death the fall of

@@ -200,6 +200,8 @@ pub struct Player {
     /// A ped that was knocked down or that died and falls or lies on the
     /// ground (`ped_state_2::lying_on_floor_22`, `Char::UpdateDead_552E90`).
     pub(super) down: Option<crate::renderer::peds::Knockdown>,
+    /// A ped that a car hit and shoved (`Char::HandleCarImpact_5538A0`).
+    pub(super) shoved: Option<crate::renderer::peds::Shoved>,
     /// The ticks the corpse stays before the hospital takes the player
     /// (`Player::Wasted`: `mDeathCountdown = 70`).
     pub(super) death_left: u32,
@@ -370,6 +372,7 @@ impl Player {
                 .map(|sprite| sprite.map(PlayerFrame::new))
                 .collect(),
             down: None,
+            shoved: None,
             death_left: 0,
             rng: crate::renderer::peds::PedRng(0x2545_F491),
             anim: PlayerAnim::Standing(FrameAnim::new()),

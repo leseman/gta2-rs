@@ -176,6 +176,10 @@ pub(super) struct TrafficState {
     /// The engine abandons a car that looks for the road for 200 ticks; the
     /// rebuild removes the car from the world.
     pub(super) abandoned: bool,
+    /// `CarAI::mForcedStopTimer`: the ticks the car stands still after it
+    /// hit a ped or the player (`Char::HandleCarImpact_5538A0` sets it to
+    /// 100 for a dummy driver).
+    pub(super) forced_stop: u32,
     /// `Car::mBfA6.bTurnLeft`: the turn the car plans at the next
     /// junction.
     pub(super) turn_left: bool,
@@ -225,6 +229,7 @@ impl TrafficState {
             seeking_road: false,
             seek_road_turn: 0,
             off_road_timer: 0,
+            forced_stop: 0,
             turn_direction: 0,
             abandoned: false,
             turn_left: false,

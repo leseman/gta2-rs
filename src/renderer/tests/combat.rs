@@ -460,6 +460,7 @@ fn only_the_opaque_pixels_of_the_ped_are_solid() {
             corpses: Vec::new(),
             knockdown_front: Vec::new(),
             knockdown_behind: Vec::new(),
+            fall: Vec::new(),
         },
     );
     let ped = &renderer.peds[0];

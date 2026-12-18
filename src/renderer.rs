@@ -1764,6 +1764,10 @@ impl MapRenderer {
                 if let Some(player) = self.player.as_mut() {
                     let steps_before = player.steps_taken;
                     player.tick_anim(can_land);
+                    // The shove of a car flies or slides the player and
+                    // lands as the impact decided
+                    // (`Char::HandleCarImpact_5538A0`).
+                    player.tick_shove(gmp_map);
                     // `Char::Attack_54DD70`: the punch hits on the tick its
                     // animation enters the contact frame - once per punch
                     // cycle, on the logic tick, not per rendered frame.
@@ -1915,6 +1919,9 @@ impl MapRenderer {
             self.try_hitch_trailers();
             self.tick_peds(gmp_map);
             self.tick_traffic(gmp_map);
+            // The cars that drove into the peds and the player
+            // (`Char::HandleCarImpact_5538A0`).
+            self.service_car_ped_impacts();
             // The skid marks get older and the old ones go away
             // (`Object::UpdateAnimation_5257D0`).
             self.age_skid_marks();

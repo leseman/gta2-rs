@@ -1411,6 +1411,16 @@ pub(in crate::renderer) fn traffic_inputs(
     half_h: f32,
     index: usize,
 ) -> TrafficInputs {
+    // 0. The forced stop after a ped was hit (`CarAI::mForcedStopTimer`):
+    //    the car stands still while it runs down.
+    if state.forced_stop > 0 {
+        state.forced_stop -= 1;
+        return TrafficInputs {
+            foot_brake: true,
+            ..TrafficInputs::none()
+        };
+    }
+
     // 1. The direction the car drives in: the cardinal direction of its
     //    heading (`CarAI::AI_Service_453BB0`).
     state.direction = angle_face(physics.theta);

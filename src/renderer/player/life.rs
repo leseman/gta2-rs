@@ -1,7 +1,10 @@
 //! The life of the player: the health, the armour, the money and the hospital.
 
 use super::*;
-use crate::renderer::peds::{Corpse, Knockdown, PedDeath, KNOCKDOWN_FRAMES, PLAYER_DEATH_TICKS};
+use crate::renderer::peds::{
+    Corpse, Knockdown, PedDeath, ShoveOutcome, Shoved, KNOCKDOWN_FRAMES, PLAYER_DEATH_TICKS,
+    PLAYER_LYING_TIME, SHOVE_FRICTION, SHOVE_GRAVITY,
+};
 
 impl Player {
     /// The ped's health (0..=100).
@@ -151,7 +154,7 @@ impl Player {
     /// (`mRotation = mRotation + kAng180_6FD936`).  A player that is
     /// already down or dead keeps the fall (or the corpse) it has.
     pub(in crate::renderer) fn knock_down(&mut self, front: bool, lying_left: u32) {
-        if self.is_dead() || self.down.is_some() {
+        if self.is_dead() || self.down.is_some() || self.shoved.is_some() {
             return;
         }
         if !front {
@@ -169,6 +172,69 @@ impl Player {
         ));
     }
 
+    /// A car hit the player and shoved it along
+    /// (`Char::HandleCarImpact_5538A0`): the player flies or slides in the
+    /// lethal fall and ends as the shove says - it recovers at once, lies
+    /// down for the lying time, or dies.
+    pub(in crate::renderer) fn shove_by_car(&mut self, shoved: Shoved) {
+        self.attacking = false;
+        self.car_transition = None;
+        self.fall = None;
+        self.shoved = Some(shoved);
+    }
+
+    /// Advance the shove of a car by one logic tick: the player flies or
+    /// slides in the lethal fall and lands as the shove decided
+    /// (`ped_state_2::knocked_recover_24` / `knocked_down_25` /
+    /// `knocked_fatal_26`).
+    pub(in crate::renderer) fn tick_shove(&mut self, map: &crate::map::GmpMap) {
+        let Some(mut shoved) = self.shoved.take() else {
+            return;
+        };
+        shoved.tick();
+        self.x += shoved.vx;
+        self.y += shoved.vy;
+        // The fall speed grows by `kFpPoint01` (0.01) a tick.
+        shoved.vz -= SHOVE_GRAVITY;
+        self.z += shoved.vz;
+        let ground = map.ground_z(self.x, self.y).unwrap_or(self.z);
+        let on_ground = self.z <= ground;
+        if on_ground {
+            self.z = ground;
+            if shoved.vz < 0.0 {
+                shoved.vz = 0.0;
+            }
+        }
+        // The pushed object slows down.
+        shoved.vx *= SHOVE_FRICTION;
+        shoved.vy *= SHOVE_FRICTION;
+        let speed = (shoved.vx * shoved.vx + shoved.vy * shoved.vy).sqrt();
+        if (on_ground && speed < 0.005) || shoved.age > 300 {
+            match shoved.outcome {
+                ShoveOutcome::Recover => {
+                    self.anim = PlayerAnim::Standing(FrameAnim::new());
+                }
+                ShoveOutcome::Down => {
+                    // It lands and lies on the floor
+                    // (`Lying_On_Floor_10`, the pose `Lying_Pose_13`).
+                    self.down = Some(Knockdown {
+                        front: true,
+                        frame: KNOCKDOWN_FRAMES as u8,
+                        frame_timer: 0,
+                        lying_left: PLAYER_LYING_TIME,
+                        fatal: false,
+                        pose: Corpse::Lying13,
+                    });
+                }
+                ShoveOutcome::Fatal => {
+                    self.begin_death(PedDeath::Killed, None);
+                }
+            }
+        } else {
+            self.shoved = Some(shoved);
+        }
+    }
+
     /// The death begins: the health goes to zero and the player falls (when
     /// the killing hit came from a side) and lies as its corpse for
     /// [`PLAYER_DEATH_TICKS`] ticks before the hospital takes it
@@ -179,6 +245,7 @@ impl Player {
     /// of the three lying poses at once.
     pub(in crate::renderer) fn begin_death(&mut self, death: PedDeath, fall: Option<bool>) {
         self.health = 0;
+        self.shoved = None;
         if self.down.as_ref().is_some_and(|down| down.fatal) {
             return;
         }
@@ -225,6 +292,7 @@ impl Player {
         self.health = MAX_HEALTH;
         self.armour = 0;
         self.down = None;
+        self.shoved = None;
         self.death_left = 0;
         self.weapons.clear();
         self.powerups.clear();

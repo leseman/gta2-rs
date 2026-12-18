@@ -604,6 +604,7 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         dead_timer: 0,
         corpse: None,
         knockdown: None,
+        shoved: None,
         anim: FrameAnim::new(),
         state: 1,
         timer: 400,
@@ -970,6 +971,7 @@ pub(super) fn test_ped_sprite_set(width: u16, height: u16) -> PedSpriteSet {
             .collect(),
         knockdown_front: (0..8).map(|_| PlayerFrame::new(sprite.clone())).collect(),
         knockdown_behind: (0..8).map(|_| PlayerFrame::new(sprite.clone())).collect(),
+        fall: (0..17).map(|_| PlayerFrame::new(sprite.clone())).collect(),
     }
 }
 

@@ -1388,3 +1388,241 @@ fn a_ped_stops_before_the_end_of_a_turned_car() {
         ped.x
     );
 }
+
+/// A car at very low speed pushes a ped aside and it recovers
+/// (`Char::HandleCarImpact_5538A0`, the band under `kFpPoint1`).
+#[test]
+fn a_slow_car_pushes_a_ped_and_it_recovers() {
+    use crate::renderer::traffic::TrafficState;
+
+    let mut map = walkable_flat_map();
+    map.zone_infos = vec![ZoneInfo {
+        ped_density: 0,
+        ..ZoneInfo::default()
+    }];
+    let mut renderer = test_renderer();
+    renderer.set_player(126.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A traffic car driving south at 0.05 tiles/tick over the ped.
+    let mut car = test_car(128.5, 128.5, 0.35, 1.1);
+    let mut state = TrafficState::new(2, 0.2, 0.0);
+    state.speed = 0.05;
+    car.traffic = Some(state);
+    renderer.parked_cars.push(car);
+    renderer.peds.push(test_ped(128.5, 128.9, 2.0, 0.0));
+
+    renderer.service_car_ped_impacts();
+    let ped = &renderer.peds[0];
+    assert!(ped.shoved.is_some(), "the ped is shoved");
+    assert_eq!(ped.health, 100, "a push does no damage");
+
+    // The shove slides out and the ped recovers, unhurt.
+    for _ in 0..60 {
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+    assert!(ped.shoved.is_none(), "the shove is over");
+    assert!(ped.knockdown.is_none(), "the ped did not go down");
+    assert!(ped.corpse.is_none(), "the ped lives");
+    assert_eq!(ped.health, 100);
+    assert!(ped.y > 128.9, "the ped was pushed south: y = {}", ped.y);
+}
+
+/// A dummy ped dies at once under a car of the middle band; a gang member
+/// is flung and dies when the player drives, and the death costs the
+/// respect of one run-over kill.
+#[test]
+fn a_car_kills_a_ped_by_band() {
+    let mut map = walkable_flat_map();
+    map.zone_infos = vec![ZoneInfo {
+        ped_density: 0,
+        ..ZoneInfo::default()
+    }];
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // The yakuza of `wil`, kill respect 1.
+    renderer.set_gangs(crate::gangs::Gangs::of_list(vec![crate::gangs::Gang {
+        name: "yakuzagang".to_string(),
+        remap: 13,
+        weapons: [0; 3],
+        arrow_colour: 2,
+        kill_respect: 1,
+        car_model: 37,
+        car_remap: 15,
+        respect: 0,
+    }]));
+    // The car of the player, driving south at 0.15 tiles/tick.
+    let mut car = test_car(128.5, 128.5, 0.35, 1.1);
+    let mut physics = test_car_physics();
+    physics.linvel = (0.0, 0.15);
+    car.physics = Some(physics);
+    renderer.parked_cars.push(car);
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+
+    // An ordinary dummy dies at once.
+    renderer.peds.push(test_ped(128.5, 128.9, 2.0, 0.0));
+    renderer.service_car_ped_impacts();
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.health, 0, "the dummy dies at once");
+    assert!(ped.corpse.is_some(), "the body is there");
+    assert!(ped.shoved.is_none(), "no flight for a dummy");
+    renderer.peds.clear();
+    renderer.bullets.clear();
+
+    // A member of the yakuza is flung in the lethal fall and dies when
+    // it lands; the death costs one respect point of the run-over.
+    let mut ped = test_ped(128.5, 128.9, 2.0, 90.0);
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    renderer.peds.push(ped);
+    renderer.service_car_ped_impacts();
+    let ped = &renderer.peds[0];
+    assert!(ped.shoved.is_some(), "the gang member is flung");
+    assert_eq!(ped.angle, 0.0, "turned along the direction of the hit");
+    assert_eq!(ped.health, 100, "still alive in the air");
+    for _ in 0..80 {
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+    assert!(
+        matches!(
+            ped.corpse,
+            Some(Corpse::Lying14) | Some(Corpse::Lying19) | Some(Corpse::Lying20)
+        ),
+        "the corpse after the fatal fall: {:?}",
+        ped.corpse
+    );
+    assert_eq!(
+        renderer.gangs.by_name("yakuzagang").unwrap().respect,
+        -1,
+        "a run-over kill costs one respect"
+    );
+}
+
+/// A traffic car flings a gang member down in the middle band; it lies
+/// and gets up, and the car stops for its forced stop.
+#[test]
+fn a_traffic_car_flings_a_gang_member_down_and_it_gets_up() {
+    use crate::renderer::peds::CAR_FORCED_STOP_TICKS;
+    use crate::renderer::traffic::TrafficState;
+
+    let mut map = walkable_flat_map();
+    map.zone_infos = vec![ZoneInfo {
+        ped_density: 0,
+        ..ZoneInfo::default()
+    }];
+    let mut renderer = test_renderer();
+    renderer.set_player(126.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    let mut car = test_car(128.5, 128.5, 0.35, 1.1);
+    let mut state = TrafficState::new(2, 0.2, 0.0);
+    state.speed = 0.15;
+    car.traffic = Some(state);
+    renderer.parked_cars.push(car);
+    let mut ped = test_ped(128.5, 128.9, 2.0, 90.0);
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    renderer.peds.push(ped);
+
+    renderer.service_car_ped_impacts();
+    assert_eq!(
+        renderer.parked_cars[0]
+            .traffic
+            .as_ref()
+            .unwrap()
+            .forced_stop,
+        CAR_FORCED_STOP_TICKS,
+        "the traffic car stops after the hit"
+    );
+
+    // The fall lands into the lying pose and the ped gets up again.
+    let mut landed = false;
+    for _ in 0..160 {
+        renderer.tick_peds(&map);
+        let ped = &renderer.peds[0];
+        if ped.knockdown.is_some() {
+            assert_eq!(
+                ped.knockdown.as_ref().unwrap().pose,
+                Corpse::Lying13,
+                "the lying pose of a car knockdown"
+            );
+            landed = true;
+            break;
+        }
+    }
+    assert!(landed, "the ped landed lying");
+    for _ in 0..80 {
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+    assert!(ped.knockdown.is_none(), "the ped got up");
+    assert!(ped.corpse.is_none(), "the ped lives");
+    assert_eq!(ped.health, 100);
+}
+
+/// The player on foot is flung down by a traffic car in the middle band
+/// and dies in the top band.
+#[test]
+fn a_traffic_car_flings_the_player_down_and_kills_in_the_top_band() {
+    use crate::renderer::traffic::TrafficState;
+
+    let mut map = walkable_flat_map();
+    map.zone_infos = vec![ZoneInfo {
+        ped_density: 0,
+        ..ZoneInfo::default()
+    }];
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    let mut car = test_car(128.5, 128.5, 0.35, 1.1);
+    let mut state = TrafficState::new(2, 0.2, 0.0);
+    state.speed = 0.15;
+    car.traffic = Some(state);
+    renderer.parked_cars.push(car);
+
+    renderer.service_car_ped_impacts();
+    let player = renderer.player().expect("player");
+    assert!(player.shoved.is_some(), "the player is flung");
+    assert_eq!(player.health(), 100, "unhurt in the air");
+
+    // The player lands lying and gets up after the lying time.
+    let mut up = false;
+    for _ in 0..80 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        if renderer.player().expect("player").is_down() {
+            break;
+        }
+    }
+    assert!(
+        renderer.player().expect("player").is_down(),
+        "the player lies"
+    );
+    for _ in 0..60 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        if !renderer.player().expect("player").is_down()
+            && renderer.player().expect("player").shoved.is_none()
+        {
+            up = true;
+            break;
+        }
+    }
+    assert!(up, "the player got up");
+    assert_eq!(renderer.player().expect("player").health(), 100);
+
+    // In the top band the player dies.
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    let mut car = test_car(128.5, 128.5, 0.35, 1.1);
+    let mut state = TrafficState::new(2, 0.2, 0.0);
+    state.speed = 0.35;
+    car.traffic = Some(state);
+    renderer.parked_cars.push(car);
+    renderer.service_car_ped_impacts();
+    let player = renderer.player().expect("player");
+    assert!(player.is_dead(), "the top band kills the player");
+}
