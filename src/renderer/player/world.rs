@@ -7,7 +7,9 @@ use super::movement::{
     PLAYER_AIM_GAIN, PLAYER_SPEED_ACCEL, PLAYER_STRAFE_SPEED, PLAYER_STRAFE_STEP,
     PLAYER_TURN_SPEED, PLAYER_WALK_SPEED,
 };
-use super::peds::{angle_between, ped_blocks_move_index, ped_repulsion_angle, set_ped_repulsion};
+use super::peds::{
+    angle_between, ped_blocks_move_index, ped_repulsion_angle, set_ped_repulsion, PedDeath,
+};
 use super::*;
 
 /// The pickups the player can collect.
@@ -315,7 +317,7 @@ impl MapRenderer {
                     && ped.z >= player.z - 0.5
                     && ped.z < player.z + 1.5
                 {
-                    ped.take_damage(25);
+                    ped.take_damage(25, PedDeath::Killed, &mut self.ped_rng);
                     // Repulse the ped away from the player.
                     let angle = angle_between((player.x, player.y), (ped.x, ped.y));
                     set_ped_repulsion(ped, angle);

@@ -599,6 +599,7 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         shock: 0,
         bus_stop: None,
         dead_timer: 0,
+        corpse: None,
         anim: FrameAnim::new(),
         state: 1,
         timer: 400,
@@ -957,7 +958,10 @@ pub(super) fn test_ped_sprite_set(width: u16, height: u16) -> PedSpriteSet {
     PedSpriteSet {
         walk: vec![PlayerFrame::new(sprite.clone())],
         run: vec![PlayerFrame::new(sprite.clone())],
-        standing: vec![PlayerFrame::new(sprite)],
+        standing: vec![PlayerFrame::new(sprite.clone())],
+        // No body sprites: the tests that need a dead ped build their own
+        // set with them (`renderer_with_sty` reads the real ones).
+        corpses: std::iter::repeat_with(|| None).take(4).collect(),
     }
 }
 

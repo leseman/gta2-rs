@@ -3,10 +3,10 @@
 use super::common::*;
 use crate::renderer::mesh::sprite_world_corners;
 use crate::renderer::peds::{
-    angle_between, ped_blocks_move_index, ped_ground, set_ped_repulsion, DummyLook, Ped, PedKind,
-    PedSpriteSet, ELVIS_FOLLOWERS, ELVIS_FOLLOW_OFFSET, PED_BODY_TIME, PED_GRAPHIC_CHARACTER,
-    PED_GRAPHIC_CIVILIAN, PED_GRAPHIC_COP, PED_OFFSCREEN_DESPAWN, PED_REMAP_ELVIS,
-    PED_REMAP_MUGGER, PED_REMAP_NAKED, PED_REPULSION_SPEED, PED_REPULSION_TIME,
+    angle_between, ped_blocks_move_index, ped_ground, set_ped_repulsion, Corpse, DummyLook, Ped,
+    PedDeath, PedKind, PedRng, PedSpriteSet, ELVIS_FOLLOWERS, ELVIS_FOLLOW_OFFSET, PED_BODY_TIME,
+    PED_GRAPHIC_CHARACTER, PED_GRAPHIC_CIVILIAN, PED_GRAPHIC_COP, PED_OFFSCREEN_DESPAWN,
+    PED_REMAP_ELVIS, PED_REMAP_MUGGER, PED_REMAP_NAKED, PED_REPULSION_SPEED, PED_REPULSION_TIME,
 };
 use crate::renderer::player::{
     FrameAnim, PlayerAnim, PlayerDraw, GAME_TICK, RUN_FRAMES, STANDING_FRAMES, WALK_FRAMES,
@@ -734,7 +734,7 @@ fn a_dead_ped_stays_as_a_body() {
     renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
 
     assert_eq!(renderer.peds.len(), 1);
-    renderer.peds[0].take_damage(100);
+    renderer.peds[0].take_damage(100, PedDeath::Killed, &mut renderer.ped_rng);
     assert_eq!(renderer.peds[0].health, 0);
     // The ped becomes a body with a body timer instead of being removed.
     assert_eq!(renderer.peds[0].dead_timer, PED_BODY_TIME);
@@ -762,7 +762,7 @@ fn a_dead_body_is_removed_when_timer_expires() {
     renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
     renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
-    renderer.peds[0].take_damage(100);
+    renderer.peds[0].take_damage(100, PedDeath::Killed, &mut renderer.ped_rng);
     assert_eq!(renderer.peds[0].dead_timer, PED_BODY_TIME);
 
     // Manually expire the body timer.
@@ -1025,4 +1025,123 @@ fn a_ped_keeps_its_body_out_of_the_walls() {
         "the ped does not stand inside the wall: x = {}",
         ped.x
     );
+}
+
+/// The bodies of the game are the sprites of the engine
+/// (`Char::UpdateAnimState_546360`).
+///
+/// `Char::UpdateDead_552E90` picks one of the three lying poses for a kill
+/// (`gRng.get_int(3)`) and the charred corpse for an electrocution, so the
+/// offsets of the poses are part of the rules of the bodies.
+#[test]
+fn the_bodies_are_the_sprites_of_the_engine() {
+    use crate::renderer::peds::{
+        PED_CHARRED_PED, PED_LYING_14_PED, PED_LYING_19_PED, PED_LYING_20_PED,
+    };
+    assert_eq!(PED_LYING_14_PED, 80, "Lying_Pose_14 is baseId + 80");
+    assert_eq!(PED_LYING_19_PED, 156, "Lying_Pose_19 is baseId + 156");
+    assert_eq!(PED_LYING_20_PED, 157, "Lying_Pose_20 is baseId + 157");
+    assert_eq!(PED_CHARRED_PED, 155, "Charred_Corpse_21 is baseId + 155");
+    // The three poses of a kill are the first three of the list, the
+    // charred corpse is not one of them (`Char::UpdateDead_552E90`).
+    let corpses = Corpse::ALL;
+    assert_eq!(corpses.len(), 4, "three poses and the charred corpse");
+    assert_eq!(
+        corpses[0..3].to_vec(),
+        vec![Corpse::Lying14, Corpse::Lying19, Corpse::Lying20]
+    );
+    assert_eq!(corpses[3], Corpse::Charred);
+    // `Char_Anim_state::Lying_Pose_13` is also a pose of the engine (it
+    // shares the sprite of `Lying_On_Floor_10`, `baseId + 72`), but only as
+    // the end of the knockdown fall of a ped that was hit from the front
+    // (`Knocked_Down_Hit_Front_15`), which the rebuild does not play; the
+    // three poses above are the ones `Char::UpdateDead_552E90` picks.
+}
+
+/// A ped that dies leaves one of the three lying poses
+/// (`Char::UpdateDead_552E90`).
+///
+/// The body is a sprite of its own - one of the dedicated sprites of the
+/// ped art - and not the walking frame the rebuild used to freeze the ped
+/// in.
+#[test]
+fn a_dead_ped_leaves_one_of_the_lying_poses() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.ensure_ped_sprites(PED_GRAPHIC_CIVILIAN, 27);
+    let mut rng = PedRng(11);
+    // The three poses of a kill, over many deaths: every one of them has to
+    // appear (`gRng.get_int(3)`).
+    let mut seen = Vec::new();
+    for _ in 0..60 {
+        let mut ped = test_ped(128.5, 128.5, 2.0, 0.0);
+        ped.take_damage(100, PedDeath::Killed, &mut rng);
+        let corpse = ped.corpse.expect("the body of the ped");
+        if !seen.contains(&corpse) {
+            seen.push(corpse);
+        }
+        // The body is the sprite of its pose, not the walking frame.
+        renderer.peds.push(ped);
+        let body = renderer.ped_sprite(&renderer.peds[0]).expect("the body");
+        let walk = renderer
+            .ped_sprites
+            .get(&(PED_GRAPHIC_CIVILIAN, 27))
+            .and_then(|set| set.walk.first())
+            .map(|frame| &frame.sprite);
+        assert_ne!(
+            Some(&body.pixels),
+            walk.map(|sprite| &sprite.pixels),
+            "the body is a sprite of its own"
+        );
+        renderer.peds.clear();
+    }
+    assert_eq!(seen.len(), 3, "every pose of the engine appears: {seen:?}");
+    assert_ne!(
+        seen[3.min(seen.len() - 1)],
+        Corpse::Charred,
+        "the three poses of a kill are the three lying poses"
+    );
+    // The poses of a kill are the first three of the list, so the index the
+    // random gives is the index of the pose
+    // (`Char::UpdateDead_552E90` picks with `gRng.get_int(3)`).
+    for corpse in &seen {
+        assert!(
+            Corpse::ALL[..3].contains(corpse),
+            "the pose {corpse:?} is one of the three lying poses"
+        );
+    }
+}
+
+/// An electrocuted ped stays as the charred corpse
+/// (`Char_Anim_state::Charred_Corpse_21`, `char.cpp:6233`).
+#[test]
+fn an_electrocuted_ped_stays_as_the_charred_corpse() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.ensure_ped_sprites(PED_GRAPHIC_CIVILIAN, 27);
+    let mut rng = PedRng(3);
+    let mut ped = test_ped(128.5, 128.5, 2.0, 0.0);
+    ped.take_damage(100, PedDeath::Charred, &mut rng);
+    assert_eq!(ped.corpse, Some(Corpse::Charred));
+    renderer.peds.push(ped);
+    let body = renderer.ped_sprite(&renderer.peds[0]).expect("the body");
+    // The charred corpse is the sprite `baseId + 155` of the ped art.
+    assert_eq!(
+        body.width, 28,
+        "the charred corpse of `wil` is 28 pixels wide"
+    );
+}
+
+/// A ped that dies in the water leaves a body like after every other death
+/// (`Char::DrownPed`).
+#[test]
+fn a_drowned_ped_leaves_a_body() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.ensure_ped_sprites(PED_GRAPHIC_CIVILIAN, 27);
+    let mut ped = test_ped(128.5, 128.5, 2.0, 0.0);
+    ped.die(PedDeath::Killed, &mut PedRng(5));
+    assert!(ped.corpse.is_some(), "the drowned ped has a body");
+    assert!(ped.dead_timer > 0, "the body stays on the ground");
+    // A ped that is already dead keeps the body it has.
+    let first = ped.corpse;
+    ped.die(PedDeath::Charred, &mut PedRng(5));
+    assert_eq!(ped.corpse, first, "the body does not change");
 }

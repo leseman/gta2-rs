@@ -26,6 +26,7 @@
 //! the tracks in the group 5 of their style, and the zones of the type 6
 //! (`railway_station_platform`, `trak...`) only mark where the trains stop.
 
+use super::peds::PedDeath;
 use super::*;
 
 /// The surface group of the electrified floors (`tile_spec::electrified_floor`).
@@ -125,14 +126,19 @@ impl MapRenderer {
                         <= SHOCK_RANGE * SHOCK_RANGE
                 };
                 if near {
-                    self.peds[other].take_damage(CHAIN_DAMAGE);
+                    self.peds[other].take_damage(
+                        CHAIN_DAMAGE,
+                        PedDeath::Charred,
+                        &mut self.ped_rng,
+                    );
                 }
             }
             let ped = &mut self.peds[index];
             ped.shock = 0;
             // The electrocution kills the ped: the health goes to zero, so
-            // the body is left behind like after every other death.
-            ped.take_damage(ped.health);
+            // the body is left behind like after every other death - and it
+            // is the charred corpse (`char.cpp:6233`).
+            ped.take_damage(ped.health, PedDeath::Charred, &mut self.ped_rng);
         }
 
         // The player: the shock only reaches them on foot.

@@ -8,6 +8,7 @@ use super::mesh::{
     draw_beam, draw_flat_sprite, draw_flat_sprite_beam, segment_hit_sprite, sprite_layer,
 };
 use super::peds::Ped;
+use super::peds::PedDeath;
 use super::*;
 
 /// Does the bullet hit a wall between its position and the new one?
@@ -825,7 +826,7 @@ impl MapRenderer {
                     // gang five times the respect change of a kill.
                     let gang = self.peds[ped_index].gang.clone();
                     let health = self.peds[ped_index].health;
-                    self.peds[ped_index].take_damage(damage);
+                    self.peds[ped_index].take_damage(damage, PedDeath::Killed, &mut self.ped_rng);
                     if bullet.from_player && health > 0 && self.peds[ped_index].health == 0 {
                         if let Some(gang) = gang {
                             self.gangs

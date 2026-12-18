@@ -115,6 +115,97 @@ pub(super) const PED_RUN_PED: usize = 8;
 /// (`Char_Anim_state::Standing_2`: `baseId + 53 + frame`).
 pub(super) const PED_STANDING_PED: usize = 53;
 
+/// The local sprite index of the body of a ped that was killed
+/// (`Char_Anim_state::Lying_Pose_14`: `baseId + 80`).
+pub(super) const PED_LYING_14_PED: usize = 80;
+
+/// The local sprite index of the body of a ped that was killed
+/// (`Char_Anim_state::Lying_Pose_19`: `baseId + 156`).
+pub(super) const PED_LYING_19_PED: usize = 156;
+
+/// The local sprite index of the body of a ped that was killed
+/// (`Char_Anim_state::Lying_Pose_20`: `baseId + 157`).
+pub(super) const PED_LYING_20_PED: usize = 157;
+
+/// The local sprite index of the charred corpse of a ped that was
+/// electrocuted or burned (`Char_Anim_state::Charred_Corpse_21`:
+/// `baseId + 155`).
+pub(super) const PED_CHARRED_PED: usize = 155;
+
+/// The body a dead ped leaves behind (`Char_Anim_state`, the poses
+/// `Char::UpdateDead_552E90` picks from).
+///
+/// `Char::UpdateDead_552E90` runs once when a ped dies: the ped that was
+/// *knocked down* first (`Char_B4_state::Hit_From_Front_33` and
+/// `Hit_From_Behind_34`) plays the fall of `Knocked_Down_Hit_Front_15`
+/// (`baseId + 65 + frame`) or `Knocked_Down_Hit_Behind_16` (`baseId + 73 +
+/// frame`, the ped turned by 180 degrees) and ends in a lying pose, and
+/// every other death picks one of the three poses at random
+/// (`gRng.get_int(3)`).  The electrocuted and the burned ped stay as the
+/// charred corpse (`Ped::Kill`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Corpse {
+    /// `Char_Anim_state::Lying_Pose_14` (`baseId + 80`).
+    Lying14 = 0,
+    /// `Char_Anim_state::Lying_Pose_19` (`baseId + 156`).
+    Lying19 = 1,
+    /// `Char_Anim_state::Lying_Pose_20` (`baseId + 157`).
+    Lying20 = 2,
+    /// `Char_Anim_state::Charred_Corpse_21` (`baseId + 155`).
+    Charred = 3,
+}
+
+impl Corpse {
+    /// The bodies of the game, in the order of their discriminant.
+    pub(super) const ALL: [Corpse; 4] = [
+        Corpse::Lying14,
+        Corpse::Lying19,
+        Corpse::Lying20,
+        Corpse::Charred,
+    ];
+
+    /// How many of the bodies a kill picks from
+    /// (`Char::UpdateDead_552E90`: `gRng.get_int(3)`).
+    ///
+    /// The three poses at the front of [`Corpse::ALL`] are the ones a
+    /// killed ped leaves behind; the charred corpse is not one of them, it
+    /// belongs to the electrocution.
+    pub(super) const KILL_POSES: usize = 3;
+
+    /// The local sprite index of the body
+    /// (`Char::UpdateAnimState_546360`).
+    pub(super) fn sprite(self) -> usize {
+        match self {
+            Corpse::Lying14 => PED_LYING_14_PED,
+            Corpse::Lying19 => PED_LYING_19_PED,
+            Corpse::Lying20 => PED_LYING_20_PED,
+            Corpse::Charred => PED_CHARRED_PED,
+        }
+    }
+}
+
+/// How a ped died, for the body the engine leaves behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PedDeath {
+    /// A shot, a punch, a fall, a run over or the water: the body is one of
+    /// the three lying poses, picked at random
+    /// (`Char::UpdateDead_552E90`).
+    Killed,
+    /// The ped was electrocuted: it stays as the charred corpse
+    /// (`Char_Anim_state::Charred_Corpse_21`, `char.cpp:6233`).
+    Charred,
+}
+
+impl Corpse {
+    /// The body a ped that died this way leaves behind.
+    pub(super) fn of_death(death: PedDeath, rng: &mut PedRng) -> Corpse {
+        match death {
+            PedDeath::Killed => Corpse::ALL[rng.int(Corpse::KILL_POSES as u32) as usize],
+            PedDeath::Charred => Corpse::Charred,
+        }
+    }
+}
+
 /// The pedestrian variants `SpawnPedestrianAt_46E380` can create.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PedKind {
@@ -366,6 +457,9 @@ pub(super) struct Ped {
     /// Ticks the dead body remains on the ground before being deallocated.
     /// Zero when the ped is alive.
     pub(super) dead_timer: u32,
+    /// The body the ped leaves behind when it dies
+    /// ([`Corpse`], `Char::UpdateDead_552E90`); `None` while it lives.
+    pub(super) corpse: Option<Corpse>,
     /// The current animation frame (`Char::field_68_animation_frame`).
     pub(super) anim: FrameAnim,
     /// `Char::field_10_char_state`: 1 = walk, 3 = brisk walk, 4 = run,
@@ -418,10 +512,14 @@ pub(super) struct PedSpriteSet {
     pub(super) walk: Vec<PlayerFrame>,
     pub(super) run: Vec<PlayerFrame>,
     pub(super) standing: Vec<PlayerFrame>,
+    /// The bodies of the dead peds, one per [`Corpse`]; a `None` is a body
+    /// the style file does not have.
+    pub(super) corpses: Vec<Option<PlayerFrame>>,
 }
 
 impl PedSpriteSet {
-    /// Load the walk, run and standing frames of a ped graphic and remap.
+    /// Load the walk, run, standing and body frames of a ped graphic and
+    /// remap.
     pub(super) fn load(
         sty: &StyFile,
         pal_data: &Option<crate::sty::PaletteData>,
@@ -433,6 +531,7 @@ impl PedSpriteSet {
                 walk: Vec::new(),
                 run: Vec::new(),
                 standing: Vec::new(),
+                corpses: Vec::new(),
             };
         };
         let base = bases[1] as usize + graphic as usize;
@@ -453,13 +552,21 @@ impl PedSpriteSet {
             walk: frames(PED_WALK_PED, WALK_FRAMES as usize),
             run: frames(PED_RUN_PED, RUN_FRAMES as usize),
             standing: frames(PED_STANDING_PED, STANDING_FRAMES as usize),
+            // The bodies are one frame each, so a frame that the style file
+            // does not have leaves a `None` behind and the rest keep their
+            // place.
+            corpses: Corpse::ALL
+                .iter()
+                .map(|corpse| frames(corpse.sprite(), 1).into_iter().next())
+                .collect(),
         }
     }
 
     /// The frames of the animation the ped is showing and the index of the
     /// current frame.
     ///
-    /// A dead ped shows the first walking frame - the body on the ground.
+    /// A dead ped does not animate: its body is one frame ([`Corpse`]), so
+    /// the walk frames of the list are not used for it.
     pub(super) fn frames(&self, ped: &Ped) -> (&[PlayerFrame], usize) {
         let frames = match ped.animation() {
             PedAnimation::Walking => &self.walk,
@@ -477,6 +584,25 @@ impl PedSpriteSet {
             PedAnimation::Running => (&mut self.run, index),
             PedAnimation::Standing => (&mut self.standing, index),
         }
+    }
+
+    /// The frame the ped is shown with: the body of a dead ped
+    /// ([`Corpse`]) or the frame of its animation.
+    pub(super) fn frame(&self, ped: &Ped) -> Option<&PlayerFrame> {
+        if let Some(corpse) = ped.corpse {
+            return self.corpses.get(corpse as usize)?.as_ref();
+        }
+        let (frames, index) = self.frames(ped);
+        frames.get(index)
+    }
+
+    /// The frame the ped is shown with, ready to be uploaded.
+    pub(super) fn frame_mut(&mut self, ped: &Ped) -> Option<&mut PlayerFrame> {
+        if let Some(corpse) = ped.corpse {
+            return self.corpses.get_mut(corpse as usize)?.as_mut();
+        }
+        let (frames, index) = self.frames_mut(ped);
+        frames.get_mut(index)
     }
 }
 
@@ -679,20 +805,40 @@ pub(super) fn ped_choose_behavior(ped: &mut Ped, rng: &mut PedRng) {
 /// `Ped::TakeDamage_45CE50`: subtract damage from the ped's health.
 ///
 /// The ped dies when health reaches 0.  The body stays on the ground for
-/// `PED_BODY_TIME` ticks before being removed.
+/// `PED_BODY_TIME` ticks before being removed, and it shows one of the
+/// bodies of [`Corpse`] instead of a walking frame
+/// (`Char::UpdateDead_552E90`).
 impl Ped {
-    pub fn take_damage(&mut self, damage: u32) {
+    pub fn take_damage(&mut self, damage: u32, death: PedDeath, rng: &mut PedRng) {
         self.health = self.health.saturating_sub(damage);
-        if self.health == 0 && self.dead_timer == 0 {
-            self.dead_timer = PED_BODY_TIME;
+        if self.health == 0 {
+            self.die(death, rng);
         }
+    }
+
+    /// Kill the ped and leave its body on the ground.
+    ///
+    /// `Char::UpdateDead_552E90` runs once, when the ped dies: the body is
+    /// one of the three lying poses for a kill and the charred corpse for
+    /// an electrocution (`gRng.get_int(3)` for the pose), and the body
+    /// stays for `PED_BODY_TIME` ticks.  A ped that is already dead keeps
+    /// the body it has.
+    pub(super) fn die(&mut self, death: PedDeath, rng: &mut PedRng) {
+        if self.dead_timer > 0 {
+            return;
+        }
+        self.health = 0;
+        self.dead_timer = PED_BODY_TIME;
+        self.corpse = Some(Corpse::of_death(death, rng));
     }
 
     /// The animation the ped is showing.
     ///
     /// The state of the ped picks the animation (`Char_Anim_state`): the
     /// state 4 is the run, the state 7 stands still and everything else
-    /// walks.  A dead ped shows the body - the first walking frame.
+    /// walks.  A dead ped does not animate at all: the frame it shows is
+    /// its body, one of the [`Corpse`] poses
+    /// (`Char::UpdateDead_552E90`), which `PedSpriteSet::frame` gives.
     pub(super) fn animation(&self) -> PedAnimation {
         if self.dead_timer > 0 {
             return PedAnimation::Walking;
@@ -706,7 +852,8 @@ impl Ped {
 
     /// The index of the frame the ped is showing.
     ///
-    /// The dead ped shows the first walking frame - the body on the ground.
+    /// The dead ped does not walk any more, so its index is 0; the body of
+    /// a dead ped is one frame, which [`PedSpriteSet::frame`] gives.
     pub(super) fn frame_index(&self) -> usize {
         if self.dead_timer > 0 {
             0
@@ -908,11 +1055,7 @@ impl MapRenderer {
             // The water is an instant death: the health goes to zero, so the
             // body is left behind like after every other death
             // (`PED_BODY_TIME`).
-            let ped = &mut self.peds[index];
-            ped.health = 0;
-            if ped.dead_timer == 0 {
-                ped.dead_timer = PED_BODY_TIME;
-            }
+            self.peds[index].die(PedDeath::Killed, &mut self.ped_rng);
         }
 
         // Collect ped positions before moving any of them, so that the
@@ -1504,6 +1647,7 @@ impl MapRenderer {
             shock: 0,
             bus_stop: None,
             dead_timer: 0,
+            corpse: None,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
@@ -1572,6 +1716,7 @@ impl MapRenderer {
             shock: 0,
             bus_stop: None,
             dead_timer: 0,
+            corpse: None,
             anim: FrameAnim::new(),
             // The driver runs (`Char::field_10_char_state`: 4 = run).
             state: 4,
@@ -1614,6 +1759,7 @@ impl MapRenderer {
             shock: 0,
             bus_stop: None,
             dead_timer: 0,
+            corpse: None,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
@@ -1640,6 +1786,7 @@ impl MapRenderer {
                 shock: 0,
                 bus_stop: None,
                 dead_timer: 0,
+                corpse: None,
                 anim: FrameAnim::new(),
                 state: 1,
                 timer: self.ped_rng.int(400),
@@ -1716,8 +1863,7 @@ impl MapRenderer {
     /// and the drawing always use the same picture.
     pub(super) fn ped_sprite(&self, ped: &Ped) -> Option<&StySprite> {
         let set = self.ped_sprites.get(&(ped.graphic, ped.remap))?;
-        let (frames, index) = set.frames(ped);
-        frames.get(index).map(|frame| &frame.sprite)
+        set.frame(ped).map(|frame| &frame.sprite)
     }
 
     /// Draw the pedestrians of block layer `layer`.
@@ -1748,8 +1894,7 @@ impl MapRenderer {
             let Some(set) = ped_sprites.get_mut(&(ped.graphic, ped.remap)) else {
                 continue;
             };
-            let (frames, frame_idx) = set.frames_mut(ped);
-            let Some(frame) = frames.get_mut(frame_idx) else {
+            let Some(frame) = set.frame_mut(ped) else {
                 continue;
             };
             let width = frame.sprite.width as usize;

@@ -4,7 +4,7 @@ use super::common::*;
 use crate::renderer::combat::{
     bullet_hit_ped, bullet_hits_wall, bullet_ped_damage, Bullet, BulletHit,
 };
-use crate::renderer::peds::{PedSpriteSet, PED_GRAPHIC_CIVILIAN};
+use crate::renderer::peds::{PedDeath, PedRng, PedSpriteSet, PED_GRAPHIC_CIVILIAN};
 use crate::renderer::player::{PlayerDraw, PlayerFrame, GAME_TICK};
 use crate::renderer::powerups::{PowerUp, POWERUP_DURATION};
 use crate::renderer::*;
@@ -346,11 +346,20 @@ fn a_bullet_that_hits_a_ped_damages_it() {
 
     // Apply damage directly to verify the amount.
     let mut ped = renderer.peds[0].clone();
-    ped.take_damage(bullet_ped_damage(crate::weapons::bullet::MACHINE_GUN));
+    let mut rng = PedRng(7);
+    ped.take_damage(
+        bullet_ped_damage(crate::weapons::bullet::MACHINE_GUN),
+        PedDeath::Killed,
+        &mut rng,
+    );
     assert_eq!(ped.health, 100 - 25, "a machine gun bullet does 25 damage");
 
     // A pistol bullet (model 265) does 50 damage.
-    ped.take_damage(bullet_ped_damage(crate::weapons::bullet::PISTOL));
+    ped.take_damage(
+        bullet_ped_damage(crate::weapons::bullet::PISTOL),
+        PedDeath::Killed,
+        &mut rng,
+    );
     assert_eq!(ped.health, 100 - 25 - 50, "a pistol bullet does 50 damage");
 }
 
@@ -446,6 +455,7 @@ fn only_the_opaque_pixels_of_the_ped_are_solid() {
             })],
             run: Vec::new(),
             standing: Vec::new(),
+            corpses: Vec::new(),
         },
     );
     let ped = &renderer.peds[0];
