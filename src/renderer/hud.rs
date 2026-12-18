@@ -146,17 +146,31 @@ impl MapRenderer {
         }
         let painter = ui.painter_at(screen);
 
-        // The radio station name: at the top left of the screen, so it does
-        // not sit on top of the weapon in the top right corner.
+        // The bars of respect of the gangs, on the top left of the screen
+        // (`Hud_GangRespectBars::DrawGangRespectBars_5CFA70`).
+        self.draw_gang_respect_bars(ui);
+
+        // The radio station name: at the top left of the screen, under the
+        // bars of the gangs, so it does not sit on top of the weapon in the
+        // top right corner and does not cover the arrows of the gangs.
         if let Some(ref name) = self.radio_station_name {
             if self.radio_station_timer > 0.0 {
                 let style = self.hud_style(
                     RADIO_NAME_HEIGHT,
                     egui::Color32::from_rgb(90, 150, 255), // Same color as armour bar
                 );
+                let rows = self
+                    .gangs
+                    .all()
+                    .iter()
+                    .filter(|gang| gang.kill_respect > 0)
+                    .count() as f32;
                 self.hud_font.draw_text(
                     &painter,
-                    egui::pos2(screen.left() + 18.0, screen.top() + 4.0),
+                    egui::pos2(
+                        screen.left() + 18.0,
+                        screen.top() + 4.0 + rows * super::gang_hud::GANG_ROW_HEIGHT,
+                    ),
                     egui::Align2::LEFT_TOP,
                     name,
                     &style,

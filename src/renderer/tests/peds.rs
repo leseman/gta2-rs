@@ -942,6 +942,7 @@ fn the_members_of_a_gang_walk_in_the_zone_of_their_gang() {
         kill_respect: 1,
         car_model: 37,
         car_remap: 15,
+        respect: 0,
     };
     // The gang of the zone is the yakuza of the script of `wil`.
     renderer.set_gangs(crate::gangs::Gangs::of_list(vec![gang]));

@@ -51,6 +51,7 @@ mod car_standing;
 mod car_sweep;
 mod combat;
 mod electric;
+mod gang_hud;
 mod hud;
 mod lighting;
 mod mesh;
@@ -308,6 +309,11 @@ pub struct MapRenderer {
     /// sprites (`Hud_PlayerStats::DrawAmmo_5D6060` draws the user sprite
     /// `weapon + 85`).
     pub(in crate::renderer) weapon_icons: Vec<Option<WeaponIcon>>,
+    /// The figures of the HUD that are not the weapons: the arrows of the
+    /// gangs and the segments of the bars of respect, decoded from the user
+    /// sprites of the style file (`Hud_GangRespectBars::
+    /// DrawGangRespectBars_5CFA70`).
+    pub(in crate::renderer) hud_figures: Vec<Option<WeaponIcon>>,
     /// The bullets in flight.
     pub(in crate::renderer) bullets: Vec<Bullet>,
     /// The objects the player threw (the molotov, the grenade).
@@ -618,6 +624,7 @@ impl MapRenderer {
             weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
                 .map(|_| None)
                 .collect(),
+            hud_figures: Vec::new(),
             bullets: Vec::new(),
             thrown: Vec::new(),
             explosions: Vec::new(),
@@ -2063,6 +2070,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
             .map(|_| None)
             .collect(),
+        hud_figures: Vec::new(),
         bullets: Vec::new(),
         thrown: Vec::new(),
         explosions: Vec::new(),

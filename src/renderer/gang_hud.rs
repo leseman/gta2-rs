@@ -1,0 +1,279 @@
+//! The gang respect bars of the HUD, on the top left of the screen.
+//!
+//! `Hud_GangRespectBars::DrawGangRespectBars_5CFA70` (reG2
+//! `Source/Hud.cpp:305`) draws one row for every gang of the level that has
+//! a respect change (`GangPool::FirstGang` skips the gangs without
+//! `mKillRespectChange`), from the top of the screen downwards:
+//!
+//! | the part | the user sprite | the place |
+//! |---|---|---|
+//! | the arrow of the gang | `arrow_colour + 64` | (16, ypos + 2) |
+//! | the bar | `arrow_colour + 71` | (64, ypos + 1) |
+//! | the empty bar | `arrow_colour + 78` | (64, ypos + 2) |
+//! | the positive segments | `arrow_colour + 71` | x = 69, 74, 79, 84 |
+//! | the negative segments | `arrow_colour + 71` | x = 59, 54, 49, 44 |
+//! | the plus sign | `2 * arrow_colour + 51` | x = 93 |
+//! | the minus sign | `2 * arrow_colour + 50` | x = 34 |
+//! | the green mission respect | 46 | (64, ypos + 9) |
+//! | the yellow mission respect | 47 | (74, ypos + 9) |
+//! | the red mission respect | 48 | (84, ypos + 9) |
+//!
+//! A segment is drawn for every twenty of respect: the four segments of the
+//! positive side stand for 20, 40, 60 and 80 (`for (s32 i = 69; i <= 84 &&
+//! respect_i >= curr_bar_respect; i += 5)`), and the four of the negative
+//! side for -20, -40, -60 and -80.  The plus sign is drawn while the
+//! respect is not negative and the minus sign while it is, and both of them
+//! blink when the respect is at the end of the bar (100 or -100): the
+//! flashing is a random of the engine (`gpRng->get_cur_rng() & 0xF`).
+//!
+//! The engine draws the figures with `DrawFigureScaled` in the
+//! resolution of the game (the user sprites are 32x32 pixels and the HUD
+//! scale puts them at their place); the rebuild draws them with the same
+//! user sprites at the same place in the pixels of the screen.
+
+use super::*;
+
+/// The sprite of the user section that holds the arrow of a gang.
+///
+/// `Hud_GangRespectBars::DrawGangRespectBars_5CFA70` uses `arrow_colour +
+/// 64`, where `arrow_colour` is `pGang->mArrowColour - 1`: the arrow of the
+/// first colour of the game is the sprite 64, the one of the second the 65
+/// and so on.  The arrows of the game are 40x40 pixels, the segments of the
+/// bar 8x8.
+const GANG_ARROW_SPRITE: usize = 64;
+
+/// The sprite that holds a segment of the bar of respect.
+const GANG_BAR_SPRITE: usize = 71;
+
+/// The sprite that holds the empty bar behind the segments.
+const GANG_EMPTY_BAR_SPRITE: usize = 78;
+
+/// The sprite of the plus sign (the respect is not negative).
+const GANG_PLUS_SPRITE: usize = 51;
+
+/// The sprite of the minus sign (the respect is negative).
+const GANG_MINUS_SPRITE: usize = 50;
+
+/// The green sign of the respect of the mission of a gang.
+const GANG_MISSION_GREEN_SPRITE: usize = 46;
+
+/// The yellow sign of the respect of the mission of a gang.
+const GANG_MISSION_YELLOW_SPRITE: usize = 47;
+
+/// The red sign of the respect of the mission of a gang.
+const GANG_MISSION_RED_SPRITE: usize = 48;
+
+/// The height of a row of the bars of respect, in the pixels of the screen.
+///
+/// The engine steps `ypos` by 27 after every gang; the user sprites are
+/// 32x32 pixels and the HUD scale of the engine draws them a little
+/// smaller, so the rows are 27 pixels apart in the pixels of the screen.
+pub(super) const GANG_ROW_HEIGHT: f32 = 27.0;
+
+/// The left edge of the column of the bars, in the pixels of the screen.
+///
+/// Every place below is the place of the engine, taken from this edge: the
+/// arrow sits at the x 16 of the engine, the bar at 64 and the plus sign
+/// at 93.
+pub(super) const GANG_LEFT: f32 = 16.0;
+
+/// The x of the first segment of the positive side of the bar, from
+/// [`GANG_LEFT`] (`DrawGangRespectBars`: the engine's 69 - 16).
+pub(super) const GANG_POSITIVE_FIRST: f32 = 53.0;
+
+/// The x of the first segment of the negative side of the bar, from
+/// [`GANG_LEFT`] (the engine's 59 - 16).
+pub(super) const GANG_NEGATIVE_FIRST: f32 = 43.0;
+
+/// The distance between two segments of the bar, in the pixels of the
+/// screen.
+pub(super) const GANG_SEGMENT_STEP: f32 = 5.0;
+
+/// The x of the yellow sign of the respect of the mission of a gang, from
+/// [`GANG_LEFT`] (the engine's 74 - 16).
+const GANG_MISSION_YELLOW_X: f32 = 58.0;
+
+/// The x of the red sign of the respect of the mission of a gang, from
+/// [`GANG_LEFT`] (the engine's 84 - 16).
+const GANG_MISSION_RED_X: f32 = 68.0;
+
+/// The respect of the mission of a gang: the green sign.
+pub(super) const GANG_MISSION_RESPECT: i8 = -19;
+
+/// The respect of the mission of a gang: the yellow sign.
+pub(super) const GANG_MISSION_MORE_RESPECT: i8 = 40;
+
+/// The respect of the mission of a gang: the red sign.
+pub(super) const GANG_MISSION_MOST_RESPECT: i8 = 80;
+
+impl MapRenderer {
+    /// Draw the bars of respect of the gangs on the top left of the screen.
+    ///
+    /// `Hud_GangRespectBars::DrawGangRespectBars_5CFA70`: one row for every
+    /// gang that has a respect change, the arrow of the gang and the bar of
+    /// the respect with its segments, the plus or the minus sign and the
+    /// signs of the respect of the missions of the gang.
+    pub fn draw_gang_respect_bars(&mut self, ui: &egui::Ui) {
+        let screen = self.screen_rect();
+        if screen.width() < 1.0 || screen.height() < 1.0 {
+            return;
+        }
+        let painter = ui.painter_at(screen);
+        let left = screen.left() + GANG_LEFT;
+        // The flashing of the plus and the minus sign at the end of the bar
+        // (`gpRng->get_cur_rng() & 0xF > 7u`).
+        let flashing = self.ped_rng.next() & 0xF > 7;
+        let mut y = screen.top() + 11.0;
+        let gangs: Vec<(u8, i8)> = self
+            .gangs
+            .all()
+            .iter()
+            .filter(|gang| gang.kill_respect > 0)
+            .map(|gang| (gang.arrow_colour, gang.respect))
+            .collect();
+        for (arrow_colour, respect) in gangs {
+            // `GangPool::FirstGang_4BECA0`: a gang without a respect
+            // change is not a gang of the pager (they are filtered out).
+            let colour = arrow_colour.saturating_sub(1);
+            // The arrow of the gang.
+            self.draw_user_sprite(&painter, GANG_ARROW_SPRITE + colour as usize, left, y + 2.0);
+            // The empty bar behind the segments.
+            self.draw_user_sprite(
+                &painter,
+                GANG_EMPTY_BAR_SPRITE + colour as usize,
+                left + 48.0,
+                y + 2.0,
+            );
+            self.draw_user_sprite(
+                &painter,
+                GANG_BAR_SPRITE + colour as usize,
+                left + 48.0,
+                y + 1.0,
+            );
+            // The segments of the respect: one for every twenty, to the
+            // right of the bar (`for (s32 i = 69; i <= 84 && respect_i >=
+            // curr_bar_respect; i += 5)`).
+            let mut segment = GANG_POSITIVE_FIRST;
+            for value in [20, 40, 60, 80] {
+                if respect >= value {
+                    self.draw_user_sprite(
+                        &painter,
+                        GANG_BAR_SPRITE + colour as usize,
+                        left + segment,
+                        y + 1.0,
+                    );
+                }
+                segment += GANG_SEGMENT_STEP;
+            }
+            // The segments of the negative respect: to the left of the bar
+            // (`for (s32 j = 59; j >= 44 && respect_i <= curr_bar_respect;
+            // j -= 5)`).
+            let mut segment = GANG_NEGATIVE_FIRST;
+            for value in [-20, -40, -60, -80] {
+                if respect <= value {
+                    self.draw_user_sprite(
+                        &painter,
+                        GANG_BAR_SPRITE + colour as usize,
+                        left + segment,
+                        y + 1.0,
+                    );
+                }
+                segment -= GANG_SEGMENT_STEP;
+            }
+            // The plus or the minus sign.
+            if respect < crate::gangs::HOSTILE_RESPECT {
+                if respect > -100 || !flashing {
+                    self.draw_user_sprite(
+                        &painter,
+                        2 * colour as usize + GANG_MINUS_SPRITE,
+                        left + 18.0,
+                        y + 1.0,
+                    );
+                }
+            } else if respect < 100 || !flashing {
+                self.draw_user_sprite(
+                    &painter,
+                    2 * colour as usize + GANG_PLUS_SPRITE,
+                    left + 77.0,
+                    y + 1.0,
+                );
+            }
+            // The signs of the respect of the missions of the gang.
+            if respect >= GANG_MISSION_RESPECT {
+                self.draw_user_sprite(&painter, GANG_MISSION_GREEN_SPRITE, left + 48.0, y + 9.0);
+            }
+            if respect >= GANG_MISSION_MORE_RESPECT {
+                self.draw_user_sprite(
+                    &painter,
+                    GANG_MISSION_YELLOW_SPRITE,
+                    left + GANG_MISSION_YELLOW_X,
+                    y + 9.0,
+                );
+            }
+            if respect >= GANG_MISSION_MOST_RESPECT {
+                self.draw_user_sprite(
+                    &painter,
+                    GANG_MISSION_RED_SPRITE,
+                    left + GANG_MISSION_RED_X,
+                    y + 9.0,
+                );
+            }
+            y += GANG_ROW_HEIGHT;
+        }
+    }
+
+    /// Draw one of the figures of the HUD (a user sprite) at (x, y).
+    ///
+    /// The figures are the user sprites of the style file of the city
+    /// (`sprite_types_enum::user_6`), the same the weapon icons of the HUD
+    /// come from.  A figure that is not in the style file is skipped: the
+    /// HUD of the city is drawn without it.
+    fn draw_user_sprite(&mut self, painter: &egui::Painter, index: usize, x: f32, y: f32) {
+        while index >= self.hud_figures.len() {
+            self.hud_figures.push(None);
+        }
+        if self.hud_figures[index].is_none() {
+            let Some(bases) = self.sty_file.sprite_graphic_bases() else {
+                return;
+            };
+            let Some(sprite) = self.sty_file.parse_sprite(
+                &self.pal_data,
+                bases[4] as usize + index,
+                crate::sty::SpritePalette::Own,
+            ) else {
+                return;
+            };
+            self.hud_figures[index] = Some(WeaponIcon {
+                sprite,
+                texture: None,
+            });
+        }
+        let Some(figure) = self.hud_figures[index].as_mut() else {
+            return;
+        };
+        if figure.texture.is_none() {
+            let width = figure.sprite.width as usize;
+            let height = figure.sprite.height as usize;
+            if width == 0 || height == 0 {
+                return;
+            }
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([width, height], &figure.sprite.pixels);
+            figure.texture = Some(painter.ctx().load_texture(
+                "hud_figure",
+                image,
+                egui::TextureOptions::NEAREST,
+            ));
+        }
+        let Some(texture) = figure.texture.as_ref().map(|t| t.id()) else {
+            return;
+        };
+        let size = egui::vec2(figure.sprite.width as f32, figure.sprite.height as f32);
+        painter.image(
+            texture,
+            egui::Rect::from_min_size(egui::pos2(x, y), size),
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+    }
+}

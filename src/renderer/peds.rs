@@ -4,6 +4,7 @@
 //! the view, walk the pavements, avoid each other and the cars, and can be
 //! pushed aside by the player.
 
+use super::combat::{shot_hits_wall, Throw};
 use super::mesh::{draw_flat_sprite, sprite_layer};
 use super::player::{
     FrameAnim, PlayerFrame, RUN_FRAMES, RUN_FRAME_DELAY, STANDING_FRAMES, STANDING_FRAME_DELAY,
@@ -11,6 +12,7 @@ use super::player::{
 };
 use super::traffic::ParkedCarSprite;
 use super::*;
+use crate::weapons::Firing;
 
 /// The maximum number of dummies on the map
 /// (`PedManager::field_0_max_dummy_chars`).
@@ -297,6 +299,31 @@ pub(super) const PED_REPULSION_SPEED: f32 = 1.0 / 32.0;
 /// The ticks a repulsion lasts (`Char::field_6A_repulsion_timer` = 4).
 pub(super) const PED_REPULSION_TIME: u32 = 4;
 
+/// How far a gang member searches for the player it is angry about, in
+/// tiles.
+///
+/// The engine gives the members of a gang the threat search
+/// `threat_search_enum::line_of_sight_1` (`Char_Pool.cpp:916`): they see
+/// the player when a wall does not stand between the two.  The distance is
+/// a choice of the rebuild, so that a gang does not shoot at the player
+/// over the whole map.
+pub(super) const GANG_ATTACK_RANGE: f32 = 12.0;
+
+/// The ticks a gang member keeps hunting the player before it may choose a
+/// new behaviour (`Ped::set_objective_timer`).
+///
+/// The hunt itself lasts while the player stays in the line of sight of the
+/// ped, so this is only the longest the ped walks without a new decision.
+pub(super) const GANG_CHASE_TICKS: u32 = 30;
+
+/// The ticks between two throws of a gang member.
+///
+/// The engine lets the reload of the thrown weapon decide
+/// (`Weapon::field_2_reload_timer`, 4 ticks for the player's
+/// `ChuckThrowable_5E34B0`); the rebuild gives the ped a slower rhythm so
+/// that the molotovs and the grenades of a gang are not a wall of fire.
+pub(super) const GANG_THROW_DELAY: u32 = 40;
+
 /// A pedestrian walking around the map (`Ped` + `Char`).
 ///
 /// This is the dummy half of the engine's pedestrians: it walks, stands and
@@ -366,6 +393,24 @@ pub(super) struct Ped {
     /// The driver of a car that the player took runs away from the car.
     /// The field is `None` for an ordinary pedestrian.
     pub(super) flee_from: Option<(f32, f32)>,
+    /// The gang the ped belongs to (`Ped::mpGang`); `None` for a ped that
+    /// is not a member of a gang.
+    ///
+    /// The respect of that gang for the player decides whether the ped
+    /// hunts the player down (`Gang::IsRespectNegativeForPlayer_4BEF10`).
+    pub(super) gang: Option<String>,
+    /// The weapon the ped carries (`Ped::mSelectedWeapon`): the
+    /// [`crate::weapons::WeaponType`] number the gang gave it at its spawn
+    /// (`Char_Pool.cpp`: `ForceWeapon(mpGang->GetCurrentWeapon())`).
+    ///
+    /// `None` when the gang carries no weapon of the game; the engine
+    /// hands every gang member a pistol on top of the weapon of its gang
+    /// (`GiveWeapon(weapon_type::pistol)`), so the members of the almas of
+    /// `ste`, whose weapon number is none, still carry one.
+    pub(super) weapon: Option<u8>,
+    /// The ticks until the ped shoots again
+    /// (`Weapon::field_2_reload_timer` of the weapon in its hands).
+    pub(super) fire_timer: u32,
 }
 
 /// The animation frames of one ped sprite set and remap.
@@ -878,6 +923,14 @@ impl MapRenderer {
         // Peds to push out of the way after the movement loop, since we
         // cannot mutably borrow `self.peds` while iterating it.
         let mut pushes: Vec<(usize, f32)> = Vec::new();
+        // The gangs that are angry about the player
+        // (`Gang::IsRespectNegativeForPlayer_4BEF10`): their members hunt
+        // the player down and shoot at him.
+        let hostile = self.gangs.hostile_names();
+        // The shots and the throws the gang members of this tick make.  They
+        // are spawned after the walk, because the walk borrows the peds.
+        let mut gang_shots: Vec<(crate::weapons::Shot, f32, f32, f32)> = Vec::new();
+        let mut gang_throws: Vec<(Throw, f32, f32, f32, f32)> = Vec::new();
         for (ped_index, ped) in self.peds.iter_mut().enumerate() {
             // A dead ped stays on the ground as a body; its body timer counts
             // down until it is removed.  It does not animate, move, or
@@ -927,6 +980,126 @@ impl MapRenderer {
                 ped.y += cos * step;
                 continue;
             }
+            // A member of a gang that is angry about the player hunts him
+            // down and shoots at him: `Ped::Occupation_AI` gives the
+            // occupation `armed_gang_member_19` the objective
+            // `kill_char_on_foot_20` when `Ped::IsPedAThreat_465D00` sees
+            // the respect of the gang of the ped under
+            // [`super::gangs::HOSTILE_RESPECT`]
+            // (`Gang::IsRespectNegativeForPlayer_4BEF10`), and
+            // `Ped::ManageWeapon_46F390` pulls the trigger of its weapon.
+            // The engine searches for the player in a line of sight
+            // (`threat_search_enum::line_of_sight_1`), so a wall between the
+            // two ends the hunt.
+            let chasing = ped
+                .gang
+                .as_ref()
+                .is_some_and(|name| hostile.iter().any(|gang| gang == name))
+                && self.player.as_ref().is_some_and(|player| {
+                    let distance = ((ped.x - player.x).powi(2) + (ped.y - player.y).powi(2)).sqrt();
+                    distance <= GANG_ATTACK_RANGE
+                        && (ped.z - player.z).abs() < 1.0
+                        && !shot_hits_wall(
+                            map,
+                            ped.x,
+                            ped.y,
+                            player.x,
+                            player.y,
+                            crate::map::collision_level(ped.z),
+                        )
+                });
+            if chasing {
+                let player = self.player.as_ref().expect("the player is there");
+                let (px, py) = (player.x, player.y);
+                ped.state = 4; // the run
+                ped.angle = angle_between((ped.x, ped.y), (px, py));
+                // The ped does not choose a new behaviour while it hunts
+                // (`Ped::set_objective_timer`).
+                ped.timer = GANG_CHASE_TICKS;
+                // `Ped::ManageWeapon_46F390`: the ped shoots at the player
+                // when the reload of its weapon is over
+                // (`Weapon::field_2_reload_timer`).
+                if ped.fire_timer > 0 {
+                    ped.fire_timer -= 1;
+                } else if let Some(weapon) = ped.weapon {
+                    // `Ped::ApplyAimJitter_46F1E0` with
+                    // `ped_fire_mode::random_shots_0`, the mode of the gang
+                    // members: a shot is skipped now and then, and the aim
+                    // wanders by up to 16 degrees.
+                    let jitter = self.ped_rng.int(5) as i32;
+                    let mut aim = ped.angle;
+                    if jitter == 1 {
+                        aim -= 10.0;
+                    } else if jitter == 2 {
+                        aim += 10.0;
+                    } else if jitter == 3 {
+                        aim -= 16.0;
+                    } else if jitter == 4 {
+                        aim += 16.0;
+                    }
+                    let aim = aim.rem_euclid(360.0);
+                    // The shot of the engine (`Weapon::pull_trigger_5E3670`
+                    // of the weapon of the ped).
+                    let firing = crate::weapons::WeaponType::from_index(weapon)
+                        .and_then(|kind| kind.firing());
+                    match firing {
+                        Some(Firing::Bullets {
+                            model,
+                            muzzle,
+                            reload,
+                            ..
+                        }) => {
+                            let (sin, cos) = aim.to_radians().sin_cos();
+                            gang_shots.push((
+                                crate::weapons::Shot {
+                                    model,
+                                    angle: aim,
+                                    muzzle,
+                                },
+                                ped.x + sin * muzzle,
+                                ped.y + cos * muzzle,
+                                ped.z,
+                            ));
+                            ped.fire_timer = reload as u32;
+                        }
+                        // The throwables leave the hand half a tile above the
+                        // feet (`Weapon::ChuckThrowable_5E34B0`); the engine
+                        // throws them with the strength of a full charge,
+                        // which is what the rebuild does here.
+                        Some(Firing::Thrown { model, grenade }) => {
+                            let charge = crate::weapons::THROW_IN_HAND_CHARGE;
+                            gang_throws.push((
+                                Throw {
+                                    model,
+                                    speed: crate::weapons::throw_speed(
+                                        grenade,
+                                        crate::weapons::throw_strength(charge),
+                                    ),
+                                    fuse: if grenade {
+                                        crate::weapons::throw_fuse(charge)
+                                    } else {
+                                        0
+                                    },
+                                    grenade,
+                                },
+                                ped.x,
+                                ped.y,
+                                ped.z + 0.5,
+                                aim,
+                            ));
+                            ped.fire_timer = GANG_THROW_DELAY;
+                        }
+                        // The electro gun beams at the peds around the
+                        // player; a gang member that carries one hunts the
+                        // player without shooting at him.
+                        _ => {}
+                    }
+                }
+                // The walk below moves the ped: at the run speed, to the
+                // player, and it does not wander while it hunts.
+            } else if ped.fire_timer > 0 {
+                ped.fire_timer -= 1;
+            }
             // The driver of a car that the player took runs away from the
             // car (`threat_reaction_enum::run_away_3`).  He runs until he is
             // far enough from the car, and then he walks like every other
@@ -955,8 +1128,9 @@ impl MapRenderer {
             // `Char::ApplyRandomRotationJitter_54C6C0`: one tick in 32 turns
             // the ped by up to 45 degrees, which makes it wander instead of
             // walking in a straight line.  The jitter alternates direction so
-            // the ped does not spiral off in one direction.
-            if !repelled && self.ped_rng.int(32) > 22 {
+            // the ped does not spiral off in one direction.  A ped that
+            // hunts the player walks straight at him.
+            if !repelled && !chasing && self.ped_rng.int(32) > 22 {
                 let mut jitter = (self.ped_rng.int(16) as f32 - 8.0) * 45.0 / 8.0;
                 if jitter != 0.0 && jitter * ped.jitter > 0.0 {
                     jitter = -jitter;
@@ -1059,6 +1233,14 @@ impl MapRenderer {
         // Apply the deferred repulses now that the movement loop has ended.
         for (index, angle) in pushes {
             set_ped_repulsion(&mut self.peds[index], angle);
+        }
+        // The shots of the gang members of this tick leave their muzzle.
+        for (shot, x, y, z) in gang_shots {
+            self.spawn_ped_bullet(&shot, x, y, z);
+        }
+        // The thrown objects of the gang members leave their hand.
+        for (throw, x, y, z, angle) in gang_throws {
+            self.spawn_thrown(&throw, x, y, z, angle);
         }
 
         // `Ped::StateMachineTick_4626B0`: a dummy that stays off screen for
@@ -1209,20 +1391,35 @@ impl MapRenderer {
         // zone of their gang is, they wear the remap of their gang and the
         // art of the characters; the rednecks are half of them blond.  A tile
         // outside every gang zone gives the ordinary dummy instead.
-        let gang = match kind {
+        //
+        // `k_spawn_gang_member` (`Char_Pool.cpp:281`) also arms them: the
+        // weapon of their gang at that moment (`ForceWeapon(mpGang->
+        // GetCurrentWeapon())`), and every one of them a pistol on top of it
+        // (`GiveWeapon(weapon_type::pistol)`).
+        let (gang, gang_name, gang_weapon) = match kind {
             PedKind::Gang => {
-                let mut remap = self
-                    .gang_at(map, x.floor() as i32, y.floor() as i32)
+                let gang = self.gang_at(map, x.floor() as i32, y.floor() as i32);
+                let name = gang.map(|gang| gang.name.clone());
+                // The engine's gang zone always names a gang of the pool;
+                // the dummy colour is the fallback of the rebuild.
+                let mut remap = name
+                    .as_ref()
+                    .and_then(|name| self.gangs.by_name(name))
                     .map(|gang| gang.remap)
-                    // The engine's gang zone always names a gang of the pool;
-                    // the dummy colour is the fallback of the rebuild.
                     .unwrap_or(PED_REMAP_RED_HEAD_REDNECK);
                 if remap == PED_REMAP_RED_HEAD_REDNECK && self.ped_rng.int(2) == 0 {
                     remap = PED_REMAP_BLOND_HEAD_REDNECK;
                 }
-                Some(remap)
+                // The weapon of the gang, or the pistol every gang member
+                // carries when its gang has no weapon of the game.
+                let weapon = name
+                    .as_ref()
+                    .and_then(|name| self.gangs.by_name(name))
+                    .and_then(|gang| gang.current_weapon())
+                    .unwrap_or(crate::weapons::WeaponType::Pistol as u8);
+                (Some(remap), name, Some(weapon))
             }
-            _ => None,
+            _ => (None, None, None),
         };
         let (graphic, remap, leader) = match kind {
             PedKind::Dummy => match self.dummy_look {
@@ -1315,6 +1512,9 @@ impl MapRenderer {
             repulsion_angle: 0.0,
             offscreen: 1,
             flee_from: None,
+            gang: gang_name,
+            weapon: gang_weapon,
+            fire_timer: 0,
         });
     }
 
@@ -1381,6 +1581,9 @@ impl MapRenderer {
             repulsion_angle: 0.0,
             offscreen: 1,
             flee_from: Some(car),
+            gang: None,
+            weapon: None,
+            fire_timer: 0,
         });
     }
 
@@ -1419,6 +1622,9 @@ impl MapRenderer {
             repulsion_angle: 0.0,
             offscreen: 1,
             flee_from: None,
+            gang: None,
+            weapon: None,
+            fire_timer: 0,
         });
         for i in 0..ELVIS_FOLLOWERS {
             self.peds.push(Ped {
@@ -1442,6 +1648,9 @@ impl MapRenderer {
                 repulsion_angle: 0.0,
                 offscreen: 1,
                 flee_from: None,
+                gang: None,
+                weapon: None,
+                fire_timer: 0,
             });
         }
     }

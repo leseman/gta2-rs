@@ -433,6 +433,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
             .map(|_| None)
             .collect(),
+        hud_figures: Vec::new(),
         bullets: Vec::new(),
         thrown: Vec::new(),
         explosions: Vec::new(),
@@ -606,6 +607,9 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         repulsion_angle: 0.0,
         offscreen: 0,
         flee_from: None,
+        gang: None,
+        weapon: None,
+        fire_timer: 0,
     }
 }
 

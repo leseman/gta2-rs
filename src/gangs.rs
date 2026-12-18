@@ -15,9 +15,15 @@
 //! members walk (`Char_Pool::SpawnPedestrianAt_46E380`) and where its cars
 //! drive (`CarManager::SelectTrafficCarModel_444AB0`).
 //!
-//! What is *not* here: the respect of a gang, its missions, its phone and
-//! the arrows of the HUD (they need the missions and the phones of the
-//! script).
+//! The respect of a gang is the number of the player in the gang: the kills
+//! of the members of a gang make it smaller (`Gang::
+//! ApplyKillRespectChange_4BEF70`), a gang is angry about the player when
+//! the respect is under -19 and its members carry their weapons by the
+//! respect (`Gang::GetCurrentWeapon_4BF0C0`).  The bars of the respect of
+//! the HUD are drawn in `src/renderer/gang_hud.rs`.
+//!
+//! What is *not* here: the missions of a gang and its phone (they need the
+//! mission scripts, which the rebuild does not run).
 
 use crate::map::{GmpMap, GmpZone, GANG_ZONE_TYPE};
 use crate::scr::ScrGangInfo;
@@ -47,6 +53,50 @@ pub struct Gang {
     /// The remap of the cars of the gang (`Gang::mGangCarRemap`); 255 gives
     /// the car its own palette (`SetPaletteSprites_420700`).
     pub car_remap: i16,
+    /// The respect of the gang for the player (`Gang::mRespect[0]`, -100..100).
+    ///
+    /// `Gang::IncrementRespect_4BEE50` and `Gang::DecrementRespect_4BEEA0`
+    /// keep it in those bounds; the gang is angry about the player when the
+    /// respect is under -19 (`Gang::IsRespectNegativeForPlayer_4BEF10`).
+    /// `mHasHighRespect` is set from 80 up (`Hud_GangRespectBars`).
+    pub respect: i8,
+}
+
+impl Gang {
+    /// The weapon the members of the gang carry (`Gang::
+    /// GetCurrentWeapon_4BF0C0`).
+    ///
+    /// The hate weapon at the respect -100, the angry weapon from -60 down
+    /// and the basic weapon above it:
+    ///
+    /// ```text
+    /// if (mRespect[0] == -100) return mHateWeapon;
+    /// if (mRespect[0] > -60) return mBasicWeapon;
+    /// else return mAngryWeapon;
+    /// ```
+    ///
+    /// The hate weapon is for the player the gang hates, the angry weapon
+    /// for the player it is angry about and the basic weapon for every other
+    /// player.  A weapon number the game does not know (the almas of
+    /// `ste` carry the number 28, which is no `weapon_type`) gives a gang
+    /// without a weapon.
+    ///
+    /// Difference with the engine: `GetCurrentWeapon_4BF0C0` also returns
+    /// the basic weapon when the gang is `mAlwaysBasicWeapon`, which
+    /// `Char_Pool.cpp` sets on the first armed member of a gang that
+    /// spawns; after that the gang never reaches its angry or its hate
+    /// weapon.  The rebuild keeps the weapon of the respect, which is what
+    /// the command of the level script means.
+    pub fn current_weapon(&self) -> Option<u8> {
+        let weapon = if self.respect == -100 {
+            self.weapons[2]
+        } else if self.respect > ANGRY_RESPECT {
+            self.weapons[0]
+        } else {
+            self.weapons[1]
+        };
+        crate::weapons::WeaponType::from_index(weapon).map(|_| weapon)
+    }
 }
 
 /// The gangs of the level.
@@ -84,6 +134,7 @@ impl Gangs {
                 kill_respect: 0,
                 car_model: 0,
                 car_remap: 0,
+                respect: 0,
             });
         }
         // The info of the script: the command names the gang by the index of
@@ -117,6 +168,13 @@ impl Gangs {
             .find(|gang| gang.name.eq_ignore_ascii_case(name))
     }
 
+    /// The gang with the given name, ready to be changed.
+    pub fn by_name_mut(&mut self, name: &str) -> Option<&mut Gang> {
+        self.0
+            .iter_mut()
+            .find(|gang| gang.name.eq_ignore_ascii_case(name))
+    }
+
     /// The gang of the zone at the tile (`Map_0x370::GetGangAtCoords_4DFB50`).
     ///
     /// The zone of the type [`GANG_ZONE_TYPE`] at the tile names the gang;
@@ -125,7 +183,72 @@ impl Gangs {
         let zone = map.zone_of_type_at(x, y, GANG_ZONE_TYPE)?;
         self.by_name(&zone.name)
     }
+
+    /// The player killed `kills` members of a gang (`Gang::
+    /// ApplyKillRespectChange_4BEF70`).
+    ///
+    /// `Ped::ApplyGangRespectForKill_46F680` gives five for a member that
+    /// was shot down and one for a member that was run over by a car; the
+    /// respect of the gang goes down by `kills * mKillRespectChange` and the
+    /// other gangs go up by `kills * mGangKillReaction` - the reactions come
+    /// from the mission scripts, which the rebuild does not run, so only the
+    /// gang of the victim loses respect here.  A gang whose
+    /// `mKillRespectChange` is zero (the police and the almas of `ste`) is
+    /// never angry about the player for a kill.
+    pub fn apply_kill(&mut self, gang_name: &str, kills: i8) {
+        let Some(gang) = self.0.iter_mut().find(|gang| gang.name == gang_name) else {
+            return;
+        };
+        if gang.kill_respect == 0 {
+            return;
+        }
+        // `Gang::DecrementRespect_4BEEA0`: the respect never goes under -100.
+        gang.respect = gang
+            .respect
+            .saturating_sub(kills.saturating_mul(gang.kill_respect))
+            .max(-100);
+    }
+
+    /// Whether the gang is angry about the player (`Gang::
+    /// IsRespectNegativeForPlayer_4BEF10`: respect < -19).
+    pub fn is_hostile(&self, name: &str) -> bool {
+        self.by_name(name)
+            .is_some_and(|gang| gang.respect <= HOSTILE_RESPECT)
+    }
+
+    /// The names of the gangs that are angry about the player.
+    ///
+    /// `Gang::IsRespectNegativeForPlayer_4BEF10` over every gang of the
+    /// pool; the members of those gangs hunt the player down
+    /// (`Ped::IsPedAThreat_465D00`).
+    pub fn hostile_names(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|gang| gang.respect <= HOSTILE_RESPECT)
+            .map(|gang| gang.name.clone())
+            .collect()
+    }
 }
+
+/// The respect under which a gang is angry about the player
+/// (`Gang::IsRespectNegativeForPlayer_4BEF10`).
+pub const HOSTILE_RESPECT: i8 = -19;
+
+/// The respect under which a gang carries its angry weapon instead of its
+/// basic one (`Gang::GetCurrentWeapon_4BF0C0`: `mRespect[0] > -60`).
+pub const ANGRY_RESPECT: i8 = -60;
+
+/// The respect at which a gang carries its hate weapon
+/// (`Gang::GetCurrentWeapon_4BF0C0`: `mRespect[0] == -100`).
+pub const HATE_RESPECT: i8 = -100;
+
+/// The respect a kill of a member of a gang costs the player when he shot
+/// him down (`Ped::ApplyGangRespectForKill_46F680`).
+pub const KILL_RESPECT_SHOT: i8 = 5;
+
+/// The respect a kill of a member of a gang costs the player when he ran
+/// him over with a car (`Ped::ApplyGangRespectForKill_46F680`).
+pub const KILL_RESPECT_RUN_OVER: i8 = 1;
 
 #[cfg(test)]
 mod tests {
@@ -200,5 +323,103 @@ mod tests {
         for name in ["yakuzagang", "zaibatsugang", "looniegang"] {
             assert!(zones.contains(&name), "wil: a zone of the {name}");
         }
+    }
+
+    /// The weapon of a gang follows its respect (`Gang::
+    /// GetCurrentWeapon_4BF0C0`).
+    ///
+    /// The rednecks of `ste` carry the pistol normally, the machine gun
+    /// while they are angry and the molotov when they hate the player.
+    #[test]
+    fn the_weapon_of_a_gang_follows_its_respect() {
+        // `SET_GANG_INFO` of the rednecks of `ste`.
+        let mut gang = Gang {
+            name: "redngang".to_string(),
+            remap: 5,
+            weapons: [0, 1, 4],
+            arrow_colour: 4,
+            kill_respect: 1,
+            car_model: 41,
+            car_remap: 3,
+            respect: 0,
+        };
+        assert_eq!(gang.current_weapon(), Some(0), "the basic weapon");
+        // `Gang::GetCurrentWeapon_4BF0C0`: the angry weapon from -60 down.
+        gang.respect = -60;
+        assert_eq!(gang.current_weapon(), Some(1), "the angry weapon");
+        gang.respect = -59;
+        assert_eq!(gang.current_weapon(), Some(0), "the basic weapon");
+        // The hate weapon at -100.
+        gang.respect = -100;
+        assert_eq!(gang.current_weapon(), Some(4), "the hate weapon");
+        gang.respect = -99;
+        assert_eq!(gang.current_weapon(), Some(1), "still the angry weapon");
+        // The almas of `ste` carry the number 28, which is no weapon of the
+        // game, so they have none.
+        let almas = Gang {
+            name: "almagang".to_string(),
+            remap: 22,
+            weapons: [28, 28, 28],
+            arrow_colour: 3,
+            kill_respect: 0,
+            car_model: 70,
+            car_remap: 0,
+            respect: 0,
+        };
+        assert_eq!(almas.current_weapon(), None, "no weapon of the game");
+    }
+
+    /// A kill of a member of a gang costs its respect
+    /// (`Gang::ApplyKillRespectChange_4BEF70`).
+    #[test]
+    fn a_kill_costs_the_respect_of_the_gang() {
+        let mut gangs = Gangs::of_list(vec![
+            Gang {
+                name: "yakuzagang".to_string(),
+                remap: 13,
+                weapons: [0; 3],
+                arrow_colour: 2,
+                kill_respect: 1,
+                car_model: 37,
+                car_remap: 15,
+                respect: 0,
+            },
+            // The police of `ste`: a kill of a cop costs no respect.
+            Gang {
+                name: "poligang".to_string(),
+                remap: 0,
+                weapons: [0; 3],
+                arrow_colour: 3,
+                kill_respect: 0,
+                car_model: 70,
+                car_remap: 0,
+                respect: 0,
+            },
+        ]);
+        // A member that was shot down costs five (`Ped::
+        // ApplyGangRespectForKill_46F680`).
+        gangs.apply_kill("yakuzagang", KILL_RESPECT_SHOT);
+        assert_eq!(gangs.by_name("yakuzagang").unwrap().respect, -5);
+        gangs.apply_kill("yakuzagang", KILL_RESPECT_RUN_OVER);
+        assert_eq!(gangs.by_name("yakuzagang").unwrap().respect, -6);
+        // The respect never goes under -100 (`Gang::DecrementRespect_4BEEA0`).
+        for _ in 0..40 {
+            gangs.apply_kill("yakuzagang", KILL_RESPECT_SHOT);
+        }
+        assert_eq!(gangs.by_name("yakuzagang").unwrap().respect, -100);
+        assert_eq!(
+            gangs.by_name("poligang").unwrap().respect,
+            0,
+            "the police keep their respect"
+        );
+        // The gang is angry from -19 (`Gang::IsRespectNegativeForPlayer_4BEF10`).
+        assert!(gangs.is_hostile("yakuzagang"), "the yakuza are angry");
+        assert_eq!(gangs.hostile_names(), vec!["yakuzagang".to_string()]);
+        let mut angry = gangs.clone();
+        angry.by_name_mut("yakuzagang").unwrap().respect = HOSTILE_RESPECT;
+        assert!(angry.is_hostile("yakuzagang"), "-19 is still angry");
+        let mut calm = gangs.clone();
+        calm.by_name_mut("yakuzagang").unwrap().respect = HOSTILE_RESPECT + 1;
+        assert!(!calm.is_hostile("yakuzagang"), "-18 is friendly again");
     }
 }

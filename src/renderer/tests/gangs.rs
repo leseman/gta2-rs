@@ -1,0 +1,255 @@
+//! The tests of the gangs: the respect, the weapons of its members and
+//! the bars of the HUD.
+
+use super::common::*;
+use crate::gangs::{Gang, Gangs, HOSTILE_RESPECT};
+use crate::renderer::peds::{PedKind, PED_GRAPHIC_CIVILIAN};
+use crate::renderer::*;
+
+/// The yakuza of `wil` as their script gives them: the remap 13, the
+/// pistol (the weapon 0) at every level of respect and the respect change
+/// of one.
+fn yakuza() -> Gang {
+    Gang {
+        name: "yakuzagang".to_string(),
+        remap: 13,
+        weapons: [0; 3],
+        arrow_colour: 2,
+        kill_respect: 1,
+        car_model: 37,
+        car_remap: 15,
+        respect: 0,
+    }
+}
+
+/// A member of a gang carries the weapon its respect gives it
+/// (`Char_Pool.cpp`: `ForceWeapon(mpGang->GetCurrentWeapon())`).
+#[test]
+fn a_member_of_a_gang_carries_the_weapon_of_its_respect() {
+    let map = gang_map();
+    let mut renderer = test_renderer_with_sty();
+    // The rednecks of `ste`: pistol, machine gun, molotov.
+    let mut gang = yakuza();
+    gang.name = "redngang".to_string();
+    gang.weapons = [0, 1, 4];
+    renderer.set_gangs(Gangs::of_list(vec![gang]));
+    let mut map = map;
+    // The zone of the map names the gang, so the zone of the test is the
+    // zone of the rednecks.
+    for zone in map.zones.iter_mut() {
+        if zone.zone_type == crate::map::GANG_ZONE_TYPE {
+            zone.name = "redngang".to_string();
+        }
+    }
+
+    renderer.spawn_pedestrian(&map, 128.5, 128.5, 2.0, 0.0);
+    let ped = renderer.peds.first().expect("the ped is spawned");
+    assert!(matches!(ped.kind, PedKind::Gang), "a member of the gang");
+    assert_eq!(ped.gang.as_deref(), Some("redngang"));
+    assert_eq!(ped.weapon, Some(0), "the pistol of a friendly gang");
+
+    // The gang becomes angry: the members that spawn after that carry the
+    // machine gun.
+    renderer.set_gangs(Gangs::of_list(vec![Gang {
+        name: "redngang".to_string(),
+        remap: 5,
+        weapons: [0, 1, 4],
+        arrow_colour: 4,
+        kill_respect: 1,
+        car_model: 41,
+        car_remap: 3,
+        respect: -60,
+    }]));
+    renderer.spawn_pedestrian(&map, 128.5, 128.5, 2.0, 0.0);
+    let ped = renderer.peds.last().expect("the ped is spawned");
+    assert_eq!(ped.weapon, Some(1), "the machine gun of an angry gang");
+}
+
+/// The player shoots a member of a gang down: the respect of the gang goes
+/// down by five (`Ped::ApplyGangRespectForKill_46F680`).
+#[test]
+fn a_shot_member_of_a_gang_costs_respect() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_gangs(Gangs::of_list(vec![yakuza()]));
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, PlayerSprites::default(), None);
+    // A member of the yakuza two tiles east of the player.
+    renderer.peds.push(test_ped(12.0, 10.0, 2.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+    let ped = renderer.peds.last_mut().expect("the ped");
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    ped.weapon = Some(0);
+
+    // The bullet of the player flies east through the ped
+    // (`MapRenderer::update_bullets`); the pistol does 50 damage, so the
+    // ped lives through the first of them.
+    let mut bullet = test_bullet(11.8, 10.0);
+    bullet.from_player = true;
+    bullet.model = crate::weapons::bullet::PISTOL;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+    let ped = renderer.peds.last().expect("the ped");
+    assert_eq!(ped.health, 50, "the pistol does 50 damage");
+    assert_eq!(
+        renderer.gangs.by_name("yakuzagang").unwrap().respect,
+        0,
+        "the ped still lives, so the respect stays"
+    );
+    // The second shot kills the ped and costs the respect.
+    let mut bullet = test_bullet(11.8, 10.0);
+    bullet.from_player = true;
+    bullet.model = crate::weapons::bullet::PISTOL;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+    assert!(
+        renderer.peds.last().expect("the ped").dead_timer > 0,
+        "the ped is dead"
+    );
+    assert_eq!(
+        renderer.gangs.by_name("yakuzagang").unwrap().respect,
+        -5,
+        "the shot kill costs five times the respect change"
+    );
+}
+
+/// A gang that is angry about the player hunts him down and shoots at him
+/// (`Ped::Occupation_AI` → `armed_gang_member_19`, the objective
+/// `kill_char_on_foot_20`).
+#[test]
+fn an_angry_gang_hunts_the_player_and_shoots_at_him() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    let mut gang = yakuza();
+    gang.respect = HOSTILE_RESPECT;
+    renderer.set_gangs(Gangs::of_list(vec![gang]));
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, PlayerSprites::default(), None);
+    // A member of the yakuza three tiles east of the player, walking west.
+    renderer.peds.push(test_ped(13.0, 10.0, 2.0, 180.0));
+    let ped = renderer.peds.last_mut().expect("the ped");
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    ped.weapon = Some(0);
+    let start = (ped.x, ped.y);
+    let bullets = renderer.bullet_count();
+
+    renderer.tick_peds(&map);
+
+    let ped = renderer.peds.last().expect("the ped");
+    assert!(
+        ped.x < start.0,
+        "the member walks to the player: {} -> {}",
+        start.0,
+        ped.x
+    );
+    assert_eq!(ped.state, 4, "the member runs");
+    assert!(
+        renderer.bullet_count() > bullets,
+        "the member shoots at the player"
+    );
+}
+
+/// A gang that is friendly lets its members walk
+/// (`Gang::IsRespectNegativeForPlayer_4BEF10`).
+#[test]
+fn a_friendly_gang_lets_its_members_walk() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_gangs(Gangs::of_list(vec![yakuza()]));
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, PlayerSprites::default(), None);
+    renderer.peds.push(test_ped(13.0, 10.0, 2.0, 180.0));
+    let ped = renderer.peds.last_mut().expect("the ped");
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    ped.weapon = Some(0);
+    let start = ped.x;
+    let bullets = renderer.bullet_count();
+
+    renderer.tick_peds(&map);
+
+    let ped = renderer.peds.last().expect("the ped");
+    assert_ne!(ped.state, 4, "the member does not run at the player");
+    assert_eq!(
+        renderer.bullet_count(),
+        bullets,
+        "the member does not shoot"
+    );
+    assert!(ped.x <= start, "the member keeps walking west");
+}
+
+/// The bars of respect of the gangs are drawn on the top left of the
+/// screen (`Hud_GangRespectBars::DrawGangRespectBars_5CFA70`).
+#[test]
+fn the_bars_of_respect_are_drawn_on_the_top_left() {
+    let mut gang = yakuza();
+    gang.respect = -40;
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_gangs(Gangs::of_list(vec![
+        gang,
+        // A gang without a respect change is not in the pager
+        // (`GangPool::FirstGang_4BECA0`).
+        Gang {
+            name: "poligang".to_string(),
+            remap: 0,
+            weapons: [0; 3],
+            arrow_colour: 3,
+            kill_respect: 0,
+            car_model: 70,
+            car_remap: 0,
+            respect: 0,
+        },
+    ]));
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, PlayerSprites::default(), None);
+    renderer.screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+    let figures = renderer.hud_figures.len();
+
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| renderer.draw_gang_respect_bars(ui));
+    });
+    // The pictures of a frame are applied by the renderer; this frame is
+    // only run to build the figures, so its pictures are dropped with it.
+    output.textures_delta.clear();
+
+    // The arrow of the yakuza, the bar with its segments and the signs of
+    // the missions are user sprites of the style file of `wil`, so they are
+    // decoded and drawn; the police have no bar at all.
+    assert!(
+        renderer.hud_figures.len() > figures,
+        "the figures of the pager are decoded: {} -> {}",
+        figures,
+        renderer.hud_figures.len()
+    );
+}
+
+/// The pager keeps the places of the engine
+/// (`Hud_GangRespectBars::DrawGangRespectBars_5CFA70`).
+///
+/// The places are stored from the left edge of the column, so the test
+/// checks them against the x of the engine: the arrow at 16, the bar at 64,
+/// the segments at 69 and 59 and the plus sign at 93.
+#[test]
+fn the_pager_keeps_the_places_of_the_engine() {
+    use crate::renderer::gang_hud::{
+        GANG_LEFT, GANG_NEGATIVE_FIRST, GANG_POSITIVE_FIRST, GANG_SEGMENT_STEP,
+    };
+    assert_eq!(GANG_LEFT, 16.0, "the arrow of the gang");
+    assert_eq!(GANG_LEFT + GANG_POSITIVE_FIRST, 69.0, "the first segment");
+    assert_eq!(
+        GANG_LEFT + GANG_NEGATIVE_FIRST,
+        59.0,
+        "the first segment of the negative side"
+    );
+    assert_eq!(
+        GANG_LEFT + GANG_POSITIVE_FIRST + 3.0 * GANG_SEGMENT_STEP,
+        84.0,
+        "the last segment of the positive side"
+    );
+    assert_eq!(
+        GANG_LEFT + GANG_NEGATIVE_FIRST - 3.0 * GANG_SEGMENT_STEP,
+        44.0,
+        "the last segment of the negative side"
+    );
+}

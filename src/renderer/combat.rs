@@ -372,6 +372,28 @@ impl MapRenderer {
     ///
     /// The bullet belongs to the player, so it does not hit the player.
     pub fn spawn_bullet(&mut self, shot: &crate::weapons::Shot, x: f32, y: f32, z: f32) {
+        self.spawn_bullet_owned(shot, x, y, z, true);
+    }
+
+    /// Spawn a bullet that a ped shot (`Weapon::spawn_bullet_5DCF60`).
+    ///
+    /// The bullets of the peds are the same objects as the ones of the
+    /// player (`Ped::ManageWeapon_46F390` pulls the trigger of the weapon
+    /// of the ped); only the ownership differs, because the engine lets a
+    /// bullet of a ped hit the player and the peds of the other gangs.
+    pub fn spawn_ped_bullet(&mut self, shot: &crate::weapons::Shot, x: f32, y: f32, z: f32) {
+        self.spawn_bullet_owned(shot, x, y, z, false);
+    }
+
+    /// Spawn a bullet and say who shot it.
+    pub(super) fn spawn_bullet_owned(
+        &mut self,
+        shot: &crate::weapons::Shot,
+        x: f32,
+        y: f32,
+        z: f32,
+        from_player: bool,
+    ) {
         let sprite_model = crate::objects::bullet_sprite_model(shot.model);
         let Some(definition) = crate::objects::code_object(sprite_model) else {
             return;
@@ -418,7 +440,7 @@ impl MapRenderer {
             origin_y: y,
             sprite,
             texture: None,
-            from_player: true,
+            from_player,
         });
     }
 
@@ -798,7 +820,18 @@ impl MapRenderer {
             // damages it and is removed.
             match self.bullet_hit(bullet, nx, ny) {
                 Some(BulletHit::Ped(ped_index)) => {
+                    // `Ped::ApplyGangRespectForKill_46F680`: a member of a
+                    // gang the player shoots down costs the respect of its
+                    // gang five times the respect change of a kill.
+                    let gang = self.peds[ped_index].gang.clone();
+                    let health = self.peds[ped_index].health;
                     self.peds[ped_index].take_damage(damage);
+                    if bullet.from_player && health > 0 && self.peds[ped_index].health == 0 {
+                        if let Some(gang) = gang {
+                            self.gangs
+                                .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);
+                        }
+                    }
                     dead.push(index);
                     if bullet.model == crate::weapons::bullet::ROCKET {
                         impacts.push((bullet.x, bullet.y, bullet.z));
