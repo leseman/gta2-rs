@@ -254,6 +254,49 @@ fn the_pager_keeps_the_places_of_the_engine() {
     );
 }
 
+/// The figures of the pager are drawn **centred** on their place
+/// (`DrawFigure`: the corners are `x +/- half_w` and `y +/- half_h`), as
+/// the engine draws them.  Drawing them with the top left at the place
+/// instead shifted every sprite by half of its size - the 71x16 empty bar
+/// by 35 pixels to the right - which threw the bar, the plus sign and the
+/// rows off the meter (issue #10).
+#[test]
+fn the_figures_of_the_pager_are_centred_on_their_place() {
+    use crate::renderer::gang_hud::gang_figure_rect;
+    // The empty bar: 71x16, centred on the engine's x 64, so it spans
+    // 28.5..99.5 - the whole track of the meter.
+    let bar = gang_figure_rect(64.0, 13.0, 71, 16);
+    assert!((bar.left() - 28.5).abs() < 0.01, "bar left {}", bar.left());
+    assert!(
+        (bar.right() - 99.5).abs() < 0.01,
+        "bar right {}",
+        bar.right()
+    );
+    assert!((bar.top() - 5.0).abs() < 0.01, "bar top {}", bar.top());
+    assert!(
+        (bar.bottom() - 21.0).abs() < 0.01,
+        "bar bottom {}",
+        bar.bottom()
+    );
+    // The plus sign: 10x10, centred on the engine's x 93 - at the *end* of
+    // the bar (its right is 99.5), not in the middle of it.
+    let plus = gang_figure_rect(93.0, 12.0, 10, 10);
+    assert!(
+        (plus.left() - 88.0).abs() < 0.01,
+        "plus left {}",
+        plus.left()
+    );
+    assert!(
+        (plus.right() - 98.0).abs() < 0.01,
+        "plus right {}",
+        plus.right()
+    );
+    assert!(
+        plus.right() <= bar.right(),
+        "the plus sign sits at the end of the bar, not past it"
+    );
+}
+
 /// A member of a gang that is angry about the player punches him when it
 /// reaches him (`Ped::Attack_54DD70`): 10 damage, and a player at low
 /// health goes down (`Ped.cpp:1662`).

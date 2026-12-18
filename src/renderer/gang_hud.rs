@@ -26,10 +26,15 @@
 //! blink when the respect is at the end of the bar (100 or -100): the
 //! flashing is a random of the engine (`gpRng->get_cur_rng() & 0xF`).
 //!
-//! The engine draws the figures with `DrawFigureScaled` in the
-//! resolution of the game (the user sprites are 32x32 pixels and the HUD
-//! scale puts them at their place); the rebuild draws them with the same
-//! user sprites at the same place in the pixels of the screen.
+//! The engine draws the figures with `DrawFigureScaled`: `DrawFigure`
+//! (`reG2 Source/Draw.cpp:158`) centres every figure on its place - its
+//! corners are `x_pos +/- half_w` and `y_pos +/- half_h` - and scales it
+//! with the UI scale (`width / 640`).  The figures are not of one size: the
+//! arrow of a gang is about 20x20, a segment of the bar 3x10, the empty bar
+//! behind them 71x16, the plus and the minus sign 10x10 and the signs of
+//! the missions 5x2.  The rebuild draws the same user sprites centred on
+//! the same places in the pixels of the screen; the places of the table
+//! above are the centres the engine uses.
 
 use super::*;
 
@@ -65,9 +70,9 @@ const GANG_MISSION_RED_SPRITE: usize = 48;
 
 /// The height of a row of the bars of respect, in the pixels of the screen.
 ///
-/// The engine steps `ypos` by 27 after every gang; the user sprites are
-/// 32x32 pixels and the HUD scale of the engine draws them a little
-/// smaller, so the rows are 27 pixels apart in the pixels of the screen.
+/// The engine steps `ypos` by 27 after every gang, so the rows are 27
+/// pixels apart; the tallest figure of a row - the arrow of the gang, about
+/// 20x20 - is centred on its place and fits inside that height.
 pub(super) const GANG_ROW_HEIGHT: f32 = 27.0;
 
 /// The left edge of the column of the bars, in the pixels of the screen.
@@ -268,12 +273,27 @@ impl MapRenderer {
         let Some(texture) = figure.texture.as_ref().map(|t| t.id()) else {
             return;
         };
-        let size = egui::vec2(figure.sprite.width as f32, figure.sprite.height as f32);
         painter.image(
             texture,
-            egui::Rect::from_min_size(egui::pos2(x, y), size),
+            gang_figure_rect(x, y, figure.sprite.width, figure.sprite.height),
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             egui::Color32::WHITE,
         );
     }
+}
+
+/// The screen rectangle of a HUD figure of `width` x `height` pixels,
+/// **centred** on (x, y).
+///
+/// `DrawFigure` (`reG2 Source/Draw.cpp:158`) draws a figure centred on its
+/// place: its corners are `x_pos +/- half_w` and `y_pos +/- half_h`.  The
+/// places of the pager are the engine's places, so the figure is centred on
+/// them too.  Drawing it with its top left at (x, y) instead shifted every
+/// sprite by half of its size - the 71x16 empty bar by 35 pixels to the
+/// right - which threw the bar, the plus sign and the rows off the meter
+/// (issue #10).
+pub(super) fn gang_figure_rect(x: f32, y: f32, width: u16, height: u16) -> egui::Rect {
+    let size = egui::vec2(width as f32, height as f32);
+    let top_left = egui::pos2(x - size.x / 2.0, y - size.y / 2.0);
+    egui::Rect::from_min_size(top_left, size)
 }
