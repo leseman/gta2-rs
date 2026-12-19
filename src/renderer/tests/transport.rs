@@ -551,3 +551,177 @@ fn wil_has_eight_complete_train_stations_in_two_rings() {
         "the stop tile of trak00"
     );
 }
+
+/// A straight railway along y = 25, with one station on it whose stop
+/// tile is (20, 25): the green right arrow of the stop block lays the
+/// wagons out to the west of the cab.
+fn train_map() -> GmpMap {
+    use crate::map::{BlockInfo, Column};
+    let rail = BlockInfo {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+        lid: 1,
+        arrows: 0x02,  // green right
+        slope_type: 3, // field: a railway block
+    };
+    let mut columns: Vec<Option<Column>> = vec![None; 256 * 256];
+    for x in 4..36 {
+        columns[25 * 256 + x] = Some(Column {
+            height: 1,
+            offset: 0,
+            block_ids: vec![1],
+        });
+    }
+    let mut map = GmpMap {
+        base: vec![[0u16; 256]; 256],
+        columns,
+        blocks: vec![
+            BlockInfo {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 0,
+                lid: 0,
+                arrows: 0,
+                slope_type: 0,
+            },
+            rail,
+        ],
+        lights: Vec::new(),
+        tile_animations: Vec::new(),
+        map_objects: Vec::new(),
+        zones: Vec::new(),
+        zone_info_indices: Vec::new(),
+        zone_infos: vec![crate::map::ZoneInfo::default()],
+    };
+    map.zones = vec![
+        GmpZone {
+            zone_type: crate::map::TRAIN_STATION_PLATFORM_ZONE_TYPE,
+            x: 18,
+            y: 20,
+            w: 2,
+            h: 3,
+            name: "trak00platform".to_string(),
+        },
+        station_zone(
+            crate::map::TRAIN_STATION_ENTRY_ZONE_TYPE,
+            20,
+            24,
+            "trak00entry",
+        ),
+        station_zone(
+            crate::map::TRAIN_STATION_EXIT_ZONE_TYPE,
+            20,
+            26,
+            "trak00exit",
+        ),
+        station_zone(
+            crate::map::TRAIN_STATION_STOP_ZONE_TYPE,
+            20,
+            25,
+            "trak00stop",
+        ),
+    ];
+    map
+}
+
+/// A train spawns at its station: the cab on the stop tile and the wagons
+/// in a row behind it along the track
+/// (`SpawnTrainsFromStations_578860`, the green-right branch).
+#[test]
+fn a_train_spawns_at_its_station_with_its_wagons_behind_the_cab() {
+    let map = train_map();
+    let mut renderer = test_renderer();
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 2, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 2,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+
+    let trains = renderer.transport.trains();
+    assert_eq!(trains.len(), 1, "one train for the one station with wagons");
+    let train = &trains[0];
+    assert_eq!(train.carriages.len(), 3, "the cab and two wagons");
+    assert_eq!(train.state, 3, "the train sets off in gear 3");
+    let (cab, coach, flatbed) = (
+        &renderer.parked_cars[train.carriages[0]],
+        &renderer.parked_cars[train.carriages[1]],
+        &renderer.parked_cars[train.carriages[2]],
+    );
+    assert_eq!(cab.model, crate::cars::models::TRAINCAB);
+    assert_eq!((cab.x, cab.y), (20.0, 25.5), "the cab on the stop tile");
+    assert_eq!(cab.rotation, 90.0, "the cab faces along the green right");
+    assert_eq!(coach.model, crate::cars::models::TRAIN, "a passenger coach");
+    assert_eq!(
+        (coach.x, coach.y),
+        (16.0, 25.5),
+        "four tiles behind the cab"
+    );
+    assert_eq!(
+        flatbed.model,
+        crate::cars::models::TRAINFB,
+        "a freight wagon"
+    );
+    assert_eq!((flatbed.x, flatbed.y), (12.0, 25.5));
+}
+
+/// The trains of `wil` spawn at the stations the script gives wagons and
+/// drive their rings: after some hundreds of ticks every car of a train
+/// is still on the railway, behind the one ahead of it.
+#[test]
+fn the_trains_of_wil_drive_their_rings() {
+    let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
+    let map = crate::map::parse_gmp(&data).expect("wil.gmp should parse");
+    let scr_data = std::fs::read(crate::test_data::data_file("wil.scr")).expect("wil.scr");
+    let scr = crate::scr::ScrFile::parse(&scr_data).expect("wil.scr parses");
+    let mut renderer = test_renderer();
+    renderer.set_train_stations(&map.zones, &scr.train_stations(), &scr.strings());
+    renderer.spawn_trains(&map);
+
+    let trains = renderer.transport.trains();
+    assert_eq!(trains.len(), 2, "wil: the stations with a train");
+    assert!(
+        trains.iter().all(|train| train.carriages.len() == 4),
+        "wil: the cab and three coaches a train"
+    );
+    let starts: Vec<(f32, f32)> = trains
+        .iter()
+        .map(|train| {
+            let cab = &renderer.parked_cars[train.carriages[0]];
+            (cab.x, cab.y)
+        })
+        .collect();
+
+    for _ in 0..300 {
+        renderer.service_trains(&map);
+    }
+
+    let trains = renderer.transport.trains();
+    for (train, start) in trains.iter().zip(&starts) {
+        assert!(
+            train.speed > 0.09,
+            "the train reached its cruise: {}",
+            train.speed
+        );
+        assert_eq!(train.state, 5, "in cruise gear");
+        let cab = &renderer.parked_cars[train.carriages[0]];
+        let moved = ((cab.x - start.0).powi(2) + (cab.y - start.1).powi(2)).sqrt();
+        assert!(moved > 5.0, "the cab drove {} tiles", moved);
+        for &carriage in &train.carriages {
+            let car = &renderer.parked_cars[carriage];
+            assert!(
+                map.find_railway_at(car.x.floor() as i32, car.y.floor() as i32)
+                    .is_some(),
+                "{} at ({}, {}) is on the railway",
+                car.model,
+                car.x,
+                car.y
+            );
+        }
+    }
+}

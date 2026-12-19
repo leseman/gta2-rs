@@ -18,6 +18,43 @@ impl BlockInfo {
     pub fn is_railway(&self) -> bool {
         self.block_type() == BlockType::Field && self.arrows & 0x0f != 0
     }
+
+    /// The direction the train drives on this block
+    /// (`Map_0x370::GetArrowDirectionFromBlock_4E5FC0`): the first of the
+    /// directions right, down, left, up whose arrow (green or red, the
+    /// masks of `block_arrow`) the block carries, as a
+    /// [`ROAD_DIRECTION_UP`] value.
+    ///
+    /// With `reverse` the opposite direction is returned
+    /// (`bDontFlip = false`): the way back along the track, which the
+    /// carriages of a train and a reversing train travel.
+    pub fn railway_direction(&self, reverse: bool) -> Option<u8> {
+        const RIGHT: u8 = 0x02 | 0x20;
+        const DOWN: u8 = 0x08 | 0x80;
+        const LEFT: u8 = 0x01 | 0x10;
+        const UP: u8 = 0x04 | 0x40;
+        let direction = if self.arrows & RIGHT != 0 {
+            ROAD_DIRECTION_RIGHT
+        } else if self.arrows & DOWN != 0 {
+            ROAD_DIRECTION_DOWN
+        } else if self.arrows & LEFT != 0 {
+            ROAD_DIRECTION_LEFT
+        } else if self.arrows & UP != 0 {
+            ROAD_DIRECTION_UP
+        } else {
+            return None;
+        };
+        Some(if reverse {
+            match direction {
+                ROAD_DIRECTION_UP => ROAD_DIRECTION_DOWN,
+                ROAD_DIRECTION_DOWN => ROAD_DIRECTION_UP,
+                ROAD_DIRECTION_RIGHT => ROAD_DIRECTION_LEFT,
+                _ => ROAD_DIRECTION_RIGHT,
+            }
+        } else {
+            direction
+        })
+    }
 }
 
 impl EffectiveBlock {

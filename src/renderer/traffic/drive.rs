@@ -106,7 +106,11 @@ impl MapRenderer {
             .parked_cars
             .iter()
             .enumerate()
-            .filter(|(index, car)| car.traffic.is_some() || Some(*index) == player_car)
+            .filter(|(index, car)| {
+                car.traffic.is_some()
+                    || Some(*index) == player_car
+                    || self.transport.is_train_car(*index)
+            })
             .map(|(index, car)| Obstacle {
                 x: car.x,
                 y: car.y,

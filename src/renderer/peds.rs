@@ -1525,14 +1525,22 @@ impl MapRenderer {
         for (index, car) in self.parked_cars.iter().enumerate() {
             let by_player = Some(index) == player_car;
             let traffic = car.traffic.is_some();
-            if !by_player && !traffic {
+            // A train that drives punches through the peds it meets (the
+            // engine's trains do not stop for anything), so its cars take
+            // part in the impacts with the speed of the train.
+            let train = self.transport.is_train_car(index);
+            if !by_player && !traffic && !train {
                 continue;
             }
             // The velocity of the car (`CarPhysics::mLinvel1`).
             let (vx, vy) = match &car.physics {
                 Some(physics) => physics.linvel,
                 None => {
-                    let speed = car.traffic.as_ref().map(|state| state.speed).unwrap_or(0.0);
+                    let speed = car
+                        .traffic
+                        .as_ref()
+                        .map(|state| state.speed)
+                        .unwrap_or_else(|| self.transport.train_car_speed(index));
                     let (sin, cos) = car.rotation.to_radians().sin_cos();
                     (sin * speed, cos * speed)
                 }

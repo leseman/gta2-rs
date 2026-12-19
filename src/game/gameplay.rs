@@ -359,8 +359,10 @@ pub(super) fn load_map(
     renderer.set_bus_stops(&bus_stop_zones, &gmp_map);
     // The train stations of the level, with the wagons the script gives
     // them (`PublicTransport::SetupTrainAndBusStops_5794B0` and
-    // `InitTrainStations_579440`).
+    // `InitTrainStations_579440`), and the trains at their stops
+    // (`PublicTransport::SpawnTrainsFromStations_578860`).
     renderer.set_train_stations(&gmp_map.zones, &station_configs, &string_names);
+    renderer.spawn_trains(&gmp_map);
 
     // Spawn the player at the scripted `PLAYER_PED` position (not the map
     // centre). `PLAYER_PED` is the authority for both position and facing.

@@ -2015,6 +2015,9 @@ impl MapRenderer {
             // The bus stops of the level and the bus that serves them
             // (`PublicTransport::BusesService_5793A0`).
             self.service_bus(gmp_map);
+            // The trains of the level on their railways
+            // (`PublicTransport::PublicTransportService_57A7A0`).
+            self.service_trains(gmp_map);
 
             // The power-ups wear off: their timers run down with the clock
             // of the game.  The timers run while the player is in a car as

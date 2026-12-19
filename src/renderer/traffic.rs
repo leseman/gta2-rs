@@ -1185,6 +1185,9 @@ impl MapRenderer {
                 *car -= 1;
             }
         }
+        // The trains lose the car as well, and their other carriages
+        // shift with the cars of the world.
+        self.transport.remove_car_from_trains(index);
         if let Some(player) = self.player.as_mut() {
             if let Some(car_index) = player.car_index() {
                 if car_index == index {

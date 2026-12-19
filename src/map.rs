@@ -482,6 +482,17 @@ pub enum BlockType {
     Field = 3,
 }
 
+/// The engine's `road_direction` values: the way a car (or a train)
+/// drives when it follows an arrow.  Up is north (the smaller y), down is
+/// south, right is east and left is west.
+pub const ROAD_DIRECTION_UP: u8 = 1;
+/// The engine's `road_direction::down_2`.
+pub const ROAD_DIRECTION_DOWN: u8 = 2;
+/// The engine's `road_direction::right_3`.
+pub const ROAD_DIRECTION_RIGHT: u8 = 3;
+/// The engine's `road_direction::left_4`.
+pub const ROAD_DIRECTION_LEFT: u8 = 4;
+
 /// Direction in which a gradient-slope lid rises.
 ///
 /// Matches `gmp_map_slope::field_0_gradient_direction` / the engine's
@@ -647,6 +658,162 @@ impl GmpMap {
             }
             None => Some(level as f32 + 1.0),
         }
+    }
+
+    /// Advance a place `dist` tiles along the railway from (x, y, z),
+    /// following the arrows of the railway blocks, and return the new
+    /// place and the direction of the last block travelled (a
+    /// [`ROAD_DIRECTION_UP`] value).  `None` when the place is not on a
+    /// railway block or the track ends.
+    ///
+    /// The engine's `Map_0x370::AdvanceAlongRailway_4E6660`: the position
+    /// is first brought to the centreline of its block (the lateral
+    /// offset of `GetLateralOffsetInBlock_4E5D70`, equal to half a tile
+    /// when the place is centred), then stepped block by block, the
+    /// direction being read again from every block, so a corner block
+    /// turns the train onto the next straight.  With `reverse` the
+    /// opposite of every arrow is followed
+    /// (`AdvanceAlongRailwayChecked_4E7190`): the way back along the
+    /// track, which the carriages of a train are placed by.
+    ///
+    /// The height is the height of the railway at the new place
+    /// ([`Self::railway_z_at`]), as the engine snaps it at every block
+    /// (`SnapZToRailway_4E65A0`).
+    pub fn advance_along_railway(
+        &self,
+        x: f32,
+        y: f32,
+        z: f32,
+        dist: f32,
+        reverse: bool,
+    ) -> Option<(f32, f32, f32, u8)> {
+        fn step_of(direction: u8) -> (f32, f32) {
+            match direction {
+                ROAD_DIRECTION_UP => (0.0, -1.0),
+                ROAD_DIRECTION_DOWN => (0.0, 1.0),
+                ROAD_DIRECTION_RIGHT => (1.0, 0.0),
+                _ => (-1.0, 0.0),
+            }
+        }
+        let (mut px, mut py) = (x, y);
+        let mut remaining = dist.max(0.0);
+        // The heading travelled: read from the arrow of the block the
+        // place stands on (flipped when driving backwards), then kept
+        // across blocks and only read again at a block centre, where
+        // the next tile is the successor on the track: the tile the
+        // arrow points to going forward, or the tile whose arrow points
+        // at this one going backwards.
+        let (xi, yi) = (px.floor() as i32, py.floor() as i32);
+        let (_, block) = self.find_railway_at(xi, yi)?;
+        let mut heading = block.railway_direction(reverse)?;
+        let mut last_direction = heading;
+        // A broken track must not loop forever.
+        for _ in 0..100_000 {
+            if remaining <= 1e-6 {
+                break;
+            }
+            let (xi, yi) = (px.floor() as i32, py.floor() as i32);
+            self.find_railway_at(xi, yi)?;
+            let (dx, dy) = step_of(heading);
+            let centre = (xi as f32 + 0.5, yi as f32 + 0.5);
+            let rel = (centre.0 - px, centre.1 - py);
+            let along = rel.0 * dx + rel.1 * dy;
+            let lateral = (rel.0 - along * dx, rel.1 - along * dy);
+            let lateral_len = (lateral.0 * lateral.0 + lateral.1 * lateral.1).sqrt();
+            if lateral_len > 1e-6 {
+                // Off the centreline: step sideways onto it first.
+                let step = remaining.min(lateral_len);
+                px += lateral.0 / lateral_len * step;
+                py += lateral.1 / lateral_len * step;
+                remaining -= step;
+                continue;
+            }
+            if along > 1e-6 {
+                // To the centre of this block.
+                let step = remaining.min(along);
+                px += dx * step;
+                py += dy * step;
+                remaining -= step;
+                continue;
+            }
+            // At (or past) the centre: on to the next tile of the track.
+            let (next_x, next_y, next_heading) =
+                self.railway_successor(xi, yi, heading, reverse)?;
+            heading = next_heading;
+            last_direction = heading;
+            let (dx, dy) = step_of(heading);
+            let next_centre = (next_x as f32 + 0.5, next_y as f32 + 0.5);
+            let to_next = (next_centre.0 - px) * dx + (next_centre.1 - py) * dy;
+            let step = remaining.min(to_next.max(0.0));
+            if step <= 0.0 {
+                break;
+            }
+            px += dx * step;
+            py += dy * step;
+            remaining -= step;
+        }
+        let z = self.railway_z_at(px, py).unwrap_or(z);
+        Some((px, py, z, last_direction))
+    }
+
+    /// The next tile of the railway on from (x, y) and the direction
+    /// travelled to it.
+    ///
+    /// Going forward: the tile the arrow of (x, y) points to
+    /// (`GetArrowDirectionFromBlock_4E5FC0` without the flip).  Going
+    /// backwards: the tile behind, found by looking for the neighbour
+    /// whose arrow points at (x, y) - continuing straight back first,
+    /// then the other sides.  `None` when the track ends there.
+    fn railway_successor(
+        &self,
+        x: i32,
+        y: i32,
+        heading: u8,
+        reverse: bool,
+    ) -> Option<(i32, i32, u8)> {
+        fn step_of(direction: u8) -> (i32, i32) {
+            match direction {
+                ROAD_DIRECTION_UP => (0, -1),
+                ROAD_DIRECTION_DOWN => (0, 1),
+                ROAD_DIRECTION_RIGHT => (1, 0),
+                _ => (-1, 0),
+            }
+        }
+        fn opposite(direction: u8) -> u8 {
+            match direction {
+                ROAD_DIRECTION_UP => ROAD_DIRECTION_DOWN,
+                ROAD_DIRECTION_DOWN => ROAD_DIRECTION_UP,
+                ROAD_DIRECTION_RIGHT => ROAD_DIRECTION_LEFT,
+                _ => ROAD_DIRECTION_RIGHT,
+            }
+        }
+        if !reverse {
+            let (_, block) = self.find_railway_at(x, y)?;
+            let direction = block.railway_direction(false)?;
+            let (dx, dy) = step_of(direction);
+            let (next_x, next_y) = (x + dx, y + dy);
+            self.find_railway_at(next_x, next_y)?;
+            return Some((next_x, next_y, direction));
+        }
+        // Backwards: the neighbour behind first (straight back), then
+        // the other sides in the order of `GetArrowDirectionFromBlock`.
+        let straight_back = opposite(heading);
+        for travel in [
+            straight_back,
+            ROAD_DIRECTION_RIGHT,
+            ROAD_DIRECTION_DOWN,
+            ROAD_DIRECTION_LEFT,
+            ROAD_DIRECTION_UP,
+        ] {
+            let (dx, dy) = step_of(travel);
+            let (next_x, next_y) = (x + dx, y + dy);
+            if let Some((_, block)) = self.find_railway_at(next_x, next_y) {
+                if block.railway_direction(false) == Some(opposite(travel)) {
+                    return Some((next_x, next_y, travel));
+                }
+            }
+        }
+        None
     }
 
     /// The block under the feet of a ped at (x, y, z).

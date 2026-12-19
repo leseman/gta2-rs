@@ -234,6 +234,98 @@ fn station_track_slot(name: &str) -> Option<(u8, u8)> {
     (track <= 4 && slot <= 4).then_some((track, slot))
 }
 
+/// The speeds of the gears of a train, in tiles a tick
+/// (`PublicTransport::GetTrainSpeed_579B90`): the `Fix16` values of the
+/// engine are 16.16 fixed point, so state 0 (full speed back) is
+/// `0x1333`, states 1 and 3 (slow back, departing) `0x0666`, state 4
+/// (approaching) `0x0CCC` and state 5 (cruise) `0x1999`.  State 2 stands
+/// still.
+const TRAIN_SPEED_STATE_0: f32 = 0x1333 as f32 / 65536.0;
+const TRAIN_SPEED_STATE_1_AND_3: f32 = 0x0666 as f32 / 65536.0;
+const TRAIN_SPEED_STATE_4: f32 = 0x0CCC as f32 / 65536.0;
+const TRAIN_SPEED_STATE_5: f32 = 0x1999 as f32 / 65536.0;
+
+/// How fast the speed of a train grows a tick
+/// (`CarAI::UpdateSpeedTowardTarget` with the `mAcceleration` of the AI
+/// of the cab, the default acceleration `Fix16(163)`).
+const TRAIN_ACCELERATION: f32 = 163.0 / 65536.0;
+
+/// How fast the speed of a train falls a tick (`speed - 4 * kFpPoint02`,
+/// `kFpPoint02` being `Fix16(327)`).
+const TRAIN_DECELERATION: f32 = 4.0 * (327.0 / 65536.0);
+
+/// How far behind the car ahead of it a carriage of a train stands, in
+/// tiles (`Car::UpdateTrainCarriagesOnTrack_4413B0` advances every
+/// carriage two blocks back along the railway from the one ahead of it).
+const CARRIAGE_FOLLOW_DISTANCE: f32 = 2.0;
+
+/// The spacing of the wagons behind the cab when a train spawns, in tiles
+/// (`kWagonSpacingX` and `kWagonSpacingY` of `SpawnTrainsFromStations`).
+const WAGON_SPACING_X: f32 = 4.0;
+const WAGON_SPACING_Y: f32 = 2.0;
+
+/// The opposite of a `road_direction`.
+fn opposite_direction(direction: u8) -> u8 {
+    match direction {
+        crate::map::ROAD_DIRECTION_UP => crate::map::ROAD_DIRECTION_DOWN,
+        crate::map::ROAD_DIRECTION_DOWN => crate::map::ROAD_DIRECTION_UP,
+        crate::map::ROAD_DIRECTION_RIGHT => crate::map::ROAD_DIRECTION_LEFT,
+        _ => crate::map::ROAD_DIRECTION_RIGHT,
+    }
+}
+
+/// The model of a wagon by its type code (`TrainStation::GetWagonType`):
+/// 1 a passenger coach, 2 a freight wagon, 3 a boxcar.
+fn wagon_model(code: u8) -> Option<u16> {
+    match code {
+        1 => Some(crate::cars::models::TRAIN),
+        2 => Some(crate::cars::models::TRAINFB),
+        3 => Some(crate::cars::models::BOXCAR),
+        _ => None,
+    }
+}
+
+/// The target speed of a gear of a train, and whether the gear drives
+/// backwards (`PublicTransport::GetTrainSpeed_579B90` returns the speed
+/// and whether the train is not reversing: states 0 and 1 reverse).
+fn train_target_speed(state: u8) -> (f32, bool) {
+    match state {
+        0 => (TRAIN_SPEED_STATE_0, true),
+        1 => (TRAIN_SPEED_STATE_1_AND_3, true),
+        3 => (TRAIN_SPEED_STATE_1_AND_3, false),
+        4 => (TRAIN_SPEED_STATE_4, false),
+        5 => (TRAIN_SPEED_STATE_5, false),
+        _ => (0.0, false),
+    }
+}
+
+/// A train of the level (`Train`, reG2 `Source/PublicTransport.hpp:10`):
+/// the cab and its carriages, the gear it drives in and the station it
+/// serves.
+///
+/// The train is a row of cars of the world: `carriages[0]` is the cab
+/// (`TRAINCAB`), the carriages behind it the wagons the station was given
+/// (`TRAIN`, `TRAINFB`, `BOXCAR`).  Only the cab is driven, along the
+/// railway; every carriage is put two tiles behind the car ahead of it
+/// along the track every tick, like the engine does.  The gear
+/// (`mState`, 0..5) gives the speed: 2 stands still, 3 departs slowly, 4
+/// approaches, 5 cruises; 0 and 1 drive backwards, and passing through
+/// state 2 backwards turns the train around (`Train::ReassignTrainHead`),
+/// which the rebuild does when a player drives a train (a later phase).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Train {
+    /// The cars of the train in the cars of the world: the cab first, then
+    /// the wagons in the order the station was given them.
+    pub carriages: Vec<usize>,
+    /// The gear of the train (`mState`).
+    pub state: u8,
+    /// The speed of the train in tiles a tick (`CarAI::mSpeed` of the cab).
+    pub speed: f32,
+    /// The station the train serves (`mStation`): the index of its station
+    /// in the train stations of the level.
+    pub station: usize,
+}
+
 /// The bus stops of the level and the bus that serves them.
 #[derive(Debug, Default)]
 pub(in crate::renderer) struct Transport {
@@ -241,6 +333,8 @@ pub(in crate::renderer) struct Transport {
     stops: Vec<BusStop>,
     /// The train stations of the level, in track and slot order.
     train_stations: Vec<TrainStation>,
+    /// The trains of the level (`mTrainArray`).
+    trains: Vec<Train>,
     /// The bus of the level.
     bus: Bus,
     /// The ticks until a new bus may appear.
@@ -257,6 +351,47 @@ impl Transport {
     #[allow(dead_code)]
     pub(in crate::renderer) fn train_stations(&self) -> &[TrainStation] {
         &self.train_stations
+    }
+
+    /// The trains of the level.
+    #[allow(dead_code)]
+    pub(in crate::renderer) fn trains(&self) -> &[Train] {
+        &self.trains
+    }
+
+    /// Whether the car is a carriage (or the cab) of a train
+    /// (`PublicTransport::GetTrainFromCar_57B5C0`).
+    pub(super) fn is_train_car(&self, index: usize) -> bool {
+        self.trains
+            .iter()
+            .any(|train| train.carriages.contains(&index))
+    }
+
+    /// The speed of the train the car belongs to, in tiles a tick; the
+    /// speed every carriage of a train has (`Car::GetCarLinearSpeed` of a
+    /// train car reports the speed of the cab).
+    pub(super) fn train_car_speed(&self, index: usize) -> f32 {
+        self.trains
+            .iter()
+            .find(|train| train.carriages.contains(&index))
+            .map(|train| train.speed)
+            .unwrap_or(0.0)
+    }
+
+    /// A car of the world is gone: the trains lose it.  A train whose cab
+    /// is gone is given up (its carriages stand where they are); the
+    /// carriages behind a removed car shift with the cars of the world.
+    pub(super) fn remove_car_from_trains(&mut self, index: usize) {
+        self.trains
+            .retain(|train| train.carriages.first() != Some(&index));
+        for train in &mut self.trains {
+            train.carriages.retain(|car| *car != index);
+            for car in &mut train.carriages {
+                if *car > index {
+                    *car -= 1;
+                }
+            }
+        }
     }
 
     /// The phase of the stop of the bus.
@@ -401,6 +536,264 @@ impl MapRenderer {
                 });
         }
         self.transport.train_stations = stations;
+    }
+
+    /// Spawn the trains of the stations at their stop tiles
+    /// (`PublicTransport::SpawnTrainsFromStations_578860`).
+    ///
+    /// The engine looks at the first ten stations and spawns a train at
+    /// every one that has wagons: the cab on the stop tile of the station
+    /// and the wagons in a row behind it along the track, the way the
+    /// green arrow of the stop tile points.  A station without its entry,
+    /// exit or stop zone is a fatal error there; the rebuild leaves its
+    /// train unspawned.  Only the cab gets an AI in the engine (halted,
+    /// driven by the track follower); the rebuild drives the cab the
+    /// same way in [`Self::service_trains`] and puts every carriage
+    /// behind it along the track.
+    ///
+    /// A freshly spawned train sets off around its track in the rebuild
+    /// for now (gear 3, accelerating to cruise, without stopping yet):
+    /// the stop sequence at the stations - slowing down at the entry
+    /// tile, the doors, the passengers - is the next phase; the engine
+    /// holds the train at its station (stop phase 4) until it departs.
+    pub fn spawn_trains(&mut self, map: &GmpMap) {
+        if !self.transport.trains.is_empty() {
+            return;
+        }
+        for station_index in 0..self.transport.train_stations.len().min(10) {
+            let station = &self.transport.train_stations[station_index];
+            if station.wagon_count == 0 || !station.is_complete() {
+                continue;
+            }
+            let Some(stop) = station.stop.as_ref() else {
+                continue;
+            };
+            let Some((_, block)) = map.find_railway_at(stop.x as i32, stop.y as i32) else {
+                continue;
+            };
+            // The layout behind the stop tile, by the green arrow of its
+            // block, in the order the engine checks them: left, down,
+            // right, up.  `step` is where every wagon stands from the one
+            // ahead of it; the cab stands on the stop tile.
+            let (step, wagon_angle, cab_angle, cab_pos) = if block.arrows & 0x01 != 0 {
+                // Green left: the wagons to the east, facing west.
+                (
+                    (WAGON_SPACING_X, 0.0),
+                    270.0,
+                    270.0,
+                    (stop.x as f32, stop.y as f32 + 0.5),
+                )
+            } else if block.arrows & 0x08 != 0 {
+                // Green down: the wagons to the north, facing south.
+                (
+                    (0.0, -WAGON_SPACING_Y),
+                    0.0,
+                    0.0,
+                    (stop.x as f32 + 0.5, stop.y as f32),
+                )
+            } else if block.arrows & 0x02 != 0 {
+                // Green right: the wagons to the west (facing west in
+                // the engine), the cab facing east.
+                (
+                    (-WAGON_SPACING_X, 0.0),
+                    270.0,
+                    90.0,
+                    (stop.x as f32, stop.y as f32 + 0.5),
+                )
+            } else if block.arrows & 0x04 != 0 {
+                // Green up: the wagons to the south, facing north.
+                (
+                    (0.0, WAGON_SPACING_Y),
+                    180.0,
+                    180.0,
+                    (stop.x as f32 + 0.5, stop.y as f32),
+                )
+            } else {
+                continue;
+            };
+            let wagons: Vec<u16> = station
+                .wagons
+                .iter()
+                .take(station.wagon_count as usize)
+                .filter_map(|code| wagon_model(*code))
+                .collect();
+            if wagons.len() != station.wagon_count as usize {
+                continue;
+            }
+            let mut carriages = vec![self.spawn_train_car(
+                map,
+                crate::cars::models::TRAINCAB,
+                cab_pos.0,
+                cab_pos.1,
+                cab_angle,
+            )];
+            for (index, model) in wagons.iter().enumerate() {
+                let ahead = (index + 1) as f32;
+                carriages.push(self.spawn_train_car(
+                    map,
+                    *model,
+                    cab_pos.0 + step.0 * ahead,
+                    cab_pos.1 + step.1 * ahead,
+                    wagon_angle,
+                ));
+            }
+            self.transport.trains.push(Train {
+                carriages,
+                state: 3,
+                speed: 0.0,
+                station: station_index,
+            });
+        }
+    }
+
+    /// One car of a train in the cars of the world: a parked car the
+    /// traffic does not drive and nobody can enter yet (the player boards
+    /// a coach as a passenger in a later phase; the engine lets nobody
+    /// into the cab, the flatbed or a boxcar at all).
+    fn spawn_train_car(&mut self, map: &GmpMap, model: u16, x: f32, y: f32, angle: f32) -> usize {
+        let z = map
+            .railway_z_at(x, y)
+            .or_else(|| map.ground_z(x, y))
+            .unwrap_or(2.0);
+        let info = self.car_info_of(model as u8);
+        let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
+        let sprite = info
+            .as_ref()
+            .and_then(|info| {
+                self.sty_file.parse_sprite(
+                    &self.pal_data,
+                    bases[0] as usize + info.sprite as usize,
+                    crate::sty::SpritePalette::Own,
+                )
+            })
+            .unwrap_or_else(|| crate::sty::StySprite {
+                width: 32,
+                height: 32,
+                pixels: vec![255; 32 * 32 * 4],
+            });
+        let half_w = info
+            .as_ref()
+            .map(|info| info.w as f32 / 128.0)
+            .unwrap_or(0.4);
+        let half_h = info
+            .as_ref()
+            .map(|info| info.h as f32 / 128.0)
+            .unwrap_or(0.4);
+        let index = self.parked_cars.len();
+        self.parked_cars.push(super::traffic::ParkedCarSprite {
+            model,
+            x,
+            y,
+            z,
+            rotation: angle,
+            // A train keeps its own palette.
+            remap: 255,
+            half_w,
+            half_h,
+            enterable: false,
+            sprite,
+            texture: None,
+            damage_sprite: None,
+            damage_texture: None,
+            traffic: None,
+            hijacked: false,
+            kind: super::traffic::CarKind::Parked,
+            driver: None,
+            damage: crate::cars::CarDamage::new(),
+            flags: 0,
+            alarm: crate::cars::alarm::CarAlarm::new(),
+            fire: None,
+            is_wreck: false,
+            doors: crate::cars::doors::CarDoors::new(2),
+            physics: None,
+            engine_status: crate::cars::engine::EngineStatus::new(),
+            horn: crate::cars::horn::Horn::new(),
+            emergency_lights: false,
+            trailer_link: None,
+            scale: 1.0,
+            cargo: None,
+            last_speed: 0.0,
+        });
+        index
+    }
+
+    /// Drive the trains along their railways
+    /// (`PublicTransport::PublicTransportService_57A7A0` and
+    /// `CarAI::UpdateTrainMovement_453A40`).
+    ///
+    /// The cab is advanced along the track by its speed every tick (the
+    /// target point of `AdvanceAlongRailway`, which the physics of the
+    /// engine then drives it to), and every carriage is put two tiles
+    /// behind the car ahead of it along the track
+    /// (`Car::UpdateTrainCarriagesOnTrack_4413B0`), facing the way the
+    /// train travels.  The speed ramps toward the speed of the gear
+    /// (`UpdateSpeedTowardTarget_4539D0`), and a departing train climbs
+    /// its gears up to cruise; the slowing down at the stations, the
+    /// doors and the passengers are the next phase.
+    pub(super) fn service_trains(&mut self, map: &GmpMap) {
+        for index in 0..self.transport.trains.len() {
+            let mut train = self.transport.trains[index].clone();
+            self.move_train(map, &mut train);
+            self.transport.trains[index] = train;
+        }
+    }
+
+    /// One tick of one train: the speed ramps toward its gear, the cab
+    /// advances along the railway and the carriages follow.
+    fn move_train(&mut self, map: &GmpMap, train: &mut Train) {
+        let (target, reversing) = train_target_speed(train.state);
+        if train.speed < target {
+            train.speed = (train.speed + TRAIN_ACCELERATION).min(target);
+        } else if train.speed > target {
+            train.speed = (train.speed - TRAIN_DECELERATION).max(target);
+        }
+        if train.speed >= target && (3..5).contains(&train.state) {
+            train.state += 1;
+        }
+        if train.speed <= 0.0 {
+            return;
+        }
+        let Some(&cab) = train.carriages.first() else {
+            return;
+        };
+        let Some(car) = self.parked_cars.get(cab) else {
+            return;
+        };
+        let (cx, cy, cz) = (car.x, car.y, car.z);
+        let Some((nx, ny, nz, direction)) =
+            map.advance_along_railway(cx, cy, cz, train.speed, reversing)
+        else {
+            return;
+        };
+        if let Some(car) = self.parked_cars.get_mut(cab) {
+            car.x = nx;
+            car.y = ny;
+            car.z = nz;
+            car.rotation = super::traffic::arrows::angle_of_direction(direction);
+            car.last_speed = train.speed;
+        }
+        // Every carriage two tiles behind the car ahead of it along the
+        // track, facing the way the train travels.
+        let mut prev = (nx, ny, nz);
+        for &carriage in train.carriages.iter().skip(1) {
+            let Some((wx, wy, wz, way)) = map.advance_along_railway(
+                prev.0,
+                prev.1,
+                prev.2,
+                CARRIAGE_FOLLOW_DISTANCE,
+                !reversing,
+            ) else {
+                continue;
+            };
+            if let Some(car) = self.parked_cars.get_mut(carriage) {
+                car.x = wx;
+                car.y = wy;
+                car.z = wz;
+                car.rotation = super::traffic::arrows::angle_of_direction(opposite_direction(way));
+                car.last_speed = train.speed;
+            }
+            prev = (wx, wy, wz);
+        }
     }
 
     /// The marker of one zone of a bus stop.

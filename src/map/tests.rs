@@ -102,6 +102,121 @@ fn wil_has_railway_blocks_and_train_station_zones() {
     );
 }
 
+/// A little railway: east along y = 10 from x = 10 to the corner at
+/// (14, 10), then north from there.
+fn rail_map() -> GmpMap {
+    let rail = |arrows: u8| BlockInfo {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+        lid: 1,
+        arrows,
+        slope_type: 3, // field
+    };
+    let mut columns: Vec<Option<Column>> = vec![None; 256 * 256];
+    let mut put = |x: usize, y: usize, id: u16| {
+        columns[y * 256 + x] = Some(Column {
+            height: 1,
+            offset: 0,
+            block_ids: vec![id],
+        });
+    };
+    for x in 10..14 {
+        put(x, 10, 1); // east (green right)
+    }
+    for y in 8..11 {
+        put(14, y, 2); // north (green up), the corner at (14, 10)
+    }
+    GmpMap {
+        base: vec![[0u16; 256]; 256],
+        columns,
+        blocks: vec![
+            BlockInfo {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 0,
+                lid: 0,
+                arrows: 0,
+                slope_type: 0,
+            },
+            rail(0x02),
+            rail(0x04),
+        ],
+        lights: Vec::new(),
+        tile_animations: Vec::new(),
+        map_objects: Vec::new(),
+        zones: Vec::new(),
+        zone_info_indices: Vec::new(),
+        zone_infos: vec![ZoneInfo::default()],
+    }
+}
+
+/// Advancing along the railway follows the arrows block by block and
+/// turns at the corner block (`AdvanceAlongRailway_4E6660`).
+#[test]
+fn advancing_along_the_railway_follows_the_arrows() {
+    let map = rail_map();
+    let (x, y, z, dir) = map
+        .advance_along_railway(10.5, 10.5, 1.0, 3.5, false)
+        .expect("on the railway");
+    assert!(
+        (x - 14.0).abs() < 1e-4 && (y - 10.5).abs() < 1e-4,
+        "at ({x}, {y})"
+    );
+    assert_eq!(dir, ROAD_DIRECTION_RIGHT);
+    assert!((z - 1.0).abs() < 1e-4, "the height of the rail: {z}");
+
+    let (x, y, _, dir) = map
+        .advance_along_railway(10.5, 10.5, 1.0, 5.0, false)
+        .expect("on the railway");
+    assert!(
+        (x - 14.5).abs() < 1e-4 && (y - 9.5).abs() < 1e-4,
+        "at ({x}, {y})"
+    );
+    assert_eq!(dir, ROAD_DIRECTION_UP, "turned at the corner");
+
+    // No distance: the direction of the block here.
+    let (x, y, _, dir) = map
+        .advance_along_railway(10.5, 10.5, 1.0, 0.0, false)
+        .expect("on the railway");
+    assert_eq!((x, y, dir), (10.5, 10.5, ROAD_DIRECTION_RIGHT));
+}
+
+/// Driving back along the railway goes round the corner the way the
+/// carriages of a train follow (`AdvanceAlongRailwayChecked_4E7190`):
+/// south to the corner block, then west along the straight.
+#[test]
+fn advancing_backwards_rounds_the_corner() {
+    let map = rail_map();
+    let (x, y, _, dir) = map
+        .advance_along_railway(14.5, 9.5, 1.0, 2.0, true)
+        .expect("on the railway");
+    assert!(
+        (x - 13.5).abs() < 1e-4 && (y - 10.5).abs() < 1e-4,
+        "at ({x}, {y})"
+    );
+    assert_eq!(dir, ROAD_DIRECTION_LEFT);
+}
+
+/// Off the railway, and past the end of the track, there is nowhere to
+/// advance to.
+#[test]
+fn advancing_off_the_railway_fails() {
+    let map = rail_map();
+    assert!(
+        map.advance_along_railway(20.5, 20.5, 1.0, 1.0, false)
+            .is_none(),
+        "no railway there"
+    );
+    assert!(
+        map.advance_along_railway(14.5, 8.5, 1.0, 2.0, false)
+            .is_none(),
+        "the track ends at the north end"
+    );
+}
+
 #[test]
 fn test_partial_block_rects_match_engine() {
     const T: f32 = 3.0 / 8.0;
