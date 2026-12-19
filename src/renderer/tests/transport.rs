@@ -607,14 +607,14 @@ fn train_map() -> GmpMap {
         },
         station_zone(
             crate::map::TRAIN_STATION_ENTRY_ZONE_TYPE,
-            20,
-            24,
+            18,
+            25,
             "trak00entry",
         ),
         station_zone(
             crate::map::TRAIN_STATION_EXIT_ZONE_TYPE,
-            20,
-            26,
+            22,
+            25,
             "trak00exit",
         ),
         station_zone(
@@ -647,7 +647,12 @@ fn a_train_spawns_at_its_station_with_its_wagons_behind_the_cab() {
     assert_eq!(trains.len(), 1, "one train for the one station with wagons");
     let train = &trains[0];
     assert_eq!(train.carriages.len(), 3, "the cab and two wagons");
-    assert_eq!(train.state, 3, "the train sets off in gear 3");
+    assert_eq!(train.state, 2, "a spawned train stands (gear 2)");
+    assert_eq!(
+        train.stop_phase,
+        crate::renderer::transport::train_phase::ARRIVED,
+        "arrived at its station"
+    );
     let (cab, coach, flatbed) = (
         &renderer.parked_cars[train.carriages[0]],
         &renderer.parked_cars[train.carriages[1]],
@@ -697,21 +702,31 @@ fn the_trains_of_wil_drive_their_rings() {
         })
         .collect();
 
-    for _ in 0..300 {
+    // The trains dwell at their spawn stations (the stop sequence), and
+    // the platform of a boarding train is seen in state 2 on the way.
+    let mut boarding_seen = false;
+    for _ in 0..400 {
         renderer.service_trains(&map);
+        if renderer
+            .transport
+            .train_stations()
+            .iter()
+            .any(|station| station.platform_state == 2)
+        {
+            boarding_seen = true;
+        }
     }
+    assert!(boarding_seen, "a train opened its doors for passengers");
 
     let trains = renderer.transport.trains();
     for (train, start) in trains.iter().zip(&starts) {
-        assert!(
-            train.speed > 0.09,
-            "the train reached its cruise: {}",
-            train.speed
-        );
-        assert_eq!(train.state, 5, "in cruise gear");
+        assert!(train.speed <= 0.1, "never above cruise: {}", train.speed);
         let cab = &renderer.parked_cars[train.carriages[0]];
         let moved = ((cab.x - start.0).powi(2) + (cab.y - start.1).powi(2)).sqrt();
-        assert!(moved > 5.0, "the cab drove {} tiles", moved);
+        assert!(
+            moved > 2.0,
+            "the cab left its spawn station and drove {moved} tiles"
+        );
         for &carriage in &train.carriages {
             let car = &renderer.parked_cars[carriage];
             assert!(
@@ -724,4 +739,136 @@ fn the_trains_of_wil_drive_their_rings() {
             );
         }
     }
+}
+
+/// The stop sequence of a train at its station
+/// (`PublicTransport::PublicTransportService_57A7A0`): the doors open,
+/// the platform runs through its states, and the train departs to the
+/// next station of its ring.
+#[test]
+fn a_train_stops_at_its_station_and_drives_on() {
+    use crate::renderer::transport::train_phase;
+    let map = train_map();
+    let mut renderer = test_renderer();
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 2, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 2,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+
+    let train = |renderer: &MapRenderer| renderer.transport.trains()[0].clone();
+    let cab_x = |renderer: &MapRenderer| {
+        let train = &renderer.transport.trains()[0];
+        renderer.parked_cars[train.carriages[0]].x
+    };
+
+    // Spawned arrived: the first tick stops it and opens the doors of
+    // the coach behind the cab.
+    renderer.service_trains(&map);
+    assert_eq!(train(&renderer).stop_phase, train_phase::DOORS_OPEN);
+    assert_eq!(train(&renderer).state, 2, "standing at the platform");
+    let coach = renderer.transport.trains()[0].carriages[1];
+    assert!(
+        renderer.parked_cars[coach].doors.is_active(0),
+        "the doors of the coach open"
+    );
+    let flatbed = renderer.transport.trains()[0].carriages[2];
+    assert!(
+        !renderer.parked_cars[flatbed].doors.is_starting_to_open(0),
+        "the freight wagon is no passenger coach"
+    );
+
+    // The platform state runs 4 (arrived) then 2 (boarding).
+    let mut ticks = 0;
+    while renderer.transport.train_stations()[0].platform_state != 2 && ticks < 100 {
+        renderer.service_trains(&map);
+        ticks += 1;
+    }
+    assert_eq!(
+        renderer.transport.train_stations()[0].platform_state,
+        2,
+        "the passengers get in after {ticks} ticks"
+    );
+    assert_eq!(cab_x(&renderer), 20.0, "the cab holds at the stop tile");
+
+    // Then the doors close (platform state 3) and the train departs.
+    let mut ticks = 0;
+    while renderer.transport.train_stations()[0].platform_state != 3 && ticks < 200 {
+        renderer.service_trains(&map);
+        ticks += 1;
+    }
+    assert_eq!(
+        renderer.transport.train_stations()[0].platform_state,
+        3,
+        "the doors close after {ticks} ticks"
+    );
+
+    // Departing: past the exit tile the train is in approach again, in
+    // gear 4 climbing to cruise, its station the ring's next (itself).
+    let mut ticks = 0;
+    while train(&renderer).stop_phase != train_phase::APPROACH && ticks < 400 {
+        renderer.service_trains(&map);
+        ticks += 1;
+    }
+    assert_eq!(
+        train(&renderer).stop_phase,
+        train_phase::APPROACH,
+        "departed after {ticks} ticks"
+    );
+    assert!(
+        cab_x(&renderer) > 22.0,
+        "past the exit tile: {}",
+        cab_x(&renderer)
+    );
+    assert_eq!(train(&renderer).station, 0, "one station ring: itself next");
+    assert_eq!(
+        renderer.transport.train_stations()[0].platform_state,
+        1,
+        "the platform is idle again"
+    );
+}
+
+/// The gears of a train (`Train::IncrementState` / `DecrementState` /
+/// `Stop`): passing through gear 2 turns the train around by swapping
+/// the cab with the tail carriage.
+#[test]
+fn the_gears_of_a_train_turn_it_around_through_gear_two() {
+    use crate::renderer::transport::Train;
+    let mut train = Train {
+        carriages: vec![10, 11, 12, 13],
+        state: 5,
+        speed: 0.0,
+        station: 0,
+        stop_phase: 0,
+        wait_timer: 0,
+    };
+    // Down: 5 -> 4 -> 3 -> 2, then 2 -> 1 turns the train around.
+    crate::renderer::transport::train_decrement_state(&mut train);
+    assert_eq!(train.state, 4);
+    crate::renderer::transport::train_decrement_state(&mut train);
+    assert_eq!(train.state, 3);
+    crate::renderer::transport::train_decrement_state(&mut train);
+    assert_eq!(train.state, 2);
+    assert_eq!(train.carriages, [10, 11, 12, 13], "no turn yet");
+    crate::renderer::transport::train_decrement_state(&mut train);
+    assert_eq!(train.state, 1);
+    assert_eq!(train.carriages, [13, 11, 12, 10], "the tail is the new cab");
+    // Back up through 2 turns it around again.
+    crate::renderer::transport::train_increment_state(&mut train);
+    assert_eq!(train.state, 2);
+    assert_eq!(
+        train.carriages,
+        [10, 11, 12, 13],
+        "the cab is the cab again"
+    );
+    crate::renderer::transport::train_increment_state(&mut train);
+    assert_eq!(train.state, 3);
+    // Stop from a reverse gear turns it around and stands it in gear 2.
+    train.state = 0;
+    crate::renderer::transport::train_stop(&mut train);
+    assert_eq!(train.state, 2);
+    assert_eq!(train.carriages, [13, 11, 12, 10]);
 }

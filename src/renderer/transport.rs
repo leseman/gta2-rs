@@ -197,6 +197,11 @@ pub struct TrainStation {
     /// station in the stations of the level.  The stations of a track form
     /// a ring in slot order, the last one back to the first.
     pub next: usize,
+    /// The state of the platform (`mPlatformState`): 1 idle (a train
+    /// drives toward the station or has left it), 4 the train has
+    /// arrived, 2 the doors are open and the passengers get in and out,
+    /// 3 the doors are closing.  The waiting peds start boarding at 2.
+    pub platform_state: u8,
 }
 
 impl TrainStation {
@@ -299,6 +304,34 @@ fn train_target_speed(state: u8) -> (f32, bool) {
     }
 }
 
+/// The phases of the stop of a train at a station (`Train::mStopPhase`).
+pub(in crate::renderer) mod train_phase {
+    /// Driving toward the station (cruise, speeding up again after a
+    /// departure).
+    pub const APPROACH: u8 = 0;
+    /// The station is held by another train: the train stands and waits
+    /// for it to leave.
+    pub const YIELD: u8 = 1;
+    /// Creeping from the entry tile to the stop tile.
+    pub const CREEP: u8 = 2;
+    /// The cab is on the stop tile: the train stops and the doors open.
+    pub const ARRIVED: u8 = 4;
+    /// The doors open (10 ticks).
+    pub const DOORS_OPEN: u8 = 5;
+    /// The train stands arrived (10 ticks, the platform state 4).
+    pub const ARRIVED_WAIT: u8 = 6;
+    /// The passengers get in and out (50 ticks, the platform state 2).
+    pub const PASSENGERS: u8 = 7;
+    /// Standing with the doors open (50 ticks, the platform state 2); the
+    /// announcer names the next station at the end of it.
+    pub const CLOSING_WAIT: u8 = 8;
+    /// The doors close (10 ticks, the platform state 3).
+    pub const DOORS_CLOSE: u8 = 9;
+    /// Departing: slowly to the exit tile, there the train commits to the
+    /// next station of its ring.
+    pub const DEPARTING: u8 = 10;
+}
+
 /// A train of the level (`Train`, reG2 `Source/PublicTransport.hpp:10`):
 /// the cab and its carriages, the gear it drives in and the station it
 /// serves.
@@ -324,6 +357,65 @@ pub struct Train {
     /// The station the train serves (`mStation`): the index of its station
     /// in the train stations of the level.
     pub station: usize,
+    /// The phase of the stop at the station (`mStopPhase`): see
+    /// [`train_phase`].  A spawned train stands in phase 4 (arrived) at
+    /// its station, like in the engine.
+    pub stop_phase: u8,
+    /// The ticks that are left of the phase (`mWaitTimer`).
+    pub wait_timer: u16,
+}
+
+/// Turn the train around (`Train::ReassignTrainHead_578030`): the tail
+/// carriage becomes the cab and the cab the tail carriage, so the train
+/// drives the other way.  The driver ped and the physics the engine
+/// rebinds to the new head are part of a player driving a train (a later
+/// phase); the order of the carriages is what the follower needs.
+pub(super) fn reassign_train_head(train: &mut Train) {
+    let last = train.carriages.len().saturating_sub(1);
+    if last > 0 {
+        train.carriages.swap(0, last);
+    }
+}
+
+/// One gear up (`Train::IncrementState_578180`): passing through state 2
+/// from below turns the train around.
+pub(super) fn train_increment_state(train: &mut Train) {
+    match train.state {
+        0 => train.state = 1,
+        1 => {
+            reassign_train_head(train);
+            train.state = 2;
+        }
+        2 => train.state = 3,
+        3 => train.state = 4,
+        4 => train.state = 5,
+        _ => {}
+    }
+}
+
+/// One gear down (`Train::DecrementState_5781F0`): passing through state
+/// 2 from above turns the train around.
+pub(super) fn train_decrement_state(train: &mut Train) {
+    match train.state {
+        1 => train.state = 0,
+        2 => {
+            reassign_train_head(train);
+            train.state = 1;
+        }
+        3 => train.state = 2,
+        4 => train.state = 3,
+        5 => train.state = 4,
+        _ => {}
+    }
+}
+
+/// Stop the train (`Train::Stop_578300`): gear 2, turning it around
+/// first when it was driving backwards (gears 0 and 1).
+pub(super) fn train_stop(train: &mut Train) {
+    if train.state < 2 {
+        reassign_train_head(train);
+    }
+    train.state = 2;
 }
 
 /// The bus stops of the level and the bus that serves them.
@@ -481,6 +573,7 @@ impl MapRenderer {
                     wagons: [0; crate::scr::TRAIN_WAGON_SLOTS],
                     wagon_count: 0,
                     next: 0,
+                    platform_state: 1,
                 })
             })
             .collect();
@@ -551,11 +644,9 @@ impl MapRenderer {
     /// same way in [`Self::service_trains`] and puts every carriage
     /// behind it along the track.
     ///
-    /// A freshly spawned train sets off around its track in the rebuild
-    /// for now (gear 3, accelerating to cruise, without stopping yet):
-    /// the stop sequence at the stations - slowing down at the entry
-    /// tile, the doors, the passengers - is the next phase; the engine
-    /// holds the train at its station (stop phase 4) until it departs.
+    /// A freshly spawned train stands at its station in stop phase 4
+    /// (arrived, gear 2), like in the engine; the stop sequence of
+    /// [`Self::service_trains`] opens its doors and sends it on.
     pub fn spawn_trains(&mut self, map: &GmpMap) {
         if !self.transport.trains.is_empty() {
             return;
@@ -639,9 +730,11 @@ impl MapRenderer {
             }
             self.transport.trains.push(Train {
                 carriages,
-                state: 3,
+                state: 2,
                 speed: 0.0,
                 station: station_index,
+                stop_phase: train_phase::ARRIVED,
+                wait_timer: 0,
             });
         }
     }
@@ -717,24 +810,191 @@ impl MapRenderer {
         index
     }
 
-    /// Drive the trains along their railways
-    /// (`PublicTransport::PublicTransportService_57A7A0` and
+    /// Drive the trains along their railways and through their stops at
+    /// the stations (`PublicTransport::PublicTransportService_57A7A0` and
     /// `CarAI::UpdateTrainMovement_453A40`).
     ///
-    /// The cab is advanced along the track by its speed every tick (the
-    /// target point of `AdvanceAlongRailway`, which the physics of the
-    /// engine then drives it to), and every carriage is put two tiles
-    /// behind the car ahead of it along the track
+    /// Every tick the stop phase of a train runs first (the gear changes
+    /// of the approach, the dwell at the platform with its doors, the
+    /// departure to the next station), then the cab is advanced along
+    /// the track by its speed (the target point of
+    /// `AdvanceAlongRailway`, which the physics of the engine then
+    /// drives it to) and every carriage is put two tiles behind the car
+    /// ahead of it along the track
     /// (`Car::UpdateTrainCarriagesOnTrack_4413B0`), facing the way the
     /// train travels.  The speed ramps toward the speed of the gear
-    /// (`UpdateSpeedTowardTarget_4539D0`), and a departing train climbs
-    /// its gears up to cruise; the slowing down at the stations, the
-    /// doors and the passengers are the next phase.
+    /// (`UpdateSpeedTowardTarget_4539D0`).
+    ///
+    /// A train of the player is not driven by this yet (a later phase):
+    /// the player cannot get into a train until then either.
     pub(super) fn service_trains(&mut self, map: &GmpMap) {
         for index in 0..self.transport.trains.len() {
             let mut train = self.transport.trains[index].clone();
+            self.service_train_stop(index, &mut train);
             self.move_train(map, &mut train);
             self.transport.trains[index] = train;
+        }
+    }
+
+    /// Whether another train holds the station: it is from its creep to
+    /// the platform (phase 2) until it passes the exit tile (phase 10)
+    /// at the station (`TrainStation::mpStoppedTrain`).
+    fn station_held_by_other(&self, station: usize, train_index: usize) -> bool {
+        self.transport
+            .trains
+            .iter()
+            .enumerate()
+            .any(|(index, train)| {
+                index != train_index
+                    && train.station == station
+                    && train.stop_phase >= train_phase::CREEP
+            })
+    }
+
+    /// Open or close the doors of the first two carriages of a train
+    /// (`Train::OpenCarriageDoors_578360` / `CloseCarriageDoors_578330`):
+    /// only the passenger coaches that stand right behind the cab.
+    fn carriage_doors(&mut self, train: &Train, open: bool) {
+        for &carriage in train.carriages.iter().skip(1).take(2) {
+            if let Some(car) = self.parked_cars.get_mut(carriage) {
+                if car.model == crate::cars::models::TRAIN {
+                    if open {
+                        car.doors.open_all();
+                    } else {
+                        car.doors.close_all();
+                    }
+                }
+            }
+        }
+    }
+
+    /// One tick of the stop sequence of a train at its station
+    /// (`PublicTransport::PublicTransportService_57A7A0`, the branches of
+    /// `mStopPhase` for a train the game drives).
+    ///
+    /// The sequence: cruise toward the station (0), slowing down to the
+    /// approach speed when the cab passes the entry tile (2, creeping
+    /// to the stop tile), stop there (4) and open the doors of the first
+    /// two coaches (5, 10 ticks), stand arrived (6, 10 ticks, platform
+    /// state 4), the passengers (7, 50 ticks, platform state 2; the
+    /// getting in and out is the next phase), stand with the doors open
+    /// (8, 50 ticks; the announcer names the next station at the end of
+    /// it, a later phase), close the doors (9, 10 ticks, platform state
+    /// 3), and depart slowly (10) until the cab passes the exit tile,
+    /// where the train commits to the next station of its ring.  A
+    /// station held by another train makes this one stand and wait
+    /// (1) until it is free.
+    fn service_train_stop(&mut self, train_index: usize, train: &mut Train) {
+        let station_index = train.station;
+        let Some(station) = self.transport.train_stations.get(station_index) else {
+            return;
+        };
+        let (entry, exit, stop) = (
+            station.entry.clone(),
+            station.exit.clone(),
+            station.stop.clone(),
+        );
+        let Some(&cab) = train.carriages.first() else {
+            return;
+        };
+        let Some(car) = self.parked_cars.get(cab) else {
+            return;
+        };
+        let cab_tile = (car.x.floor() as i32, car.y.floor() as i32);
+        let at_zone = |zone: &Option<crate::map::GmpZone>| {
+            zone.as_ref()
+                .is_some_and(|zone| cab_tile == (zone.x as i32, zone.y as i32))
+        };
+        match train.stop_phase {
+            train_phase::DEPARTING => {
+                self.carriage_doors(train, false);
+                // `StartIfHasDriver`: a train of the game departs in gear
+                // 3 until it passes the exit tile.
+                train.state = 3;
+                if at_zone(&exit) {
+                    train.stop_phase = train_phase::APPROACH;
+                    train_increment_state(train);
+                    train.station = self.transport.train_stations[station_index].next;
+                    self.transport.train_stations[train.station].platform_state = 1;
+                }
+            }
+            train_phase::YIELD => {
+                if !self.station_held_by_other(station_index, train_index) {
+                    train.state = 3;
+                    train.stop_phase = train_phase::APPROACH;
+                    train_increment_state(train);
+                }
+            }
+            train_phase::APPROACH => {
+                if self.station_held_by_other(station_index, train_index) {
+                    train_stop(train);
+                    train.stop_phase = train_phase::YIELD;
+                } else if at_zone(&entry) {
+                    // `SetDriverStation`: the announcer speaks here (a
+                    // later phase).
+                    train.stop_phase = train_phase::CREEP;
+                    train_decrement_state(train);
+                } else if train.state != 2 {
+                    train_increment_state(train);
+                }
+            }
+            train_phase::CREEP => {
+                if at_zone(&stop) {
+                    train.stop_phase = train_phase::ARRIVED;
+                }
+            }
+            train_phase::ARRIVED => {
+                train_stop(train);
+                train.stop_phase = train_phase::DOORS_OPEN;
+                train.wait_timer = 10;
+                self.carriage_doors(train, true);
+            }
+            train_phase::DOORS_OPEN => {
+                train.wait_timer = train.wait_timer.saturating_sub(1);
+                self.carriage_doors(train, true);
+                if train.wait_timer == 0 {
+                    train.stop_phase = train_phase::ARRIVED_WAIT;
+                    train.wait_timer = 10;
+                    self.transport.train_stations[station_index].platform_state = 4;
+                }
+            }
+            train_phase::ARRIVED_WAIT => {
+                train.wait_timer = train.wait_timer.saturating_sub(1);
+                if train.wait_timer == 0 {
+                    train.stop_phase = train_phase::PASSENGERS;
+                    train.wait_timer = 50;
+                    self.transport.train_stations[station_index].platform_state = 2;
+                }
+            }
+            train_phase::PASSENGERS => {
+                // `Train::UpdatePassengerAI_578390`: the passengers get
+                // in and out here (the next phase).
+                train.wait_timer = train.wait_timer.saturating_sub(1);
+                if train.wait_timer == 0 {
+                    train.stop_phase = train_phase::CLOSING_WAIT;
+                    train.wait_timer = 50;
+                    self.transport.train_stations[station_index].platform_state = 2;
+                }
+            }
+            train_phase::CLOSING_WAIT => {
+                train.wait_timer = train.wait_timer.saturating_sub(1);
+                if train.wait_timer == 0 {
+                    // `SetDriverStation`: the announcer names the next
+                    // station here (a later phase).
+                    train.stop_phase = train_phase::DOORS_CLOSE;
+                    train.wait_timer = 10;
+                    self.transport.train_stations[station_index].platform_state = 3;
+                }
+            }
+            train_phase::DOORS_CLOSE => {
+                self.carriage_doors(train, false);
+                train.wait_timer = train.wait_timer.saturating_sub(1);
+                if train.wait_timer == 0 {
+                    train.stop_phase = train_phase::DEPARTING;
+                    self.transport.train_stations[station_index].platform_state = 1;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -746,9 +1006,6 @@ impl MapRenderer {
             train.speed = (train.speed + TRAIN_ACCELERATION).min(target);
         } else if train.speed > target {
             train.speed = (train.speed - TRAIN_DECELERATION).max(target);
-        }
-        if train.speed >= target && (3..5).contains(&train.state) {
-            train.state += 1;
         }
         if train.speed <= 0.0 {
             return;
