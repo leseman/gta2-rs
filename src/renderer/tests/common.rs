@@ -484,6 +484,8 @@ pub(super) fn bare_renderer() -> MapRenderer {
         skid_sound: None,
         truck_cornering_sound: None,
         ai_car_sounds: Vec::new(),
+        train_sounds: Vec::new(),
+        train_one_shots: Vec::new(),
         tank_sounds: Vec::new(),
         tank_tracks_sound: None,
         damage_sound: None,

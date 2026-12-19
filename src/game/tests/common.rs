@@ -59,6 +59,7 @@ pub(super) fn test_app() -> GameApp {
         tank_voice: None,
         tank_voices: Vec::new(),
         ai_car_voices: Vec::new(),
+        train_voices: Vec::new(),
         damage_voice: None,
         alarm_voice: None,
         car_damage_voices: Vec::new(),

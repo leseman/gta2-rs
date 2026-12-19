@@ -108,6 +108,20 @@ pub(in crate::game) enum WorldSfx {
     TruckHorn,
     /// The horn of a train.
     TrainHorn,
+    /// The engine of a train (`SFX_TRAIN_ENGINE`; the engine plays the
+    /// sound 10 of the bank for it, `sound_obj::
+    /// Type_16_InitTrainEngineSound_414320`).
+    TrainEngine,
+    /// The rolling friction of the cab of a train (`SFX_TRACK_RUMBLE` in
+    /// the name tables; the engine plays the sound 11,
+    /// `sound_obj::Type_17_InitTrainRollingFrictionSound_414690`).
+    TrainRolling,
+    /// The voice that announces the train arriving at the station (the
+    /// sound 139, `sound_obj::HandleTrainStationSound_414710`).
+    TrainArriving,
+    /// The voice that announces the train departing from the station
+    /// (the sound 140, the same handler).
+    TrainDeparting,
     /// The damage of a car.
     CarDamage,
     /// A car that skids.
@@ -234,6 +248,10 @@ impl WorldSfx {
         WorldSfx::MeatyHorn,
         WorldSfx::TruckHorn,
         WorldSfx::TrainHorn,
+        WorldSfx::TrainEngine,
+        WorldSfx::TrainRolling,
+        WorldSfx::TrainArriving,
+        WorldSfx::TrainDeparting,
         WorldSfx::CarDamage,
         WorldSfx::SkiddingRoad,
         WorldSfx::ReverseBeep,
@@ -313,6 +331,10 @@ impl WorldSfx {
             WorldSfx::MeatyHorn => 18,
             WorldSfx::TruckHorn => 19,
             WorldSfx::TrainHorn => 20,
+            WorldSfx::TrainEngine => 10,
+            WorldSfx::TrainRolling => 11,
+            WorldSfx::TrainArriving => 139,
+            WorldSfx::TrainDeparting => 140,
             WorldSfx::CarDamage => 21,
             WorldSfx::SkiddingRoad => 22,
             WorldSfx::ReverseBeep => 24,

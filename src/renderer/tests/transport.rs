@@ -862,6 +862,7 @@ fn the_gears_of_a_train_turn_it_around_through_gear_two() {
         stop_phase: 0,
         wait_timer: 0,
         passenger_timer: 0,
+        horn_cooldown: 0,
     };
     // Down: 5 -> 4 -> 3 -> 2, then 2 -> 1 turns the train around.
     crate::renderer::transport::train_decrement_state(&mut train);
@@ -1182,4 +1183,120 @@ fn the_player_rides_the_coach_as_a_passenger() {
     // While the train drives the player cannot leave it.
     assert_eq!(renderer.toggle_car(&map), None, "no leaving a moving train");
     assert!(renderer.player().expect("player").in_car(), "still riding");
+}
+
+/// A train that stands at its station makes no loop sound; driving, its
+/// engine and its rolling friction sound
+/// (`sound_obj::HandleTrainEngineSound_4140C0`,
+/// `HandleTrainCabRollingFrictionSound_4143A0`).
+#[test]
+fn a_driving_train_sounds_its_engine_and_rolling() {
+    let map = train_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(28.0, 25.5, 1.0, 270.0, jumping_player_sprites(), Some(&map));
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+
+    // Standing at the station: no loop sounds.
+    for _ in 0..5 {
+        renderer.service_trains(&map);
+    }
+    assert!(
+        renderer.train_sounds().is_empty(),
+        "a standing train is silent"
+    );
+
+    // Driving: the engine (10) and the rolling friction (11) sound, and
+    // the cab honks at the player on the track ahead of it (20).
+    let mut horn_seen = false;
+    let mut ticks = 0;
+    while renderer.transport.trains()[0].speed < 0.09 && ticks < 600 {
+        renderer.service_trains(&map);
+        ticks += 1;
+        if renderer
+            .take_train_one_shots()
+            .iter()
+            .any(|sound| sound.entry == crate::renderer::transport::TRAIN_HORN_ENTRY)
+        {
+            horn_seen = true;
+        }
+    }
+    assert!(
+        renderer.transport.trains()[0].speed > 0.09,
+        "the train reached its cruise after {ticks} ticks"
+    );
+    let entries: Vec<u8> = renderer
+        .train_sounds()
+        .iter()
+        .map(|sound| sound.entry)
+        .collect();
+    assert!(
+        entries.contains(&crate::renderer::transport::TRAIN_ENGINE_ENTRY),
+        "the engine loop sounds: {entries:?}"
+    );
+    assert!(
+        entries.contains(&crate::renderer::transport::TRAIN_ROLLING_ENTRY),
+        "the rolling friction sounds: {entries:?}"
+    );
+    assert!(
+        renderer.train_sounds().iter().all(|sound| sound.volume > 0),
+        "both loops are heard"
+    );
+    assert!(horn_seen, "the cab honked at the player on its track");
+}
+
+/// The announcer speaks when the train reaches the entry tile of its
+/// station (139) and before it departs (140)
+/// (`sound_obj::HandleTrainStationSound_414710`).
+#[test]
+fn the_announcer_speaks_at_the_entry_and_before_departure() {
+    let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
+    let map = crate::map::parse_gmp(&data).expect("wil.gmp should parse");
+    let scr_data = std::fs::read(crate::test_data::data_file("wil.scr")).expect("wil.scr");
+    let scr = crate::scr::ScrFile::parse(&scr_data).expect("wil.scr parses");
+    let mut renderer = test_renderer();
+    renderer.set_train_stations(&map.zones, &scr.train_stations(), &scr.strings());
+    renderer.spawn_trains(&map);
+    // The player stands by the southern stations, within hearing of
+    // their announcers.
+    renderer.set_player(48.0, 232.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+
+    let mut arriving = false;
+    let mut departing = false;
+    for _ in 0..4000 {
+        // The player stands by the station the train drives to, within
+        // hearing of its announcer.
+        let station = renderer.transport.trains()[0].station;
+        let (px, py) = {
+            let platform = &renderer.transport.train_stations()[station].platform;
+            (
+                platform.x as f32 + platform.w as f32 / 2.0,
+                platform.y as f32 + platform.h as f32 / 2.0,
+            )
+        };
+        if let Some(player) = renderer.player_mut() {
+            player.x = px;
+            player.y = py;
+        }
+        renderer.service_trains(&map);
+        for sound in renderer.take_train_one_shots() {
+            if sound.entry == crate::renderer::transport::TRAIN_ARRIVING_ENTRY {
+                arriving = true;
+            }
+            if sound.entry == crate::renderer::transport::TRAIN_DEPARTING_ENTRY {
+                departing = true;
+            }
+        }
+        if arriving && departing {
+            break;
+        }
+    }
+    assert!(departing, "the departing voice speaks before a departure");
+    assert!(arriving, "the arriving voice speaks at an entry tile");
 }

@@ -62,7 +62,7 @@ mod skid;
 mod sounds;
 mod traffic;
 mod traffic_lights;
-mod transport;
+pub(super) mod transport;
 
 pub use self::camera::MapCamera;
 use self::car::{can_be_entered_by_ped, CAR_ENTER_SPEED, CAR_NEARLY_STOPPED};
@@ -485,6 +485,15 @@ pub struct MapRenderer {
     /// The noise is a loop: it plays while the car drives
     /// (`sound_obj::HandleAICarEngineSound_418190`).
     pub(in crate::renderer) ai_car_sounds: Vec<(usize, crate::cars::car_sounds::AiCarSound)>,
+    /// The loop sounds of the trains of this tick: the train, the sound
+    /// of the bank and the loudness (`sound_obj::HandleTrainEngineSound`
+    /// and `HandleTrainCabRollingFrictionSound`).
+    pub(in crate::renderer) train_sounds: Vec<crate::renderer::transport::TrainSound>,
+    /// The one-shot sounds of the trains since `take_train_one_shots`:
+    /// the horn of a cab that sees the player ahead of it and the voice
+    /// that announces a train at the station
+    /// (`sound_obj::HandleTrainStationSound_414710`).
+    pub(in crate::renderer) train_one_shots: Vec<crate::renderer::transport::TrainOneShot>,
     /// The tracks of the tanks of the traffic: the car and its loudness.
     ///
     /// The tracks are a loop: they sound while the tank drives
@@ -677,6 +686,8 @@ impl MapRenderer {
             skid_sound: None,
             truck_cornering_sound: None,
             ai_car_sounds: Vec::new(),
+            train_sounds: Vec::new(),
+            train_one_shots: Vec::new(),
             tank_sounds: Vec::new(),
             tank_tracks_sound: None,
             damage_sound: None,
@@ -1656,6 +1667,21 @@ impl MapRenderer {
         &self.ai_car_sounds
     }
 
+    /// The loop sounds of the trains: the train, the sound and the
+    /// loudness.  They are rebuilt on every tick of the trains
+    /// (`sound_obj::HandleTrainEngineSound_4140C0` and
+    /// `HandleTrainCabRollingFrictionSound_4143A0`).
+    pub fn train_sounds(&self) -> &[crate::renderer::transport::TrainSound] {
+        &self.train_sounds
+    }
+
+    /// The one-shot sounds of the trains since the last call
+    /// (`sound_obj::HandleTrainStationSound_414710`, the horn of
+    /// `Car::TryHonkHorn_4416D0`).
+    pub fn take_train_one_shots(&mut self) -> Vec<crate::renderer::transport::TrainOneShot> {
+        std::mem::take(&mut self.train_one_shots)
+    }
+
     /// The tracks of the tanks of the traffic: the car and its loudness.
     ///
     /// The tracks are a loop: they sound while the tank drives
@@ -2215,6 +2241,8 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         skid_sound: None,
         truck_cornering_sound: None,
         ai_car_sounds: Vec::new(),
+        train_sounds: Vec::new(),
+        train_one_shots: Vec::new(),
         tank_sounds: Vec::new(),
         tank_tracks_sound: None,
         damage_sound: None,

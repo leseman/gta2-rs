@@ -355,6 +355,41 @@ pub(in crate::renderer) mod train_phase {
     pub const DEPARTING: u8 = 10;
 }
 
+/// The sounds of the trains (`sound_obj::ProcessTrainCab_413B90`): the
+/// engine loop and the rolling friction of the cab, and the one-shot
+/// horn and station announcer.  The numbers are the sounds of the bank
+/// the engine plays them with (`Type_16_InitTrainEngineSound_414320`
+/// sets the sound 10 for the engine, `Type_17_..._414690` the sound 11
+/// for the rolling friction, the horn of the cab the sound 20 and the
+/// announcer the sounds 139 and 140).
+pub const TRAIN_ENGINE_ENTRY: u8 = 10;
+pub const TRAIN_ROLLING_ENTRY: u8 = 11;
+pub const TRAIN_HORN_ENTRY: u8 = 20;
+pub const TRAIN_ARRIVING_ENTRY: u8 = 139;
+pub const TRAIN_DEPARTING_ENTRY: u8 = 140;
+
+/// A loop sound of a train: the train, the sound of the bank and the
+/// loudness the player hears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrainSound {
+    /// The train in the trains of the level.
+    pub train: usize,
+    /// The sound of the bank.
+    pub entry: u8,
+    /// The loudness.
+    pub volume: u8,
+}
+
+/// A one-shot sound of a train: the horn of a cab and the voice of the
+/// station announcer, already faded by their distance to the player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrainOneShot {
+    /// The sound of the bank.
+    pub entry: u8,
+    /// The loudness.
+    pub volume: u8,
+}
+
 /// A train of the level (`Train`, reG2 `Source/PublicTransport.hpp:10`):
 /// the cab and its carriages, the gear it drives in and the station it
 /// serves.
@@ -391,6 +426,10 @@ pub struct Train {
     /// passenger leaves every seven ticks while the train stands at the
     /// platform.
     pub passenger_timer: i32,
+    /// The ticks until the cab honks again (`Car::mHornCooldown`): the
+    /// horn sounds for 45 ticks when the player stands on the track
+    /// ahead of the train (`Car::TrainUpdate_442D70`).
+    pub horn_cooldown: u16,
 }
 
 /// Turn the train around (`Train::ReassignTrainHead_578030`): the tail
@@ -764,6 +803,7 @@ impl MapRenderer {
                 stop_phase: train_phase::ARRIVED,
                 wait_timer: 0,
                 passenger_timer: 0,
+                horn_cooldown: 0,
             });
         }
     }
@@ -859,10 +899,13 @@ impl MapRenderer {
     /// A train of the player is not driven by this yet (a later phase):
     /// the player cannot get into a train until then either.
     pub(super) fn service_trains(&mut self, map: &GmpMap) {
+        self.train_sounds.clear();
         for index in 0..self.transport.trains.len() {
             let mut train = self.transport.trains[index].clone();
+            train.horn_cooldown = train.horn_cooldown.saturating_sub(1);
             self.service_train_stop(map, index, &mut train);
             self.move_train(map, &mut train);
+            self.train_sounds_of(map, index, &mut train);
             self.transport.trains[index] = train;
             // A player that rides this train as a passenger travels with
             // the carriage he sits in.
@@ -909,6 +952,110 @@ impl MapRenderer {
                     } else {
                         car.doors.close_all();
                     }
+                }
+            }
+        }
+    }
+
+    /// Queue the voice of the station announcer for a train
+    /// (`sound_obj::HandleTrainStationSound_414710`): the arriving voice
+    /// (139) when the cab passes the entry tile, the departing voice
+    /// (140) before the doors close.  It sounds from the middle of the
+    /// platform, at the volume 100, and is gone seventy tiles away.
+    fn queue_announcer(&mut self, station_index: usize, entry: u8) {
+        if self.player.is_none() {
+            return;
+        }
+        let Some(station) = self.transport.train_stations.get(station_index) else {
+            return;
+        };
+        let zone = &station.platform;
+        let (x, y) = (
+            zone.x as f32 + zone.w as f32 / 2.0,
+            zone.y as f32 + zone.h as f32 / 2.0,
+        );
+        if let Some(volume) = super::sound_volume(100, self.distance_to(x, y), 70.0) {
+            self.train_one_shots.push(TrainOneShot { entry, volume });
+        }
+    }
+
+    /// The loop sounds of a train and its horn
+    /// (`sound_obj::HandleTrainEngineSound_4140C0`,
+    /// `HandleTrainCabRollingFrictionSound_4143A0`, the horn of
+    /// `Car::TrainUpdate_442D70`).
+    ///
+    /// The engine loop (sound 10) follows the speed of the train to the
+    /// loudness 65 and is heard 130 tiles; the rolling friction (sound
+    /// 11) follows it to 127, is heard 30 tiles and sounds only without
+    /// a ceiling over the cab.  A moving cab whose track ahead (ten
+    /// tiles, a tile to both sides) holds the player honks (sound 20,
+    /// the loudness 127, fifteen tiles), then not again for 45 ticks.
+    fn train_sounds_of(&mut self, map: &GmpMap, train_index: usize, train: &mut Train) {
+        if self.player.is_none() || train.speed <= 0.0 {
+            return;
+        }
+        let Some(&cab_index) = train.carriages.first() else {
+            return;
+        };
+        let Some(car) = self.parked_cars.get(cab_index) else {
+            return;
+        };
+        let (cx, cy, cz, rotation) = (car.x, car.y, car.z, car.rotation);
+        let max_speed = self
+            .model_physics
+            .max_speed(crate::cars::models::TRAINCAB as u8)
+            .unwrap_or(0.1)
+            .max(1e-6);
+        let ratio = train.speed / max_speed;
+        let distance = self.distance_to(cx, cy);
+        let engine_volume = ((ratio * 65.0).round() as u8).max(1);
+        if let Some(volume) = super::sound_volume(engine_volume, distance, 130.0) {
+            self.train_sounds.push(TrainSound {
+                train: train_index,
+                entry: TRAIN_ENGINE_ENTRY,
+                volume,
+            });
+        }
+        // The rolling friction: only with no solid above the cab.
+        let level = crate::map::collision_level(cz);
+        let ceiling = map
+            .effective_block(cx.floor() as i32, cy.floor() as i32, level + 1)
+            .is_some_and(|block| {
+                block.face_wall(crate::map::FaceSide::Left)
+                    || block.face_wall(crate::map::FaceSide::Right)
+                    || block.face_wall(crate::map::FaceSide::Top)
+                    || block.face_wall(crate::map::FaceSide::Bottom)
+            });
+        if !ceiling {
+            let rolling_volume = ((ratio * 127.0).round() as u8).max(1);
+            if let Some(volume) = super::sound_volume(rolling_volume, distance, 30.0) {
+                self.train_sounds.push(TrainSound {
+                    train: train_index,
+                    entry: TRAIN_ROLLING_ENTRY,
+                    volume,
+                });
+            }
+        }
+        // The horn: the player on the track ahead of the cab.
+        if train.horn_cooldown == 0 {
+            if let Some(player) = self.player.as_ref() {
+                let (sin, cos) = rotation.to_radians().sin_cos();
+                let rel = (player.x - cx, player.y - cy);
+                let ahead = rel.0 * sin + rel.1 * cos;
+                let across = (rel.0 * cos - rel.1 * sin).abs();
+                if ahead > 0.0
+                    && ahead <= 10.0
+                    && across <= 1.0
+                    && player.z >= cz - 0.5
+                    && player.z < cz + 0.5
+                {
+                    if let Some(volume) = super::sound_volume(127, distance, 15.0) {
+                        self.train_one_shots.push(TrainOneShot {
+                            entry: TRAIN_HORN_ENTRY,
+                            volume,
+                        });
+                    }
+                    train.horn_cooldown = 45;
                 }
             }
         }
@@ -976,8 +1123,8 @@ impl MapRenderer {
                     train_stop(train);
                     train.stop_phase = train_phase::YIELD;
                 } else if at_zone(&entry) {
-                    // `SetDriverStation`: the announcer speaks here (a
-                    // later phase).
+                    // `SetDriverStation`: the announcer speaks.
+                    self.queue_announcer(station_index, TRAIN_ARRIVING_ENTRY);
                     train.stop_phase = train_phase::CREEP;
                     train_decrement_state(train);
                 } else if train.state != 2 {
@@ -1027,7 +1174,8 @@ impl MapRenderer {
                 train.wait_timer = train.wait_timer.saturating_sub(1);
                 if train.wait_timer == 0 {
                     // `SetDriverStation`: the announcer names the next
-                    // station here (a later phase).
+                    // station here.
+                    self.queue_announcer(station_index, TRAIN_DEPARTING_ENTRY);
                     train.stop_phase = train_phase::DOORS_CLOSE;
                     train.wait_timer = 10;
                     self.transport.train_stations[station_index].platform_state = 3;

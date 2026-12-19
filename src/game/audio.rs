@@ -1343,6 +1343,11 @@ impl GameApp {
                 voice.stop();
             }
         }
+        for (_, voice) in self.train_voices.drain(..) {
+            if let Some(voice) = voice {
+                voice.stop();
+            }
+        }
         for (_, voice) in self.tank_voices.drain(..) {
             if let Some(voice) = voice {
                 voice.stop();
@@ -1601,6 +1606,62 @@ impl GameApp {
                 sample.loop_end,
             );
             self.ai_car_voices.push((*index, voice));
+        }
+    }
+
+    /// The loops of the trains: the engine and the rolling friction of
+    /// every train that drives
+    /// (`sound_obj::HandleTrainEngineSound_4140C0`,
+    /// `HandleTrainCabRollingFrictionSound_4143A0`).
+    ///
+    /// The trains are remembered by their index and the sound, like the
+    /// cars of the traffic by their index; a train that stands still
+    /// (or drives out of hearing) stops its loops.
+    pub(super) fn update_train_sounds(
+        &mut self,
+        sounds: &[crate::renderer::transport::TrainSound],
+    ) {
+        self.train_voices.retain(|(key, voice)| {
+            if sounds
+                .iter()
+                .any(|sound| (sound.train, sound.entry) == *key)
+            {
+                true
+            } else {
+                if let Some(voice) = voice {
+                    voice.stop();
+                }
+                false
+            }
+        });
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        for sound in sounds {
+            let gain = self.car_sound_gain(sound.volume);
+            let key = (sound.train, sound.entry);
+            if let Some((_, voice)) = self.train_voices.iter_mut().find(|(k, _)| *k == key) {
+                if let Some(voice) = voice {
+                    voice.set_gain(gain);
+                }
+                continue;
+            }
+            let played = PlayedSound::City {
+                bank,
+                entry: sound.entry as usize,
+            };
+            let Some(sample) = self.sfx.sample_of(&self.game_root, played) else {
+                return;
+            };
+            let voice = self.mixer.start_loop_mono(
+                &sample.pcm,
+                sample.sample_rate,
+                gain,
+                0.0,
+                sample.loop_start,
+                sample.loop_end,
+            );
+            self.train_voices.push((key, voice));
         }
     }
 

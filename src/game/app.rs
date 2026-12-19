@@ -182,6 +182,13 @@ pub struct GameApp {
     /// (`sound_obj::HandleAICarEngineSound_418190`).  The voice is `None`
     /// when there is no audio device.
     pub(super) ai_car_voices: Vec<(usize, Option<LoopVoice>)>,
+    /// The voices of the trains: the train and the sound, and its voice.
+    ///
+    /// The engine and the rolling friction of every train are loops
+    /// (`sound_obj::HandleTrainEngineSound_4140C0`,
+    /// `HandleTrainCabRollingFrictionSound_4143A0`).  The voice is `None`
+    /// when there is no audio device.
+    pub(super) train_voices: Vec<((usize, u8), Option<LoopVoice>)>,
     /// The voice of the damage of the car of the player.
     ///
     /// The engine of a car that takes damage rattles (`sound_obj::
@@ -466,6 +473,7 @@ impl GameApp {
             tank_voice: None,
             tank_voices: Vec::new(),
             ai_car_voices: Vec::new(),
+            train_voices: Vec::new(),
             damage_voice: None,
             alarm_voice: None,
             car_damage_voices: Vec::new(),

@@ -669,6 +669,10 @@ impl GameApp {
         // The noise of the cars of the traffic: every car that drives by
         // itself has its own loop.
         let mut ai_car_sounds = Vec::new();
+        // The loops of the trains and their one-shot sounds (the horn and
+        // the voice of the announcer).
+        let mut train_sounds = Vec::new();
+        let mut train_one_shots = Vec::new();
         // The tracks of the tank of the player: it is a loop that plays
         // while the tank drives.
         let mut tank_tracks_sound = None;
@@ -789,6 +793,8 @@ impl GameApp {
                 script_sounds = renderer.script_sounds().to_vec();
                 script_sound_events = renderer.take_script_sound_events();
                 door_sounds = renderer.take_door_sounds();
+                train_sounds = renderer.train_sounds().to_vec();
+                train_one_shots = renderer.take_train_one_shots();
                 starter_sounds = renderer.take_starter_sounds();
                 air_brake_sounds = renderer.take_air_brake_sounds();
                 crash_sound = renderer.take_crash_sound();
@@ -841,6 +847,22 @@ impl GameApp {
         // The noise of the cars of the traffic: every car that drives by
         // itself has its own loop.
         self.update_ai_car_sounds(&ai_car_sounds);
+
+        // The loops of the trains: the engine and the rolling friction
+        // of every train that drives.
+        self.update_train_sounds(&train_sounds);
+
+        // The horn of a cab and the voice of the announcer: one-shot
+        // sounds, already faded by their distance to the player.
+        for sound in &train_one_shots {
+            let entry = match sound.entry {
+                crate::renderer::transport::TRAIN_HORN_ENTRY => WorldSfx::TrainHorn,
+                crate::renderer::transport::TRAIN_ARRIVING_ENTRY => WorldSfx::TrainArriving,
+                crate::renderer::transport::TRAIN_DEPARTING_ENTRY => WorldSfx::TrainDeparting,
+                _ => continue,
+            };
+            self.play_world_sfx_volume(entry, sound.volume);
+        }
 
         // The tracks of the tank of the player: the sound is a loop that
         // plays while the tank drives.
