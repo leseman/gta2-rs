@@ -269,6 +269,29 @@ const CARRIAGE_FOLLOW_DISTANCE: f32 = 2.0;
 const WAGON_SPACING_X: f32 = 4.0;
 const WAGON_SPACING_Y: f32 = 2.0;
 
+/// The place beside a coach where its passengers get in and out: half a
+/// car width to the side the ped stands on, level with where he is
+/// along the coach.  The customers of the train walk there while the
+/// train takes its passengers in (`enter_train_37`).
+pub(super) fn door_point_beside_coach(
+    car: &super::traffic::ParkedCarSprite,
+    x: f32,
+    y: f32,
+) -> (f32, f32) {
+    let (sin, cos) = car.rotation.to_radians().sin_cos();
+    let perp = (cos, -sin);
+    let side = if (x - car.x) * perp.0 + (y - car.y) * perp.1 >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let offset = car.half_w + 0.25;
+    (
+        car.x + perp.0 * side * offset,
+        car.y + perp.1 * side * offset,
+    )
+}
+
 /// The opposite of a `road_direction`.
 fn opposite_direction(direction: u8) -> u8 {
     match direction {
@@ -363,6 +386,11 @@ pub struct Train {
     pub stop_phase: u8,
     /// The ticks that are left of the phase (`mWaitTimer`).
     pub wait_timer: u16,
+    /// The ticks until the next passenger gets out at a stop
+    /// (`mPassengerTimer` of `Train::UpdatePassengerAI_578390`): a
+    /// passenger leaves every seven ticks while the train stands at the
+    /// platform.
+    pub passenger_timer: i32,
 }
 
 /// Turn the train around (`Train::ReassignTrainHead_578030`): the tail
@@ -735,14 +763,17 @@ impl MapRenderer {
                 station: station_index,
                 stop_phase: train_phase::ARRIVED,
                 wait_timer: 0,
+                passenger_timer: 0,
             });
         }
     }
 
     /// One car of a train in the cars of the world: a parked car the
-    /// traffic does not drive and nobody can enter yet (the player boards
-    /// a coach as a passenger in a later phase; the engine lets nobody
-    /// into the cab, the flatbed or a boxcar at all).
+    /// traffic does not drive.  A passenger coach can be entered - as a
+    /// passenger, never as the driver (the engine's `enter_train_37`);
+    /// the cab, a flatbed and a boxcar cannot be entered at all
+    /// (`Car::IsEnterable_445360` excludes them), so a train cannot be
+    /// hijacked.
     fn spawn_train_car(&mut self, map: &GmpMap, model: u16, x: f32, y: f32, angle: f32) -> usize {
         let z = map
             .railway_z_at(x, y)
@@ -783,7 +814,7 @@ impl MapRenderer {
             remap: 255,
             half_w,
             half_h,
-            enterable: false,
+            enterable: model == crate::cars::models::TRAIN,
             sprite,
             texture: None,
             damage_sprite: None,
@@ -830,10 +861,25 @@ impl MapRenderer {
     pub(super) fn service_trains(&mut self, map: &GmpMap) {
         for index in 0..self.transport.trains.len() {
             let mut train = self.transport.trains[index].clone();
-            self.service_train_stop(index, &mut train);
+            self.service_train_stop(map, index, &mut train);
             self.move_train(map, &mut train);
             self.transport.trains[index] = train;
+            // A player that rides this train as a passenger travels with
+            // the carriage he sits in.
+            if let Some(player) = self.player.as_mut() {
+                if let Some(car_index) = player.car_index() {
+                    if self.transport.trains[index].carriages.contains(&car_index) {
+                        if let Some(car) = self.parked_cars.get(car_index) {
+                            player.x = car.x;
+                            player.y = car.y;
+                            player.z = car.z;
+                            player.angle = car.rotation;
+                        }
+                    }
+                }
+            }
         }
+        self.service_train_customers(map);
     }
 
     /// Whether another train holds the station: it is from its creep to
@@ -884,7 +930,7 @@ impl MapRenderer {
     /// where the train commits to the next station of its ring.  A
     /// station held by another train makes this one stand and wait
     /// (1) until it is free.
-    fn service_train_stop(&mut self, train_index: usize, train: &mut Train) {
+    fn service_train_stop(&mut self, map: &GmpMap, train_index: usize, train: &mut Train) {
         let station_index = train.station;
         let Some(station) = self.transport.train_stations.get(station_index) else {
             return;
@@ -968,7 +1014,8 @@ impl MapRenderer {
             }
             train_phase::PASSENGERS => {
                 // `Train::UpdatePassengerAI_578390`: the passengers get
-                // in and out here (the next phase).
+                // out here (and the waiting peds get in, serviced apart).
+                self.update_passenger_ai(map, train);
                 train.wait_timer = train.wait_timer.saturating_sub(1);
                 if train.wait_timer == 0 {
                     train.stop_phase = train_phase::CLOSING_WAIT;
@@ -998,6 +1045,255 @@ impl MapRenderer {
         }
     }
 
+    /// Let the passengers out (`Train::UpdatePassengerAI_578390`, the
+    /// train branch): every seven ticks a passenger steps out of the
+    /// first passenger coach that is on the screen and has a door with
+    /// pavement at it, and walks away from the train.
+    ///
+    /// The engine counts the passengers in `mPassengerCount`, but resets
+    /// it to one for every coach it looks at, so what shows is the rate:
+    /// one passenger out per coach-window of seven ticks.  The rebuild
+    /// keeps the rate and lets the count go.
+    fn update_passenger_ai(&mut self, map: &GmpMap, train: &mut Train) {
+        if self.peds.len() >= super::peds::MAX_DUMMY_CHARS {
+            train.passenger_timer -= 1;
+            return;
+        }
+        if train.passenger_timer <= 0 {
+            'wagons: for &carriage in train.carriages.iter().skip(1) {
+                let Some(car) = self.parked_cars.get(carriage) else {
+                    continue;
+                };
+                if car.model != crate::cars::models::TRAIN {
+                    continue;
+                }
+                // Only a coach the player can see lets its passengers out
+                // (`IsSpriteInAnyPlayerBounds`).
+                if !self.point_on_screen(car.x, car.y, car.z) {
+                    continue;
+                }
+                let (car_x, car_y, car_z, rotation) = (car.x, car.y, car.z, car.rotation);
+                let Some((point, angle)) =
+                    self.coach_door_with_pavement(map, carriage, car_x, car_y, car_z, rotation)
+                else {
+                    continue;
+                };
+                self.spawn_train_leaver(map, point, angle);
+                train.passenger_timer = 7;
+                break 'wagons;
+            }
+        }
+        train.passenger_timer -= 1;
+    }
+
+    /// The first door of a coach (from a random door on, like the engine)
+    /// that has pavement at it, with the place beside the coach and the
+    /// angle away from it.  `None` when no door does.
+    fn coach_door_with_pavement(
+        &mut self,
+        map: &GmpMap,
+        carriage: usize,
+        car_x: f32,
+        car_y: f32,
+        car_z: f32,
+        rotation: f32,
+    ) -> Option<((f32, f32, f32), f32)> {
+        let car = self.parked_cars.get(carriage)?;
+        let (sin, cos) = rotation.to_radians().sin_cos();
+        // The four door places: two along the coach, on both sides.
+        let along = car.half_h * 0.5;
+        let side = car.half_w + 0.25;
+        let points = [
+            (
+                car_x + cos * side + sin * along,
+                car_y - sin * side + cos * along,
+            ),
+            (
+                car_x - cos * side + sin * along,
+                car_y + sin * side + cos * along,
+            ),
+            (
+                car_x + cos * side - sin * along,
+                car_y - sin * side - cos * along,
+            ),
+            (
+                car_x - cos * side - sin * along,
+                car_y + sin * side - cos * along,
+            ),
+        ];
+        let first = self.ped_rng.int(4) as usize;
+        for offset in 0..4 {
+            let (px, py) = points[(first + offset) % 4];
+            let pavement = map
+                .block_under(px, py, car_z)
+                .is_some_and(|block| block.block_type() == crate::map::BlockType::Pavement);
+            if pavement {
+                let z = map.ground_z(px, py).unwrap_or(car_z);
+                let angle = super::peds::angle_between((car_x, car_y), (px, py));
+                return Some(((px, py, z), angle));
+            }
+        }
+        None
+    }
+
+    /// Spawn a passenger that got out of the train
+    /// (`PedManager::SpawnTrainLeaver_470E30`): an ordinary pedestrian of
+    /// half health who walks away from the train.
+    fn spawn_train_leaver(&mut self, map: &GmpMap, (x, y, z): (f32, f32, f32), angle: f32) {
+        let _ = map;
+        let graphic = super::peds::PED_GRAPHIC_CIVILIAN;
+        let remap = super::peds::PED_REMAP_RUNAWAY[self.ped_rng.int(4) as usize];
+        self.ensure_ped_sprites(graphic, remap);
+        self.peds.push(super::peds::Ped {
+            x,
+            y,
+            z,
+            angle,
+            graphic,
+            remap,
+            kind: super::peds::PedKind::Dummy,
+            elvis_leader: false,
+            health: 50,
+            shock: 0,
+            electrocuted: 0,
+            shock_by_player: false,
+            on_fire: false,
+            bus_stop: None,
+            train_station: None,
+            dead_timer: 0,
+            corpse: None,
+            knockdown: None,
+            shoved: None,
+            anim: super::player::FrameAnim::new(),
+            state: 3,
+            timer: 300,
+            jitter: 0.0,
+            repulsion: 0,
+            repulsion_angle: 0.0,
+            offscreen: 0,
+            flee_from: None,
+            gang: None,
+            weapon: None,
+            fire_timer: 0,
+        });
+    }
+
+    /// The customers of the trains: the peds on a platform decide to take
+    /// the train, and get in while it takes its passengers
+    /// (`Ped::EnterPublicTransport_45EE70`, `Ped::WaitForTrain_46D030`).
+    ///
+    /// A dummy on the platform of a station the player can see, with a
+    /// train whose first carriage is a passenger coach, becomes a
+    /// customer on a roll in ten (at most five customers of bus and train
+    /// together).  While the platform state is 2 the customer walks to
+    /// the door of the coach (in the ped tick) and gets in when he
+    /// reaches it: the ped leaves the world and rides the train.
+    fn service_train_customers(&mut self, map: &GmpMap) {
+        let _ = map;
+        // The boarding trains and their coach doors.
+        let boarding: Vec<(usize, (f32, f32))> = self
+            .transport
+            .trains()
+            .iter()
+            .filter_map(|train| {
+                let station = &self.transport.train_stations()[train.station];
+                if station.platform_state != 2 {
+                    return None;
+                }
+                let coach = train
+                    .carriages
+                    .get(1)
+                    .and_then(|index| self.parked_cars.get(*index))
+                    .filter(|car| car.model == crate::cars::models::TRAIN)?;
+                Some((train.station, (coach.x, coach.y)))
+            })
+            .collect();
+        if !boarding.is_empty() {
+            let mut boarders: Vec<usize> = Vec::new();
+            for (index, ped) in self.peds.iter().enumerate() {
+                if ped.kind != super::peds::PedKind::TrainCustomer {
+                    continue;
+                }
+                let Some(station_index) = ped.train_station else {
+                    continue;
+                };
+                if let Some(&(_, (coach_x, coach_y))) = boarding
+                    .iter()
+                    .find(|(station, _)| *station == station_index)
+                {
+                    let coach = self
+                        .transport
+                        .trains()
+                        .iter()
+                        .find(|train| train.station == station_index)
+                        .and_then(|train| train.carriages.get(1))
+                        .and_then(|index| self.parked_cars.get(*index));
+                    let near_door = coach.is_some_and(|car| {
+                        let (dx, dy) = door_point_beside_coach(car, ped.x, ped.y);
+                        (ped.x - dx).powi(2) + (ped.y - dy).powi(2) < 0.36
+                    });
+                    let _ = (coach_x, coach_y);
+                    if near_door {
+                        boarders.push(index);
+                    }
+                }
+            }
+            for index in boarders.into_iter().rev() {
+                self.peds.remove(index);
+            }
+        }
+        // The decision of the peds on the platforms.
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        let (px, py, pz) = (player.x, player.y, player.z);
+        let customers = self
+            .peds
+            .iter()
+            .filter(|ped| {
+                ped.kind == super::peds::PedKind::BusCustomer
+                    || ped.kind == super::peds::PedKind::TrainCustomer
+            })
+            .count();
+        if customers >= MAX_CUSTOMERS {
+            return;
+        }
+        for (station_index, station) in self.transport.train_stations().iter().enumerate() {
+            let serving = self.transport.trains().iter().any(|train| {
+                train.station == station_index
+                    && train
+                        .carriages
+                        .get(1)
+                        .and_then(|index| self.parked_cars.get(*index))
+                        .is_some_and(|car| car.model == crate::cars::models::TRAIN)
+            });
+            if !serving {
+                continue;
+            }
+            if !self.point_on_screen(station.platform.x as f32, station.platform.y as f32, pz) {
+                continue;
+            }
+            let near = self.peds.iter().position(|ped| {
+                ped.kind == super::peds::PedKind::Dummy
+                    && ped.dead_timer == 0
+                    && ped.train_station.is_none()
+                    && station
+                        .platform
+                        .contains(ped.x.floor() as i32, ped.y.floor() as i32)
+                    && (ped.x - px).powi(2) + (ped.y - py).powi(2) < 3600.0
+            });
+            let Some(index) = near else {
+                continue;
+            };
+            if self.ped_rng.int(100) <= CUSTOMER_ROLL {
+                continue;
+            }
+            self.peds[index].kind = super::peds::PedKind::TrainCustomer;
+            self.peds[index].train_station = Some(station_index);
+            break;
+        }
+    }
+
     /// One tick of one train: the speed ramps toward its gear, the cab
     /// advances along the railway and the carriages follow.
     fn move_train(&mut self, map: &GmpMap, train: &mut Train) {
@@ -1007,9 +1303,6 @@ impl MapRenderer {
         } else if train.speed > target {
             train.speed = (train.speed - TRAIN_DECELERATION).max(target);
         }
-        if train.speed <= 0.0 {
-            return;
-        }
         let Some(&cab) = train.carriages.first() else {
             return;
         };
@@ -1017,18 +1310,27 @@ impl MapRenderer {
             return;
         };
         let (cx, cy, cz) = (car.x, car.y, car.z);
-        let Some((nx, ny, nz, direction)) =
-            map.advance_along_railway(cx, cy, cz, train.speed, reversing)
-        else {
-            return;
+        // The cab advances when the train drives; standing still it
+        // stays where it is.  The carriages are put behind it either
+        // way (`UpdateTrainCarriagesOnTrack` runs on every tick of the
+        // cab, driving or not).
+        let (nx, ny, nz) = if train.speed > 0.0 {
+            let Some((nx, ny, nz, direction)) =
+                map.advance_along_railway(cx, cy, cz, train.speed, reversing)
+            else {
+                return;
+            };
+            if let Some(car) = self.parked_cars.get_mut(cab) {
+                car.x = nx;
+                car.y = ny;
+                car.z = nz;
+                car.rotation = super::traffic::arrows::angle_of_direction(direction);
+                car.last_speed = train.speed;
+            }
+            (nx, ny, nz)
+        } else {
+            (cx, cy, cz)
         };
-        if let Some(car) = self.parked_cars.get_mut(cab) {
-            car.x = nx;
-            car.y = ny;
-            car.z = nz;
-            car.rotation = super::traffic::arrows::angle_of_direction(direction);
-            car.last_speed = train.speed;
-        }
         // Every carriage two tiles behind the car ahead of it along the
         // track, facing the way the train travels.
         let mut prev = (nx, ny, nz);

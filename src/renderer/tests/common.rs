@@ -609,6 +609,7 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         shock_by_player: false,
         on_fire: false,
         bus_stop: None,
+        train_station: None,
         dead_timer: 0,
         corpse: None,
         knockdown: None,

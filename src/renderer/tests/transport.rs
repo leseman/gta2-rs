@@ -573,6 +573,14 @@ fn train_map() -> GmpMap {
             offset: 0,
             block_ids: vec![1],
         });
+        // The pavements beside the track, where the passengers get out.
+        for y in [24usize, 26] {
+            columns[y * 256 + x] = Some(Column {
+                height: 1,
+                offset: 0,
+                block_ids: vec![2],
+            });
+        }
     }
     let mut map = GmpMap {
         base: vec![[0u16; 256]; 256],
@@ -588,6 +596,15 @@ fn train_map() -> GmpMap {
                 slope_type: 0,
             },
             rail,
+            BlockInfo {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 0,
+                lid: 1,
+                arrows: 0,
+                slope_type: 2, // pavement
+            },
         ],
         lights: Vec::new(),
         tile_animations: Vec::new(),
@@ -600,7 +617,7 @@ fn train_map() -> GmpMap {
         GmpZone {
             zone_type: crate::map::TRAIN_STATION_PLATFORM_ZONE_TYPE,
             x: 18,
-            y: 20,
+            y: 23,
             w: 2,
             h: 3,
             name: "trak00platform".to_string(),
@@ -844,6 +861,7 @@ fn the_gears_of_a_train_turn_it_around_through_gear_two() {
         station: 0,
         stop_phase: 0,
         wait_timer: 0,
+        passenger_timer: 0,
     };
     // Down: 5 -> 4 -> 3 -> 2, then 2 -> 1 turns the train around.
     crate::renderer::transport::train_decrement_state(&mut train);
@@ -871,4 +889,234 @@ fn the_gears_of_a_train_turn_it_around_through_gear_two() {
     crate::renderer::transport::train_stop(&mut train);
     assert_eq!(train.state, 2);
     assert_eq!(train.carriages, [13, 11, 12, 10]);
+}
+
+/// A pedestrian on the platform becomes a customer of the train on a roll
+/// in ten (`Ped::EnterPublicTransport_45EE70`, `wait_for_train_29`).
+#[test]
+fn a_ped_on_the_platform_becomes_a_train_customer() {
+    let map = train_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.screen_rect = ped_screen();
+    renderer.set_player(20.5, 25.5, 1.0, 90.0, jumping_player_sprites(), Some(&map));
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+    // The camera looks at the platform, so the station is on the screen.
+    renderer.camera.center_x = 20.5;
+    renderer.camera.center_y = 25.5;
+    for index in 0..4 {
+        let mut ped = test_ped(18.5 + 0.2 * index as f32, 24.5, 1.0, 0.0);
+        ped.state = 7;
+        ped.timer = 400;
+        renderer.peds.push(ped);
+    }
+
+    let mut customer = false;
+    for _ in 0..300 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        if renderer
+            .peds
+            .iter()
+            .any(|ped| ped.kind == crate::renderer::peds::PedKind::TrainCustomer)
+        {
+            customer = true;
+            break;
+        }
+    }
+    assert!(customer, "a ped on the platform became a train customer");
+}
+
+/// A customer of the train walks to the door of the coach while the
+/// train takes its passengers in (platform state 2) and gets in
+/// (`Ped::WaitForTrain_46D030`, `enter_train_37`).
+#[test]
+fn a_train_customer_gets_in_at_the_coach_door() {
+    let map = train_map();
+    let mut renderer = test_renderer();
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+
+    // Run to the boarding window (platform state 2).
+    let mut ticks = 0;
+    while renderer.transport.train_stations()[0].platform_state != 2 && ticks < 100 {
+        renderer.service_trains(&map);
+        ticks += 1;
+    }
+    assert_eq!(
+        renderer.transport.train_stations()[0].platform_state,
+        2,
+        "boarding after {ticks} ticks"
+    );
+
+    // A customer beside the coach gets in.  (The ped tick needs a player,
+    // and the camera at the station so the ped is not despawned off
+    // screen.)
+    renderer.screen_rect = ped_screen();
+    renderer.set_player(20.5, 25.5, 1.0, 90.0, jumping_player_sprites(), Some(&map));
+    renderer.camera.center_x = 20.5;
+    renderer.camera.center_y = 25.5;
+    let mut ped = test_ped(17.5, 24.5, 1.0, 90.0);
+    ped.kind = crate::renderer::peds::PedKind::TrainCustomer;
+    ped.train_station = Some(0);
+    ped.state = 3;
+    renderer.peds.push(ped);
+    for _ in 0..150 {
+        renderer.tick_peds(&map);
+        renderer.service_trains(&map);
+        if !renderer
+            .peds
+            .iter()
+            .any(|ped| ped.kind == crate::renderer::peds::PedKind::TrainCustomer)
+        {
+            break;
+        }
+    }
+    assert!(
+        !renderer
+            .peds
+            .iter()
+            .any(|ped| ped.kind == crate::renderer::peds::PedKind::TrainCustomer),
+        "the customer got into the train"
+    );
+}
+
+/// Passengers get out while the train stands at the platform
+/// (`Train::UpdatePassengerAI_578390`): a leaver steps out at a coach
+/// door with pavement and walks away.
+#[test]
+fn passengers_get_out_at_the_station() {
+    let map = train_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.screen_rect = ped_screen();
+    renderer.set_player(20.5, 25.5, 1.0, 90.0, jumping_player_sprites(), Some(&map));
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+    // The camera follows the player, so the coach is on the screen.
+    for _ in 0..3 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+    }
+    let before = renderer.peds.len();
+
+    // Run into the passengers phase and a little further.
+    let mut ticks = 0;
+    while renderer.transport.train_stations()[0].platform_state != 2 && ticks < 100 {
+        renderer.service_trains(&map);
+        ticks += 1;
+    }
+    for _ in 0..20 {
+        renderer.service_trains(&map);
+    }
+    assert!(
+        renderer.peds.len() > before,
+        "a passenger got out: {} -> {} peds",
+        before,
+        renderer.peds.len()
+    );
+    let coach = renderer.transport.trains()[0].carriages[1];
+    let (coach_x, coach_y) = {
+        let car = &renderer.parked_cars[coach];
+        (car.x, car.y)
+    };
+    assert!(
+        renderer.peds.iter().any(|ped| {
+            ped.health == 50 && (ped.x - coach_x).powi(2) + (ped.y - coach_y).powi(2) < 4.0
+        }),
+        "the leaver stands by the coach at ({coach_x}, {coach_y})"
+    );
+}
+
+/// The player rides a coach as a passenger (`enter_train_37`): he gets
+/// in at the standing train, travels with it, cannot leave it while it
+/// drives, and never drives it himself - a train cannot be hijacked.
+#[test]
+fn the_player_rides_the_coach_as_a_passenger() {
+    let map = train_map();
+    let mut renderer = test_renderer();
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+    renderer.set_player(19.0, 24.5, 1.0, 90.0, jumping_player_sprites(), Some(&map));
+    let coach = renderer.transport.trains()[0].carriages[1];
+    let cab = renderer.transport.trains()[0].carriages[0];
+    assert!(
+        renderer.parked_cars[coach].enterable,
+        "a passenger coach can be entered"
+    );
+    assert!(
+        !renderer.parked_cars[cab].enterable,
+        "the cab cannot be entered: no hijacking"
+    );
+
+    // Get in while the train stands at the station.
+    assert_eq!(renderer.toggle_car(&map), Some(true), "the player gets in");
+    {
+        let player = renderer.player().expect("player");
+        assert!(player.in_car(), "in the coach");
+        assert_eq!(player.car_index(), Some(coach));
+    }
+    // Get out again while it still stands.
+    assert_eq!(
+        renderer.toggle_car(&map),
+        Some(false),
+        "the player gets out"
+    );
+    assert!(
+        !renderer.player().expect("player").in_car(),
+        "out of the coach"
+    );
+    // Get in again and ride: the player travels with the carriage and
+    // the coach is never driven by him.
+    assert_eq!(
+        renderer.toggle_car(&map),
+        Some(true),
+        "the player gets in again"
+    );
+    let mut ticks = 0;
+    while renderer.transport.trains()[0].speed <= 0.09 && ticks < 600 {
+        renderer.service_trains(&map);
+        ticks += 1;
+        let (player, car) = {
+            let player = renderer.player().expect("player");
+            let car = &renderer.parked_cars[coach];
+            ((player.x, player.y), (car.x, car.y))
+        };
+        assert!(
+            (player.0 - car.0).abs() < 1e-4 && (player.1 - car.1).abs() < 1e-4,
+            "the passenger travels with the coach at tick {ticks}"
+        );
+    }
+    assert!(
+        renderer.transport.trains()[0].speed > 0.09,
+        "the train reached its cruise after {ticks} ticks"
+    );
+    assert!(
+        renderer.parked_cars[coach].physics.is_none(),
+        "the coach was never driven by the player"
+    );
+    // While the train drives the player cannot leave it.
+    assert_eq!(renderer.toggle_car(&map), None, "no leaving a moving train");
+    assert!(renderer.player().expect("player").in_car(), "still riding");
 }

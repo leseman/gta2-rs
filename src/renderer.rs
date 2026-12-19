@@ -1189,11 +1189,14 @@ impl MapRenderer {
             let index = car_index?;
             let car = self.parked_cars.get(index)?;
             // `Car::CanExitCar_43AF10`: the player may only leave a car that
-            // stands still.
+            // stands still.  A train is left the same way (`leave_train_38`,
+            // at a stopped train): the speed of the train counts.
             let moving = car
                 .physics
                 .as_ref()
-                .is_some_and(|physics| physics.speed() >= CAR_NEARLY_STOPPED);
+                .is_some_and(|physics| physics.speed() >= CAR_NEARLY_STOPPED)
+                || (self.transport.is_train_car(index)
+                    && self.transport.train_car_speed(index) >= 0.005);
             if moving {
                 return None;
             }

@@ -512,6 +512,14 @@ pub(super) enum PedKind {
     /// waits there until it gets into the bus or the bus drives on.  It wears
     /// the look of an ordinary pedestrian.
     BusCustomer,
+    /// A customer of the train (`ped_ocupation_enum::train_customer_9`).
+    ///
+    /// A pedestrian that stands on the platform of a train station decides
+    /// once in ten to take the train (`Ped::EnterPublicTransport_45EE70`,
+    /// the objective `wait_for_train_29`); it waits on the platform and
+    /// walks to the door of the coach when the train boards its passengers
+    /// (`enter_train_37`).  It wears the look of an ordinary pedestrian.
+    TrainCustomer,
     /// The driver of a car that the player took away from him
     /// (`PedManager::SpawnRunAwayGuy`).
     ///
@@ -738,6 +746,14 @@ pub(super) struct Ped {
     /// `enter_bus_30`; the rebuild keeps the place of its stop here and
     /// `MapRenderer::service_bus_customer` walks the ped to it.
     pub(super) bus_stop: Option<usize>,
+    /// The train station the customer of the train waits at: its index in
+    /// the train stations of the level.
+    ///
+    /// `Ped::EnterPublicTransport_45EE70` gives the ped the objective
+    /// `wait_for_train_29` at the platform; the rebuild keeps the station
+    /// here and the tick walks the ped to the platform, and to the door
+    /// of the coach while the train takes its passengers in.
+    pub(super) train_station: Option<usize>,
     /// The shock of the ped (`Ped::mShockCounter`).
     ///
     /// Three a tick on an electrified floor, five a tick from the
@@ -1523,12 +1539,14 @@ impl MapRenderer {
         let player_car = self.player.as_ref().and_then(|player| player.car_index());
         let mut forced_stops: Vec<usize> = Vec::new();
         for (index, car) in self.parked_cars.iter().enumerate() {
-            let by_player = Some(index) == player_car;
             let traffic = car.traffic.is_some();
             // A train that drives punches through the peds it meets (the
             // engine's trains do not stop for anything), so its cars take
-            // part in the impacts with the speed of the train.
+            // part in the impacts with the speed of the train.  A player
+            // riding in a coach is a passenger, not the driver: a death
+            // under the train is not his.
             let train = self.transport.is_train_car(index);
+            let by_player = Some(index) == player_car && !train;
             if !by_player && !traffic && !train {
                 continue;
             }
@@ -1898,16 +1916,46 @@ impl MapRenderer {
             }
             // A customer of the bus walks to its stop and waits there
             // (`Ped::EnterPublicTransport_45EE70`, the objective
-            // `enter_bus_30`): it does not choose a new behaviour while it
-            // waits for the bus.
-            let waiting = ped.bus_stop.is_some();
-            if waiting {
-                let stop = self.transport.stops()[ped.bus_stop.unwrap_or_default()];
-                // The customer waits on the pavement of its stop
-                // (`Ped::EnterPublicTransport_45EE70`), not on the road: a
-                // customer that waits on the marker would stand in the way
-                // of the bus.
-                let (stop_x, stop_y) = stop.waiting_place();
+            // `enter_bus_30`), and a customer of the train to its platform
+            // (`wait_for_train_29`): neither chooses a new behaviour while
+            // it waits.
+            let waiting_target = if let Some(stop_index) = ped.bus_stop {
+                Some(self.transport.stops()[stop_index].waiting_place())
+            } else if let Some(station_index) = ped.train_station {
+                let station = &self.transport.train_stations()[station_index];
+                // The customer waits on the platform of its station
+                // (`Ped::EnterPublicTransport_45EE70`, `wait_for_train_29`).
+                let mut target = (
+                    station.platform.x as f32 + station.platform.w as f32 / 2.0,
+                    station.platform.y as f32 + station.platform.h as f32 / 2.0,
+                );
+                // While its train takes passengers in (the platform state
+                // 2), it walks to the door of the coach instead
+                // (`enter_train_37`, `Ped::WaitForTrain_46D030`).
+                if station.platform_state == 2 {
+                    if let Some(train) = self
+                        .transport
+                        .trains()
+                        .iter()
+                        .find(|train| train.station == station_index)
+                    {
+                        if let Some(coach) = train
+                            .carriages
+                            .get(1)
+                            .and_then(|index| self.parked_cars.get(*index))
+                        {
+                            if coach.model == crate::cars::models::TRAIN {
+                                target =
+                                    super::transport::door_point_beside_coach(coach, ped.x, ped.y);
+                            }
+                        }
+                    }
+                }
+                Some(target)
+            } else {
+                None
+            };
+            if let Some((stop_x, stop_y)) = waiting_target {
                 let distance = ((ped.x - stop_x).powi(2) + (ped.y - stop_y).powi(2)).sqrt();
                 if distance < 0.4 {
                     // The customer stands and waits
@@ -2474,6 +2522,17 @@ impl MapRenderer {
                 }
                 (PED_GRAPHIC_CIVILIAN, remap, false)
             }
+            // A customer of the train looks like an ordinary pedestrian
+            // as well (`train_customer_9`).
+            PedKind::TrainCustomer => {
+                let mut remap = self.ped_rng.int(25) as u8;
+                if remap < 4 {
+                    remap += 18;
+                } else {
+                    remap += 27;
+                }
+                (PED_GRAPHIC_CIVILIAN, remap, false)
+            }
             // The remap of the gang and the art of the characters; the gang
             // dummies after four of them wear the same.
             PedKind::Gang => (
@@ -2522,6 +2581,7 @@ impl MapRenderer {
             shock_by_player: false,
             on_fire: false,
             bus_stop: None,
+            train_station: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -2596,6 +2656,7 @@ impl MapRenderer {
             shock_by_player: false,
             on_fire: false,
             bus_stop: None,
+            train_station: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -2644,6 +2705,7 @@ impl MapRenderer {
             shock_by_player: false,
             on_fire: false,
             bus_stop: None,
+            train_station: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -2676,6 +2738,7 @@ impl MapRenderer {
                 shock_by_player: false,
                 on_fire: false,
                 bus_stop: None,
+                train_station: None,
                 dead_timer: 0,
                 corpse: None,
                 knockdown: None,

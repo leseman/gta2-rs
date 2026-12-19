@@ -1115,6 +1115,24 @@ impl MapRenderer {
     /// The step of the physics is one logic tick, like the step of the
     /// engine (`CarPhysics::ProcessCarPhysicsStateMachine_562FE0`).
     pub(in crate::renderer) fn drive_player_car(&mut self, map: &GmpMap) {
+        // A player in a coach of a train rides as a passenger
+        // (`enter_train_37`): the train drives, not the player - a train
+        // cannot be hijacked.  The player travels with the carriage
+        // (`MapRenderer::service_trains` keeps him in it).
+        if self
+            .player_car()
+            .is_some_and(|(index, _)| self.transport.is_train_car(index))
+        {
+            self.engine_sound = None;
+            self.horn_sound = None;
+            self.siren_sound = None;
+            self.skid_sound = None;
+            self.truck_cornering_sound = None;
+            self.tank_tracks_sound = None;
+            self.damage_sound = None;
+            self.alarm_sound = None;
+            return;
+        }
         let Some((index, _)) = self.player_car() else {
             // The player does not drive a car: the engine of a car makes no
             // sound then, and the horn of a car is silent.

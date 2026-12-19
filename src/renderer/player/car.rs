@@ -425,7 +425,12 @@ impl MapRenderer {
         }
         let (car_x, car_y) = (car.x, car.y);
         // `Car::GetVelocity`: the speed of the car in tiles per logic tick.
-        let car_speed = car.physics.as_ref().map_or(0.0, |physics| physics.speed());
+        // A car of a train has no physics of its own: its speed is the
+        // speed of its train.
+        let car_speed = car.physics.as_ref().map_or_else(
+            || self.transport.train_car_speed(car_index),
+            |physics| physics.speed(),
+        );
         let Some(player) = self.player.as_ref() else {
             return;
         };
@@ -439,7 +444,16 @@ impl MapRenderer {
         // The ped is at the door of the car.
         let at_the_door = distance <= CAR_ENTER_DISTANCE || ped_touches_car(px, py, pz, car);
         if at_the_door {
-            if car_speed < CAR_ENTER_SPEED {
+            // A train can only be boarded standing still
+            // (`Car::GetNearestFrontVehicle_445210` returns a wagon only
+            // when the lead car stands): a moving train is not boarded
+            // even at its slowest gear.
+            let can_board = if self.transport.is_train_car(car_index) {
+                car_speed < 0.005
+            } else {
+                car_speed < CAR_ENTER_SPEED
+            };
+            if can_board {
                 // The car stands still: the ped climbs into the car.
                 if let Some(player) = self.player.as_mut() {
                     player.anim = PlayerAnim::EnteringCar;
