@@ -891,6 +891,69 @@ fn the_gears_of_a_train_turn_it_around_through_gear_two() {
     assert_eq!(train.carriages, [13, 11, 12, 10]);
 }
 
+/// The camera follows the player riding the train: while the player sits
+/// in a car the game ticks the world without the ped update
+/// (`MapRenderer::update_world`), so the follow of the car in
+/// `drive_player_car` is the only camera move - a train coach must not
+/// be skipped there.
+#[test]
+fn the_camera_follows_the_player_riding_the_train() {
+    let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
+    let map = crate::map::parse_gmp(&data).expect("wil.gmp should parse");
+    let scr_data = std::fs::read(crate::test_data::data_file("wil.scr")).expect("wil.scr");
+    let scr = crate::scr::ScrFile::parse(&scr_data).expect("wil.scr parses");
+    let mut renderer = test_renderer_with_sty();
+    renderer.screen_rect = ped_screen();
+    renderer.set_train_stations(&map.zones, &scr.train_stations(), &scr.strings());
+    renderer.spawn_trains(&map);
+    let coach = renderer.transport.trains()[0].carriages[1];
+    let (cx, cy, cz) = {
+        let car = &renderer.parked_cars[coach];
+        (car.x, car.y, car.z)
+    };
+    renderer.set_player(
+        cx + 1.0,
+        cy + 1.0,
+        cz,
+        270.0,
+        jumping_player_sprites(),
+        Some(&map),
+    );
+    assert_eq!(renderer.toggle_car(&map), Some(true), "the player gets in");
+    // The ped walks to the door and climbs in (the ped update).
+    let mut ticks = 0;
+    while !renderer.player().is_some_and(|player| player.in_car()) && ticks < 300 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        ticks += 1;
+    }
+    assert!(
+        renderer.player().is_some_and(|player| player.in_car()),
+        "the player is in the coach after {ticks} ticks"
+    );
+    let start = (renderer.camera.center_x, renderer.camera.center_y);
+
+    // In the car the game ticks the world only: the train departs and
+    // the camera travels with the coach.
+    for _ in 0..500 {
+        renderer.update_world(&map, GAME_TICK);
+    }
+    let car = &renderer.parked_cars[coach];
+    let travelled = ((car.x - start.0).powi(2) + (car.y - start.1).powi(2)).sqrt();
+    assert!(travelled > 5.0, "the train drove {travelled} tiles");
+    let off = ((renderer.camera.center_x - car.x).powi(2)
+        + (renderer.camera.center_y - car.y).powi(2))
+    .sqrt();
+    assert!(
+        off < 4.0,
+        "the camera is at the coach ({off} tiles off), not at the station"
+    );
+    let player = renderer.player().expect("player");
+    assert!(
+        (player.x - car.x).abs() < 1e-4 && (player.y - car.y).abs() < 1e-4,
+        "the passenger travels with the carriage"
+    );
+}
+
 /// A pedestrian on the platform becomes a customer of the train on a roll
 /// in ten (`Ped::EnterPublicTransport_45EE70`, `wait_for_train_29`).
 #[test]
