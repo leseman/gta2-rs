@@ -1,4 +1,5 @@
-//! The bus stops of the level and the bus that serves them.
+//! The bus stops and the train stations of the level, and the bus that
+//! serves the stops.
 //!
 //! The maps put a zone of the type `gmp_zone_type::Bus_Stop_7` on the
 //! pavement of every bus stop, and `PublicTransport::
@@ -26,10 +27,22 @@
 //! customers at a time and no more than ten passengers in the bus
 //! (`PublicTransport::is_bus_full_579B10`).  A customer stands at the stop
 //! and gets into the bus when its doors are open.
+//!
+//! The train stations are the zones of the types 6, 11, 12 and 13 the maps
+//! name `trak<N><M>...` (`PublicTransport::SetupTrainAndBusStops_5794B0`):
+//! the platform, where the station stands, and the entry, exit and stop
+//! tiles on the track around it.  This module parses them into
+//! [`TrainStation`]s, grouped into the ring of every track, with the wagons
+//! the level script gives them; the trains that run between them are built
+//! on top of this in the notes §37.46.
 
 use super::peds::PedKind;
 use super::*;
 use crate::cars::models::BUS;
+use crate::map::{
+    TRAIN_STATION_ENTRY_ZONE_TYPE, TRAIN_STATION_EXIT_ZONE_TYPE, TRAIN_STATION_PLATFORM_ZONE_TYPE,
+    TRAIN_STATION_STOP_ZONE_TYPE,
+};
 
 /// The phases of the stop of the bus (`PublicTransport::mBus::mStopPhase`).
 pub(in crate::renderer) mod phase {
@@ -142,11 +155,92 @@ pub(in crate::renderer) struct Bus {
     unseen: u32,
 }
 
+/// A train station of the level (`TrainStation`, reG2
+/// `Source/PublicTransport.hpp:49`).
+///
+/// The maps mark a station with four zones that share the first six
+/// characters of their name (`trak<N><M>`, the track and the station on
+/// it): the platform (type 6, the name of the station, `mpZone`), and the
+/// entry (11), exit (12) and stop (13) tiles on the track
+/// (`mEntryPoint`, `mExitPoint`, `mStopPoint`).  The stop tile is where the
+/// cab holds at the platform; the entry and exit tiles are the triggers of
+/// the approach and the departure.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrainStation {
+    /// The name of the platform zone (`mpZone->mName`), e.g.
+    /// `trak01platform` in `wil` or `trak01` in `ste`.
+    pub name: String,
+    /// The track of the station (`mTrackIdx`, 0..4): the digit after `trak`.
+    pub track: u8,
+    /// The place of the station on its track (0..4): the second digit of the
+    /// name.  The stations of a track stand in this order, in a ring.
+    pub slot: u8,
+    /// The platform zone (`mpZone`, type 6).
+    pub platform: crate::map::GmpZone,
+    /// The entry zone (`mEntryPoint`, type 11): the tile before the platform
+    /// where the train slows down.  `None` in a map that does not give the
+    /// station one; the engine refuses to spawn its train then.
+    pub entry: Option<crate::map::GmpZone>,
+    /// The exit zone (`mExitPoint`, type 12): the tile after the platform
+    /// the train has passed when it leaves.
+    pub exit: Option<crate::map::GmpZone>,
+    /// The stop zone (`mStopPoint`, type 13): the tile where the cab stops.
+    pub stop: Option<crate::map::GmpZone>,
+    /// The wagons of the train that serves the station
+    /// (`mTrainWagons`): 1 a passenger coach, 2 a freight wagon, 3 a
+    /// boxcar, 0 an empty slot.  The level script sets them
+    /// (`SCRCMD_SET_STATION`); a station the script never names has none.
+    pub wagons: [u8; crate::scr::TRAIN_WAGON_SLOTS],
+    /// How many wagons the train has (`mWagonsNumber`).
+    pub wagon_count: u8,
+    /// The next station on the track (`mNextStation`): the index of this
+    /// station in the stations of the level.  The stations of a track form
+    /// a ring in slot order, the last one back to the first.
+    pub next: usize,
+}
+
+impl TrainStation {
+    /// Whether the station has its entry, exit and stop zones.  The engine
+    /// raises a fatal error for a station that spawns a train without one
+    /// (`IllegalTrainStationNoEntryZone` and its brothers).
+    #[allow(dead_code)]
+    pub(super) fn is_complete(&self) -> bool {
+        self.entry.is_some() && self.exit.is_some() && self.stop.is_some()
+    }
+
+    /// The place of the stop tile in tiles (its middle).
+    #[allow(dead_code)]
+    pub(super) fn stop_position(&self) -> Option<(f32, f32)> {
+        self.stop
+            .as_ref()
+            .map(|zone| (zone.x as f32 + 0.5, zone.y as f32 + 0.5))
+    }
+}
+
+/// The track and the slot of a station from the name of its platform zone:
+/// `trak` followed by the track digit and the station digit.
+///
+/// `SetupTrainAndBusStops` compares the first five characters with `trak<N>`
+/// for every track `N` in 0..4 and puts the station in the slot of the sixth
+/// character (`'0'`..`'4'`); a name without that shape is no station.
+fn station_track_slot(name: &str) -> Option<(u8, u8)> {
+    let bytes = name.as_bytes();
+    if bytes.len() < 6 || &bytes[..4] != b"trak" {
+        return None;
+    }
+    let digit = |byte: u8| byte.is_ascii_digit().then(|| byte - b'0');
+    let track = digit(bytes[4])?;
+    let slot = digit(bytes[5])?;
+    (track <= 4 && slot <= 4).then_some((track, slot))
+}
+
 /// The bus stops of the level and the bus that serves them.
 #[derive(Debug, Default)]
 pub(in crate::renderer) struct Transport {
     /// The bus stops of the level.
     stops: Vec<BusStop>,
+    /// The train stations of the level, in track and slot order.
+    train_stations: Vec<TrainStation>,
     /// The bus of the level.
     bus: Bus,
     /// The ticks until a new bus may appear.
@@ -157,6 +251,12 @@ impl Transport {
     /// The bus stops of the level.
     pub(in crate::renderer) fn stops(&self) -> &[BusStop] {
         &self.stops
+    }
+
+    /// The train stations of the level, in track and slot order.
+    #[allow(dead_code)]
+    pub(in crate::renderer) fn train_stations(&self) -> &[TrainStation] {
+        &self.train_stations
     }
 
     /// The phase of the stop of the bus.
@@ -203,6 +303,104 @@ impl MapRenderer {
             .filter(|zone| zone.zone_type == crate::map::BUS_STOP_ZONE_TYPE)
             .filter_map(|zone| Self::bus_stop_of(zone, map))
             .collect();
+    }
+
+    /// The train stations of the level: the platform zones with their entry,
+    /// exit and stop zones and the wagons the script gives them.
+    ///
+    /// `PublicTransport::SetupTrainAndBusStops_5794B0` makes a station of
+    /// every zone of the type [`TRAIN_STATION_PLATFORM_ZONE_TYPE`] whose name
+    /// begins `trak<N>` (`N` the track, 0..4), with the station in the slot
+    /// of the next digit (`M`, 0..4), and `InitTrainStations_579440` then
+    /// looks the entry (11), exit (12) and stop (13) zones up by the first
+    /// six characters of the name (`FindStationZoneByName_577EE0`).  The
+    /// stations of a track are linked in a ring in slot order
+    /// (`InitStationsLinkedList_5793E0`); a train drives the ring and stops
+    /// at every station of it.
+    ///
+    /// `configs` are the wagon setups of the level script
+    /// (`SCRCMD_SET_STATION`): the command names its platform zone by the
+    /// index of its string (`strings` is the table of the script), and the
+    /// station gets its wagons.  A station the script never names keeps an
+    /// empty train (`mWagonsNumber` 0) and spawns none, like in the engine.
+    pub fn set_train_stations(
+        &mut self,
+        zones: &[crate::map::GmpZone],
+        configs: &[crate::scr::ScrTrainStation],
+        strings: &[(i16, String)],
+    ) {
+        // The stations of the platforms, in track and slot order.
+        let mut stations: Vec<TrainStation> = zones
+            .iter()
+            .filter(|zone| zone.zone_type == TRAIN_STATION_PLATFORM_ZONE_TYPE)
+            .filter_map(|zone| {
+                let (track, slot) = station_track_slot(&zone.name)?;
+                Some(TrainStation {
+                    name: zone.name.clone(),
+                    track,
+                    slot,
+                    platform: zone.clone(),
+                    entry: None,
+                    exit: None,
+                    stop: None,
+                    wagons: [0; crate::scr::TRAIN_WAGON_SLOTS],
+                    wagon_count: 0,
+                    next: 0,
+                })
+            })
+            .collect();
+        stations.sort_by_key(|station| (station.track, station.slot));
+        // The entry, exit and stop zones of every station: the first zone of
+        // the type whose name begins with the six characters of the platform
+        // (`FindStationZoneByName` walks the zones and takes the first match).
+        let find_zone = |prefix: &str, zone_type: u8| {
+            zones
+                .iter()
+                .find(|zone| {
+                    zone.zone_type == zone_type
+                        && zone.name.get(..6).is_some_and(|head| head == prefix)
+                })
+                .cloned()
+        };
+        for station in &mut stations {
+            let prefix = station.name.get(..6).unwrap_or(&station.name).to_string();
+            station.entry = find_zone(&prefix, TRAIN_STATION_ENTRY_ZONE_TYPE);
+            station.exit = find_zone(&prefix, TRAIN_STATION_EXIT_ZONE_TYPE);
+            station.stop = find_zone(&prefix, TRAIN_STATION_STOP_ZONE_TYPE);
+        }
+        // The wagons of the script: the command names its platform zone by
+        // the index of its string.
+        for config in configs {
+            let Some(name) = strings
+                .iter()
+                .find(|(index, _)| *index == config.platform)
+                .map(|(_, name)| name)
+            else {
+                continue;
+            };
+            if let Some(station) = stations.iter_mut().find(|s| &s.name == name) {
+                station.wagons = config.wagons;
+                station.wagon_count = config.wagon_count;
+            }
+        }
+        // The ring of every track: the next station in slot order, the last
+        // one back to the first.
+        for index in 0..stations.len() {
+            let track = stations[index].track;
+            stations[index].next = stations
+                .iter()
+                .enumerate()
+                .skip(index + 1)
+                .find(|(_, station)| station.track == track)
+                .map(|(next, _)| next)
+                .unwrap_or_else(|| {
+                    stations
+                        .iter()
+                        .position(|station| station.track == track)
+                        .unwrap_or(index)
+                });
+        }
+        self.transport.train_stations = stations;
     }
 
     /// The marker of one zone of a bus stop.

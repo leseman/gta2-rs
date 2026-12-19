@@ -86,6 +86,39 @@ pub const TRAFFIC_LIGHT_ZONE_TYPE: u8 = 2;
 /// and `bil` fourteen.
 pub const GANG_ZONE_TYPE: u8 = 14;
 
+/// The type of the platform zones of the train stations
+/// (`gmp_zone_type::railway_station_platform`).
+///
+/// `PublicTransport::SetupTrainAndBusStops_5794B0` turns every zone of this
+/// type whose name begins `trak` into a train station (`trak<N><M>`: the
+/// track `N`, the station `M` on it); `wil` has eight of them, `ste` six and
+/// `bil` eight.  The name of the zone is the platform, and the station's
+/// entry, exit and stop zones carry the same first six characters.
+pub const TRAIN_STATION_PLATFORM_ZONE_TYPE: u8 = 6;
+
+/// The type of the entry zones of the train stations
+/// (`gmp_zone_type::railway_station_entry_point`).
+///
+/// The single tile on the track before the platform: the train slows down
+/// when its cab reaches it (`PublicTransport::PublicTransportService_57A7A0`).
+/// Every station of the maps has one, named like its platform
+/// (`trak00entry` in `wil`, `trak00en` in `ste`).
+pub const TRAIN_STATION_ENTRY_ZONE_TYPE: u8 = 11;
+
+/// The type of the exit zones of the train stations
+/// (`gmp_zone_type::railway_station_exit_point`).
+///
+/// The single tile on the track after the platform: the train has left the
+/// station when its cab passes it.  Every station of the maps has one.
+pub const TRAIN_STATION_EXIT_ZONE_TYPE: u8 = 12;
+
+/// The type of the stop zones of the train stations
+/// (`gmp_zone_type::railway_station_stop_point`).
+///
+/// The single tile on the track where the cab holds at the platform.  Every
+/// station of the maps has one.
+pub const TRAIN_STATION_STOP_ZONE_TYPE: u8 = 13;
+
 /// A zone from the GMP `ZONE` chunk.
 ///
 /// The records are variable length (`Map_0x370::build_zone_list_4E90E0`):
@@ -563,6 +596,57 @@ impl GmpMap {
             return Some((level, block));
         }
         None
+    }
+
+    /// The railway block of the column at (x, y) and the level it is at: the
+    /// highest block of the column the trains run on ([`BlockInfo::is_railway`]).
+    ///
+    /// The engine's `Map_0x370::FindRailwayAtCoord_4E62D0` scans the column
+    /// from the top for a railway block; the trains spawn and run at the
+    /// block it finds.  A road can run under the railway in the same column
+    /// (the tunnel of `wil`), so the search looks for the railway block
+    /// itself and not for the highest block.
+    pub fn find_railway_at(&self, x: i32, y: i32) -> Option<(i32, &BlockInfo)> {
+        if !(0..256).contains(&x) || !(0..256).contains(&y) {
+            return None;
+        }
+        let column = self.columns[y as usize * 256 + x as usize].as_ref()?;
+        for (i, &block_id) in column.block_ids.iter().enumerate().rev() {
+            if block_id == 0 {
+                continue;
+            }
+            let Some(block) = self.blocks.get(block_id as usize) else {
+                continue;
+            };
+            if block.is_railway() {
+                let level = column.offset as i32 + i as i32;
+                return Some((level, block));
+            }
+        }
+        None
+    }
+
+    /// The height of the railway at (x, y), or `None` when the column has
+    /// no railway block.
+    ///
+    /// The engine's `Map_0x370::GetRailwayZCoordAtXY_4E6510`: the top of
+    /// the railway block, `level + 1`, with a gradient slope interpolated
+    /// across the cell like [`Self::ground_z`] does (the 1/64 minimum
+    /// height included).  The trains keep this height while they run.
+    pub fn railway_z_at(&self, x: f32, y: f32) -> Option<f32> {
+        let xi = x.floor() as i32;
+        let yi = y.floor() as i32;
+        let (level, block) = self.find_railway_at(xi, yi)?;
+        match slope_gradient(block.slope_type) {
+            Some(slope) => {
+                let mut relative = slope.height(x - xi as f32, y - yi as f32);
+                if relative == 0.0 {
+                    relative = 1.0 / 64.0;
+                }
+                Some(level as f32 + relative)
+            }
+            None => Some(level as f32 + 1.0),
+        }
     }
 
     /// The block under the feet of a ped at (x, y, z).

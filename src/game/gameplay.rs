@@ -210,12 +210,20 @@ pub(super) fn load_map(
                 .collect()
         })
         .unwrap_or_default();
-    // The zones of the map whose info the script sets (`MAP_ZONE_SET`) and
-    // the gangs of the level (`SET_GANG_INFO`).
-    let (zone_sets, gang_infos, string_names) = scr_data
+    // The zones of the map whose info the script sets (`MAP_ZONE_SET`), the
+    // gangs of the level (`SET_GANG_INFO`) and the wagons of the trains of
+    // the stations (`SET_STATION`).
+    let (zone_sets, gang_infos, station_configs, string_names) = scr_data
         .as_deref()
         .and_then(ScrFile::parse)
-        .map(|scr| (scr.zone_sets(), scr.gangs(), scr.strings()))
+        .map(|scr| {
+            (
+                scr.zone_sets(),
+                scr.gangs(),
+                scr.train_stations(),
+                scr.strings(),
+            )
+        })
         .unwrap_or_default();
     let gangs = crate::gangs::Gangs::of_level(&gmp_map.zones, &gang_infos, &string_names);
     // The zones of the traffic lights and of the bus stops of the map.
@@ -349,6 +357,10 @@ pub(super) fn load_map(
     // The bus stops of the level and the bus that serves them
     // (`PublicTransport::SetupTrainAndBusStops_576890`).
     renderer.set_bus_stops(&bus_stop_zones, &gmp_map);
+    // The train stations of the level, with the wagons the script gives
+    // them (`PublicTransport::SetupTrainAndBusStops_5794B0` and
+    // `InitTrainStations_579440`).
+    renderer.set_train_stations(&gmp_map.zones, &station_configs, &string_names);
 
     // Spawn the player at the scripted `PLAYER_PED` position (not the map
     // centre). `PLAYER_PED` is the authority for both position and facing.

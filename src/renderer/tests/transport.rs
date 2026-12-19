@@ -366,3 +366,188 @@ fn the_bus_of_the_real_level_drives_for_a_long_time() {
     // The bus ran its stop sequence, and the world is still in one piece.
     assert!(!phases.is_empty(), "the bus served the stop of the level");
 }
+
+/// A zone of a train station, for the station tests.
+fn station_zone(zone_type: u8, x: u8, y: u8, name: &str) -> GmpZone {
+    GmpZone {
+        zone_type,
+        x,
+        y,
+        w: 1,
+        h: 1,
+        name: name.to_string(),
+    }
+}
+
+/// The stations of the level are the platform zones named `trak<N><M>`, with
+/// the entry, exit and stop zones of the same prefix, in the ring of their
+/// track (`PublicTransport::SetupTrainAndBusStops_5794B0`,
+/// `InitTrainStations_579440`, `InitStationsLinkedList_5793E0`).
+#[test]
+fn train_stations_form_the_rings_of_their_tracks() {
+    use crate::map::{
+        TRAIN_STATION_ENTRY_ZONE_TYPE, TRAIN_STATION_EXIT_ZONE_TYPE,
+        TRAIN_STATION_PLATFORM_ZONE_TYPE, TRAIN_STATION_STOP_ZONE_TYPE,
+    };
+    // Two tracks of two stations, deliberately unordered in the map.
+    let mut zones = Vec::new();
+    for (prefix, x) in [
+        ("trak10", 30u8),
+        ("trak00", 0),
+        ("trak11", 40),
+        ("trak01", 10),
+    ] {
+        zones.push(GmpZone {
+            zone_type: TRAIN_STATION_PLATFORM_ZONE_TYPE,
+            x,
+            y: 20,
+            w: 2,
+            h: 3,
+            name: format!("{prefix}platform"),
+        });
+        zones.push(station_zone(
+            TRAIN_STATION_ENTRY_ZONE_TYPE,
+            x,
+            10,
+            &format!("{prefix}entry"),
+        ));
+        zones.push(station_zone(
+            TRAIN_STATION_EXIT_ZONE_TYPE,
+            x,
+            30,
+            &format!("{prefix}exit"),
+        ));
+        zones.push(station_zone(
+            TRAIN_STATION_STOP_ZONE_TYPE,
+            x,
+            25,
+            &format!("{prefix}stop"),
+        ));
+    }
+    // The script gives `trak00` a train of two coaches and a boxcar.
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 1, 3, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 3,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+
+    let mut renderer = test_renderer();
+    renderer.set_train_stations(&zones, &configs, &strings);
+    let stations = renderer.transport.train_stations();
+
+    assert_eq!(stations.len(), 4, "the stations of the level");
+    let order: Vec<&str> = stations.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        order,
+        [
+            "trak00platform",
+            "trak01platform",
+            "trak10platform",
+            "trak11platform"
+        ],
+        "in track and slot order"
+    );
+    // The ring of every track: the next station, the last back to the first.
+    assert_eq!(stations[0].next, 1, "trak00 then trak01");
+    assert_eq!(stations[1].next, 0, "trak01 back to trak00");
+    assert_eq!(stations[2].next, 3, "trak10 then trak11");
+    assert_eq!(stations[3].next, 2, "trak11 back to trak10");
+    // Every station found its entry, exit and stop zones.
+    assert!(
+        stations.iter().all(|s| s.is_complete()),
+        "complete stations"
+    );
+    assert_eq!(
+        stations[0].stop_position(),
+        Some((0.5, 25.5)),
+        "the stop tile of trak00"
+    );
+    // The wagons of the script, and an empty train where the script is silent.
+    assert_eq!(stations[0].wagon_count, 3, "the train of trak00");
+    assert_eq!(
+        stations[0].wagons[..3],
+        [1, 1, 3],
+        "coaches, then the boxcar"
+    );
+    assert_eq!(stations[1].wagon_count, 0, "no train for trak01 yet");
+}
+
+/// A station without one of its zones is kept incomplete: the engine finds
+/// the zones by name and refuses the train of such a station later.
+#[test]
+fn a_station_without_its_zones_is_incomplete() {
+    use crate::map::{
+        TRAIN_STATION_ENTRY_ZONE_TYPE, TRAIN_STATION_PLATFORM_ZONE_TYPE,
+        TRAIN_STATION_STOP_ZONE_TYPE,
+    };
+    let zones = vec![
+        GmpZone {
+            zone_type: TRAIN_STATION_PLATFORM_ZONE_TYPE,
+            x: 5,
+            y: 6,
+            w: 2,
+            h: 2,
+            name: "trak20platform".to_string(),
+        },
+        station_zone(TRAIN_STATION_ENTRY_ZONE_TYPE, 5, 4, "trak20entry"),
+        station_zone(TRAIN_STATION_STOP_ZONE_TYPE, 5, 7, "trak20stop"),
+        // No exit zone.
+    ];
+    let mut renderer = test_renderer();
+    renderer.set_train_stations(&zones, &[], &[]);
+    let stations = renderer.transport.train_stations();
+    assert_eq!(stations.len(), 1, "the station is kept");
+    assert_eq!(stations[0].track, 2);
+    assert_eq!(stations[0].slot, 0);
+    assert!(stations[0].entry.is_some(), "the entry is found");
+    assert!(stations[0].stop.is_some(), "the stop is found");
+    assert!(stations[0].exit.is_none(), "the exit is missing");
+    assert!(!stations[0].is_complete(), "the station is incomplete");
+    assert_eq!(
+        stations[0].next, 0,
+        "a ring of one station points at itself"
+    );
+}
+
+/// The stations of `wil`: two tracks of four stations, every one of them
+/// complete, in the ring of its track.
+#[test]
+fn wil_has_eight_complete_train_stations_in_two_rings() {
+    let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
+    let map = crate::map::parse_gmp(&data).expect("wil.gmp should parse");
+    let mut renderer = test_renderer();
+    renderer.set_train_stations(&map.zones, &[], &[]);
+    let stations = renderer.transport.train_stations();
+
+    assert_eq!(stations.len(), 8, "wil: the train stations");
+    for track in [0u8, 1] {
+        let names: Vec<&str> = stations
+            .iter()
+            .filter(|s| s.track == track)
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(names.len(), 4, "wil track {track}: the stations");
+        assert!(
+            stations
+                .iter()
+                .filter(|s| s.track == track)
+                .all(|s| s.is_complete()),
+            "wil track {track}: complete"
+        );
+    }
+    // The ring of track 0 runs through its stations in slot order and back.
+    let trak00 = stations
+        .iter()
+        .position(|s| s.name == "trak00platform")
+        .expect("trak00");
+    assert_eq!(
+        stations[stations[trak00].next].name, "trak01platform",
+        "trak00 is followed by trak01"
+    );
+    assert_eq!(
+        stations[trak00].stop_position(),
+        Some((99.5, 97.5)),
+        "the stop tile of trak00"
+    );
+}

@@ -7,6 +7,17 @@ impl BlockInfo {
     pub fn block_type(&self) -> BlockType {
         BlockType::from_slope_byte(self.slope_type)
     }
+
+    /// Whether the block is a railway block the trains run on.
+    ///
+    /// The engine's `Map_0x370::FindRailwayAtCoord_4E62D0` scans a column
+    /// for a block of the type `FIELD` (3) with at least one green arrow
+    /// (`has_any_green_arrows`, the low nibble of the arrow byte): the maps
+    /// draw the rails on such blocks, and the green arrows on them are the
+    /// direction the train drives.  `wil` places 1360 of them.
+    pub fn is_railway(&self) -> bool {
+        self.block_type() == BlockType::Field && self.arrows & 0x0f != 0
+    }
 }
 
 impl EffectiveBlock {

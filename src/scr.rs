@@ -94,6 +94,19 @@ pub const SCRCMD_MAP_ZONE_SET: u16 = 102;
 pub const SCRCMD_SET_GANG_INFO1: u16 = 223;
 /// `SCRCMD_SET_GANG_INFO2` - the same command as [`SCRCMD_SET_GANG_INFO1`].
 pub const SCRCMD_SET_GANG_INFO2: u16 = 322;
+/// `SCRCMD_SET_STATION` - the wagons of the train of a station.
+///
+/// `ScriptManager.hpp:322`: the opcode is 285.  `ScriptThread::
+/// SCRCMD_SET_STATION_EMPTY_STATION_505030` reads the payload
+/// (`SCR_SET_STATION`, `ScriptThread.hpp:265`): the platform zone by the
+/// index of its string, then the numbers of the passenger coaches, the
+/// freight wagons and the boxcars of the train.
+pub const SCRCMD_SET_STATION: u16 = 285;
+/// `SCRCMD_SET_EMPTY_STATION` - the same command as [`SCRCMD_SET_STATION`].
+///
+/// `ScriptManager.hpp:323`: the opcode is 286.  The engine handles both
+/// opcodes with the one handler.
+pub const SCRCMD_SET_EMPTY_STATION: u16 = 286;
 
 /// The eight byte header every script command starts with
 /// (`SCR_CMD_HEADER`).
@@ -283,6 +296,48 @@ impl<'a> ScrCommand<'a> {
             car_remap: self.i16_at(0x1E)?,
         })
     }
+
+    /// The wagons of the train of a station this command sets
+    /// (`SCR_SET_STATION`).
+    ///
+    /// `ScriptThread::SCRCMD_SET_STATION_EMPTY_STATION_505030` fills the
+    /// wagon array of the station (`TrainStation::mTrainWagons`): the
+    /// passenger coaches first (code 1), then the freight wagons (2), then
+    /// the boxcars (3), and writes the sum of the three numbers into
+    /// `mWagonsNumber`.  A station whose number is zero spawns no train.
+    pub fn train_station(&self) -> Option<ScrTrainStation> {
+        match self.kind() {
+            SCRCMD_SET_STATION | SCRCMD_SET_EMPTY_STATION => {}
+            _ => return None,
+        }
+        // `SCR_SET_STATION::mPlatform`: the index of the string with the
+        // name of the platform zone of the station.
+        let platform = self.u16_at(0x08)? as i16;
+        let passenger = *self.bytes.get(0x0A)? as usize;
+        let freight = *self.bytes.get(0x0B)? as usize;
+        let boxcar = *self.bytes.get(0x0C)? as usize;
+        let mut wagons = [0u8; TRAIN_WAGON_SLOTS];
+        for (index, wagon) in wagons.iter_mut().enumerate() {
+            *wagon = if index < passenger {
+                1
+            } else if index < passenger + freight {
+                2
+            } else if index < passenger + freight + boxcar {
+                3
+            } else {
+                0
+            };
+        }
+        Some(ScrTrainStation {
+            platform,
+            wagons,
+            // The sum of the three numbers, clamped to the slots of the
+            // station: the engine writes the sum unclamped into a byte,
+            // but a script that asks for more wagons than the station has
+            // slots would run off the end of its array.
+            wagon_count: (passenger + freight + boxcar).min(TRAIN_WAGON_SLOTS) as u8,
+        })
+    }
 }
 
 /// An object placed by a script command.
@@ -394,6 +449,25 @@ pub struct ScrGangInfo {
     /// The remap of the cars of the gang (`Gang::mGangCarRemap`); 255 gives
     /// the car its own palette.
     pub car_remap: i16,
+}
+
+/// How many wagons a train station holds (`TrainStation::mTrainWagons`).
+pub const TRAIN_WAGON_SLOTS: usize = 10;
+
+/// The wagons of the train that serves a station (`SCR_SET_STATION`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrTrainStation {
+    /// The index of the string with the name of the platform zone of the
+    /// station.
+    pub platform: i16,
+    /// The type code of every wagon (`TrainStation::mTrainWagons`): 1 is a
+    /// passenger coach (`car_model_enum::TRAIN`), 2 a freight wagon
+    /// (`TRAINFB`), 3 a boxcar, 0 an empty slot.  The passenger coaches come
+    /// first, then the freight wagons, then the boxcars.
+    pub wagons: [u8; TRAIN_WAGON_SLOTS],
+    /// How many wagons the train has (`TrainStation::mWagonsNumber`): the
+    /// sum of the passenger, freight and boxcar counts of the command.
+    pub wagon_count: u8,
 }
 
 /// A parsed script file.
@@ -579,6 +653,20 @@ impl<'a> ScrFile<'a> {
         self.commands()
             .iter()
             .filter_map(|command| command.gang_info())
+            .collect()
+    }
+
+    /// The trains of the stations whose wagons the script sets
+    /// (`SET_STATION` / `SET_EMPTY_STATION`).
+    ///
+    /// `ScriptThread::ExecOpCode_5061C0` runs the command while it reads the
+    /// declarations, so the wagons are there when the trains spawn
+    /// (`PublicTransport::SpawnTrainsFromStations_578860`).  A station the
+    /// script never names keeps an empty train and spawns none.
+    pub fn train_stations(&self) -> Vec<ScrTrainStation> {
+        self.commands()
+            .iter()
+            .filter_map(|command| command.train_station())
             .collect()
     }
 
@@ -853,6 +941,92 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `SCR_SET_STATION` reads as the wagons of the station: the passenger
+    /// coaches first, then the freight wagons, then the boxcars
+    /// (`SCR_SET_STATION::mPlatform` and the three counts at 0x0A..0x0C).
+    #[test]
+    fn a_station_command_reads_as_the_wagons_of_its_train() {
+        let mut bytes = vec![0u8; 0x10];
+        bytes[0x08..0x0A].copy_from_slice(&42u16.to_le_bytes());
+        bytes[0x0A] = 2; // passenger coaches
+        bytes[0x0B] = 1; // freight wagons
+        bytes[0x0C] = 1; // boxcars
+        for kind in [SCRCMD_SET_STATION, SCRCMD_SET_EMPTY_STATION] {
+            let command = ScrCommand {
+                index: 0,
+                offset: 0,
+                header: ScrHeader {
+                    cmd_this: 0,
+                    kind,
+                    cmd_next: 0,
+                    return_value: 0,
+                },
+                bytes: &bytes,
+            };
+            let station = command.train_station().expect("a station command");
+            assert_eq!(station.platform, 42, "the platform by its string");
+            assert_eq!(station.wagons, [1, 1, 2, 3, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(station.wagon_count, 4);
+        }
+        let other = ScrCommand {
+            index: 0,
+            offset: 0,
+            header: ScrHeader {
+                cmd_this: 0,
+                kind: SCRCMD_SET_AMBIENT,
+                cmd_next: 0,
+                return_value: 0,
+            },
+            bytes: &bytes,
+        };
+        assert!(other.train_station().is_none(), "no station command");
+    }
+
+    /// The level scripts give two stations of `wil` a train of three
+    /// passenger coaches each, and every station of `ste` a train.
+    #[test]
+    fn the_level_scripts_set_the_wagons_of_their_trains() {
+        let data = std::fs::read(base().join("wil.scr")).unwrap();
+        let scr = ScrFile::parse(&data).unwrap();
+        let strings: std::collections::HashMap<i16, String> = scr.strings().into_iter().collect();
+        let mut named: Vec<(String, u8)> = scr
+            .train_stations()
+            .iter()
+            .map(|station| (strings[&station.platform].clone(), station.wagon_count))
+            .collect();
+        named.sort();
+        assert_eq!(
+            named,
+            vec![
+                ("trak02platform".to_string(), 3),
+                ("trak11platform".to_string(), 3),
+            ],
+            "wil: the stations with a train"
+        );
+        assert!(
+            scr.train_stations()
+                .iter()
+                .all(|station| station.wagons[..3] == [1, 1, 1]),
+            "wil: three passenger coaches a train"
+        );
+
+        let data = std::fs::read(base().join("ste.scr")).unwrap();
+        let scr = ScrFile::parse(&data).unwrap();
+        let stations = scr.train_stations();
+        assert_eq!(stations.len(), 6, "ste: every station has a train");
+        assert!(
+            stations
+                .iter()
+                .all(|station| station.wagons[..4] == [1, 1, 1, 3]),
+            "ste: three passenger coaches and a boxcar a train"
+        );
+        assert_eq!(
+            stations.iter().map(|s| s.wagon_count as u32).sum::<u32>(),
+            24,
+            "ste: the wagons of the trains"
+        );
     }
 
     /// The level script can give a car an alarm (`GIVE_CAR_ALARM`).

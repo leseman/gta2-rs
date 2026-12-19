@@ -24,6 +24,84 @@ fn test_block_type_decoding() {
     assert_eq!(slope_bits(0x03), 0x00);
 }
 
+/// A railway block is a field block with a green arrow
+/// (`Map_0x370::FindRailwayAtCoord_4E62D0`): the trains run on the blocks
+/// the maps draw the rails on, and the green arrows on them are the
+/// direction of the run.
+#[test]
+fn a_railway_block_is_a_field_block_with_a_green_arrow() {
+    let block = |arrows: u8, slope_type: u8| BlockInfo {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+        lid: 0,
+        arrows,
+        slope_type,
+    };
+    // Field (3) with a green arrow (the low nibble): a railway block.
+    assert!(block(0x04, 3).is_railway(), "field with green up");
+    assert!(block(0x01, 3).is_railway(), "field with green left");
+    // Field without an arrow, and field with only a red arrow (the high
+    // nibble): no railway.
+    assert!(!block(0x00, 3).is_railway(), "field without arrows");
+    assert!(!block(0x40, 3).is_railway(), "field with a red arrow only");
+    // A road with a green arrow is a road, not a railway.
+    assert!(!block(0x04, 1).is_railway(), "road with green up");
+    assert!(!block(0x04, 2).is_railway(), "pavement with green up");
+}
+
+/// `wil` ships its railways and its train stations in the map: 1360 tiles
+/// of railway block, eight stations on two tracks, every station with its
+/// platform, entry, exit and stop zones.
+#[test]
+fn wil_has_railway_blocks_and_train_station_zones() {
+    let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
+    let map = parse_gmp(&data).expect("wil.gmp should parse");
+
+    for zone_type in [
+        TRAIN_STATION_PLATFORM_ZONE_TYPE,
+        TRAIN_STATION_ENTRY_ZONE_TYPE,
+        TRAIN_STATION_EXIT_ZONE_TYPE,
+        TRAIN_STATION_STOP_ZONE_TYPE,
+    ] {
+        let count = map
+            .zones
+            .iter()
+            .filter(|zone| zone.zone_type == zone_type)
+            .count();
+        assert_eq!(count, 8, "wil: the zones of the type {zone_type}");
+    }
+
+    // The placed railway tiles.
+    let mut railway_tiles = 0usize;
+    for column in map.columns.iter().flatten() {
+        for block_id in &column.block_ids {
+            if *block_id != 0
+                && map
+                    .blocks
+                    .get(*block_id as usize)
+                    .is_some_and(|block| block.is_railway())
+            {
+                railway_tiles += 1;
+            }
+        }
+    }
+    assert_eq!(railway_tiles, 1360, "wil: the tiles of the railway");
+
+    // The stop tile of `trak00` is a railway tile, and its height is the
+    // top of its block.
+    let (level, block) = map.find_railway_at(99, 97).expect("the stop of trak00");
+    assert!(block.is_railway(), "the stop tile is a railway block");
+    let z = map
+        .railway_z_at(99.5, 97.5)
+        .expect("the height of the railway");
+    assert!(
+        z > level as f32 && z <= level as f32 + 1.0,
+        "the height is the top of the block at level {level}: {z}"
+    );
+}
+
 #[test]
 fn test_partial_block_rects_match_engine() {
     const T: f32 = 3.0 / 8.0;
