@@ -1185,6 +1185,91 @@ fn the_player_rides_the_coach_as_a_passenger() {
     assert!(renderer.player().expect("player").in_car(), "still riding");
 }
 
+/// A player paralyzed by the shock does not board the train: the
+/// engine's electrocuted ped stands in `ped_state_2::electrocuted_27`
+/// and does nothing (`Char::Update_54C1A0`), so it never reaches for a
+/// door.  Climbing in would freeze the electrocution - the shock only
+/// ticks on foot - and the player would lie jolting forever, never
+/// taken to the hospital.
+#[test]
+fn a_paralyzed_player_does_not_board_the_train() {
+    let map = train_map();
+    let mut renderer = test_renderer();
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+    renderer.set_player(19.0, 24.5, 1.0, 90.0, jumping_player_sprites(), Some(&map));
+
+    // The player is paralyzed by the shock (`electrocuted > 0`).
+    if let Some(player) = renderer.player_mut() {
+        player.electrocuted = 1;
+        player.shock = 150;
+    }
+    // The enter key does nothing: the paralyzed player stays on foot.
+    assert_eq!(
+        renderer.toggle_car(&map),
+        None,
+        "a paralyzed player does not board"
+    );
+    assert!(
+        !renderer.player().expect("player").in_car(),
+        "the paralyzed player is still on foot"
+    );
+}
+
+/// A moving train is not boarded (`Car::GetNearestFrontVehicle_445210`
+/// returns a wagon only when the lead car stands): a player beside a
+/// departing coach cannot climb in, even unhurt.
+#[test]
+fn a_moving_train_is_not_boarded() {
+    let map = train_map();
+    let mut renderer = test_renderer();
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+    renderer.set_player(19.0, 24.5, 1.0, 90.0, jumping_player_sprites(), Some(&map));
+
+    // The train departs.
+    let mut ticks = 0;
+    while renderer.transport.trains()[0].speed <= 0.02 && ticks < 600 {
+        renderer.service_trains(&map);
+        ticks += 1;
+    }
+    assert!(
+        renderer.transport.trains()[0].speed > 0.02,
+        "the train departed after {ticks} ticks"
+    );
+
+    // The player stands right beside the moving coach.
+    let coach = renderer.transport.trains()[0].carriages[1];
+    let (cx, cy, cz) = {
+        let car = &renderer.parked_cars[coach];
+        (car.x, car.y, car.z)
+    };
+    renderer.set_player(cx + 1.0, cy, cz, 90.0, jumping_player_sprites(), Some(&map));
+
+    // The enter key does nothing: a moving train is not boarded.
+    assert_eq!(
+        renderer.toggle_car(&map),
+        None,
+        "a moving train is not boarded"
+    );
+    assert!(
+        !renderer.player().expect("player").in_car(),
+        "the player is still on foot"
+    );
+}
+
 /// A train that stands at its station makes no loop sound; driving, its
 /// engine and its rolling friction sound
 /// (`sound_obj::HandleTrainEngineSound_4140C0`,
@@ -1299,4 +1384,182 @@ fn the_announcer_speaks_at_the_entry_and_before_departure() {
     }
     assert!(departing, "the departing voice speaks before a departure");
     assert!(arriving, "the arriving voice speaks at an entry tile");
+}
+
+/// The player that tries to board the departing train stands on the
+/// electrified tracks: the shock paralyzes them at the door of the car
+/// (the bug report: they stayed on the tracks jolting and were never
+/// taken to the hospital).
+#[test]
+fn the_player_boarding_the_departing_train_is_taken_to_the_hospital() {
+    let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
+    let map = crate::map::parse_gmp(&data).expect("wil.gmp should parse");
+    let scr_data = std::fs::read(crate::test_data::data_file("wil.scr")).expect("wil.scr");
+    let scr = crate::scr::ScrFile::parse(&scr_data).expect("wil.scr parses");
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_train_stations(&map.zones, &scr.train_stations(), &scr.strings());
+    renderer.spawn_trains(&map);
+
+    // The player stands on an electrified tile of the tracks, right
+    // beside an enterable coach of the train (the cab is locked): the
+    // same check `MapRenderer::is_electrified` makes.
+    let coach = renderer.transport.trains()[0]
+        .carriages
+        .iter()
+        .copied()
+        .find(|&index| renderer.parked_cars[index].enterable)
+        .expect("the train has an enterable coach");
+    let (cx, cy) = {
+        let car = &renderer.parked_cars[coach];
+        (car.x, car.y)
+    };
+    let coach_z = renderer.parked_cars[coach].z;
+    let spot = {
+        let mut spot = None;
+        // Scan the tiles around the coach for an electrified floor at the
+        // height the player stands at - the same check
+        // `MapRenderer::is_electrified` makes: the block under the point
+        // at the ground height.
+        for dy in -8..=8 {
+            for dx in -8..=8 {
+                let (px, py) = (cx + dx as f32, cy + dy as f32);
+                let Some(z) = map.ground_z(px, py) else {
+                    continue;
+                };
+                let Some(block) = map.block_under(px, py, z) else {
+                    continue;
+                };
+                let tile = crate::renderer::face_tile(block.lid);
+                if renderer.sty_file.tile_groups.group(tile)
+                    == crate::renderer::electric::SPEC_ELECTRIFIED_GROUP
+                {
+                    spot = Some((px, py, z));
+                    break;
+                }
+            }
+            if spot.is_some() {
+                break;
+            }
+        }
+        spot
+    };
+    let Some((px, py, pz)) = spot else {
+        panic!("no electrified tile near the coach (coach z {coach_z})");
+    };
+    renderer.set_player(px, py, pz, 0.0, jumping_player_sprites(), Some(&map));
+
+    // The train departs; once it drives, the player presses the enter
+    // key at the door of the coach.  The game loop switches between
+    // `update_player` (on foot) and `update_world` (in a car) exactly
+    // like `gameplay.rs` does.
+    //
+    // The player must not climb into the departing train: they are
+    // paralyzed by the shock on the electrified tracks (and the train
+    // drives), so the enter key does nothing.  They stay on the tracks,
+    // the shock runs its course, and the hospital takes them.
+    let mut attempted = false;
+    let mut boarded = false;
+    let mut died_at = None;
+    let mut respawned_at = None;
+    for tick in 0..1500 {
+        if !attempted && renderer.transport.trains()[0].speed > 0.005 {
+            attempted = true;
+            renderer.toggle_car(&map);
+        }
+        if renderer.player().is_some_and(|p| p.in_car()) {
+            boarded = true;
+        }
+        let in_car = renderer.player().is_some_and(|p| p.in_car());
+        if in_car {
+            renderer.update_world(&map, GAME_TICK);
+        } else {
+            renderer.update_player(crate::renderer::PlayerInput::default(), &map, GAME_TICK);
+        }
+        let player = renderer.player().expect("player");
+        if died_at.is_none() && player.health == 0 {
+            died_at = Some(tick);
+        }
+        if died_at.is_some() && player.health > 0 {
+            respawned_at = Some(tick);
+            break;
+        }
+    }
+    assert!(
+        !boarded,
+        "the paralyzed player does not climb into the departing train"
+    );
+    let died_at = died_at.expect("the player on the electrified tracks dies");
+    assert!(
+        respawned_at.is_some(),
+        "the hospital takes the player (died at {died_at})"
+    );
+}
+
+/// The player that stands still on an electrified tile of the real `wil`
+/// map is electrocuted, dies and the hospital takes them.
+#[test]
+fn the_player_still_on_the_wil_tracks_dies_and_respawns() {
+    let data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
+    let map = crate::map::parse_gmp(&data).expect("wil.gmp should parse");
+    let mut renderer = test_renderer_with_sty();
+
+    // Find a tile of the map whose floor is electrified (the group 5 of
+    // the `SPEC` section of the style) and stand the player on it: the
+    // same check `MapRenderer::is_electrified` makes - the block under
+    // the point, at the height of the ground.
+    let spot = {
+        let mut spot = None;
+        'outer: for y in (0..256).step_by(2) {
+            for x in (0..256).step_by(2) {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let Some(z) = map.ground_z(px, py) else {
+                    continue;
+                };
+                let Some(block) = map.block_under(px, py, z) else {
+                    continue;
+                };
+                let tile = crate::renderer::face_tile(block.lid);
+                if renderer.sty_file.tile_groups.group(tile)
+                    == crate::renderer::electric::SPEC_ELECTRIFIED_GROUP
+                {
+                    spot = Some((px, py, z));
+                    break 'outer;
+                }
+            }
+        }
+        spot.expect("the map has an electrified tile")
+    };
+    renderer.set_player(
+        spot.0,
+        spot.1,
+        spot.2,
+        0.0,
+        jumping_player_sprites(),
+        Some(&map),
+    );
+
+    let mut died_at = None;
+    let mut respawned_at = None;
+    for tick in 0..600 {
+        renderer.update_player(crate::renderer::PlayerInput::default(), &map, GAME_TICK);
+        let player = renderer.player().expect("player");
+        if tick % 50 == 0 {
+            eprintln!(
+                "tick {tick}: shock={} electrocuted={} health={} pos=({:.2},{:.2},{:.2})",
+                player.shock, player.electrocuted, player.health, player.x, player.y, player.z,
+            );
+        }
+        if died_at.is_none() && player.health == 0 {
+            died_at = Some(tick);
+        }
+        if died_at.is_some() && player.health > 0 {
+            respawned_at = Some(tick);
+            break;
+        }
+    }
+    let died_at = died_at.expect("the player standing on the electrified tile dies");
+    assert!(
+        respawned_at.is_some(),
+        "the hospital takes the player (died at {died_at})"
+    );
 }

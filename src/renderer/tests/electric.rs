@@ -51,6 +51,43 @@ fn a_character_on_the_tracks_is_electrocuted() {
     );
 }
 
+/// The player that stays on the tracks is electrocuted, dies as the
+/// charred corpse and the hospital takes them
+/// (`Player::Wasted`: `mDeathCountdown = 70`).
+#[test]
+fn the_electrocuted_player_is_taken_to_the_hospital() {
+    let map = track_map(&[(128, 128), (129, 128), (130, 128)]);
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+
+    // The player stands on the tracks: the shock charges, the paralysis
+    // runs its ticks, the death begins and the countdown runs.  The
+    // hospital takes the player once the countdown is over.
+    let mut died_at = None;
+    let mut respawned_at = None;
+    for tick in 0..400 {
+        renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
+        let player = renderer.player().expect("player");
+        if died_at.is_none() && player.health == 0 {
+            died_at = Some(tick);
+        }
+        if let Some(dead) = died_at {
+            if player.health > 0 {
+                respawned_at = Some(tick);
+                break;
+            }
+        }
+    }
+    let died_at = died_at.expect("the player on the tracks dies");
+    assert!(
+        respawned_at.is_some(),
+        "the hospital takes the electrocuted player (died at {died_at})"
+    );
+    let player = renderer.player().expect("player");
+    assert!(player.health > 0, "the player is back on their feet");
+    assert_eq!(player.electrocuted, 0, "the paralysis is over");
+}
+
 /// A character that only crosses the tracks in a hurry comes away with
 /// nothing: the shock goes away again, one a tick.
 #[test]

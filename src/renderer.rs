@@ -1193,6 +1193,20 @@ impl MapRenderer {
         {
             return None;
         }
+        // A ped that is paralyzed by the shock, knocked down, shoved or dead
+        // does not act at all: it never reaches for the door of a car.  The
+        // engine's electrocuted ped stands in `ped_state_2::electrocuted_27`
+        // and does nothing (`Char::Update_54C1A0`), and a dead or lying ped
+        // is in `Char::UpdateDead_552E90` / `ped_state_2::lying_on_floor_22`.
+        // Letting such a ped climb in would freeze the electrocution: the
+        // shock only ticks on foot (`tick_world` with `player_active`), so a
+        // paralyzed ped in a car would lie jolting forever and never be taken
+        // to the hospital.
+        if self.player.as_ref().is_some_and(|player| {
+            player.down.is_some() || player.shoved.is_some() || player.electrocuted > 0
+        }) {
+            return None;
+        }
         let in_car = self.player.as_ref().is_some_and(Player::in_car);
         if in_car {
             // Leave the car: the ped steps out of a door of the car.
@@ -1266,6 +1280,18 @@ impl MapRenderer {
             // `Car::CanBeEnteredByPed_445280`: an emergency driver keeps
             // the player out; a locked door cannot be opened.
             if !can_be_entered_by_ped(car) {
+                return None;
+            }
+            // A train can only be boarded standing still
+            // (`Car::GetNearestFrontVehicle_445210` returns a wagon only
+            // when the lead car stands): a moving train is not boarded even
+            // at its slowest gear.  The walk to the door checks this again
+            // (`service_player_walk_to_car`), but a ped that stands right
+            // beside a moving coach must not climb in either - the door of a
+            // moving train is not usable (`Ped::FindUsableCarDoor_467090`).
+            if self.transport.is_train_car(car_index)
+                && self.transport.train_car_speed(car_index) >= 0.005
+            {
                 return None;
             }
             let (x, y, z, angle, model) = (car.x, car.y, car.z, car.rotation, car.model);

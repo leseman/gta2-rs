@@ -661,6 +661,18 @@ impl MapRenderer {
         let (car_x, car_y, car_z, car_rotation) = car;
         match anim.anim {
             CarAnim::Entering => {
+                // A ped that was paralyzed by the shock, knocked down,
+                // shoved or dead while it climbed in does not get into the
+                // car: the shock only ticks on foot (`tick_world` with
+                // `player_active`), so a paralyzed ped in a car would lie
+                // jolting forever and never be taken to the hospital.  The
+                // ped stands where it is and the shock runs its course.
+                if self.player.as_ref().is_some_and(|player| {
+                    player.down.is_some() || player.shoved.is_some() || player.electrocuted > 0
+                }) {
+                    self.cancel_player_car_transition();
+                    return;
+                }
                 if let Some(player) = self.player.as_mut() {
                     player.x = car_x;
                     player.y = car_y;
