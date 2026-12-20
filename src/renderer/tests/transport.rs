@@ -1563,3 +1563,102 @@ fn the_player_still_on_the_wil_tracks_dies_and_respawns() {
         "the hospital takes the player (died at {died_at})"
     );
 }
+
+/// The cab of a train carries its headlight as a dynamic light
+/// (`PublicTransport::SpawnTrainsFromStations_578860`:
+/// `NewLight(94, 138, 2, 0xFF8000, 3, 255)` attached two tiles ahead of
+/// the cab): orange, radius three tiles, full intensity, at the cab's
+/// height.
+#[test]
+fn the_train_cab_carries_its_headlight() {
+    let map = train_map();
+    let mut renderer = test_renderer();
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+
+    // One service of the trains puts the cab's headlight in the world.
+    renderer.dynamic_lights.clear();
+    renderer.service_trains(&map);
+    assert_eq!(
+        renderer.dynamic_lights.len(),
+        1,
+        "the cab carries one headlight"
+    );
+    let light = renderer.dynamic_lights[0];
+    let cab = renderer.transport.trains()[0].carriages[0];
+    let car = &renderer.parked_cars[cab];
+    // The light sits two tiles ahead of the cab
+    // (`Object::UpdateMovementAndEffects`), at its height.
+    let (dx, dy) = crate::cars::physics::rotate_vector((0.0, 2.0), car.rotation);
+    assert!(
+        (light.x - (car.x + dx)).abs() < 1e-3 && (light.y - (car.y + dy)).abs() < 1e-3,
+        "the headlight is two tiles ahead of the cab"
+    );
+    assert!(
+        (light.z - car.z).abs() < 1e-3,
+        "the headlight is at the cab's height"
+    );
+    // Orange (`0xFF8000` is `0xRRGGBB`), radius three tiles, full
+    // intensity.
+    assert!(
+        (light.color[0] - 1.0).abs() < 1e-3
+            && light.color[1] > 0.4
+            && light.color[1] < 0.6
+            && light.color[2] < 0.1,
+        "the headlight is orange: {:?}",
+        light.color
+    );
+    assert!(
+        (light.radius - 3.0).abs() < 1e-3,
+        "the headlight reaches three tiles"
+    );
+    assert!(
+        (light.intensity - 1.0).abs() < 1e-3,
+        "the headlight is at full intensity"
+    );
+}
+
+/// The headlight shades the faces around it like any other light
+/// (`LightGrid::SubmitLightsInArea` submits the dynamic lights with the
+/// static ones): its orange at the cab, nothing beyond its radius.
+#[test]
+fn the_headlight_lights_the_faces() {
+    let map = train_map();
+    let mut renderer = test_renderer();
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+    renderer.dynamic_lights.clear();
+    renderer.service_trains(&map);
+    let light = renderer.dynamic_lights[0];
+
+    // At the headlight the light sum is its orange.
+    let at = renderer.light_sum([light.x, light.y, light.z]);
+    assert!(
+        at[0] > 0.0,
+        "the headlight lights the faces with its orange"
+    );
+    assert!(
+        at[2] < at[0],
+        "the headlight is orange, not white: {:?}",
+        at
+    );
+    // Beyond its radius the headlight is nothing.
+    let far = renderer.light_sum([light.x + 10.0, light.y, light.z]);
+    assert!(
+        far[0] < 1e-6 && far[1] < 1e-6 && far[2] < 1e-6,
+        "beyond the radius the headlight is nothing: {:?}",
+        far
+    );
+}

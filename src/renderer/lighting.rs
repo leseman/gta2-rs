@@ -61,6 +61,61 @@ impl FaceShading {
     }
 }
 
+/// A dynamic light in the world: the engine's `Light` (`Light.hpp`), which
+/// the engine registers in its `LightGrid` and submits to the renderer once
+/// per frame for the visible area (`LightGrid::SubmitLightsInArea_4D6E50` ->
+/// `pgbh_AddLight`, reG2 `Source/Light.cpp:122`).  The renderer shades every
+/// block face with the lights around it and draws their glow, but only while
+/// the level is lit (`MapRenderer.cpp:3701`: `if (zLayer == 0 && gLighting)`).
+///
+/// The engine creates them for the train cab's headlight
+/// (`PublicTransport::SpawnTrainsFromStations_578860`:
+/// `NewLight(94, 138, 2, 0xFF8000, 3, 255)` - orange, radius 3 tiles,
+/// intensity 255 - attached two tiles ahead of the cab with
+/// `PushAttachedSprite`), and a level script can create them too.  The
+/// rebuild keeps them in [`MapRenderer::dynamic_lights`], rebuilt every tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::renderer) struct DynamicLight {
+    /// The place in tiles.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// Linear RGB colour, each channel 0..1 (the engine stores `0xRRGGBB`
+    /// in `Light::mArgb`).
+    pub color: [f32; 3],
+    /// Radius in tiles (`Light::SetRadius`).
+    pub radius: f32,
+    /// Intensity 0..1 (the engine stores 0..255 in `Light::mIntensity`).
+    pub intensity: f32,
+}
+
+impl DynamicLight {
+    /// The light's contribution at a world position: the same falloff as a
+    /// static map light (`Light::mIntensityRadius` over the radius).
+    pub(super) fn contribution(&self, pos: [f32; 3]) -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        if self.radius <= 0.0 {
+            return sum;
+        }
+        let dx = pos[0] - self.x;
+        let dy = pos[1] - self.y;
+        let dz = pos[2] - self.z;
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if d2 > self.radius * self.radius {
+            return sum;
+        }
+        let att = (self.radius - d2.sqrt()) / self.radius;
+        if att <= 0.0 {
+            return sum;
+        }
+        let k = att * self.intensity;
+        sum[0] = self.color[0] * k;
+        sum[1] = self.color[1] * k;
+        sum[2] = self.color[2] * k;
+        sum
+    }
+}
+
 /// Spatial index for static map lights, matching the engine's 64x64 grid of
 /// 4x4-tile buckets (`LightGrid`). A light is inserted into every bucket its
 /// radius overlaps, so a vertex only has to inspect its own bucket.
@@ -128,6 +183,16 @@ impl MapRenderer {
             sum[0] += light.color[0] * k;
             sum[1] += light.color[1] * k;
             sum[2] += light.color[2] * k;
+        }
+        // The dynamic lights of the world (the train cab's headlight): the
+        // engine submits them to the renderer with the static lights
+        // (`LightGrid::SubmitLightsInArea`), so they shade the faces the
+        // same way.  There are only a few, so a linear scan is enough.
+        for light in &self.dynamic_lights {
+            let c = light.contribution(pos);
+            sum[0] += c[0];
+            sum[1] += c[1];
+            sum[2] += c[2];
         }
         sum
     }

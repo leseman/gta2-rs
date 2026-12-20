@@ -286,6 +286,11 @@ pub struct MapRenderer {
     /// Static GMP lights (already parsed from `LGHT`).
     pub(in crate::renderer) lights: Vec<MapLight>,
     pub(in crate::renderer) light_grid: LightGrid,
+    /// The dynamic lights of the world (the engine's `Light`, reG2
+    /// `Source/Light.hpp`): rebuilt every tick by their producers - the
+    /// train cab's headlight for now - and shaded with the static lights
+    /// (`light_sum`) and drawn as their glow while the level is lit.
+    pub(in crate::renderer) dynamic_lights: Vec<lighting::DynamicLight>,
     /// The map's tile animations and their playback state (`ANIM` chunk).
     pub(in crate::renderer) tile_animations: TileAnimations,
     /// The map's objects (`MOBJ` chunk) with their decoded sprites.
@@ -636,6 +641,7 @@ impl MapRenderer {
             shading_level: 15,
             lights: Vec::new(),
             light_grid: LightGrid::empty(),
+            dynamic_lights: Vec::new(),
             tile_animations: TileAnimations::default(),
             map_objects: Vec::new(),
             script_objects: Vec::new(),
@@ -1837,6 +1843,10 @@ impl MapRenderer {
             // stream lives a few ticks and rises.
             self.electro_arcs.clear();
             self.update_flame_stream();
+            // The dynamic lights are rebuilt every tick by their producers
+            // (the train cab's headlight for now, `service_trains`); a level
+            // script or a burning car can add theirs the same way.
+            self.dynamic_lights.clear();
             let mut shots = Vec::new();
             let mut throw = None;
             let mut explode_in_hand = None;
@@ -2159,6 +2169,12 @@ impl MapRenderer {
             ui.painter_at(screen).add(egui::Shape::mesh(mesh));
             self.render_sprites_at_layer(ui, screen, gmp_map, layer);
         }
+        // The glow of the dynamic lights (the train cab's headlight): the
+        // engine submits the lights of the visible area to the renderer and
+        // draws their glow while the level is lit
+        // (`MapRenderer.cpp:3701`: `if (zLayer == 0 && gLighting)`).  The
+        // glow is drawn over the world - see `render_light_glows`.
+        self.render_light_glows(ui, screen);
     }
 
     /// Handle camera zoom/height input.
@@ -2216,6 +2232,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         shading_level: 15,
         lights: Vec::new(),
         light_grid: LightGrid::empty(),
+        dynamic_lights: Vec::new(),
         tile_animations: TileAnimations::default(),
         map_objects: Vec::new(),
         script_objects: Vec::new(),

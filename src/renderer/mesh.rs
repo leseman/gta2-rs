@@ -563,6 +563,110 @@ pub(super) fn draw_beam(
     ));
 }
 
+/// The glow texture of a dynamic light: a radial gradient, white in the
+/// middle and fading out at the edge of the light's radius.  The colour of
+/// the light is tinted over it when the glow is drawn.
+fn glow_image() -> egui::ColorImage {
+    let size = 64usize;
+    let mut pixels = vec![0u8; size * size * 4];
+    let centre = (size as f32 - 1.0) / 2.0;
+    for y in 0..size {
+        for x in 0..size {
+            let dx = (x as f32 - centre) / centre;
+            let dy = (y as f32 - centre) / centre;
+            let r = (dx * dx + dy * dy).sqrt();
+            // The glow fades out towards the radius of the light.
+            let falloff = (1.0 - r).clamp(0.0, 1.0);
+            let idx = (y * size + x) * 4;
+            pixels[idx] = 255;
+            pixels[idx + 1] = 255;
+            pixels[idx + 2] = 255;
+            pixels[idx + 3] = (falloff * falloff * 255.0) as u8;
+        }
+    }
+    egui::ColorImage::from_rgba_unmultiplied([size, size], &pixels)
+}
+
+impl MapRenderer {
+    /// Draw the glow of the dynamic lights (`MapRenderer::Draw_4F6A20`: the
+    /// engine submits the lights of the visible area to the renderer with
+    /// `LightGrid::SubmitLightsInArea_4D6E50` and it draws their glow, but
+    /// only while the level is lit - `MapRenderer.cpp:3701`:
+    /// `if (zLayer == 0 && gLighting)`).
+    ///
+    /// The rebuild has no additive blending (egui blends with premultiplied
+    /// alpha), so the glow is an alpha-blended halo in the colour of the
+    /// light: a close look for the small headlight halo at dusk, a
+    /// documented deviation from the engine's additive glow.  The glow is
+    /// drawn over the world rather than with its depth - the engine draws it
+    /// inside the scene.
+    pub(super) fn render_light_glows(&self, ui: &mut egui::Ui, screen: egui::Rect) {
+        if !self.lighting || self.dynamic_lights.is_empty() {
+            return;
+        }
+        let texture = ui.ctx().load_texture_cached(
+            "light_glow",
+            egui::Id::new("light_glow"),
+            glow_image(),
+            egui::TextureOptions::LINEAR,
+        );
+        let screen_scale = self.screen_scale(screen.width());
+        let cam_height = self.camera.depth + 8.0;
+        let center = screen.center();
+        for light in &self.dynamic_lights {
+            if light.radius <= 0.0 {
+                continue;
+            }
+            // The same radial projection as the sprites
+            // (`Sprite::Draw_59EFF0`).
+            let depth = (cam_height - light.z).max(0.001);
+            let scale = screen_scale * depth.recip();
+            let sx = (light.x - self.camera.center_x) * scale + center.x;
+            let sy = (light.y - self.camera.center_y) * scale + center.y;
+            let radius_px = light.radius * scale;
+            let rect = egui::Rect::from_center_size(
+                egui::pos2(sx, sy),
+                egui::vec2(2.0 * radius_px, 2.0 * radius_px),
+            );
+            if !rect.intersects(screen) {
+                continue;
+            }
+            // The colour of the light at its intensity; the texture gives
+            // the radial fade.
+            let colour = egui::Color32::from_rgba_unmultiplied(
+                (light.color[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+                (light.color[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+                (light.color[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+                (light.intensity * 220.0).round().clamp(0.0, 255.0) as u8,
+            );
+            let mut mesh = egui::Mesh::with_texture(texture.id());
+            let corners = [
+                egui::pos2(rect.min.x, rect.min.y),
+                egui::pos2(rect.max.x, rect.min.y),
+                egui::pos2(rect.max.x, rect.max.y),
+                egui::pos2(rect.min.x, rect.max.y),
+            ];
+            let uvs = [
+                egui::pos2(0.0, 0.0),
+                egui::pos2(1.0, 0.0),
+                egui::pos2(1.0, 1.0),
+                egui::pos2(0.0, 1.0),
+            ];
+            for i in 0..4 {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: corners[i],
+                    uv: uvs[i],
+                    color: colour,
+                });
+            }
+            let tri = quad_triangle_indices(0);
+            mesh.add_triangle(tri[0], tri[1], tri[2]);
+            mesh.add_triangle(tri[3], tri[4], tri[5]);
+            ui.painter_at(screen).add(egui::Shape::mesh(mesh));
+        }
+    }
+}
+
 /// A map object with its decoded sprite.
 pub(super) struct MapObjectSprite {
     /// The record from the `MOBJ` chunk.
@@ -679,7 +783,7 @@ impl MapRenderer {
             } else {
                 car.z
             };
-            if sprite_layer(gmp_map, car.x, car.y, z) != layer {
+            if car.draw_layer(gmp_map, z) != layer {
                 continue;
             }
             // The picture of the car: a damaged car is drawn with the

@@ -907,6 +907,29 @@ impl MapRenderer {
             self.move_train(map, &mut train);
             self.train_sounds_of(map, index, &mut train);
             self.transport.trains[index] = train;
+            // The headlight of the cab: the engine attaches a light to the
+            // cab when the train spawns (`PublicTransport::
+            // SpawnTrainsFromStations_578860`: `NewLight(94, 138, 2,
+            // 0xFF8000, 3, 255)` - orange, radius 3 tiles, intensity 255 -
+            // attached at offset (0, 2) with `PushAttachedSprite`, which
+            // puts it two tiles ahead of the cab at its height
+            // (`Object::UpdateMovementAndEffects`).  The cab is the head of
+            // the carriages (`reassign_train_head` keeps it first).
+            if let Some(&cab_index) = self.transport.trains[index].carriages.first() {
+                if let Some(cab) = self.parked_cars.get(cab_index) {
+                    let (dx, dy) = crate::cars::physics::rotate_vector((0.0, 2.0), cab.rotation);
+                    self.dynamic_lights.push(super::lighting::DynamicLight {
+                        x: cab.x + dx,
+                        y: cab.y + dy,
+                        z: cab.z,
+                        // `0xFF8000` is `0xRRGGBB` (reG2 `Source/rgb.hpp`):
+                        // orange, 255/128/0.
+                        color: [1.0, 128.0 / 255.0, 0.0],
+                        radius: 3.0,
+                        intensity: 1.0,
+                    });
+                }
+            }
             // A player that rides this train as a passenger travels with
             // the carriage he sits in.
             if let Some(player) = self.player.as_mut() {

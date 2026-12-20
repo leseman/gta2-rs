@@ -145,6 +145,25 @@ impl MapCamera {
     /// moves in front of it (`Camera::ApplyCarVelocityCameraOffset_436200`).
     pub fn follow_car(&mut self, x: f32, y: f32, z: f32, velocity: (f32, f32)) {
         let (lead_x, lead_y, target_depth) = car_velocity_camera_offset(velocity, z, self.zoom);
+        self.follow_car_offset(x, y, lead_x, lead_y, target_depth);
+    }
+
+    /// The camera follows a train (`Camera::ApplyCarVelocityCameraOffset`
+    /// for a train car).
+    ///
+    /// A train is always seen from the fixed height of eight over its
+    /// street height (`speed = kFpHalf * kFpSixteen`), whatever its
+    /// speed, and the camera does not move in front of it: there is no
+    /// lead in the direction of travel (`!IsTrainModel` guards the
+    /// offset).  The height still eases like a car's.
+    pub fn follow_train_car(&mut self, x: f32, y: f32, z: f32) {
+        let base = (z - 2.0).max(ENGINE_STREET_CAM_Z);
+        self.follow_car_offset(x, y, 0.0, 0.0, base + 8.0);
+    }
+
+    /// Follow a car with the lead and the height already worked out
+    /// (`Camera::ApplyCarVelocityCameraOffset_436200`).
+    fn follow_car_offset(&mut self, x: f32, y: f32, lead_x: f32, lead_y: f32, target_depth: f32) {
         // The lead eases towards its target (`SmoothApproach_4F7540`), so
         // the camera does not jump when the car gets faster.
         let max_speed = (self.depth * CAMERA_SPEED_SHARE).max(CAMERA_APPROACH_STEP);

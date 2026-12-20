@@ -145,6 +145,14 @@ pub const TRANCEAM: u16 = 62;
 /// `car_model_enum::TRAINCAB` - the cab of the train.
 pub const TRAINCAB: u16 = 60;
 
+/// Whether the model is one of the cars of a train
+/// (`Car::IsTrainModel`): the passenger coach, the cab, the flatbed or
+/// the boxcar.  A train is drawn, lit and followed by the camera by its
+/// own rules, without the slope adjustment of the ordinary cars.
+pub const fn is_train_model(model: u16) -> bool {
+    matches!(model, TRAIN | TRAINCAB | TRAINFB | BOXCAR)
+}
+
 /// `car_model_enum::TRUKCAB1` - the first truck cab.
 pub const TRUKCAB1: u16 = 63;
 

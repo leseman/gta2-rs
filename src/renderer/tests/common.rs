@@ -428,6 +428,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         shading_level: 15,
         lights: Vec::new(),
         light_grid: LightGrid::empty(),
+        dynamic_lights: Vec::new(),
         tile_animations: TileAnimations::default(),
         map_objects: Vec::new(),
         script_objects: Vec::new(),

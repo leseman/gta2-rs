@@ -469,6 +469,24 @@ pub(super) struct CargoSprite {
 }
 
 impl ParkedCarSprite {
+    /// The layer the car is drawn on at height `z`
+    /// (`Sprite::ComputeZLayer_5A1BD0`).
+    ///
+    /// An ordinary car is drawn on the layer of its height plus the
+    /// slope adjustment of its footprint (`CheckSlopeTopInFootprint`:
+    /// a slope lifts it a layer, a slope in the block above two).  A car
+    /// of a train (`Car::IsTrainModel`) is drawn on the bare layer of
+    /// its height, without the adjustment: the railways run on slopes
+    /// and bridges, and the adjustment would flicker the draw order of
+    /// the train where it crosses them.
+    pub(super) fn draw_layer(&self, map: &crate::map::GmpMap, z: f32) -> i32 {
+        if crate::cars::models::is_train_model(self.model) {
+            (z - 1.0).floor() as i32
+        } else {
+            super::mesh::sprite_layer(map, self.x, self.y, z)
+        }
+    }
+
     /// A car with a dummy driver, AI control and a started engine.
     pub(super) fn is_driven_ai_car(&self) -> bool {
         self.driver.is_some()

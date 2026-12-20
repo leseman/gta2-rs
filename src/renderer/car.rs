@@ -1119,10 +1119,11 @@ impl MapRenderer {
         // (`enter_train_37`): the train drives, not the player - a train
         // cannot be hijacked.  The player travels with the carriage
         // (`MapRenderer::service_trains` keeps him in it), and the camera
-        // follows the carriage like a driven car
-        // (`Camera::UpdateFollowCarCamera_4364A0`): while the player sits
-        // in a car the game ticks the world without the ped update, so
-        // this is the only place the camera is moved.
+        // follows the carriage by the rule of the engine's train cars
+        // (`Camera::ApplyCarVelocityCameraOffset_436200`: a fixed height
+        // of eight over the carriage, no lead in front of it): while the
+        // player sits in a car the game ticks the world without the ped
+        // update, so this is the only place the camera is moved.
         if self
             .player_car()
             .is_some_and(|(index, _)| self.transport.is_train_car(index))
@@ -1137,10 +1138,7 @@ impl MapRenderer {
             self.alarm_sound = None;
             let index = self.player_car().map(|(index, _)| index).unwrap_or(0);
             if let Some(car) = self.parked_cars.get(index) {
-                let speed = self.transport.train_car_speed(index);
-                let (sin, cos) = car.rotation.to_radians().sin_cos();
-                self.camera
-                    .follow_car(car.x, car.y, car.z, (sin * speed, cos * speed));
+                self.camera.follow_train_car(car.x, car.y, car.z);
             }
             return;
         }
