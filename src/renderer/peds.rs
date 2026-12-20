@@ -1538,6 +1538,10 @@ impl MapRenderer {
     pub(super) fn service_car_ped_impacts(&mut self) {
         let player_car = self.player.as_ref().and_then(|player| player.car_index());
         let mut forced_stops: Vec<usize> = Vec::new();
+        // The wanted points of the peds the player runs over, applied once
+        // the loops are done (the wanted state lives on the renderer, which
+        // the ped iteration borrows).
+        let mut wanted_gain = 0i32;
         for (index, car) in self.parked_cars.iter().enumerate() {
             let traffic = car.traffic.is_some();
             // A train that drives punches through the peds it meets (the
@@ -1582,12 +1586,15 @@ impl MapRenderer {
                 // A lying ped dies under a car at every speed.
                 if ped.knockdown.is_some() {
                     let gang = ped.gang.clone();
+                    let has_gang = gang.is_some();
+                    let kind = ped.kind;
                     ped.die(PedDeath::Killed, None, &mut self.ped_rng);
                     if by_player {
                         if let Some(gang) = gang {
                             self.gangs
                                 .apply_kill(&gang, crate::gangs::KILL_RESPECT_RUN_OVER);
                         }
+                        wanted_gain += Self::wanted_points_for_ped(kind, has_gang);
                     }
                     continue;
                 }
@@ -1610,12 +1617,15 @@ impl MapRenderer {
                     ));
                 } else if train || dummy || speed >= CAR_MID_SPEED {
                     let gang = ped.gang.clone();
+                    let has_gang = gang.is_some();
+                    let kind = ped.kind;
                     ped.die(PedDeath::Killed, None, &mut self.ped_rng);
                     if by_player {
                         if let Some(gang) = gang {
                             self.gangs
                                 .apply_kill(&gang, crate::gangs::KILL_RESPECT_RUN_OVER);
                         }
+                        wanted_gain += Self::wanted_points_for_ped(kind, has_gang);
                     }
                 } else {
                     // Flung in the lethal fall, at half the impact speed
@@ -1706,6 +1716,11 @@ impl MapRenderer {
             if let Some(state) = &mut self.parked_cars[index].traffic {
                 state.forced_stop = CAR_FORCED_STOP_TICKS;
             }
+        }
+        // The peds the player ran over raise the wanted level
+        // (`Ped::add_wanted_points` via the crime of the run-over).
+        if wanted_gain > 0 {
+            self.add_wanted_points(wanted_gain);
         }
     }
 

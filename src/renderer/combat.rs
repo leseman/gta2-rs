@@ -1168,6 +1168,10 @@ impl MapRenderer {
         // The flame streams of the flamethrower shots of this tick, each
         // with the muzzle it starts at and whether a wall stopped it.
         let mut flames: Vec<(f32, f32, f32, f32, bool)> = Vec::new();
+        // The wanted points of the peds the player shoots down, applied once
+        // the bullet loop is done (the wanted state lives on the renderer,
+        // which the bullet iteration borrows).
+        let mut wanted_gain = 0i32;
         for (index, bullet) in self.bullets.iter().enumerate() {
             let (sin, cos) = bullet.angle.to_radians().sin_cos();
             let nx = bullet.x + sin * bullet.speed;
@@ -1202,6 +1206,8 @@ impl MapRenderer {
                     // gang the player shoots down costs the respect of its
                     // gang five times the respect change of a kill.
                     let gang = self.peds[ped_index].gang.clone();
+                    let has_gang = gang.is_some();
+                    let kind = self.peds[ped_index].kind;
                     let health = self.peds[ped_index].health;
                     // `Ped::HandlePedHitByObject_45D000`: the hit comes from
                     // the front when the direction of the bullet is more
@@ -1227,6 +1233,7 @@ impl MapRenderer {
                             self.gangs
                                 .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);
                         }
+                        wanted_gain += Self::wanted_points_for_ped(kind, has_gang);
                     }
                     dead.push(index);
                     if bullet.model == crate::weapons::bullet::ROCKET {
@@ -1272,6 +1279,11 @@ impl MapRenderer {
                     }
                 }
             }
+        }
+        // The peds the player shot raise the wanted level
+        // (`Ped::add_wanted_points` via the crime of the shot).
+        if wanted_gain > 0 {
+            self.add_wanted_points(wanted_gain);
         }
         // The cars take their damage.  A car without health explodes and is
         // gone, so the cars are handled from the last to the first: the

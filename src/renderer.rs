@@ -125,6 +125,11 @@ pub(in crate::renderer) fn angle_convention() {}
 /// tiles (`CalculateDistance(Fix16(5))`).
 const CRASH_SOUND_DISTANCE: f32 = 5.0;
 
+/// The ticks the player stays wanted without a new crime before the wanted
+/// level is cleared again (30 s at 30 Hz): the engine's cool-down of the
+/// first star (`Police.cpp:584`, `mWantedTimer >= 900`).
+const WANTED_COOLDOWN_TICKS: u32 = 900;
+
 /// How far the sound of the damage of a car is heard (tiles).
 ///
 /// `sound_obj::HandleCarDamageSound_4174B0` (reG2
@@ -403,8 +408,25 @@ pub struct MapRenderer {
     /// the turns at the junctions.
     pub(in crate::renderer) route_graph: crate::map::RouteGraph,
     /// The wanted level of the player (0..=6); it scales the traffic
-    /// density down when the police are after the player.
+    /// density down when the police are after the player.  It is the star
+    /// count derived from [`MapRenderer::wanted_points`]
+    /// (`Ped::get_wanted_star_count`, `Ped.cpp:11048`) and it is what the
+    /// cop heads of the HUD draw.
     pub(in crate::renderer) wanted_level: u8,
+    /// The wanted points of the player (`Ped::mWantedPoints`), 0..=12000.
+    /// The crimes add to them (`Ped::add_wanted_points`, `Ped.cpp:12017`)
+    /// and the star count (the wanted level) follows.
+    pub(in crate::renderer) wanted_points: i16,
+    /// The ticks the player has been wanted without a new crime; at 900
+    /// (30 s) the wanted level is cleared again - the engine's cool-down of
+    /// the first star (`Police.cpp:584`, `mWantedTimer >= 900`).
+    pub(in crate::renderer) wanted_cooldown: u32,
+    /// The animation counter of the cop heads: the frame flips every two
+    /// ticks (`Hud_CopHead::UpdateHead`, `Hud.cpp:505`).
+    pub(in crate::renderer) cop_head_anim: u32,
+    /// The two frames of the cop head (`Hud.cpp:561`: the user sprite 14
+    /// and 15 of the style file), decoded and uploaded once.
+    pub(in crate::renderer) cop_head_icons: [Option<WeaponIcon>; 2],
     /// `CarManager::mSpawnBlock`: ticks in which no traffic car may appear.
     pub(in crate::renderer) spawn_block: u32,
     /// The RNG stream of the traffic (`TrafficSpawner`).
@@ -674,6 +696,10 @@ impl MapRenderer {
             model_physics: crate::cars::CarInfoTable::default(),
             route_graph: crate::map::RouteGraph::default(),
             wanted_level: 0,
+            wanted_points: 0,
+            wanted_cooldown: 0,
+            cop_head_anim: 0,
+            cop_head_icons: [None, None],
             spawn_block: 0,
             traffic_rng: PedRng(0x7F4A_7C15),
             removed_car_indices: Vec::new(),
@@ -733,9 +759,83 @@ impl MapRenderer {
 
     /// Set the wanted level of the player (0..=6): how hard the police are
     /// after them.  Higher levels mean less ordinary traffic
-    /// (`wanted_traffic_scale`).
+    /// (`wanted_traffic_scale`).  The points follow the level, so the two
+    /// stay in step.
     pub fn set_wanted_level(&mut self, level: u8) {
         self.wanted_level = level.min(6);
+        self.wanted_points = Self::wanted_points_for_star(self.wanted_level);
+        self.wanted_cooldown = 0;
+    }
+
+    /// The wanted points a star count stands for (`cop_level_ped_enum`,
+    /// `Source/enums.hpp:186`): the thresholds `Ped::get_wanted_star_count`
+    /// (`Ped.cpp:11048`) derives the level from.
+    fn wanted_points_for_star(stars: u8) -> i16 {
+        const STARS: [i16; 7] = [0, 600, 1600, 3000, 5000, 8000, 12000];
+        STARS[(stars as usize).min(6)]
+    }
+
+    /// The wanted level (the star count, the cop heads) of the points
+    /// (`Ped::get_wanted_star_count`, `Ped.cpp:11048`): 600 points are the
+    /// first star, 1600 the second, 3000 the third (the roadblocks), 5000
+    /// the SWAT, 8000 the FBI and 12000 the army.
+    pub fn wanted_star_count(&self) -> u8 {
+        let points = self.wanted_points;
+        if points < 600 {
+            0
+        } else if points < 1600 {
+            1
+        } else if points < 3000 {
+            2
+        } else if points < 5000 {
+            3
+        } else if points < 8000 {
+            4
+        } else if points < 12000 {
+            5
+        } else {
+            6
+        }
+    }
+
+    /// Add the wanted points of a crime (`Ped::add_wanted_points`,
+    /// `Ped.cpp:12017`): the points are clamped to `[0, 12000]`, the
+    /// cool-down restarts and the wanted level (the cop heads) follows.
+    pub fn add_wanted_points(&mut self, amount: i32) {
+        self.wanted_points = (i32::from(self.wanted_points) + amount).clamp(0, 12000) as i16;
+        self.wanted_level = self.wanted_star_count();
+        self.wanted_cooldown = 0;
+    }
+
+    /// Raise the wanted level to at least the first star (600 points): the
+    /// engine's bump for the crimes that make the police notice the player
+    /// at all - stealing a police car (`char.cpp:1078`) or crashing into one
+    /// (`CarPhysics.cpp:2616`).
+    pub fn raise_wanted_to_first_star(&mut self) {
+        if i32::from(self.wanted_points) < 600 {
+            self.wanted_points = 600;
+            self.wanted_level = self.wanted_star_count();
+        }
+        self.wanted_cooldown = 0;
+    }
+
+    /// The wanted points killing a ped is worth to the player
+    /// (`Ped.cpp:11560`): a member of a gang is worth 1 point, a lawman (the
+    /// cop, an emergency crew) 500, an ordinary civilian 100.
+    pub(in crate::renderer) fn wanted_points_for_ped(
+        kind: crate::renderer::peds::PedKind,
+        has_gang: bool,
+    ) -> i32 {
+        if has_gang {
+            1
+        } else if matches!(
+            kind,
+            crate::renderer::peds::PedKind::Cop | crate::renderer::peds::PedKind::Emergency(_)
+        ) {
+            500
+        } else {
+            100
+        }
     }
 
     /// Block traffic spawning for `ticks` logic ticks
@@ -1345,6 +1445,13 @@ impl MapRenderer {
                     player.add_score(value);
                 }
             }
+            // Stealing an emergency vehicle makes the player wanted: the
+            // engine registers the thief of a police car as a criminal and
+            // gives him the first star (`char.cpp:1078`,
+            // `RegisterCriminal` + `cop_1_stars`).
+            if hijacked && crate::cars::models::is_police_or_service_vehicle(model) {
+                self.raise_wanted_to_first_star();
+            }
             // `Ped::EnterCarStateMachine_46BDC0` (reG2
             // `Source/Ped.cpp:9847`): the alarm of the car rings when the
             // player gets into it - the car is stolen then.  The engine
@@ -1899,6 +2006,21 @@ impl MapRenderer {
         while self.tick_accum >= GAME_TICK {
             self.tick_accum -= GAME_TICK;
             self.tile_animations.update();
+            // The cop heads animate on the logic tick: the frame flips every
+            // two ticks (`Hud_CopHead::UpdateHead`, `Hud.cpp:505`).
+            self.cop_head_anim = self.cop_head_anim.wrapping_add(1);
+            // The wanted level cools down: 900 ticks (30 s) without a new
+            // crime clear it again (`Police.cpp:584`, the engine's
+            // `mWantedTimer >= 900` cool-down).  A new crime restarts the
+            // count (`add_wanted_points`).
+            if self.wanted_points > 0 {
+                self.wanted_cooldown = self.wanted_cooldown.saturating_add(1);
+                if self.wanted_cooldown >= WANTED_COOLDOWN_TICKS {
+                    self.wanted_points = 0;
+                    self.wanted_level = 0;
+                    self.wanted_cooldown = 0;
+                }
+            }
             // The arcs of the electro gun live for one tick; the flame
             // stream lives a few ticks and rises.
             self.electro_arcs.clear();
@@ -2327,6 +2449,10 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         model_physics: crate::cars::CarInfoTable::default(),
         route_graph: crate::map::RouteGraph::default(),
         wanted_level: 0,
+        wanted_points: 0,
+        wanted_cooldown: 0,
+        cop_head_anim: 0,
+        cop_head_icons: [None, None],
         spawn_block: 0,
         traffic_rng: PedRng(0x7F4A_7C15),
         removed_car_indices: Vec::new(),

@@ -150,6 +150,10 @@ impl MapRenderer {
         // (`Hud_GangRespectBars::DrawGangRespectBars_5CFA70`).
         self.draw_gang_respect_bars(ui);
 
+        // The wanted level as cop heads at the top centre of the screen
+        // (`Hud_CopHead_C_Array::DrawWantedLevel`, `Hud.cpp:552`).
+        self.draw_cop_heads(&painter, screen);
+
         // The radio station name: at the top left of the screen, under the
         // bars of the gangs, so it does not sit on top of the weapon in the
         // top right corner and does not cover the arrows of the gangs.
@@ -273,6 +277,80 @@ impl MapRenderer {
             &format!("${}", player.score()),
             &money_style,
         );
+    }
+
+    /// Draw the wanted level as cop heads at the top centre of the screen
+    /// (`Hud_CopHead_C_Array::DrawWantedLevel`, `Hud.cpp:552`).
+    ///
+    /// As many heads as the wanted level is drawn, side by side and centred
+    /// (`xpos = (640 - width * level) / 2`).  The heads are the **user
+    /// sprites 14 and 15** of the style file - the engine's `user_6` type
+    /// (`Hud.cpp:561`, `GetSpriteTrueIndex(user_6, 14)`) - and the frame
+    /// flips every two ticks (`Hud_CopHead::UpdateHead`, `Hud.cpp:505`).
+    /// While the police pursue the player the heads shake (`mHeight`
+    /// oscillates between -4 and +4); the pursuit turns that on in phase 2,
+    /// so for now the heads only animate.
+    fn draw_cop_heads(&mut self, painter: &egui::Painter, screen: egui::Rect) {
+        let level = usize::from(self.wanted_level);
+        if level == 0 {
+            return;
+        }
+        let Some(bases) = self.sty_file.sprite_graphic_bases() else {
+            return;
+        };
+        // The frame flips every two logic ticks (`cop_head_anim`).
+        let frame = ((self.cop_head_anim / 2) % 2) as usize;
+        // The user sprite 14 (frame 0) and 15 (frame 1), decoded once.
+        if self.cop_head_icons[frame].is_none() {
+            let Some(sprite) = self.sty_file.parse_sprite(
+                &self.pal_data,
+                bases[4] as usize + 14 + frame,
+                crate::sty::SpritePalette::Own,
+            ) else {
+                return;
+            };
+            self.cop_head_icons[frame] = Some(WeaponIcon {
+                sprite,
+                texture: None,
+            });
+        }
+        let Some(icon) = self.cop_head_icons[frame].as_mut() else {
+            return;
+        };
+        if icon.texture.is_none() {
+            let width = icon.sprite.width as usize;
+            let height = icon.sprite.height as usize;
+            if width == 0 || height == 0 {
+                return;
+            }
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([width, height], &icon.sprite.pixels);
+            icon.texture = Some(painter.ctx().load_texture(
+                "cop_head",
+                image,
+                egui::TextureOptions::NEAREST,
+            ));
+        }
+        let Some(texture) = icon.texture.as_ref().map(|t| t.id()) else {
+            return;
+        };
+        let width = icon.sprite.width as f32;
+        let height = icon.sprite.height as f32;
+        if width == 0.0 || height == 0.0 {
+            return;
+        }
+        // Centred at the top of the screen, the heads side by side.
+        let total = width * level as f32;
+        let left = screen.center().x - total / 2.0;
+        let top = screen.top() + 4.0;
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        for i in 0..level {
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(left + i as f32 * width, top),
+                egui::vec2(width, height),
+            );
+            painter.image(texture, rect, uv, egui::Color32::WHITE);
+        }
     }
 
     /// Draw a filled bar that is `fraction` full, right aligned at `right`.

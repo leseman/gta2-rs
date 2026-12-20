@@ -1503,6 +1503,101 @@ fn a_car_kills_a_ped_by_band() {
     );
 }
 
+/// The wanted points of a kill follow the victim (`Ped.cpp:11560`): a member
+/// of a gang is worth 1 point, a lawman (the cop, an emergency crew) 500, an
+/// ordinary civilian 100.
+#[test]
+fn the_wanted_points_of_a_kill_follow_the_victim() {
+    assert_eq!(
+        MapRenderer::wanted_points_for_ped(PedKind::Dummy, false),
+        100,
+        "a civilian is worth 100"
+    );
+    assert_eq!(
+        MapRenderer::wanted_points_for_ped(PedKind::Dummy, true),
+        1,
+        "a gang member is worth 1"
+    );
+    assert_eq!(
+        MapRenderer::wanted_points_for_ped(PedKind::Cop, false),
+        500,
+        "a lawman is worth 500"
+    );
+}
+
+/// Running a civilian down raises the wanted level by 100 points
+/// (`Ped::add_wanted_points` via the crime of the run-over) - below the
+/// first star, so the level stays 0.
+#[test]
+fn running_a_civilian_down_raises_the_wanted_level() {
+    let mut map = walkable_flat_map();
+    map.zone_infos = vec![ZoneInfo {
+        ped_density: 0,
+        ..ZoneInfo::default()
+    }];
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // The car of the player, driving south at 0.15 tiles/tick.
+    let mut car = test_car(128.5, 128.5, 0.35, 1.1);
+    let mut physics = test_car_physics();
+    physics.linvel = (0.0, 0.15);
+    car.physics = Some(physics);
+    renderer.parked_cars.push(car);
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+    // An ordinary civilian in the way: it dies at once under the dummy band.
+    renderer.peds.push(test_ped(128.5, 128.9, 2.0, 0.0));
+    assert_eq!(renderer.wanted_points, 0);
+    renderer.service_car_ped_impacts();
+    assert_eq!(renderer.peds[0].health, 0, "the civilian dies");
+    assert_eq!(
+        renderer.wanted_points, 100,
+        "running a civilian down is worth 100 points"
+    );
+    assert_eq!(
+        renderer.wanted_level, 0,
+        "100 points are below the first star (600)"
+    );
+}
+
+/// Shooting a civilian dead raises the wanted level by 100 points
+/// (`Ped::add_wanted_points` via the crime of the shot).
+#[test]
+fn shooting_a_civilian_raises_the_wanted_level() {
+    let mut map = walkable_flat_map();
+    map.zone_infos = vec![ZoneInfo {
+        ped_density: 0,
+        ..ZoneInfo::default()
+    }];
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 130.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.ensure_ped_sprites(PED_GRAPHIC_CIVILIAN, 27);
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    // The bullets of the player: the first wounds, the second kills (the
+    // pistol does not one-shot a civilian).
+    for _ in 0..2 {
+        let mut bullet = test_bullet(128.5, 128.7);
+        bullet.angle = 180.0;
+        bullet.from_player = true;
+        bullet.model = crate::weapons::bullet::PISTOL;
+        renderer.bullets.push(bullet);
+        renderer.update_bullets(&map);
+    }
+    assert_eq!(renderer.peds[0].health, 0, "the bullets killed the ped");
+    assert_eq!(
+        renderer.wanted_points, 100,
+        "shooting a civilian dead is worth 100 points"
+    );
+    assert_eq!(
+        renderer.wanted_level, 0,
+        "100 points are below the first star"
+    );
+}
+
 /// A traffic car flings a gang member down in the middle band; it lies
 /// and gets up, and the car stops for its forced stop.
 #[test]

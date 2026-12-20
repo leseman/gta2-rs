@@ -125,6 +125,137 @@ fn the_hud_is_drawn_with_the_font_of_the_style_file() {
     );
 }
 
+/// The wanted level is drawn as cop heads at the top of the HUD.
+///
+/// `Hud_CopHead_C_Array::DrawWantedLevel` (`Hud.cpp:552`) draws as many cop
+/// heads as the wanted level is, from the user sprites 14 and 15 of the
+/// style file (`user_6`, `Hud.cpp:561`).  The heads are the `cop_head`
+/// texture of the frame.
+#[test]
+fn the_wanted_level_draws_cop_heads() {
+    let data = std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty");
+    let sty = StyFile::parse(&data).expect("wil.sty parses");
+    let pal = sty.extract_palette_data();
+    let mut renderer = MapRenderer::new(sty, pal).expect("renderer");
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+
+    // No wanted level: no cop heads.
+    let names = draw_hud_texture_names(&mut renderer);
+    assert!(
+        !names.iter().any(|n| n.starts_with("cop_head")),
+        "no cop head at wanted level 0: {names:?}"
+    );
+
+    // The wanted level: the cop heads are drawn.
+    renderer.set_wanted_level(3);
+    let names = draw_hud_texture_names(&mut renderer);
+    assert!(
+        names.iter().any(|n| n.starts_with("cop_head")),
+        "the cop heads are drawn for the wanted level: {names:?}"
+    );
+}
+
+/// The wanted level (the star count) follows the wanted points, and the
+/// points are clamped to `[0, 12000]`.
+///
+/// `Ped::get_wanted_star_count` (`Ped.cpp:11048`): 600 points are the first
+/// star, 1600 the second, 3000 the third, 5000 the SWAT, 8000 the FBI and
+/// 12000 the army.
+#[test]
+fn the_wanted_level_follows_the_points() {
+    let mut renderer = test_renderer();
+    assert_eq!(renderer.wanted_star_count(), 0);
+    let steps = [
+        (600i32, 1u8),
+        (1000, 2),
+        (1400, 3),
+        (2000, 4),
+        (3000, 5),
+        (4000, 6),
+    ];
+    for (amount, stars) in steps {
+        renderer.add_wanted_points(amount);
+        assert_eq!(renderer.wanted_star_count(), stars, "after +{amount}");
+        assert_eq!(renderer.wanted_level, stars, "the level follows the points");
+    }
+    // The points are clamped at 12000 (the army).
+    renderer.add_wanted_points(5000);
+    assert_eq!(renderer.wanted_points, 12000);
+    assert_eq!(renderer.wanted_star_count(), 6);
+    // And at 0.
+    let mut renderer = test_renderer();
+    renderer.add_wanted_points(-500);
+    assert_eq!(renderer.wanted_points, 0);
+    assert_eq!(renderer.wanted_star_count(), 0);
+}
+
+/// The wanted level cools down: 900 ticks (30 s) without a new crime clear
+/// it again (`Police.cpp:584`, the engine's `mWantedTimer >= 900`).
+#[test]
+fn the_wanted_level_cools_down() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.add_wanted_points(3000);
+    assert_eq!(renderer.wanted_level, 3);
+    // 899 ticks: still wanted.
+    for _ in 0..899 {
+        renderer.tick_world(&map, 1.0 / 30.0, false);
+    }
+    assert_eq!(
+        renderer.wanted_level, 3,
+        "still wanted before the cool-down is over"
+    );
+    // The 900th tick clears it.
+    renderer.tick_world(&map, 1.0 / 30.0, false);
+    assert_eq!(renderer.wanted_level, 0, "the wanted level cools down");
+    assert_eq!(renderer.wanted_points, 0);
+}
+
+/// A new crime restarts the cool-down: the wanted level does not fall while
+/// the player keeps committing crimes.
+#[test]
+fn a_new_crime_restarts_the_cool_down() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.add_wanted_points(3000);
+    for _ in 0..800 {
+        renderer.tick_world(&map, 1.0 / 30.0, false);
+    }
+    assert_eq!(renderer.wanted_level, 3);
+    // A new crime restarts the count.
+    renderer.add_wanted_points(100);
+    for _ in 0..800 {
+        renderer.tick_world(&map, 1.0 / 30.0, false);
+    }
+    assert_eq!(
+        renderer.wanted_level, 3,
+        "the cool-down restarted, so the level is still there"
+    );
+}
+
+/// Draw the HUD of the renderer once and return the names of the pictures
+/// of the frame.
+fn draw_hud_texture_names(renderer: &mut MapRenderer) -> Vec<String> {
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| renderer.draw_hud(ui));
+    });
+    let names: Vec<String> = {
+        let pictures = frame_pictures(&output);
+        let manager = ctx.tex_manager();
+        let manager = manager.read();
+        pictures
+            .keys()
+            .filter_map(|id| manager.meta(*id).map(|meta| meta.name.clone()))
+            .collect()
+    };
+    output.textures_delta.clear();
+    names
+}
+
 /// The invisible player is drawn grey.
 ///
 /// The invisibility power-up makes the player invisible: the sprite of the

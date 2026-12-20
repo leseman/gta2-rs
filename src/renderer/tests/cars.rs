@@ -2081,6 +2081,50 @@ fn the_driver_of_a_stolen_car_runs_away() {
     );
 }
 
+/// Stealing an emergency vehicle makes the player wanted: the engine
+/// registers the thief of a police car as a criminal and gives him the first
+/// star (`char.cpp:1078`, `RegisterCriminal` + `cop_1_stars`).  An ordinary
+/// car theft does not.
+#[test]
+fn stealing_a_police_car_makes_the_player_wanted() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    let mut car = traffic_car(108.5, 121.5, 0.45, 0.45, ROAD_LEFT);
+    car.z = 2.0;
+    car.model = crate::cars::models::COPCAR;
+    renderer.parked_cars.push(car);
+    let (x, y) = (renderer.parked_cars[0].x, renderer.parked_cars[0].y);
+    renderer.set_player(x, y, 2.0, 270.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.wanted_points, 0);
+    assert_eq!(
+        renderer.toggle_car(&map),
+        Some(true),
+        "the player takes the police car away from its driver"
+    );
+    assert_eq!(
+        renderer.wanted_points, 600,
+        "stealing a police car raises the wanted level to the first star"
+    );
+    assert_eq!(renderer.wanted_level, 1);
+}
+
+/// Stealing an ordinary car does not make the player wanted.
+#[test]
+fn stealing_an_ordinary_car_does_not_make_the_player_wanted() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    let mut car = traffic_car(108.5, 121.5, 0.45, 0.45, ROAD_LEFT);
+    car.z = 2.0;
+    renderer.parked_cars.push(car);
+    let (x, y) = (renderer.parked_cars[0].x, renderer.parked_cars[0].y);
+    renderer.set_player(x, y, 2.0, 270.0, jumping_player_sprites(), None);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+    assert_eq!(
+        renderer.wanted_points, 0,
+        "an ordinary car theft is no crime against the state"
+    );
+}
+
 /// The player steps out of the door of the car.
 ///
 /// `Ped::ExitCarStateMachine_46C250`: the pedestrian steps out of the first
