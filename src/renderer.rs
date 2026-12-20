@@ -289,7 +289,7 @@ pub struct MapRenderer {
     /// The dynamic lights of the world (the engine's `Light`, reG2
     /// `Source/Light.hpp`): rebuilt every tick by their producers - the
     /// train cab's headlight for now - and shaded with the static lights
-    /// (`light_sum`) and drawn as their glow while the level is lit.
+    /// (`light_sum`) while the level is lit.
     pub(in crate::renderer) dynamic_lights: Vec<lighting::DynamicLight>,
     /// The map's tile animations and their playback state (`ANIM` chunk).
     pub(in crate::renderer) tile_animations: TileAnimations,
@@ -1209,7 +1209,13 @@ impl MapRenderer {
         // paralyzed ped in a car would lie jolting forever and never be taken
         // to the hospital.
         if self.player.as_ref().is_some_and(|player| {
-            player.down.is_some() || player.shoved.is_some() || player.electrocuted > 0
+            player.down.is_some()
+                || player.shoved.is_some()
+                || player.electrocuted > 0
+                || player.shock >= electric::ELECTROCUTION_THRESHOLD
+                || player.is_dead()
+                || player.is_jumping()
+                || player.is_falling()
         }) {
             return None;
         }
@@ -2169,12 +2175,10 @@ impl MapRenderer {
             ui.painter_at(screen).add(egui::Shape::mesh(mesh));
             self.render_sprites_at_layer(ui, screen, gmp_map, layer);
         }
-        // The glow of the dynamic lights (the train cab's headlight): the
-        // engine submits the lights of the visible area to the renderer and
-        // draws their glow while the level is lit
-        // (`MapRenderer.cpp:3701`: `if (zLayer == 0 && gLighting)`).  The
-        // glow is drawn over the world - see `render_light_glows`.
-        self.render_light_glows(ui, screen);
+        // No glow sprite for the dynamic lights: the engine has none - its
+        // lights only shade the faces around them (`pgbh_AddLight`).  A
+        // halo quad at the height of the light would hang in the air past
+        // the edge of an elevated track and project onto the road below.
     }
 
     /// Handle camera zoom/height input.

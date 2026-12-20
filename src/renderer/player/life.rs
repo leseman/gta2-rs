@@ -163,6 +163,8 @@ impl Player {
         }
         self.attacking = false;
         self.car_transition = None;
+        // A ped on the ground is not in a car (`begin_death` does the same).
+        self.set_in_car(false, None);
         self.fall = None;
         self.anim = PlayerAnim::Standing(FrameAnim::new());
         self.down = Some(Knockdown::new(
@@ -180,6 +182,8 @@ impl Player {
     pub(in crate::renderer) fn shove_by_car(&mut self, shoved: Shoved) {
         self.attacking = false;
         self.car_transition = None;
+        // A ped the car shoved is on the ground, never in a car.
+        self.set_in_car(false, None);
         self.fall = None;
         self.electrocuted = 0;
         self.shoved = Some(shoved);
@@ -336,6 +340,12 @@ impl Player {
         self.death_left = PLAYER_DEATH_TICKS;
         self.attacking = false;
         self.car_transition = None;
+        // The dead ped is out of the car it sat in: a corpse in a car would
+        // keep travelling with it (`service_trains` puts a riding player at
+        // the coach, `drive_player_car` at the player's car).  The engine
+        // does the same when a car is destroyed
+        // (`Car::KillContainedPeds`, reG2 `Source/Car.cpp:3744`).
+        self.set_in_car(false, None);
         self.fall = None;
         self.anim = PlayerAnim::Standing(FrameAnim::new());
         self.down = Some(match (death, fall) {

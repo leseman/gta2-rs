@@ -1633,12 +1633,18 @@ impl MapRenderer {
                     ));
                 }
             }
-            // The player on foot.
+            // The player on foot.  A jumping ped is not hit by a car at all
+            // (`char.cpp` `HandleGenericCollision` returns early for the
+            // jumping state): the jump is extended while the ped is over a
+            // car and lands beside it, so a coach that reaches the jumping
+            // ped does not shove it along the track carriage after carriage.
             if !by_player {
                 if let Some(player) = self.player.as_mut() {
                     if player.car_index().is_none()
                         && player.shoved.is_none()
                         && !player.is_dead()
+                        && !player.is_jumping()
+                        && !player.is_falling()
                         && point_in_car_box(car, player.x, player.y, player.z, PED_HALF_SIZE)
                     {
                         hit_anyone = true;

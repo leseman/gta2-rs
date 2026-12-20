@@ -1662,3 +1662,234 @@ fn the_headlight_lights_the_faces() {
         far
     );
 }
+
+/// A crash that attaches a physics body to a carriage never moves the
+/// train: `move_standing_cars` skips the cars of a train
+/// (`Car::TrainUpdate` services them on the track) and `move_train`
+/// clears the body.  On `ste` a traffic car stopped at the level
+/// crossing shoved the departing cab west onto the opposite track, the
+/// train (and the riding player) snapped onto the wrong track and then
+/// off the railway, where it stalled forever.
+#[test]
+fn a_crash_physics_body_does_not_move_a_train_car() {
+    let map = train_map();
+    let mut renderer = test_renderer();
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+    let cab = renderer.transport.trains()[0].carriages[0];
+    let (cx, cy) = {
+        let car = &renderer.parked_cars[cab];
+        (car.x, car.y)
+    };
+
+    // A crash attaches a physics body moving across the track.
+    let mut physics = test_car_physics();
+    physics.place(cx, cy, 0.0);
+    physics.linvel = (0.0, 0.5);
+    renderer.parked_cars[cab].physics = Some(physics);
+
+    // The standing cars are simulated: a train car is not one of them.
+    renderer.move_standing_cars(&map);
+    let car = &renderer.parked_cars[cab];
+    assert!(
+        (car.x - cx).abs() < 1e-4 && (car.y - cy).abs() < 1e-4,
+        "the cab did not move off its place ({:.2},{:.2} -> {:.2},{:.2})",
+        cx,
+        cy,
+        car.x,
+        car.y
+    );
+
+    // And the train service drops the body again.
+    renderer.service_trains(&map);
+    assert!(
+        renderer.parked_cars[cab].physics.is_none(),
+        "no carriage of a train carries a physics body"
+    );
+}
+
+/// A player that dies while riding is out of the coach at once
+/// (`begin_death` clears the car, like `Car::KillContainedPeds`): the
+/// train leaves without the corpse instead of dragging it along
+/// (`service_trains` puts a riding player at his carriage).
+#[test]
+fn a_dead_passenger_is_not_dragged_by_the_train() {
+    let map = train_map();
+    let mut renderer = test_renderer();
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+    let coach = renderer.transport.trains()[0].carriages[1];
+    renderer.set_player(19.0, 24.5, 1.0, 90.0, jumping_player_sprites(), Some(&map));
+    assert_eq!(renderer.toggle_car(&map), Some(true), "the player gets in");
+    assert!(renderer.player().expect("player").in_car(), "riding");
+
+    // The player dies in the coach.
+    renderer
+        .player_mut()
+        .expect("player")
+        .begin_death(crate::renderer::peds::PedDeath::Charred, None);
+    let player = renderer.player().expect("player");
+    assert!(!player.in_car(), "the corpse is out of the coach");
+    assert_eq!(player.car_index(), None, "no carriage carries the corpse");
+    let (px, py) = (player.x, player.y);
+
+    // The train departs: the corpse stays where it died.
+    for _ in 0..300 {
+        renderer.service_trains(&map);
+    }
+    let player = renderer.player().expect("player");
+    assert!(
+        (player.x - px).abs() < 1e-3 && (player.y - py).abs() < 1e-3,
+        "the corpse was not dragged ({px},{py} -> {},{})",
+        player.x,
+        player.y
+    );
+}
+
+/// A ped that is paralyzed while it climbs into a coach does not keep
+/// being pinned to the door of the departing train: the transition is
+/// given up at once (`service_player_car_transition`), so the shock runs
+/// its course on the tracks and the hospital takes the player.
+#[test]
+fn a_paralyzed_ped_is_not_pinned_to_the_departing_trains_door() {
+    use crate::renderer::player::{CarAnimState, CarTransition};
+
+    let map = train_map();
+    let mut renderer = test_renderer();
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+    let coach = renderer.transport.trains()[0].carriages[1];
+    renderer.set_player(19.0, 24.5, 1.0, 90.0, jumping_player_sprites(), Some(&map));
+
+    // The ped is climbing into the coach when the shock paralyzes it.
+    if let Some(player) = renderer.player_mut() {
+        player.car_transition = Some(CarTransition::Entering(CarAnimState::entering(
+            coach, 0, false,
+        )));
+        player.electrocuted = 1;
+    }
+    renderer.service_player_car_transition(&map);
+    let player = renderer.player().expect("player");
+    assert!(
+        player.car_transition.is_none(),
+        "the boarding of the paralyzed ped is given up"
+    );
+    assert!(!player.in_car(), "the paralyzed ped did not get in");
+}
+
+/// The full `ste` world: the player rides the trak00 train north from
+/// platform 1.  A traffic car stopped at the level crossing north of
+/// the station used to attach a physics body to the cab, the standing
+/// cars then shoved the cab west onto the opposite (southbound) track -
+/// the whole train, and the riding player, snapped onto the wrong
+/// track and off the railway, where the train stalled forever.
+#[test]
+fn the_player_rides_the_ste_train_to_the_next_station() {
+    let data = std::fs::read(crate::test_data::data_file("ste.gmp")).expect("ste.gmp");
+    let map = crate::map::parse_gmp(&data).expect("ste.gmp should parse");
+    let scr_data = std::fs::read(crate::test_data::data_file("ste.scr")).expect("ste.scr");
+    let scr = crate::scr::ScrFile::parse(&scr_data).expect("ste.scr parses");
+    let mut renderer = test_renderer_with_sty();
+    // The style, the handling and the route graph of the level, like
+    // `load_map` sets them, so the traffic of the crossing drives.
+    let sty_data = std::fs::read(crate::test_data::data_file("ste.sty")).expect("ste.sty");
+    renderer.sty_file =
+        std::sync::Arc::new(crate::sty::StyFile::parse(&sty_data).expect("ste.sty parses"));
+    if let Ok(gci_data) = std::fs::read(crate::test_data::data_file("nyc.gci")) {
+        if let Ok(mut physics) = crate::cars::parse_gci(&gci_data) {
+            crate::cars::convert_mass(&mut physics);
+            renderer.set_model_physics(physics);
+        }
+    }
+    if let Some(graph) = crate::map::parse_route_graph(&data) {
+        renderer.set_route_graph(graph);
+    }
+    renderer.screen_rect = ped_screen();
+    renderer.set_parked_cars(&scr.cars(), &map);
+    renderer.set_train_stations(&map.zones, &scr.train_stations(), &scr.strings());
+    renderer.spawn_trains(&map);
+
+    let start_station = renderer.transport.trains()[0].station;
+    let coach = renderer.transport.trains()[0].carriages[1];
+    let (cx, cy, cz) = {
+        let car = &renderer.parked_cars[coach];
+        (car.x, car.y, car.z)
+    };
+    renderer.set_player(
+        cx + 1.0,
+        cy + 1.0,
+        cz,
+        270.0,
+        jumping_player_sprites(),
+        Some(&map),
+    );
+    assert_eq!(renderer.toggle_car(&map), Some(true), "the player gets in");
+    let mut ticks = 0;
+    while !renderer.player().is_some_and(|player| player.in_car()) && ticks < 300 {
+        renderer.update_player(crate::renderer::PlayerInput::default(), &map, GAME_TICK);
+        ticks += 1;
+    }
+    assert!(
+        renderer.player().is_some_and(|player| player.in_car()),
+        "the player is in the coach after {ticks} ticks"
+    );
+
+    // The world runs with the player in the coach, traffic included:
+    // the cab stays on its own track (tile x121 between the stop at
+    // y122 and the exit at y106), no carriage grows a physics body, and
+    // the player travels with his coach to the next station.
+    let mut arrived = false;
+    for tick in 0..3000 {
+        renderer.update_world(&map, GAME_TICK);
+        let train = &renderer.transport.trains()[0];
+        for &carriage in &train.carriages {
+            assert!(
+                renderer.parked_cars[carriage].physics.is_none(),
+                "carriage {carriage} grew a physics body at tick {tick}"
+            );
+        }
+        let cab = &renderer.parked_cars[train.carriages[0]];
+        if cab.y <= 122.0 && cab.y >= 106.0 {
+            assert_eq!(
+                cab.x.floor(),
+                121.0,
+                "the cab left its track at tick {tick}: ({:.2},{:.2})",
+                cab.x,
+                cab.y
+            );
+        }
+        let car = &renderer.parked_cars[coach];
+        let player = renderer.player().expect("player");
+        assert!(
+            (player.x - car.x).abs() < 1e-3 && (player.y - car.y).abs() < 1e-3,
+            "the passenger travels with his coach at tick {tick}"
+        );
+        if train.station != start_station {
+            arrived = true;
+            break;
+        }
+    }
+    assert!(
+        arrived,
+        "the train reached the next station (still at {start_station}, phase {})",
+        renderer.transport.trains()[0].stop_phase
+    );
+}

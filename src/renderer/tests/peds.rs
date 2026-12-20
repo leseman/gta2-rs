@@ -1626,3 +1626,52 @@ fn a_traffic_car_flings_the_player_down_and_kills_in_the_top_band() {
     let player = renderer.player().expect("player");
     assert!(player.is_dead(), "the top band kills the player");
 }
+
+/// A jumping player is not hit by a car (`char.cpp`
+/// `HandleGenericCollision` returns early for the jumping state): a
+/// coach that reaches the ped in mid-jump over the train does not shove
+/// it along the track the way the standing player is shoved.
+#[test]
+fn a_jumping_player_is_not_hit_by_a_car() {
+    use crate::renderer::traffic::TrafficState;
+
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(
+        128.5,
+        128.5,
+        2.0,
+        90.0,
+        jumping_player_sprites(),
+        Some(&map),
+    );
+    // The jump starts.
+    renderer.update_player(
+        PlayerInput {
+            jump: true,
+            ..Default::default()
+        },
+        &map,
+        GAME_TICK,
+    );
+    assert!(
+        renderer.player().expect("player").is_jumping(),
+        "in the air"
+    );
+
+    // The ped is over the box of a traffic car that drives at it.
+    let mut car = test_car(128.5, 128.5, 0.35, 1.1);
+    let mut state = TrafficState::new(2, 0.2, 0.0);
+    state.speed = 0.15;
+    car.traffic = Some(state);
+    renderer.parked_cars.push(car);
+
+    renderer.service_car_ped_impacts();
+    let player = renderer.player().expect("player");
+    assert!(
+        player.shoved.is_none(),
+        "the jumping ped is not shoved by the car"
+    );
+    assert_eq!(player.health(), 100, "unhurt");
+    assert!(!player.is_down(), "not knocked down");
+}

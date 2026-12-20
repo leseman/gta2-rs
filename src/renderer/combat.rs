@@ -1377,21 +1377,26 @@ impl MapRenderer {
     /// hits the one it meets first.
     pub(super) fn bullet_hit(&self, bullet: &Bullet, nx: f32, ny: f32) -> Option<BulletHit> {
         let mut hit: Option<(f32, BulletHit)> = None;
-        // The player: the player is not hit by their own bullet.
+        // The player: the player is not hit by their own bullet.  A player
+        // that sits in a car or a coach is not a target either: the bullet
+        // meets the car (`bullet_hit_car` below), like the other damage
+        // paths that all skip a ped in a vehicle.
         if !bullet.from_player {
             if let Some(player) = self.player.as_ref() {
-                if let Some(sprite) = player.current_sprite() {
-                    if let Some(at) = bullet_hit_sprite(
-                        bullet,
-                        sprite,
-                        player.x,
-                        player.y,
-                        player.angle,
-                        player.z,
-                        nx,
-                        ny,
-                    ) {
-                        hit = Some((at, BulletHit::Player));
+                if player.car_index().is_none() {
+                    if let Some(sprite) = player.current_sprite() {
+                        if let Some(at) = bullet_hit_sprite(
+                            bullet,
+                            sprite,
+                            player.x,
+                            player.y,
+                            player.angle,
+                            player.z,
+                            nx,
+                            ny,
+                        ) {
+                            hit = Some((at, BulletHit::Player));
+                        }
                     }
                 }
             }

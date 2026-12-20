@@ -931,10 +931,19 @@ impl MapRenderer {
                 }
             }
             // A player that rides this train as a passenger travels with
-            // the carriage he sits in.
+            // the carriage he sits in - but never a ped that is dead,
+            // paralyzed, knocked down, shoved or falling: the corpse must
+            // stay where it died (`begin_death` clears the car, this is the
+            // guard for every other state).
             if let Some(player) = self.player.as_mut() {
                 if let Some(car_index) = player.car_index() {
-                    if self.transport.trains[index].carriages.contains(&car_index) {
+                    let cannot_ride = player.is_dead()
+                        || player.down.is_some()
+                        || player.shoved.is_some()
+                        || player.electrocuted > 0
+                        || player.is_jumping()
+                        || player.is_falling();
+                    if !cannot_ride && self.transport.trains[index].carriages.contains(&car_index) {
                         if let Some(car) = self.parked_cars.get(car_index) {
                             player.x = car.x;
                             player.y = car.y;
@@ -1497,9 +1506,17 @@ impl MapRenderer {
                 car.z = nz;
                 car.rotation = super::traffic::arrows::angle_of_direction(direction);
                 car.last_speed = train.speed;
+                // No carriage of a train carries a physics body of its own:
+                // a crash that attached one must not move the train (see
+                // `move_standing_cars`).
+                car.physics = None;
             }
             (nx, ny, nz)
         } else {
+            // As the cab above: no carriage carries a physics body.
+            if let Some(car) = self.parked_cars.get_mut(cab) {
+                car.physics = None;
+            }
             (cx, cy, cz)
         };
         // Every carriage two tiles behind the car ahead of it along the
@@ -1521,6 +1538,8 @@ impl MapRenderer {
                 car.z = wz;
                 car.rotation = super::traffic::arrows::angle_of_direction(opposite_direction(way));
                 car.last_speed = train.speed;
+                // As the cab: no carriage carries a physics body.
+                car.physics = None;
             }
             prev = (wx, wy, wz);
         }

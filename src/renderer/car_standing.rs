@@ -58,6 +58,18 @@ impl MapRenderer {
                 // trailer is not simulated on its own: the cab moves it.
                 continue;
             }
+            if self.transport.is_train_car(index) {
+                // A train is driven by `move_train` alone, following the
+                // rails (`Car::TrainUpdate` services its carriages on the
+                // track, reG2 `Source/Car.cpp:5870`).  A crash has to leave
+                // the traffic car stopped at the crossing - the train car
+                // is an obstacle for it - but a physics body a crash
+                // attached to a carriage must never move the train off its
+                // track: simulated as a free car it rolls away from the
+                // impact and `move_train` then snaps it (and any passenger)
+                // onto whatever track it has wandered onto.
+                continue;
+            }
             let Some(mut physics) = self.parked_cars[index].physics.take() else {
                 // The car has no physics: the game has no handling for its
                 // model.

@@ -65,8 +65,10 @@ impl FaceShading {
 /// the engine registers in its `LightGrid` and submits to the renderer once
 /// per frame for the visible area (`LightGrid::SubmitLightsInArea_4D6E50` ->
 /// `pgbh_AddLight`, reG2 `Source/Light.cpp:122`).  The renderer shades every
-/// block face with the lights around it and draws their glow, but only while
-/// the level is lit (`MapRenderer.cpp:3701`: `if (zLayer == 0 && gLighting)`).
+/// block face with the lights around it, but only while the level is lit
+/// (`MapRenderer.cpp:3701`: `if (zLayer == 0 && gLighting)`); there is no glow
+/// sprite in the engine, and a halo quad at the height of an elevated light
+/// would project onto the ground below it.
 ///
 /// The engine creates them for the train cab's headlight
 /// (`PublicTransport::SpawnTrainsFromStations_578860`:

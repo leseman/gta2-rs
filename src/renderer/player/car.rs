@@ -374,6 +374,34 @@ impl MapRenderer {
         let Some(transition) = self.player.as_ref().and_then(|p| p.car_transition) else {
             return;
         };
+        // A ped that is paralyzed by the shock, knocked down, shoved, dead
+        // or falling does not keep climbing in or out, and a transition
+        // towards a train that started moving is given up: the ped at the
+        // door is pinned to the door place every tick
+        // (`service_player_car_anim`), so going on would drag the ped
+        // behind the departing train - and a paralyzed ped in a car would
+        // never be taken to the hospital, because the shock only ticks
+        // on foot.  The ped stands where it is.
+        let transition_car = match transition {
+            CarTransition::Walking { car_index, .. } => car_index,
+            CarTransition::Entering(anim) | CarTransition::Exiting(anim) => anim.car_index,
+        };
+        if self.player.as_ref().is_some_and(|player| {
+            player.down.is_some()
+                || player.shoved.is_some()
+                || player.electrocuted > 0
+                || player.is_dead()
+                || player.is_falling()
+        }) {
+            self.cancel_player_car_transition();
+            return;
+        }
+        if self.transport.is_train_car(transition_car)
+            && self.transport.train_car_speed(transition_car) >= 0.005
+        {
+            self.cancel_player_car_transition();
+            return;
+        }
         match transition {
             CarTransition::Walking {
                 car_index,
@@ -668,8 +696,24 @@ impl MapRenderer {
                 // jolting forever and never be taken to the hospital.  The
                 // ped stands where it is and the shock runs its course.
                 if self.player.as_ref().is_some_and(|player| {
-                    player.down.is_some() || player.shoved.is_some() || player.electrocuted > 0
+                    player.down.is_some()
+                        || player.shoved.is_some()
+                        || player.electrocuted > 0
+                        || player.shock >= crate::renderer::electric::ELECTROCUTION_THRESHOLD
+                        || player.is_dead()
+                        || player.is_jumping()
+                        || player.is_falling()
                 }) {
+                    self.cancel_player_car_transition();
+                    return;
+                }
+                // A train that started moving while the ped climbed in is
+                // not boarded either (`GetNearestFrontVehicle` returns a
+                // wagon only when the lead car stands, and the door of the
+                // moving coach is not usable).
+                if self.transport.is_train_car(anim.car_index)
+                    && self.transport.train_car_speed(anim.car_index) >= 0.005
+                {
                     self.cancel_player_car_transition();
                     return;
                 }
@@ -681,6 +725,9 @@ impl MapRenderer {
                     player.set_in_car(true, Some(anim.car_index));
                     player.anim = PlayerAnim::Standing(FrameAnim::new());
                     player.car_transition = None;
+                    // No stale fall survives getting into a car: it would
+                    // resume, with its damage, when the ped gets out again.
+                    player.fall = None;
                 }
             }
             CarAnim::Exiting => {
