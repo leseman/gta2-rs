@@ -1019,6 +1019,30 @@ impl MapRenderer {
         (0..doors.len()).find(|door_index| self.door_is_accessible(map, index, *door_index))
     }
 
+    /// The free door of a car nearest to a place in the world.
+    ///
+    /// `Ped::FindUsableCarDoor_467090` looks for the door of the car the
+    /// ped stands by: a ped boarding from the east side of a coach uses
+    /// the east door, not the west one across the tracks.  The train's
+    /// platform is the place a ped steps out onto when it leaves a train
+    /// at a stop.
+    pub(in crate::renderer) fn closest_usable_car_door(
+        &self,
+        map: &GmpMap,
+        index: usize,
+        target_x: f32,
+        target_y: f32,
+    ) -> Option<usize> {
+        let doors = self.car_door_positions(index);
+        (0..doors.len())
+            .filter(|door_index| self.door_is_accessible(map, index, *door_index))
+            .min_by(|&a, &b| {
+                let da = (doors[a].0 - target_x).powi(2) + (doors[a].1 - target_y).powi(2);
+                let db = (doors[b].0 - target_x).powi(2) + (doors[b].1 - target_y).powi(2);
+                da.total_cmp(&db)
+            })
+    }
+
     /// Has the car a door at all?
     ///
     /// The wrecks of the game have no doors (`CARI`) and the engine refuses
@@ -1042,6 +1066,7 @@ impl MapRenderer {
         &self,
         map: &GmpMap,
         index: usize,
+        target: Option<(f32, f32)>,
     ) -> Option<(f32, f32, f32)> {
         let car = self.parked_cars.get(index)?;
         if !self.car_has_doors(index) {
@@ -1050,20 +1075,34 @@ impl MapRenderer {
             let distance = car.half_w.max(car.half_h) + PED_HALF_SIZE;
             return Some((car.x - cos * distance, car.y + sin * distance, car.z));
         }
-        match self
-            .usable_car_door(map, index)
-            .and_then(|door| self.car_door_position(index, door))
-        {
-            Some((door_x, door_y)) => {
-                // The pavement beside the road is lower than the road the
-                // car stands on.
-                let ground = ped_ground(map, door_x, door_y, car.z, true).unwrap_or(car.z);
-                Some((door_x, door_y, ground))
-            }
+        // The door the ped steps out of: the one nearest to `target` (a
+        // train's platform), or the first free door.
+        let door = match target {
+            Some((tx, ty)) => self.closest_usable_car_door(map, index, tx, ty),
+            None => self.usable_car_door(map, index),
+        };
+        match door {
+            Some(door) => self.exit_position_at_door(map, index, door),
             // No door is free: the pedestrian appears in the middle of the
             // car.
             None => Some((car.x, car.y, car.z)),
         }
+    }
+
+    /// The place a pedestrian steps out of a particular door of a car:
+    /// the door's place, on the ground beside it.
+    pub(in crate::renderer) fn exit_position_at_door(
+        &self,
+        map: &GmpMap,
+        index: usize,
+        door: usize,
+    ) -> Option<(f32, f32, f32)> {
+        let car = self.parked_cars.get(index)?;
+        let (door_x, door_y) = self.car_door_position(index, door)?;
+        // The pavement beside the road is lower than the road the car
+        // stands on.
+        let ground = ped_ground(map, door_x, door_y, car.z, true).unwrap_or(car.z);
+        Some((door_x, door_y, ground))
     }
 
     /// The angle the camera looks at (`Camera::ComputeTargetFacingAngle`).

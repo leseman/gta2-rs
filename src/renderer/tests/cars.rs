@@ -3,7 +3,7 @@
 use super::common::*;
 use crate::renderer::car::CarBox;
 use crate::renderer::peds::PedKind;
-use crate::renderer::player::{PlayerAnim, PlayerDraw, GAME_TICK};
+use crate::renderer::player::{CarTransition, PlayerAnim, PlayerDraw, GAME_TICK};
 use crate::renderer::powerups::{PowerUp, POWERUP_DURATION};
 use crate::renderer::traffic::arrows::{ROAD_DOWN, ROAD_LEFT};
 use crate::renderer::traffic::CarKind;
@@ -1907,6 +1907,69 @@ fn the_car_index_of_the_player_shifts_with_the_cars() {
     let player = renderer.player().expect("player");
     assert_eq!(player.car_index(), Some(0), "the car index moved");
     assert!(player.in_car(), "the player is still in the car");
+}
+
+/// The walk to the door of a car follows the car when a car in front of
+/// it is taken off the road: the transition keeps targeting the car the
+/// ped walks to, not the car that shifts into its place.  Otherwise the
+/// ped would climb into a different car - one with an AI driver - and be
+/// carried off as its passenger (`remove_car`).
+#[test]
+fn the_walk_to_the_door_follows_the_car_when_one_before_it_is_gone() {
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    // The ped walks to the door of the second car (index 1).
+    renderer.player_mut().expect("player").car_transition = Some(CarTransition::Walking {
+        car_index: 1,
+        door_index: 0,
+        hijack: false,
+        stuck: 0,
+    });
+
+    // The first car leaves the world (a traffic car that goes out of the
+    // view): the second car shifts from index 1 to index 0, and the walk
+    // to its door follows.
+    renderer.remove_car(0);
+
+    let player = renderer.player().expect("player");
+    let transition = player
+        .car_transition
+        .as_ref()
+        .expect("the walk to the door goes on");
+    assert_eq!(
+        transition.target_car(),
+        0,
+        "the walk to the door follows its car"
+    );
+}
+
+/// A car the ped walks to, climbs into or out of that is taken off the
+/// road ends the transition: the ped stands where it is instead of
+/// climbing into the car that shifted into its place.
+#[test]
+fn a_car_taken_off_the_road_ends_the_walk_to_its_door() {
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.parked_cars.push(test_car(40.0, 40.0, 0.45, 0.45));
+    renderer.parked_cars.push(test_car(50.0, 50.0, 0.45, 0.45));
+    // The ped walks to the door of the first car (index 0).
+    renderer.player_mut().expect("player").car_transition = Some(CarTransition::Walking {
+        car_index: 0,
+        door_index: 0,
+        hijack: false,
+        stuck: 0,
+    });
+
+    // The car the ped walks to is gone: the walk is over.
+    renderer.remove_car(0);
+
+    let player = renderer.player().expect("player");
+    assert!(
+        player.car_transition.is_none(),
+        "the walk to the door of the car that is gone is over"
+    );
 }
 
 /// The player takes a car that drives away from its driver.

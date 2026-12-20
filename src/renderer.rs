@@ -1241,10 +1241,20 @@ impl MapRenderer {
             // The car stands still when nobody drives it.
             self.stop_car(index);
             // `Ped::ExitCarStateMachine_46C250`: the ped steps out of a door
-            // of the car.
-            let door = self.usable_car_door(map, index);
+            // of the car.  A train is left onto its platform - the door
+            // nearest the platform of the station it stands at - and not
+            // onto the tracks on the other side.
+            let target = if self.transport.is_train_car(index) {
+                self.transport.train_platform_target(index)
+            } else {
+                None
+            };
+            let door = match target {
+                Some((tx, ty)) => self.closest_usable_car_door(map, index, tx, ty),
+                None => self.usable_car_door(map, index),
+            };
             let (x, y, z) = self
-                .car_exit_position(map, index)
+                .car_exit_position(map, index, target)
                 .unwrap_or((car_x, car_y, car_z));
             let angle = car_rotation;
             if let Some(player) = self.player.as_mut() {
@@ -1284,8 +1294,9 @@ impl MapRenderer {
             // `Ped::EnterCarStateMachine_46BDC0`: the player needs a door
             // to get into the car (`Ped::FindUsableCarDoor_467090`).  A car
             // whose model has no doors in the `CARI` section is entered as
-            // before.
-            let usable_door = self.usable_car_door(map, car_index);
+            // before.  The ped uses the door nearest to it - the one on the
+            // side it stands on - not the door across the car.
+            let usable_door = self.closest_usable_car_door(map, car_index, px, py);
             if self.car_has_doors(car_index) && usable_door.is_none() {
                 return None;
             }
@@ -1294,15 +1305,14 @@ impl MapRenderer {
             if !can_be_entered_by_ped(car) {
                 return None;
             }
-            // A train can only be boarded standing still
-            // (`Car::GetNearestFrontVehicle_445210` returns a wagon only
-            // when the lead car stands): a moving train is not boarded even
-            // at its slowest gear.  The walk to the door checks this again
-            // (`service_player_walk_to_car`), but a ped that stands right
-            // beside a moving coach must not climb in either - the door of a
-            // moving train is not usable (`Ped::FindUsableCarDoor_467090`).
-            if self.transport.is_train_car(car_index)
-                && self.transport.train_car_speed(car_index) >= 0.005
+            // A train is boarded only while its doors are open - from the
+            // moment it stands at its stop tile until they start to close.
+            // Once the doors are closed and the train starts to depart the
+            // enter key does nothing for it; a moving train is not boarded
+            // either (`Car::GetNearestFrontVehicle_445210` returns a wagon
+            // only when the lead car stands, and the door of a moving or
+            // closed train is not usable, `Ped::FindUsableCarDoor_467090`).
+            if self.transport.is_train_car(car_index) && !self.transport.train_doors_open(car_index)
             {
                 return None;
             }

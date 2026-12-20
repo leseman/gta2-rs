@@ -157,6 +157,35 @@ impl CarTransition {
             CarAnim::Exiting => CarTransition::Exiting(anim),
         }
     }
+
+    /// The index of the car the ped walks to, climbs into or out of.
+    pub(in crate::renderer) fn target_car(&self) -> usize {
+        match self {
+            CarTransition::Walking { car_index, .. } => *car_index,
+            CarTransition::Entering(anim) | CarTransition::Exiting(anim) => anim.car_index,
+        }
+    }
+
+    /// A car the ped walks to, climbs into or out of was removed from
+    /// the world: the indices of the cars behind it shifted with it.
+    /// Returns `false` when the ped's car is the one that is gone (the
+    /// transition is over), `true` when the target shifted and stays.
+    pub(in crate::renderer) fn shift_target_car(&mut self, removed: usize) -> bool {
+        let target = self.target_car();
+        if target == removed {
+            return false;
+        }
+        if target > removed {
+            let new_index = target - 1;
+            match self {
+                CarTransition::Walking { car_index, .. } => *car_index = new_index,
+                CarTransition::Entering(anim) | CarTransition::Exiting(anim) => {
+                    anim.car_index = new_index
+                }
+            }
+        }
+        true
+    }
 }
 
 impl CarAnimState {
@@ -397,7 +426,7 @@ impl MapRenderer {
             return;
         }
         if self.transport.is_train_car(transition_car)
-            && self.transport.train_car_speed(transition_car) >= 0.005
+            && !self.transport.train_doors_open(transition_car)
         {
             self.cancel_player_car_transition();
             return;
@@ -472,12 +501,11 @@ impl MapRenderer {
         // The ped is at the door of the car.
         let at_the_door = distance <= CAR_ENTER_DISTANCE || ped_touches_car(px, py, pz, car);
         if at_the_door {
-            // A train can only be boarded standing still
-            // (`Car::GetNearestFrontVehicle_445210` returns a wagon only
-            // when the lead car stands): a moving train is not boarded
-            // even at its slowest gear.
+            // A train is boarded only while its doors are open - once the
+            // doors are closed and the train starts to depart the ped does
+            // not climb in (`Ped::FindUsableCarDoor_467090`).
             let can_board = if self.transport.is_train_car(car_index) {
-                car_speed < 0.005
+                self.transport.train_doors_open(car_index)
             } else {
                 car_speed < CAR_ENTER_SPEED
             };

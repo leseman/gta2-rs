@@ -1215,6 +1215,16 @@ impl MapRenderer {
                     player.set_in_car(true, Some(car_index - 1));
                 }
             }
+            // The ped walking to a car door, or climbing in or out, has
+            // to follow the same shift: otherwise the walk to the door of
+            // a car that was taken off the road ends at the car that
+            // shifted into its place - a traffic car - and the ped climbs
+            // into it while its AI drives on (`remove_car`).
+            if let Some(transition) = player.car_transition.as_mut() {
+                if !transition.shift_target_car(index) {
+                    player.car_transition = None;
+                }
+            }
         }
         self.removed_car_indices.push(index);
     }

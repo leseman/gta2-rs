@@ -537,6 +537,45 @@ impl Transport {
             .unwrap_or(0.0)
     }
 
+    /// Whether the doors of the train the car belongs to are open: from
+    /// the moment it stands at its stop tile (phase 4) until the doors
+    /// start to close (phase 9).  A train is boarded only while its doors
+    /// are open - once the doors are closed and the train starts to
+    /// depart the enter key does nothing for it
+    /// (`Ped::FindUsableCarDoor_467090`: the door of a car whose door is
+    /// closed cannot be used).
+    pub(super) fn train_doors_open(&self, index: usize) -> bool {
+        self.trains
+            .iter()
+            .find(|train| train.carriages.contains(&index))
+            .is_some_and(|train| {
+                matches!(
+                    train.stop_phase,
+                    train_phase::ARRIVED
+                        | train_phase::DOORS_OPEN
+                        | train_phase::ARRIVED_WAIT
+                        | train_phase::PASSENGERS
+                        | train_phase::CLOSING_WAIT
+                )
+            })
+    }
+
+    /// The middle of the platform of the station the train serving the
+    /// car stands at: the place a ped steps out onto when it leaves the
+    /// train at a stop, rather than onto the tracks on the other side.
+    pub(in crate::renderer) fn train_platform_target(&self, index: usize) -> Option<(f32, f32)> {
+        let train = self
+            .trains
+            .iter()
+            .find(|train| train.carriages.contains(&index))?;
+        let station = self.train_stations.get(train.station)?;
+        let platform = &station.platform;
+        Some((
+            platform.x as f32 + platform.w as f32 / 2.0,
+            platform.y as f32 + platform.h as f32 / 2.0,
+        ))
+    }
+
     /// A car of the world is gone: the trains lose it.  A train whose cab
     /// is gone is given up (its carriages stand where they are); the
     /// carriages behind a removed car shift with the cars of the world.

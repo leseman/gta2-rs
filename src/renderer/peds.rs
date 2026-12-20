@@ -1591,10 +1591,14 @@ impl MapRenderer {
                     }
                     continue;
                 }
-                // An ordinary dummy (`ped_type::dummy_3`) dies from the
-                // push band on; every ped dies from the kill band on.
+                // A slow car pushes the ped aside and it gets up again -
+                // but a train runs the ped over at any speed: its gears are
+                // slower than the push band, yet a train does not stop for
+                // anything and a ped under it does not get up.  From the
+                // push band on an ordinary dummy (`ped_type::dummy_3`) dies,
+                // and every ped dies from the mid band on.
                 let dummy = matches!(ped.kind, PedKind::Dummy | PedKind::BusCustomer);
-                if speed < CAR_PUSH_SPEED {
+                if speed < CAR_PUSH_SPEED && !train {
                     let dir = floored / speed;
                     ped.electrocuted = 0;
                     ped.shoved = Some(Shoved::new(
@@ -1604,7 +1608,7 @@ impl MapRenderer {
                         ShoveOutcome::Recover,
                         by_player,
                     ));
-                } else if dummy || speed >= CAR_MID_SPEED {
+                } else if train || dummy || speed >= CAR_MID_SPEED {
                     let gang = ped.gang.clone();
                     ped.die(PedDeath::Killed, None, &mut self.ped_rng);
                     if by_player {
@@ -1650,7 +1654,10 @@ impl MapRenderer {
                         hit_anyone = true;
                         if player.is_down() {
                             player.begin_death(PedDeath::Killed, None);
-                        } else if player.is_invulnerable() || speed < CAR_PUSH_SPEED {
+                        } else if player.is_invulnerable() {
+                            // The invulnerability power-up and the grace
+                            // period after the respawn hold the train off:
+                            // the ped is shoved aside, unhurt.
                             let dir = floored / speed;
                             player.shove_by_car(Shoved::new(
                                 vx * dir,
@@ -1659,7 +1666,22 @@ impl MapRenderer {
                                 ShoveOutcome::Recover,
                                 false,
                             ));
-                        } else if speed < CAR_KILL_SPEED {
+                        } else if train || speed >= CAR_KILL_SPEED {
+                            // A train runs the player over at any speed -
+                            // its gears are slower than the push band of an
+                            // ordinary car, but a train does not stop for
+                            // anything.  A car in the top band kills too.
+                            player.begin_death(PedDeath::Killed, None);
+                        } else if speed < CAR_PUSH_SPEED {
+                            let dir = floored / speed;
+                            player.shove_by_car(Shoved::new(
+                                vx * dir,
+                                vy * dir,
+                                0.0,
+                                ShoveOutcome::Recover,
+                                false,
+                            ));
+                        } else {
                             // Flung down by a traffic car (the player
                             // cannot be hit by his own car).
                             let dir = (floored * 0.5) / speed;
@@ -1672,8 +1694,6 @@ impl MapRenderer {
                                 ShoveOutcome::Down,
                                 false,
                             ));
-                        } else {
-                            player.begin_death(PedDeath::Killed, None);
                         }
                     }
                 }

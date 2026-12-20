@@ -1893,3 +1893,86 @@ fn the_player_rides_the_ste_train_to_the_next_station() {
         renderer.transport.trains()[0].stop_phase
     );
 }
+
+/// A train runs a player standing on the tracks over: its gears are
+/// slower than the shove band of an ordinary car, but a train does not
+/// stop for anything, so the player is run over and dies on the spot
+/// instead of being shoved along the track carriage after carriage.
+#[test]
+fn a_train_runs_over_a_player_on_the_tracks() {
+    let map = train_map();
+    let mut renderer = test_renderer();
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+    // The train departs.
+    let mut ticks = 0;
+    while renderer.transport.trains()[0].speed <= 0.02 && ticks < 600 {
+        renderer.service_trains(&map);
+        ticks += 1;
+    }
+    assert!(
+        renderer.transport.trains()[0].speed > 0.02,
+        "the train departed after {ticks} ticks"
+    );
+    // A player stands on the tracks, right where the cab is.
+    let cab = renderer.transport.trains()[0].carriages[0];
+    let (cx, cy, cz) = {
+        let car = &renderer.parked_cars[cab];
+        (car.x, car.y, car.z)
+    };
+    renderer.set_player(cx, cy, cz, 0.0, jumping_player_sprites(), Some(&map));
+    // The train runs the player over.
+    renderer.service_car_ped_impacts();
+    let player = renderer.player().expect("player");
+    assert!(
+        player.is_dead(),
+        "the train runs the player over instead of shoving them aside"
+    );
+}
+
+/// A train with its doors closed is not boarded: once the doors are
+/// closed and the train starts to depart the enter key does nothing for
+/// it, so the player does not keep trying to enter the departing train.
+#[test]
+fn a_train_with_closed_doors_is_not_boarded() {
+    let map = train_map();
+    let mut renderer = test_renderer();
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+    let coach = renderer.transport.trains()[0].carriages[1];
+    // The train stands at its station with the doors open; run the stop
+    // machine until the doors close.
+    let mut ticks = 0;
+    while renderer.transport.train_doors_open(coach) && ticks < 500 {
+        renderer.service_trains(&map);
+        ticks += 1;
+    }
+    assert!(
+        !renderer.transport.train_doors_open(coach),
+        "the doors closed after {ticks} ticks"
+    );
+    // The player stands beside the coach.
+    let (cx, cy, cz) = {
+        let car = &renderer.parked_cars[coach];
+        (car.x, car.y, car.z)
+    };
+    renderer.set_player(cx + 1.0, cy, cz, 90.0, jumping_player_sprites(), Some(&map));
+    // The doors are closed: the enter key does nothing.
+    assert_eq!(
+        renderer.toggle_car(&map),
+        None,
+        "a train with closed doors is not boarded"
+    );
+}
