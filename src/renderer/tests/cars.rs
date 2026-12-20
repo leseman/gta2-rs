@@ -1007,10 +1007,14 @@ fn the_car_pushes_the_other_car_away() {
     let map = walkable_flat_map();
     let mut renderer = renderer_with_drivable_car();
     // A car in front of the player's car, with the physics of a car that
-    // stands still.
+    // stands still.  The physics starts at z 0 and `place` sets only x, y
+    // and the heading, so it is put at the height of the ground its sprite
+    // stands on - the same level as the player's car, or the two would be a
+    // level apart and not collide (the overpass rule).
     let mut other = test_car(128.5, 130.5, 0.25, 0.5);
     let mut other_physics = test_car_physics();
     other_physics.place(128.5, 130.5, 0.0);
+    other_physics.z = other.z;
     other.physics = Some(other_physics);
     renderer.parked_cars.push(other);
     renderer.set_car_input(crate::cars::CarInput {
@@ -2952,4 +2956,74 @@ fn cannot_enter_a_wrecked_car_or_a_car_in_the_air() {
     physics.surface = crate::cars::slope::CarSurfaceType::Air;
     car.physics = Some(physics);
     assert!(!crate::renderer::car::can_be_entered_by_ped(&car));
+}
+
+/// A car a full level above another car does not collide with it: the two
+/// are on different levels - the road of an overpass above the railway
+/// below - and the engine's collision boxes are 3D prisms that only overlap
+/// at the same level (`Fix16_Rect` carries `mLowZ`/`mHighZ` = z ±
+/// `kCollisionPrismHalfHeight`, `AABB_Intersects` wants the z intervals to
+/// overlap).  The overpass of `ste` at (63,197) has the road on level 1
+/// (z 2.0) above the railway on level 0 (z 1.0); a traffic car used to
+/// crash into the train below, catch fire and explode.
+#[test]
+fn a_car_a_full_level_above_does_not_collide_with_the_car_below() {
+    let map = walkable_flat_map();
+    // High in the air, where the flat map has no walls, so only the
+    // car-to-car test matters.  The car below stands at z 9.0; the moving
+    // car is a full level above it at z 10.0.
+    let mut cars = vec![
+        test_car(128.0, 128.0, 0.5, 1.0),
+        test_car(128.0, 128.0, 0.5, 1.0),
+    ];
+    cars[1].z = 9.0;
+    // The moving car (index 0) drives from clear of the car below (x 125)
+    // into its footprint (x 128), a full level above it.
+    let old = CarBox {
+        x: 125.0,
+        y: 128.0,
+        angle: 0.0,
+        z: 10.0,
+        half_w: 0.5,
+        half_h: 1.0,
+    };
+    let new = CarBox {
+        x: 128.0,
+        y: 128.0,
+        angle: 0.0,
+        z: 10.0,
+        half_w: 0.5,
+        half_h: 1.0,
+    };
+    assert_eq!(
+        crate::renderer::car::collision_at(&cars, &map, 0, &old, &new),
+        None,
+        "a car a full level above does not collide with the car below"
+    );
+
+    // At the same level the car below does collide with it - a level
+    // crossing still works.
+    let old_same = CarBox {
+        x: 125.0,
+        y: 128.0,
+        angle: 0.0,
+        z: 9.0,
+        half_w: 0.5,
+        half_h: 1.0,
+    };
+    let new_same = CarBox {
+        x: 128.0,
+        y: 128.0,
+        angle: 0.0,
+        z: 9.0,
+        half_w: 0.5,
+        half_h: 1.0,
+    };
+    assert!(
+        matches!(
+            crate::renderer::car::collision_at(&cars, &map, 0, &old_same, &new_same),
+            Some(crate::renderer::car::Blocked::Car(1))
+        ),
+        "a car at the same level drives into the car below"
+    );
 }

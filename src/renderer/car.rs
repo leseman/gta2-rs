@@ -1628,7 +1628,18 @@ pub(in crate::renderer) fn collision_at(
         if i == index {
             continue;
         }
-        if other.z > old.z + 1.0 || old.z > other.z + 1.0 {
+        // Cars a full level apart are on different levels - the road of an
+        // overpass above the railway below - and do not collide.  The
+        // engine's collision boxes are 3D prisms: `Fix16_Rect` carries
+        // `mLowZ`/`mHighZ` = z ± `kCollisionPrismHalfHeight`
+        // (reG2 `Source/Fix16_Rect.hpp:120`, `Source/Fix16_Rect.cpp:7`) and
+        // `AABB_Intersects` wants the z intervals to overlap as well
+        // (`Source/Fix16_Rect.hpp:152`).  The overpass of `ste` at (63,197)
+        // has the road on level 1 (z 2.0) above the railway on level 0
+        // (z 1.0); a traffic car used to crash into the train below, catch
+        // fire and explode, because the test below only skipped cars *more*
+        // than a level apart and not cars exactly a level apart.
+        if other.z >= old.z + 1.0 || old.z >= other.z + 1.0 {
             continue;
         }
         let other_box = CarBox {
