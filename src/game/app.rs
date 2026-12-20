@@ -836,16 +836,17 @@ impl GameApp {
             MusicTrack::Ambient => {
                 // The game is running: the city ambience replaces all
                 // frontend music, but while the player is driving the car
-                // radio takes over.
+                // radio takes over.  A train is no car for the radio: it has
+                // none of its own, so riding one keeps the city ambience.
                 self.stop_menu_music();
                 self.stop_credits_music();
                 self.stop_radio_preview();
-                if self.current_car_index().is_some() {
+                if self.current_car_index().is_some() && !self.player_in_train() {
                     self.stop_ambient_music();
                     // Restarts afplay if it has exited (looping).
                     self.start_car_radio();
                 } else {
-                    // On foot: no radio, just the city ambience.
+                    // On foot or on a train: no radio, just the city ambience.
                     self.stop_car_radio();
                     self.start_ambient_music();
                 }

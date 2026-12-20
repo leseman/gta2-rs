@@ -41,6 +41,57 @@ fn an_ordinary_car_has_a_music_station() {
     assert!(app.car_radio_station < RADIO_SELECTION_COUNT);
 }
 
+/// A train has no radio of its own: the city ambience goes on while the
+/// player rides one, and no station name shows.  Riding a train is no car
+/// for the radio (`MapRenderer::player_in_train`).
+#[test]
+fn a_train_has_no_car_radio() {
+    let game_root = game_root();
+    let (mut renderer, _gmp_map, _start) =
+        load_map(&game_root, MapSelection::area(1), false).expect("ste map");
+    // The ste level spawns its trains; find an enterable passenger coach.
+    let mut coach = None;
+    for (index, car) in renderer.parked_cars_debug().iter().enumerate() {
+        let (model, x, y, z, _rot, _remap, enterable, _w, _h) = *car;
+        if enterable && model == crate::cars::models::TRAIN {
+            coach = Some((index, x, y, z));
+            break;
+        }
+    }
+    let (coach, x, y, z) = coach.expect("the ste level has a train coach");
+    renderer.set_player(x, y, z, 0.0, PlayerSprites::default(), None);
+    renderer
+        .player_mut()
+        .expect("the player")
+        .set_in_car(true, Some(coach));
+
+    let mut app = test_app();
+    app.game_root = game_root;
+    app.map_renderer = Some(renderer);
+    assert!(app.player_in_train(), "the player rides a train");
+
+    // Starting the car radio on a train leaves it silent; an ordinary car
+    // would tune a station here.
+    app.start_car_radio();
+    assert_eq!(app.car_radio.tuned(), None, "a train has no car radio");
+
+    // Climbing into the train starts no radio either.
+    app.on_car_state_change(true, false);
+    assert_eq!(
+        app.car_radio.tuned(),
+        None,
+        "boarding a train starts no radio"
+    );
+
+    // And there is no station to cycle through.
+    let before = app.car_radio_station;
+    app.cycle_car_radio(1);
+    assert_eq!(
+        app.car_radio_station, before,
+        "a train has no station to cycle"
+    );
+}
+
 /// The cars of the police and of the services are the ones of
 /// `sound_obj::IsPoliceOrServiceVehicle_57F090`.
 #[test]

@@ -1237,6 +1237,17 @@ impl MapRenderer {
             if moving {
                 return None;
             }
+            // A train is left only at a station, while its doors are open -
+            // the same gate as boarding it.  A train that stands mid-route
+            // (it yields for another train at the next station) has its
+            // doors closed, so the player stays aboard until the train
+            // reaches a station: the door of a car whose door is closed
+            // cannot be used (`Ped::FindUsableCarDoor_467090`), and a train
+            // is left the way it is boarded (`leave_train_38`, at a stopped
+            // train with its doors open).
+            if self.transport.is_train_car(index) && !self.transport.train_doors_open(index) {
+                return None;
+            }
             let (car_x, car_y, car_z, car_rotation) = (car.x, car.y, car.z, car.rotation);
             // The car stands still when nobody drives it.
             self.stop_car(index);
@@ -1565,6 +1576,21 @@ impl MapRenderer {
     /// True while the player ped is falling.
     pub fn player_is_falling(&self) -> bool {
         self.player.as_ref().is_some_and(Player::is_falling)
+    }
+
+    /// Whether the player rides a train - sits in one of the carriages of
+    /// one of the trains of the level.
+    ///
+    /// A train is no car for the radio: it has no radio of its own (its
+    /// sounds are the engine, the rolling friction, the horn and the
+    /// announcer - `sound_obj::ProcessTrainCab_413B90`), so the city
+    /// ambience goes on while the player rides and no station name shows.
+    pub fn player_in_train(&self) -> bool {
+        self.player.as_ref().is_some_and(|player| {
+            player
+                .car_index()
+                .is_some_and(|index| self.transport.is_train_car(index))
+        })
     }
 
     /// Whether the player stands inside the collision box of a parked car.

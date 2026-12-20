@@ -332,34 +332,11 @@ fn the_bus_of_the_real_level_drives_for_a_long_time() {
     );
 
     let mut phases = std::collections::HashSet::new();
-    let mut bus_ever = 0;
-    let mut bus_ticks = 0;
-    for tick in 0..3_000 {
+    for _ in 0..3_000 {
         renderer.tick_world(&map, 1.0 / 30.0, false);
         let phase = renderer.transport_phase();
         if phase != 0 {
             phases.insert(phase);
-        }
-        let bus = renderer
-            .parked_cars
-            .iter()
-            .find(|car| car.model == crate::cars::models::BUS);
-        if let Some(bus) = bus {
-            bus_ticks += 1;
-            if tick % 250 == 0 {
-                eprintln!(
-                    "tick {tick}: bus at ({:.1},{:.1}) phase {phase}",
-                    bus.x, bus.y
-                );
-            }
-        } else if bus_ticks == 0 && tick % 250 == 0 {
-            eprintln!(
-                "tick {tick}: no bus, phase {phase}, stops {}",
-                renderer.bus_stops().len()
-            );
-        }
-        if bus.is_some() {
-            bus_ever += 1;
         }
     }
 
@@ -1968,5 +1945,93 @@ fn a_train_with_closed_doors_is_not_boarded() {
         renderer.toggle_car(&map),
         None,
         "a train with closed doors is not boarded"
+    );
+}
+
+/// A train standing at its station with the player seated in its coach:
+/// the map, the renderer with the train spawned, and the player sitting in
+/// the coach - the doors are open, the train stands.
+fn train_with_the_player_seated() -> (GmpMap, MapRenderer, usize) {
+    let map = train_map();
+    let mut renderer = test_renderer();
+    let configs = vec![crate::scr::ScrTrainStation {
+        platform: 7,
+        wagons: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        wagon_count: 1,
+    }];
+    let strings = vec![(7i16, "trak00platform".to_string())];
+    renderer.set_train_stations(&map.zones, &configs, &strings);
+    renderer.spawn_trains(&map);
+    let coach = renderer.transport.trains()[0].carriages[1];
+    let (cx, cy, cz) = {
+        let car = &renderer.parked_cars[coach];
+        (car.x, car.y, car.z)
+    };
+    renderer.set_player(cx, cy, cz, 90.0, jumping_player_sprites(), Some(&map));
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(coach));
+    (map, renderer, coach)
+}
+
+/// The player leaves a train only at a station, while its doors are open -
+/// the same gate as boarding it.  A train that stands with its doors closed
+/// (it departs, or it yields for another train mid-route) cannot be left:
+/// the player stays aboard until the train reaches a station.  Riding a
+/// train is no car for the radio, so the renderer reports the player as
+/// riding a train (`MapRenderer::player_in_train`).
+#[test]
+fn the_player_leaves_the_train_only_at_a_station() {
+    // At the station, with the doors open, the player leaves onto the
+    // platform.
+    let (map, mut renderer, coach) = train_with_the_player_seated();
+    assert!(
+        renderer.player_in_train(),
+        "the player riding a train counts for the radio rules"
+    );
+    assert!(
+        renderer.transport.train_doors_open(coach),
+        "the train stands at its station with its doors open"
+    );
+    assert_eq!(
+        renderer.toggle_car(&map),
+        Some(false),
+        "the player leaves the train at the station"
+    );
+    assert!(
+        !renderer.player().is_some_and(|p| p.in_car()),
+        "the player is off the train"
+    );
+    assert!(
+        !renderer.player_in_train(),
+        "off the train, the player no longer rides one"
+    );
+
+    // A train that stands with its doors closed cannot be left: the player
+    // stays aboard.  The speed gate alone would let a train that yields
+    // mid-route be left, so the closed door is what holds the player.
+    let (map, mut renderer, coach) = train_with_the_player_seated();
+    let mut ticks = 0;
+    while renderer.transport.train_doors_open(coach) && ticks < 500 {
+        renderer.service_trains(&map);
+        ticks += 1;
+    }
+    assert!(
+        !renderer.transport.train_doors_open(coach),
+        "the train's doors closed after {ticks} ticks"
+    );
+    assert!(
+        renderer.transport.train_car_speed(coach) < 0.005,
+        "the train stands while its doors close, so it is the closed door that holds the player"
+    );
+    assert_eq!(
+        renderer.toggle_car(&map),
+        None,
+        "a train with its doors closed is not left"
+    );
+    assert!(
+        renderer.player().is_some_and(|p| p.in_car()),
+        "the player stays aboard the train with its doors closed"
     );
 }

@@ -1015,14 +1015,17 @@ impl GameApp {
 
         // Render the map
         // Radio station info: shown when timer > 0 and player is in car.
-        let in_car = self.current_car_index().is_some();
+        // A train is no car for the radio: it has none of its own, so no
+        // station name shows while the player rides one.
+        let in_car = self.current_car_index().is_some() && !self.player_in_train();
         let station_name = if in_car && self.radio_station_display_timer > 0.0 {
             let station_idx = self.car_radio_station;
             if station_idx == EMERGENCY_RADIO_CHANNEL {
                 // The police and the service vehicles listen to the
                 // emergency radio (`sound_obj::
-                // ChooseRadioEmitterForVehicle_57E6C0`).
-                Some(EMERGENCY_RADIO_NAME)
+                // ChooseRadioEmitterForVehicle_57E6C0`), but its name is
+                // not shown: there is no station to name.
+                None
             } else {
                 let idx = (station_idx % RADIO_SELECTION_COUNT) as usize;
                 if idx == RADIO_OFF_IDX as usize {

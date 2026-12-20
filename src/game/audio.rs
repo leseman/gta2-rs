@@ -174,9 +174,6 @@ pub(super) const EMERGENCY_RADIO_CHANNEL: u32 = 101;
 /// not the main variant of the radio, so the "A" is added to the name.
 pub(super) const EMERGENCY_RADIO_FILE: &str = "101A.wav";
 
-/// The name of the emergency radio on the screen.
-pub(super) const EMERGENCY_RADIO_NAME: &str = "Emergency radio";
-
 /// Index of "Radio off" in the radio selection (last option).
 pub(super) const RADIO_OFF_IDX: u32 = RADIO_STATION_COUNT;
 
@@ -913,10 +910,13 @@ impl GameApp {
     /// from the city ambience while driving, and the ambience comes back when
     /// the player gets out.
     pub(super) fn on_car_state_change(&mut self, entered: bool, left: bool) {
-        if entered {
+        // A train is no car for the radio: climbing into one leaves the city
+        // ambience playing and shows no station name, and leaving one has
+        // nothing to stop or restart.
+        if entered && !self.player_in_train() {
             self.stop_ambient_music();
             self.start_car_radio();
-        } else if left {
+        } else if left && !self.player_in_train() {
             self.stop_car_radio();
             self.start_ambient_music();
             // Clear radio station display when player exits the car.  Clearing
@@ -933,6 +933,18 @@ impl GameApp {
             .as_ref()
             .and_then(|r| r.player())
             .and_then(|p| p.car_index())
+    }
+
+    /// Whether the player rides a train.
+    ///
+    /// A train is no car for the radio: it has no radio of its own (its
+    /// sounds are the engine, the rolling friction, the horn and the
+    /// announcer - `sound_obj::ProcessTrainCab_413B90`), so the city
+    /// ambience goes on while the player rides and no station name shows.
+    pub(super) fn player_in_train(&self) -> bool {
+        self.map_renderer
+            .as_ref()
+            .is_some_and(|r| r.player_in_train())
     }
 
     /// The radio stations of the cars behind a car that was removed.
@@ -1026,6 +1038,12 @@ impl GameApp {
     /// instead of the music stations
     /// (`sound_obj::ChooseRadioEmitterForVehicle_57E6C0`).
     pub(super) fn start_car_radio(&mut self) {
+        // A train has no radio of its own: the city ambience goes on while
+        // the player rides one, and no station name shows.
+        if self.player_in_train() {
+            self.stop_car_radio();
+            return;
+        }
         if self.player_car_is_emergency() {
             self.start_emergency_radio();
             return;
@@ -1101,6 +1119,10 @@ impl GameApp {
     /// and their station cannot be changed
     /// (`sound_obj::CycleRadioStation_57EEE0`).
     pub(super) fn cycle_car_radio(&mut self, delta: i32) {
+        // A train has no radio: there is no station to cycle through.
+        if self.player_in_train() {
+            return;
+        }
         if self.player_car_is_emergency() {
             return;
         }
