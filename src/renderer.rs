@@ -1576,6 +1576,24 @@ impl MapRenderer {
         cars_block_move_index(&self.parked_cars, player.x, player.y, player.z).is_some()
     }
 
+    /// Whether the player stands on the electrified floor.
+    ///
+    /// The jump does not come down on the electrified floor either: the
+    /// player that jumps over a train and would land on the electrified
+    /// tracks between the train and the platform flies on until the floor
+    /// under it is safe (a rebuild extension, like the one over the parked
+    /// cars, see the notes §36).  The engine's shock only reaches a ped
+    /// that is not jumping (`Char::Update_54C1A0`:
+    /// `mCharState != Char_B4_state::Jumping_15`), so the landing on the
+    /// electrified floor is the only way the tracks touch a jumping ped.
+    pub(in crate::renderer) fn player_over_electrified(
+        &self,
+        player: &Player,
+        map: &GmpMap,
+    ) -> bool {
+        self.is_electrified(map, player.x, player.y, player.z)
+    }
+
     /// Is the point in the water?
     ///
     /// The engine drowns a ped that stands on a tile of the water group
@@ -1871,11 +1889,14 @@ impl MapRenderer {
             let mut electrocution_at: Option<(f32, f32)> = None;
             if player_active {
                 // The jump only comes down on an open spot: when the ped
-                // would land on a parked car, the jump is extended and the
-                // ped keeps flying until it is clear of the car (a rebuild
-                // extension, see the notes §36).
+                // would land on a parked car or on the electrified floor,
+                // the jump is extended and the ped keeps flying until it
+                // is clear of both (a rebuild extension, see the notes §36).
                 let can_land = match self.player.as_ref() {
-                    Some(player) => !self.player_inside_car(player),
+                    Some(player) => {
+                        !self.player_inside_car(player)
+                            && !self.player_over_electrified(player, gmp_map)
+                    }
                     None => true,
                 };
                 // A footstep: which sound it makes depends on the floor

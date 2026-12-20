@@ -1543,12 +1543,6 @@ fn the_player_still_on_the_wil_tracks_dies_and_respawns() {
     for tick in 0..600 {
         renderer.update_player(crate::renderer::PlayerInput::default(), &map, GAME_TICK);
         let player = renderer.player().expect("player");
-        if tick % 50 == 0 {
-            eprintln!(
-                "tick {tick}: shock={} electrocuted={} health={} pos=({:.2},{:.2},{:.2})",
-                player.shock, player.electrocuted, player.health, player.x, player.y, player.z,
-            );
-        }
         if died_at.is_none() && player.health == 0 {
             died_at = Some(tick);
         }

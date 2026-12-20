@@ -137,6 +137,104 @@ fn a_ped_on_the_tracks_is_electrocuted() {
     assert!(ped.dead_timer > 0, "the body is left behind");
 }
 
+/// The jump that clears the trains does not come down on the electrified
+/// tracks: the jump is extended over the electrified floor, like it is
+/// over the parked cars (a rebuild extension, see the notes §36), and the
+/// player lands on the platform clear of the tracks.
+///
+/// The engine's shock only reaches a ped that is not jumping
+/// (`Char::Update_54C1A0`: `mCharState != Char_B4_state::Jumping_15`), so
+/// the landing on the electrified floor is the only way the tracks touch a
+/// jumping ped - the smoke test: the jump over the two lined-up trains
+/// ended on the electrified strip between the second train and the
+/// platform, and the shock took the player.
+#[test]
+fn the_jump_does_not_come_down_on_the_electrified_tracks() {
+    let map = track_map(&[(121, 120), (122, 120), (123, 120)]);
+    let mut renderer = test_renderer_with_sty();
+    // The player stands west of the tracks and jumps east (the angle 90).
+    renderer.set_player(
+        120.5,
+        120.5,
+        2.0,
+        90.0,
+        jumping_player_sprites(),
+        Some(&map),
+    );
+    renderer.screen_rect = ped_screen();
+
+    // The jump flies east and would end after about 26 ticks - over the
+    // tracks, at x ≈ 122.  The jump is extended while the floor under it
+    // is electrified.
+    renderer.update_player(
+        PlayerInput {
+            jump: true,
+            forward: true,
+            ..Default::default()
+        },
+        &map,
+        0.016,
+    );
+    for _ in 0..26 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+    }
+    assert!(
+        renderer.player_is_jumping(),
+        "the jump is extended over the electrified tracks"
+    );
+
+    // The player flies on until it is clear of the tracks.
+    for _ in 0..60 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+        if !renderer.player_is_jumping() {
+            break;
+        }
+    }
+    assert!(
+        !renderer.player_is_jumping(),
+        "the player landed after the tracks"
+    );
+    let player = renderer.player.as_ref().expect("player");
+    assert!(
+        player.x > 124.0,
+        "the player is clear of the electrified tracks: x = {}",
+        player.x
+    );
+
+    // The landing is on the platform: the shock never charges.
+    for _ in 0..10 {
+        renderer.update_player(
+            PlayerInput {
+                forward: true,
+                ..Default::default()
+            },
+            &map,
+            GAME_TICK,
+        );
+    }
+    let player = renderer.player().expect("player");
+    assert_eq!(
+        player.shock, 0,
+        "the landing on the platform gives no shock"
+    );
+    assert_eq!(player.electrocuted, 0, "the player is not paralyzed");
+    assert!(player.health > 0, "the player survives the jump");
+}
+
 /// The tiles of the tracks are in the electrified group of the style.
 #[test]
 fn the_tiles_of_the_tracks_are_in_the_electrified_group() {

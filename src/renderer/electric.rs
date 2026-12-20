@@ -239,7 +239,7 @@ impl MapRenderer {
     /// The block under the point gives its lid tile, and the group of the
     /// tile says whether the floor is electrified
     /// (`gtx_0x106C::IsElectrifiedFloorType_5AA860`).
-    fn is_electrified(&self, map: &GmpMap, x: f32, y: f32, z: f32) -> bool {
+    pub(in crate::renderer) fn is_electrified(&self, map: &GmpMap, x: f32, y: f32, z: f32) -> bool {
         let Some(block) = map.block_under(x, y, z) else {
             return false;
         };
