@@ -129,6 +129,34 @@ fn the_player_loses_the_weapons_at_the_hospital() {
     );
 }
 
+/// The wanted level is cleared when the player is wasted: the hospital
+/// respawn wipes the wanted points (`Ped::RespawnPed` -> `ped2_respawned_29`
+/// -> the think tick clears them, `Ped.cpp:4507`), the same clear the
+/// arrest makes.
+#[test]
+fn a_wasted_player_loses_the_wanted_level() {
+    let map = hospital_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.set_wanted_level(3);
+    assert_eq!(renderer.wanted_level, 3, "the player is wanted");
+    assert!(renderer.wanted_points > 0, "the wanted points are there");
+
+    // The accident: the health is gone and the player is dead.
+    renderer
+        .player_mut()
+        .expect("player")
+        .take_damage(100, None);
+    assert!(renderer.player().expect("player").is_dead());
+    // The death countdown is over (the timing has its own tests).
+    renderer.player_mut().expect("player").death_left = 0;
+    renderer.respawn_player(&map);
+
+    assert_eq!(renderer.wanted_level, 0, "the wanted level is gone");
+    assert_eq!(renderer.wanted_points, 0, "the wanted points are gone");
+    assert_eq!(renderer.wanted_cooldown, 0, "the cool-down is reset");
+}
+
 /// The death takes the pickups away: the armour, the weapons and the
 /// power-ups.
 ///

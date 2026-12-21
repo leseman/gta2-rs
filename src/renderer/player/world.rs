@@ -169,6 +169,10 @@ impl MapRenderer {
     /// the game jumps forward by eight hours (the notes §28.9).  The cars
     /// that were destroyed are back, too: the level's parked cars are there
     /// again.
+    ///
+    /// The wanted level is cleared with the death (`Player::Wasted` respawns
+    /// the ped, and the respawn wipes the wanted points, `Ped.cpp:4507`):
+    /// the hospital is a fresh start, as the arrest is.
     pub fn respawn_player(&mut self, gmp_map: &GmpMap) -> bool {
         let Some(player) = self.player.as_ref() else {
             return false;
@@ -198,6 +202,16 @@ impl MapRenderer {
         self.clock = (self.clock + DEATH_HOURS * 60.0).rem_euclid(24.0 * 60.0);
         // The cars that were destroyed are back (the notes §28.9).
         self.restore_destroyed_cars();
+        // The wanted level of the wasted player is cleared: the engine's
+        // respawn puts the ped in the `ped2_respawned_29` state
+        // (`Ped::RespawnPed`, `Ped.cpp:1300`), and the ped think tick wipes
+        // the wanted points there (`Ped.cpp:4507`) - the same clear the
+        // arrest makes (`Player::Busted` -> `ClearWantedPoints`,
+        // `Player.cpp:2012`).  With the points gone, `service_police` ends
+        // the pursuit and releases the crews on the next tick.
+        self.wanted_points = 0;
+        self.wanted_level = 0;
+        self.wanted_cooldown = 0;
         true
     }
 
