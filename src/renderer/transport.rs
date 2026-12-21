@@ -1395,6 +1395,8 @@ impl MapRenderer {
             flee_from: None,
             flee_always: false,
             hit_by_player: false,
+            voice_event: 0,
+            voice_stamp: 0,
             gang: None,
             weapon: None,
             fire_timer: 0,
@@ -1968,7 +1970,11 @@ impl MapRenderer {
             })
             .map(|(index, _)| index)
             .collect();
-        for index in boarders.drain(..) {
+        // From the back: removing a ped shifts the indices of the peds
+        // behind it, so ascending removal would take the wrong peds
+        // (and run off the end of the pool with two boarders).
+        boarders.sort_unstable_by(|a, b| b.cmp(a));
+        for index in boarders {
             self.peds.remove(index);
             self.transport.bus.passengers += 1;
         }

@@ -1839,6 +1839,7 @@ fn killing_an_elvis_scatters_the_chain_from_the_player() {
         renderer.apply_player_punch(128.5, 125.5, 2.0),
         "the punch lands on the last follower"
     );
+
     assert_eq!(renderer.peds[5].health, 0, "the follower is down");
 
     let leader_start_y = renderer.peds[0].y;
@@ -1899,5 +1900,187 @@ fn a_ped_turns_away_from_a_standing_player_and_escapes() {
          {distance} tiles away after 200 ticks at ({:.2}, {:.2})",
         ped.x,
         ped.y
+    );
+}
+
+/// A ped that dies cries out (`Ped::Kill` sets the voice event 4, the
+/// death cry samples 228-232 of `sound_obj::HandlePedVoiceEvent`).
+#[test]
+fn a_dying_ped_cries_out() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.9, 2.0, 0.0));
+    renderer.peds[0].health = 10;
+
+    assert!(renderer.apply_player_punch(128.5, 128.9, 2.0));
+    assert_eq!(renderer.peds[0].health, 0, "the ped is down");
+
+    renderer.service_ped_voices(&map);
+    let voices = renderer.take_ped_voices();
+    assert!(
+        voices
+            .iter()
+            .any(|voice| (228..=232).contains(&voice.entry)),
+        "the death cry plays: {voices:?}"
+    );
+}
+
+/// The pain shout (25) is rate limited per ped
+/// (`Ped::TriggerVoiceEventRateLimited`: more than five RNG steps
+/// since the last one; the rebuild stamps logic ticks).
+#[test]
+fn the_pain_voice_is_rate_limited() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.9, 2.0, 0.0));
+
+    assert!(renderer.apply_player_punch(128.5, 128.9, 2.0));
+    renderer.service_ped_voices(&map);
+    assert_eq!(
+        renderer.take_ped_voices().len(),
+        1,
+        "the first punch makes the ped shout"
+    );
+
+    // A second punch right away is swallowed by the gate.
+    assert!(renderer.apply_player_punch(128.5, 128.9, 2.0));
+    renderer.service_ped_voices(&map);
+    assert!(
+        renderer.take_ped_voices().is_empty(),
+        "the second punch within five ticks is swallowed"
+    );
+
+    // After the gate opens, the ped shouts again.
+    renderer.logic_ticks += 6;
+    assert!(renderer.apply_player_punch(128.5, 128.9, 2.0));
+    renderer.service_ped_voices(&map);
+    assert_eq!(
+        renderer.take_ped_voices().len(),
+        1,
+        "the ped shouts again after the gate"
+    );
+}
+
+/// The flee shouts (2/3) share the global cooldown
+/// (`sound_obj::Cooldown`: one shout, then six blocked calls).
+#[test]
+fn the_flee_voices_share_a_global_cooldown() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    for _ in 0..3 {
+        renderer.peds.push(test_ped(128.5, 129.5, 2.0, 0.0));
+    }
+    for ped in renderer.peds.iter_mut() {
+        ped.set_voice_event(3);
+    }
+
+    renderer.service_ped_voices(&map);
+    let voices = renderer.take_ped_voices();
+    assert_eq!(voices.len(), 1, "one flee shout passes the cooldown");
+    assert!(
+        (221..=227).contains(&voices[0].entry),
+        "a gun-flee sample: {}",
+        voices[0].entry
+    );
+
+    for ped in renderer.peds.iter_mut() {
+        ped.set_voice_event(3);
+    }
+    renderer.service_ped_voices(&map);
+    assert!(
+        renderer.take_ped_voices().is_empty(),
+        "the cooldown blocks the next shouts"
+    );
+}
+
+/// The cop bark (17) is for law peds only (`bTank` in
+/// `HandlePedVoiceEvent`): a civilian with the event stays silent, a
+/// crew ped plays one of the samples 285-298.
+#[test]
+fn the_cop_bark_is_for_law_peds_only() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A civilian and a crew ped, both with the cop bark pending.
+    renderer.peds.push(test_ped(128.5, 129.5, 2.0, 0.0));
+    let mut crew = test_ped(127.5, 129.5, 2.0, 0.0);
+    crew.kind = PedKind::Crew(crate::renderer::traffic::CrewKind::Police);
+    renderer.peds.push(crew);
+    for ped in renderer.peds.iter_mut() {
+        ped.set_voice_event(17);
+    }
+
+    renderer.service_ped_voices(&map);
+    let voices = renderer.take_ped_voices();
+    assert_eq!(voices.len(), 1, "only the crew ped barks");
+    assert!(
+        (285..=298).contains(&voices[0].entry),
+        "a cop bark sample: {}",
+        voices[0].entry
+    );
+}
+
+/// The Elvises bark now and then from the ambient timer
+/// (`Ped::PoolUpdate` sets the event 23 on a follower every
+/// 450-749 ticks; the handler plays samples 303-308).
+#[test]
+fn the_elvis_ambient_voice_comes_around() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(126.5, 122.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    elvis_chain(&mut renderer);
+    // The ambient timer is out.
+    renderer.elvis_voice_timer = 0;
+
+    renderer.service_ped_voices(&map);
+    let voices = renderer.take_ped_voices();
+    assert!(
+        voices
+            .iter()
+            .any(|voice| (303..=308).contains(&voice.entry)),
+        "an Elvis bark plays: {voices:?}"
+    );
+}
+
+/// The announcer: death says "wasted.wav", the arrest says
+/// "busted.wav" (`voice_line::wasted_29` / `busted_17` ->
+/// `ProcessType10_Vocals` -> `gVocNames`).
+#[test]
+fn the_announcer_says_wasted_and_busted() {
+    let map = walkable_flat_map();
+
+    // Wasted: the player dies.
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer
+        .player_mut()
+        .expect("player")
+        .take_damage(999, None);
+    assert!(renderer.player().expect("player").is_dead());
+    renderer.tick_world(&map, 0.05, true);
+    assert_eq!(
+        renderer.take_pending_vocal(),
+        Some("wasted.wav"),
+        "the announcer says wasted over the death"
+    );
+
+    // Busted: the crew arrests the player.
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.bust_player(true);
+    assert_eq!(
+        renderer.take_pending_vocal(),
+        Some("busted.wav"),
+        "the announcer says busted over the arrest"
     );
 }

@@ -853,6 +853,13 @@ pub(super) struct Ped {
     /// causes comes with the kill score, the notes §40): the Elvis
     /// scatter reads it at the death of a member.
     pub(super) hit_by_player: bool,
+    /// The pending voice of the ped (`Ped::mVoiceEvent`): one slot,
+    /// overwritten by a new shout, taken by the sound pass of the tick
+    /// (`sound_obj::HandlePedVoiceEvent`).
+    pub(super) voice_event: u8,
+    /// The logic tick of the last pain shout
+    /// (`Ped::mLastVoiceRng`): the gate of `TriggerVoiceEventRateLimited`.
+    pub(super) voice_stamp: u32,
     /// The gang the ped belongs to (`Ped::mpGang`); `None` for a ped that
     /// is not a member of a gang.
     ///
@@ -1302,6 +1309,9 @@ impl Ped {
         if self.dead_timer > 0 {
             return;
         }
+        // The death cry (`Ped::Kill` sets the voice event 4,
+        // `Ped.cpp:11694`).
+        self.set_voice_event(4);
         self.health = 0;
         self.dead_timer = PED_BODY_TIME;
         self.shoved = None;
@@ -1783,6 +1793,9 @@ impl MapRenderer {
             // body is left behind like after every other death
             // (`PED_BODY_TIME`).
             self.peds[index].die(PedDeath::Killed, None, &mut self.ped_rng);
+            // The drowning voice (`Char::DrownPed` event 28 - written
+            // after the death cry of `die`, which it overwrites).
+            self.peds[index].set_voice_event(28);
         }
 
         // Collect ped positions before moving any of them, so that the
@@ -1926,7 +1939,18 @@ impl MapRenderer {
             // kill the ped gets up when its lying time is over.
             if ped.knockdown.is_some() {
                 let mut down = ped.knockdown.take().expect("the knockdown");
+                let was_settled = down.settled();
                 down.tick();
+                // The landing voice (`Char::UpdateImmobilized`: the
+                // non-lethal fall lands with the event 26, the lethal
+                // one screams with 27).
+                if down.settled() && !was_settled {
+                    if down.fatal {
+                        ped.set_voice_event(27);
+                    } else {
+                        ped.set_voice_event(26);
+                    }
+                }
                 if down.fatal {
                     ped.dead_timer = ped.dead_timer.saturating_sub(1);
                     // `Char::UpdateDead_552E90`: while the body falls it
@@ -2389,6 +2413,7 @@ impl MapRenderer {
                 if ped.fire_timer > 0 {
                     ped.fire_timer -= 1;
                 } else if in_punch_range {
+                    let now = self.logic_ticks;
                     if let Some(player) = self.player.as_mut() {
                         if !player.is_down()
                             && !player.is_dead()
@@ -2397,6 +2422,9 @@ impl MapRenderer {
                         {
                             let front = angle_difference(ped.angle, player.angle).abs() > 90.0;
                             let health_before = player.health();
+                            // The pain shout of the player, rate limited
+                            // (`Ped.cpp:9614`).
+                            player.trigger_voice_event_rate_limited(now);
                             player.take_damage(10, Some(front));
                             if !player.is_dead()
                                 && !player.is_down()
@@ -2589,6 +2617,11 @@ impl MapRenderer {
                     && player.z >= ped.z
                     && player.z < ped.z + 1.0
                 {
+                    // An Elvis that bumps into the player
+                    // (`CollideWithElvis` voice event 22, `char.cpp:1911`).
+                    if ped.kind == PedKind::Elvis {
+                        ped.set_voice_event(22);
+                    }
                     if player.speed > 0.0 {
                         // The ped slows down to a crawl.
                         let slow = 1.0 / 128.0;
@@ -3030,6 +3063,8 @@ impl MapRenderer {
             flee_from: None,
             flee_always: false,
             hit_by_player: false,
+            voice_event: 0,
+            voice_stamp: 0,
             gang: gang_name,
             weapon: gang_weapon,
             fire_timer: 0,
@@ -3110,6 +3145,8 @@ impl MapRenderer {
             flee_from: Some(car),
             flee_always: false,
             hit_by_player: false,
+            voice_event: 0,
+            voice_stamp: 0,
             gang: None,
             weapon: None,
             fire_timer: 0,
@@ -3162,6 +3199,8 @@ impl MapRenderer {
             flee_from: None,
             flee_always: false,
             hit_by_player: false,
+            voice_event: 0,
+            voice_stamp: 0,
             gang: None,
             weapon: None,
             fire_timer: 0,
@@ -3201,6 +3240,8 @@ impl MapRenderer {
                 flee_from: None,
                 flee_always: false,
                 hit_by_player: false,
+                voice_event: 0,
+                voice_stamp: 0,
                 gang: None,
                 weapon: None,
                 fire_timer: 0,

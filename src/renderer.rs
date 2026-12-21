@@ -63,6 +63,7 @@ mod sounds;
 mod traffic;
 mod traffic_lights;
 pub(super) mod transport;
+mod voices;
 
 pub use self::camera::MapCamera;
 use self::car::{can_be_entered_by_ped, CAR_ENTER_SPEED, CAR_NEARLY_STOPPED};
@@ -588,6 +589,35 @@ pub struct MapRenderer {
     /// [`MapRenderer::take_electrocutions`] was called: the electrified
     /// floors of the level (`tile_spec::electrified_floor`).
     pub(in crate::renderer) electrocutions: electric::Electrocutions,
+    /// The ped voices of this tick (`sound_obj::HandlePedVoiceEvent`):
+    /// the samples the service resolved, for the game to play on the
+    /// bank of the city.
+    pub(in crate::renderer) ped_voices: Vec<voices::PedVoiceSound>,
+    /// The pending announcer line (`sound_obj::mVocals.mPendingVoice`):
+    /// one slot, overwritten by a later line; the game plays it as a
+    /// vocal WAV and clears it.
+    pub(in crate::renderer) pending_vocal: Option<u8>,
+    /// The global cooldown of the ped voices 2 and 3
+    /// (`sound_obj::Cooldown`).
+    pub(in crate::renderer) voice_cooldown_global: u8,
+    /// The local cooldown of the flee voice 1
+    /// (`sPedVoice1Cooldown`).
+    pub(in crate::renderer) voice_cooldown_1: u8,
+    /// The local cooldown of the cop bark 17 (`sCopVoice17Cooldown`).
+    pub(in crate::renderer) voice_cooldown_17: u8,
+    /// The local cooldown of the Elvis bump voice 22
+    /// (`sPedVoice22Cooldown`).
+    pub(in crate::renderer) voice_cooldown_22: u8,
+    /// The cooldown of the Elvis ambient samples
+    /// (`sElvisVoiceCooldown`).
+    pub(in crate::renderer) elvis_voice_cooldown: i32,
+    /// The ticks until the next ambient Elvis bark
+    /// (`gElvisVoiceTimer`, `Ped::PoolUpdate`).
+    pub(in crate::renderer) elvis_voice_timer: i32,
+    /// The logic ticks since the renderer was made: the frame parity
+    /// of the mugger voices and the gate of the pain voice are
+    /// measured against it.
+    pub(in crate::renderer) logic_ticks: u32,
     /// The bus stops of the level and the bus that serves them
     /// (`PublicTransport`, reG2 `Source/PublicTransport.cpp`).
     pub(in crate::renderer) transport: transport::Transport,
@@ -674,6 +704,17 @@ impl MapRenderer {
             gangs: crate::gangs::Gangs::default(),
             transport: transport::Transport::default(),
             electrocutions: Vec::new(),
+            ped_voices: Vec::new(),
+            pending_vocal: None,
+            voice_cooldown_global: 0,
+            voice_cooldown_1: 0,
+            voice_cooldown_17: 0,
+            voice_cooldown_22: 0,
+            elvis_voice_cooldown: 0,
+            elvis_voice_timer: 0,
+            // Starts well past zero, so a fresh ped's pain stamp (0)
+            // reads as long ago and the first shout is not gated.
+            logic_ticks: 1000,
             hud_font,
             tiles,
             texture_cache: TileTextureCache::new(),
@@ -2037,6 +2078,9 @@ impl MapRenderer {
             // The cop heads animate on the logic tick: the frame flips every
             // two ticks (`Hud_CopHead::UpdateHead`, `Hud.cpp:505`).
             self.cop_head_anim = self.cop_head_anim.wrapping_add(1);
+            // The logic tick counter: the pain-voice gate and the
+            // mugger voice parity are measured against it.
+            self.logic_ticks = self.logic_ticks.wrapping_add(1);
             // The shake of the cop heads while the police pursue the player
             // (`Hud_CopHead::UpdateHead`, `Hud.cpp:505`: the height of the
             // head moves with its velocity while the frame flips, and it
@@ -2280,6 +2324,10 @@ impl MapRenderer {
             // its hitch (`Car::TryHitchTrailer_442810`).
             self.try_hitch_trailers();
             self.tick_peds(gmp_map);
+            // The voices of the peds (`sound_obj::HandlePedVoiceEvent`):
+            // the events the tick set are resolved to bank samples for
+            // the game to play.
+            self.service_ped_voices(gmp_map);
             self.tick_traffic(gmp_map);
             // The cars that drove into the peds and the player
             // (`Char::HandleCarImpact_5538A0`).
@@ -2317,6 +2365,20 @@ impl MapRenderer {
             // The power-ups wear off: their timers run down with the clock
             // of the game.  The timers run while the player is in a car as
             // well.
+            // The announcer line of a death that starts this tick
+            // ("WASTED!", or "SHOCKING!" over an electrocution - the
+            // engine's single pending slot, played by `Player::Wasted`).
+            let announce = match self.player.as_ref() {
+                Some(player)
+                    if player.is_dead() && player.death_left == peds::PLAYER_DEATH_TICKS =>
+                {
+                    Some(if player.died_electrocuted { 25 } else { 29 })
+                }
+                _ => None,
+            };
+            if let Some(line) = announce {
+                self.play_voice_line(line);
+            }
             if let Some(player) = self.player.as_mut() {
                 player.powerups.tick(GAME_TICK);
                 // The grace period after the respawn wears off, too.
@@ -2538,6 +2600,15 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         script_sounds: sounds::ScriptSounds::new(),
         transport: transport::Transport::default(),
         electrocutions: Vec::new(),
+        ped_voices: Vec::new(),
+        pending_vocal: None,
+        voice_cooldown_global: 0,
+        voice_cooldown_1: 0,
+        voice_cooldown_17: 0,
+        voice_cooldown_22: 0,
+        elvis_voice_cooldown: 0,
+        elvis_voice_timer: 0,
+        logic_ticks: 1000,
         traffic_lights: Vec::new(),
         traffic_light_phase: traffic_lights::phase::NORTH_SOUTH_GREEN,
         traffic_light_timer: traffic_lights::PHASE_TIMERS[1],

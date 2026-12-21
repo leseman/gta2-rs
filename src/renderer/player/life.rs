@@ -105,6 +105,15 @@ impl Player {
         if self.powerups.is_active(PowerUp::Invulnerability) {
             return;
         }
+        // The landing voices (`Char::UpdateImmobilized`: a hard landing
+        // with the event 26, a lethal fall with the scream 27).
+        if damage > 0 {
+            if damage >= self.health {
+                self.set_voice_event(27);
+            } else {
+                self.set_voice_event(26);
+            }
+        }
         self.health = self.health.saturating_sub(damage);
         if self.health == 0 {
             self.begin_death(PedDeath::Killed, None);
@@ -137,6 +146,8 @@ impl Player {
         if self.powerups.is_active(PowerUp::Invulnerability) {
             return;
         }
+        // The drowning voice (`Char::DrownPed` event 28).
+        self.set_voice_event(28);
         self.begin_death(PedDeath::Killed, None);
     }
 
@@ -158,6 +169,10 @@ impl Player {
         if self.is_dead() || self.down.is_some() || self.shoved.is_some() || self.electrocuted > 0 {
             return;
         }
+        // The landing voice of the fall (`Char::UpdateImmobilized`
+        // event 26; the rebuild sets it at the knockdown, the engine
+        // at the landing a few ticks later).
+        self.set_voice_event(26);
         if !front {
             self.angle = (self.angle + 180.0).rem_euclid(360.0);
         }
@@ -358,6 +373,9 @@ impl Player {
     /// (`PedDeath::Charred`); every other death without a fall leaves one
     /// of the three lying poses at once.
     pub(in crate::renderer) fn begin_death(&mut self, death: PedDeath, fall: Option<bool>) {
+        // The electrocution death gets the announcer's "shocking"
+        // instead of "wasted" (`char.cpp:6227`).
+        self.died_electrocuted = death == PedDeath::Charred;
         self.health = 0;
         self.shoved = None;
         self.electrocuted = 0;
@@ -418,6 +436,7 @@ impl Player {
         self.death_left = 0;
         self.busted = false;
         self.busted_left = 0;
+        self.died_electrocuted = false;
         self.weapons.clear();
         self.powerups.clear();
         // The grace period after the respawn: the world is still dangerous

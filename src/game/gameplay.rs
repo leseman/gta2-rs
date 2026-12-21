@@ -694,6 +694,9 @@ impl GameApp {
         let mut car_burning_sounds = Vec::new();
         // The places where a character was electrocuted.
         let mut electrocutions = Vec::new();
+        // The voices of the peds and the announcer line of this tick.
+        let mut ped_voices = Vec::new();
+        let mut vocal: Option<&'static str> = None;
         // The sounds of the sound objects of the level script: every object
         // has its own loop.
         let mut script_sounds = Vec::new();
@@ -802,6 +805,8 @@ impl GameApp {
                 // The places where a character was electrocuted on the
                 // railway tracks of the level.
                 electrocutions = renderer.take_electrocutions();
+                ped_voices = renderer.take_ped_voices();
+                vocal = renderer.take_pending_vocal();
             }
         }
 
@@ -926,6 +931,18 @@ impl GameApp {
         // tiles).
         for electrocution in electrocutions {
             self.play_world_sfx_volume(WorldSfx::Electrocuted, electrocution.volume);
+        }
+
+        // The voices of the peds (`sound_obj::HandlePedVoiceEvent`):
+        // samples of the bank of the city with the loudness the
+        // renderer resolved from the distance to the player.
+        for voice in ped_voices {
+            self.play_city_entry(voice.entry, voice.volume);
+        }
+        // The announcer (`root_sound::PlayVoice`): one streamed vocal
+        // of the game ("BUSTED!", "WASTED!").
+        if let Some(name) = vocal {
+            self.play_vocal(name);
         }
 
         // The crash of the cars makes the sound of the collision: the sound

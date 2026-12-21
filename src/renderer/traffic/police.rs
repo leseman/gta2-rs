@@ -633,6 +633,13 @@ impl MapRenderer {
         ) {
             return false;
         }
+        // The cop bark when the crew acquires its target
+        // (`Threat_Reaction_AI` voice event 17 for emergency peds,
+        // `Ped.cpp:5817`).
+        let spawned = kind.member_count();
+        for ped in self.peds.iter_mut().rev().take(spawned) {
+            ped.set_voice_event(17);
+        }
         if let Some(task) = self
             .parked_cars
             .get_mut(index)
@@ -717,6 +724,8 @@ impl MapRenderer {
                 flee_from: None,
                 flee_always: false,
                 hit_by_player: false,
+                voice_event: 0,
+                voice_stamp: 0,
                 gang: None,
                 weapon: Some(kind.weapon()),
                 fire_timer: 0,
@@ -736,6 +745,7 @@ impl MapRenderer {
     /// all); the jail card and the lives of the engine are not in the
     /// rebuild either.
     pub(in crate::renderer) fn bust_player(&mut self, front: bool) {
+        let now = self.logic_ticks;
         {
             let Some(player) = self.player.as_mut() else {
                 return;
@@ -743,8 +753,14 @@ impl MapRenderer {
             if player.is_dead() || player.is_busted() || player.is_down() {
                 return;
             }
+            // The pain shout of the punch, rate limited
+            // (`Ped.cpp:9614`).
+            player.trigger_voice_event_rate_limited(now);
             player.begin_busted(front);
         }
+        // The announcer: "BUSTED!" (`voice_line::busted_17`, played by
+        // `Player::Busted`).
+        self.play_voice_line(17);
         self.wanted_points = 0;
         self.wanted_level = 0;
         self.wanted_cooldown = 0;
@@ -1626,6 +1642,8 @@ impl MapRenderer {
             flee_from: None,
             flee_always: false,
             hit_by_player: false,
+            voice_event: 0,
+            voice_stamp: 0,
             gang: None,
             weapon: Some(weapon.index()),
             fire_timer: 0,

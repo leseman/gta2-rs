@@ -257,6 +257,9 @@ impl MapRenderer {
                 let health_before = ped.health;
                 // The blame of the hit (see `hit_by_player`).
                 ped.hit_by_player = true;
+                // The pain shout of the victim, rate limited
+                // (`Ped::TriggerVoiceEventRateLimited`).
+                ped.trigger_voice_event_rate_limited(self.logic_ticks);
                 ped.take_damage(20, PedDeath::Killed, Some(true), &mut self.ped_rng);
                 if ped.dead_timer == 0
                     && ped.knockdown.is_none()

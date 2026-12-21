@@ -226,6 +226,17 @@ pub struct Player {
     /// The ticks the arrested player stays down before the restart takes
     /// him (`Player::Busted`: `mDeathCountdown = 70`).
     pub(super) busted_left: u32,
+    /// The pending voice of the player ped (`Ped::mVoiceEvent`): only
+    /// the special action (20), the pain (25) and the fall/drown
+    /// voices (26/27/28) are handled for the player.
+    pub(super) voice_event: u8,
+    /// The logic tick of the last pain shout of the player
+    /// (`Ped::mLastVoiceRng`).
+    pub(super) voice_stamp: u32,
+    /// Whether the current death is an electrocution
+    /// (`PedDeath::Charred`): the announcer says "shocking" over it
+    /// instead of "wasted" (`char.cpp:6227`).
+    pub(super) died_electrocuted: bool,
     /// The random of the poses of the deaths and the knockdowns.
     pub(super) rng: crate::renderer::peds::PedRng,
     /// The current animation state.
@@ -404,6 +415,9 @@ impl Player {
             death_left: 0,
             busted: false,
             busted_left: 0,
+            voice_event: 0,
+            voice_stamp: 0,
+            died_electrocuted: false,
             rng: crate::renderer::peds::PedRng(0x2545_F491),
             anim: PlayerAnim::Standing(FrameAnim::new()),
             draw: PlayerDraw::Standing { frame: 0 },

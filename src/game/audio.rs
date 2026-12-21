@@ -1217,6 +1217,17 @@ impl GameApp {
         self.play_city_sound(bank, sound.entry(), volume);
     }
 
+    /// Play a sample of the bank of the city by its entry number, with
+    /// the loudness of the engine: the ped voices
+    /// (`sound_obj::HandlePedVoiceEvent` resolves its events to bank
+    /// entries directly).
+    pub(super) fn play_city_entry(&self, entry: usize, volume: u8) {
+        let Some(bank) = self.current_map.sound_bank() else {
+            return;
+        };
+        self.play_city_sound(bank, entry, volume);
+    }
+
     /// Play a sound of the bank of the city with the loudness of the engine.
     ///
     /// The loudness of the engine is a number from 0 to 63; the sound of the
