@@ -2180,6 +2180,50 @@ fn the_flee_voice_follows_the_threat() {
     assert_eq!(renderer.peds[0].voice_event, 1, "a car threat is voice 1");
 }
 
+/// A panicking ped runs around a car that blocks its way out instead of
+/// jittering on the spot: the flee picks the first open way near the way
+/// out of the threat, it does not re-aim into the obstacle every tick and
+/// overwrite the veer of the walk (the stuck panic).
+#[test]
+fn a_panicking_ped_runs_around_a_car() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer();
+    // The camera centres on the player (`set_player`), so the player stands
+    // beside the action to keep the ped on screen (an offscreen ped is
+    // despawned after 40 ticks).
+    renderer.set_player(130.0, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A ped with a shot to its south: it runs north, away.
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    renderer.add_threat(128.5, 131.0, 3);
+    // A car parks right in the way north, between the ped and its way out.
+    let car = test_car(128.5, 127.2, 0.45, 0.45);
+    renderer.parked_cars.push(car);
+
+    // The ped notices the shot and starts to flee.
+    renderer.tick_peds(&map);
+    assert!(
+        renderer.peds[0].flee_from.is_some(),
+        "the ped fled the shot"
+    );
+
+    // The ped runs around the car: it slides along its side and clears the
+    // corner, so it moves aside (its x leaves the car's line) instead of
+    // jittering on the spot against it.  A ped that re-aims into the car
+    // every tick never leaves the car's line.
+    for _ in 0..60 {
+        renderer.tick_peds(&map);
+        assert!(!renderer.peds.is_empty(), "the ped was not despawned");
+    }
+    let ped = &renderer.peds[0];
+    let aside = (ped.x - 128.5).abs();
+    assert!(
+        aside > 0.3,
+        "the ped ran around the car (it moved {aside:.2} aside) instead of \
+         jittering on the spot against it"
+    );
+}
+
 /// The ped the player punched flees him (`Ped::ReactToAttacker_465B20`:
 /// the runner gets the flee objective regardless of distance).
 #[test]

@@ -2876,7 +2876,33 @@ impl MapRenderer {
                     ped.threat_flee = false;
                 } else {
                     ped.state = 4; // the run
-                    ped.angle = angle_between((cx, cy), (ped.x, ped.y));
+                                   // Run away from the threat - and around whatever stands
+                                   // in the way: the direct way first, then to a side,
+                                   // until a way is open.  The old code re-aimed straight
+                                   // at the threat's opposite every tick and overwrote the
+                                   // veer of the walk below, so a ped with a wall behind it
+                                   // was reset into the wall over and over and jittered on
+                                   // the spot instead of running away.  The candidates stay
+                                   // within a right angle of the way out, so the ped never
+                                   // runs back toward the threat.
+                    let away = angle_between((cx, cy), (ped.x, ped.y));
+                    let step = ped_speed(4);
+                    let mut chosen = away;
+                    for offset in [0.0, 90.0, -90.0, 45.0, -45.0] {
+                        let candidate = away + offset;
+                        let (sin, cos) = candidate.to_radians().sin_cos();
+                        let nx = ped.x + sin * step;
+                        let ny = ped.y + cos * step;
+                        let ahead_x = nx + sin * PED_WALL_PADDING;
+                        let ahead_y = ny + cos * PED_WALL_PADDING;
+                        let open = !map.wall_blocks_move(ped.x, ped.y, ahead_x, ahead_y, ped.z)
+                            && cars_block_move_index(&self.parked_cars, nx, ny, ped.z).is_none();
+                        if open {
+                            chosen = candidate;
+                            break;
+                        }
+                    }
+                    ped.angle = chosen;
                     // The fleeing ped does not choose a new behaviour while
                     // it runs away.
                     ped.timer = PED_FLEE_TICKS;
@@ -2895,13 +2921,16 @@ impl MapRenderer {
             // the ped by up to 45 degrees, which makes it wander instead of
             // walking in a straight line.  The jitter alternates direction so
             // the ped does not spiral off in one direction.  A ped that
-            // hunts the player walks straight at him.
+            // hunts the player walks straight at him, and a ped that runs
+            // away keeps its way out (the engine's flee pathfinds, it does
+            // not wander).
             if !repelled
                 && !chasing
                 && !crew_active
                 && !elvis_active
                 && !thief_active
                 && !mugger_active
+                && ped.flee_from.is_none()
                 && self.ped_rng.int(32) > 22
             {
                 let mut jitter = (self.ped_rng.int(16) as f32 - 8.0) * 45.0 / 8.0;
