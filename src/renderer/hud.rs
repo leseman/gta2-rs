@@ -287,9 +287,10 @@ impl MapRenderer {
     /// sprites 14 and 15** of the style file - the engine's `user_6` type
     /// (`Hud.cpp:561`, `GetSpriteTrueIndex(user_6, 14)`) - and the frame
     /// flips every two ticks (`Hud_CopHead::UpdateHead`, `Hud.cpp:505`).
-    /// While the police pursue the player the heads shake (`mHeight`
-    /// oscillates between -4 and +4); the pursuit turns that on in phase 2,
-    /// so for now the heads only animate.
+    /// While the police pursue the player the heads shake: their height
+    /// (`mHeight`) oscillates between -4 and +4 pixels while the frame
+    /// flips (`Hud.cpp:520`; `Police::IsBeingPursued_56F800` decides
+    /// whether they shake, `Hud.cpp:539`).
     fn draw_cop_heads(&mut self, painter: &egui::Painter, screen: egui::Rect) {
         let level = usize::from(self.wanted_level);
         if level == 0 {
@@ -339,10 +340,12 @@ impl MapRenderer {
         if width == 0.0 || height == 0.0 {
             return;
         }
-        // Centred at the top of the screen, the heads side by side.
+        // Centred at the top of the screen, the heads side by side.  The
+        // shake of the pursuit moves them up and down
+        // (`y_base + mHeight`, `Hud.cpp:561`).
         let total = width * level as f32;
         let left = screen.center().x - total / 2.0;
-        let top = screen.top() + 4.0;
+        let top = screen.top() + 4.0 + self.cop_head_shake as f32;
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         for i in 0..level {
             let rect = egui::Rect::from_min_size(

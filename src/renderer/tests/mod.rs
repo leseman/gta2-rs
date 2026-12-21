@@ -13,6 +13,8 @@
 //! * `electric.rs` - the floors that kill: the railway tracks and the water.
 //! * `hud.rs` - the head up display and the look of the player.
 //! * `peds.rs` - the peds of the streets.
+//! * `police.rs` - the pursuit of the police: the dispatch of the crews,
+//!   the chase and the cop heads.
 //! * `cars.rs` - the cars: the driving, the damage, the fire and the wreck.
 //! * `skid.rs` - the skid marks of the cars that slide.
 //! * `sounds.rs` - the sound objects of the level script.
@@ -41,6 +43,7 @@ mod jump;
 mod mesh;
 mod peds;
 mod player;
+mod police;
 mod skid;
 mod sounds;
 mod traffic;

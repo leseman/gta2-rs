@@ -20,6 +20,7 @@
 pub(in crate::renderer) mod ai;
 pub(in crate::renderer) mod arrows;
 pub(in crate::renderer) mod drive;
+pub(in crate::renderer) mod police;
 pub(in crate::renderer) mod route;
 pub(in crate::renderer) mod spawn;
 
@@ -204,6 +205,29 @@ pub(super) struct TrafficState {
     /// junction and then south in the same junction, so that they drive
     /// back the way they came.
     pub(super) junction_entry: Option<(u16, u8)>,
+    /// The chase task of a police crew that pursues the criminal
+    /// (`Car::mpChaseTask`, `CarAI::UpdateChase_44E0C0`).
+    ///
+    /// A car with a pursuit task is a police crew of the wanted level: it
+    /// drives to the place of its task instead of following the road
+    /// (`traffic/ai.rs`, the pursuit of the police, `traffic/police.rs`).
+    pub(super) pursuit: Option<PursuitTask>,
+}
+
+/// The chase task of a pursuing police car (`CarChaseTask`, reG2
+/// `Source/Car_3C.hpp`).
+///
+/// The engine's chase task holds the ped the car chases
+/// (`mpTargetPed`) and the state of the chase
+/// (`CarAI::UpdateChase_44E0C0` reads the current position of the ped);
+/// the rebuild keeps the place the car drives to, which the police service
+/// updates every tick (`traffic/police.rs`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PursuitTask {
+    /// The place the car drives to: the position of the criminal while the
+    /// crews track him (`PoliceCrew::CanTrackCriminal_572210`), the last
+    /// place they saw him after that.
+    pub(super) target: (f32, f32, f32),
 }
 
 impl TrafficState {
@@ -238,6 +262,7 @@ impl TrafficState {
             route_idx: -1,
             route_pos: 0,
             junction_entry: None,
+            pursuit: None,
         }
     }
 }
@@ -302,6 +327,11 @@ pub(super) enum CarKind {
     /// `car_kind::proto_recycled_2`: a traffic car the player took away
     /// from its driver.
     ProtoRecycled,
+    /// `car_kind::police_6`: a police unit of the pursuit
+    /// (`CarManager::CanAllocateCarOfKind`, reG2 `Source/Car.cpp:1731`:
+    /// the police units have their own counter, `mUnitCars`, and they do
+    /// not count against the traffic).
+    PoliceUnit,
 }
 
 /// A parked car placed by the level script.
@@ -1294,6 +1324,10 @@ impl MapRenderer {
         // `CarManager::mSpawnBlock` counts down independently of whether a
         // car can be placed.
         self.spawn_block = self.spawn_block.saturating_sub(1);
+        // `Police::Service_570270` (reG2 `Source/Police.cpp:819`): the
+        // pursuit of the police runs before the traffic moves, so a crew
+        // that spawns this tick drives this tick.
+        self.service_police(map);
         // The movement always runs first: a successful spawn or a full cap
         // never keeps the cars that are already there from moving.
         self.move_traffic(map);

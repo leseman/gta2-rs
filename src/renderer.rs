@@ -83,6 +83,7 @@ use self::powerups::POWERUP_DURATION;
 pub use self::powerups::{PowerUp, PowerUps};
 use self::skid::SkidMarks;
 pub(crate) use self::sounds::ScriptSoundOfTick;
+use self::traffic::police::PolicePursuit;
 use self::traffic::{CarKind, ParkedCarSprite, TrafficModels};
 
 /// The engine's angle convention (`Ang16`).
@@ -424,9 +425,22 @@ pub struct MapRenderer {
     /// The animation counter of the cop heads: the frame flips every two
     /// ticks (`Hud_CopHead::UpdateHead`, `Hud.cpp:505`).
     pub(in crate::renderer) cop_head_anim: u32,
+    /// The shake of the cop heads while the police pursue the player
+    /// (`Hud_CopHead::mHeight`, `Hud.cpp:520`): it oscillates between -4
+    /// and +4 pixels while the frame flips, and it is 0 when the player is
+    /// not pursued (`Police::IsBeingPursued_56F800`).
+    pub(in crate::renderer) cop_head_shake: i32,
+    /// The direction of the shake of the cop heads: -1 = up, 1 = down
+    /// (`Hud_CopHead::mVelocity`, `Hud.cpp:521`).
+    pub(in crate::renderer) cop_head_velocity: i32,
     /// The two frames of the cop head (`Hud.cpp:561`: the user sprite 14
     /// and 15 of the style file), decoded and uploaded once.
     pub(in crate::renderer) cop_head_icons: [Option<WeaponIcon>; 2],
+    /// The pursuit of the police after the player
+    /// (`PolicePursuitTarget`, reG2 `Source/Police_38.hpp:99`); it is
+    /// `None` while the player is not wanted
+    /// (`Police::RegisterCriminal_56F940` / `pursuit_state::ended_4`).
+    pub(in crate::renderer) police_pursuit: Option<PolicePursuit>,
     /// `CarManager::mSpawnBlock`: ticks in which no traffic car may appear.
     pub(in crate::renderer) spawn_block: u32,
     /// The RNG stream of the traffic (`TrafficSpawner`).
@@ -699,7 +713,10 @@ impl MapRenderer {
             wanted_points: 0,
             wanted_cooldown: 0,
             cop_head_anim: 0,
+            cop_head_shake: 0,
+            cop_head_velocity: -1,
             cop_head_icons: [None, None],
+            police_pursuit: None,
             spawn_block: 0,
             traffic_rng: PedRng(0x7F4A_7C15),
             removed_car_indices: Vec::new(),
@@ -2009,6 +2026,23 @@ impl MapRenderer {
             // The cop heads animate on the logic tick: the frame flips every
             // two ticks (`Hud_CopHead::UpdateHead`, `Hud.cpp:505`).
             self.cop_head_anim = self.cop_head_anim.wrapping_add(1);
+            // The shake of the cop heads while the police pursue the player
+            // (`Hud_CopHead::UpdateHead`, `Hud.cpp:505`: the height of the
+            // head moves with its velocity while the frame flips, and it
+            // turns between -4 and +4; `Police::IsBeingPursued_56F800`
+            // decides whether the heads shake).
+            if self.is_being_pursued() {
+                if self.cop_head_anim % 2 == 0 {
+                    self.cop_head_shake += self.cop_head_velocity;
+                    if self.cop_head_shake == -4 {
+                        self.cop_head_velocity = 1;
+                    } else if self.cop_head_shake == 4 {
+                        self.cop_head_velocity = -1;
+                    }
+                }
+            } else {
+                self.cop_head_shake = 0;
+            }
             // The wanted level cools down: 900 ticks (30 s) without a new
             // crime clear it again (`Police.cpp:584`, the engine's
             // `mWantedTimer >= 900` cool-down).  A new crime restarts the
@@ -2452,7 +2486,10 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         wanted_points: 0,
         wanted_cooldown: 0,
         cop_head_anim: 0,
+        cop_head_shake: 0,
+        cop_head_velocity: -1,
         cop_head_icons: [None, None],
+        police_pursuit: None,
         spawn_block: 0,
         traffic_rng: PedRng(0x7F4A_7C15),
         removed_car_indices: Vec::new(),

@@ -190,15 +190,22 @@ impl MapRenderer {
             // its own rule (`PublicTransport::BusesService_5793A0`, nobody
             // has seen it for two hundred ticks), and it is the bus of the
             // level while `PublicTransport::mBus` points at it.
+            //
+            // A pursuing police car is not gone either, however far behind
+            // the criminal it falls: the crews of the engine despawn by
+            // their own rules off the screen
+            // (`PoliceCrew::TryDespawnOffscreenCrew`), not by the distance
+            // of the traffic.  **A rebuild simplification**: the car is
+            // exempt while its pursuit task is set; a car that is stuck is
+            // given up by the pursuit AI instead (see `traffic/ai.rs`).
             if let Some((px, py)) = player {
                 let car = &parked_cars[index];
                 let dist = ((car.x - px).powi(2) + (car.y - py).powi(2)).sqrt();
+                let out_of_bounds =
+                    !(0.0..=255.0).contains(&car.x) || !(0.0..=255.0).contains(&car.y);
                 if transport.car_index() != Some(index)
-                    && (dist > TRAFFIC_DESPAWN_DISTANCE
-                        || car.x < 0.0
-                        || car.x > 255.0
-                        || car.y < 0.0
-                        || car.y > 255.0)
+                    && (out_of_bounds
+                        || (traffic.pursuit.is_none() && dist > TRAFFIC_DESPAWN_DISTANCE))
                 {
                     parked_cars[index].traffic = Some(traffic);
                     gone.push(index);
