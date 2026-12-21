@@ -754,6 +754,14 @@ pub(super) struct Ped {
     /// here and the tick walks the ped to the platform, and to the door
     /// of the coach while the train takes its passengers in.
     pub(super) train_station: Option<usize>,
+    /// The spot a roadblock guard stands at
+    /// (`objectives_enum::guard_spot_24`, `Police::SpawnRoadblockGuard_56F5C0`).
+    ///
+    /// A guard walks back to his spot when he is pushed off it and stands
+    /// there; the police service removes him with his roadblock.  The
+    /// shooting and the arrest of the guard come with the police on foot
+    /// (phase 4, the notes §39).
+    pub(super) guard_spot: Option<(f32, f32)>,
     /// The shock of the ped (`Ped::mShockCounter`).
     ///
     /// Three a tick on an electrified floor, five a tick from the
@@ -1957,10 +1965,13 @@ impl MapRenderer {
             }
             // A customer of the bus walks to its stop and waits there
             // (`Ped::EnterPublicTransport_45EE70`, the objective
-            // `enter_bus_30`), and a customer of the train to its platform
-            // (`wait_for_train_29`): neither chooses a new behaviour while
-            // it waits.
-            let waiting_target = if let Some(stop_index) = ped.bus_stop {
+            // `enter_bus_30`), a customer of the train to its platform
+            // (`wait_for_train_29`), and a roadblock guard to his spot
+            // (`guard_spot_24`, `Police::SpawnRoadblockGuard_56F5C0`):
+            // none of them chooses a new behaviour while it waits.
+            let waiting_target = if let Some(spot) = ped.guard_spot {
+                Some(spot)
+            } else if let Some(stop_index) = ped.bus_stop {
                 Some(self.transport.stops()[stop_index].waiting_place())
             } else if let Some(station_index) = ped.train_station {
                 let station = &self.transport.train_stations()[station_index];
@@ -2346,8 +2357,14 @@ impl MapRenderer {
                 ped.offscreen += 1;
             }
         }
+        // A roadblock guard is a special ped of the police service
+        // (`Police::SpawnRoadblockGuard_56F5C0`), not a dummy of the
+        // street: he stays at his spot however long the roadblock stands
+        // unseen, and the police service removes him with it.
         self.peds.retain(|ped| {
-            ped.dead_timer > 0 || (ped.health > 0 && ped.offscreen < PED_OFFSCREEN_DESPAWN)
+            ped.dead_timer > 0
+                || ((ped.guard_spot.is_some() || ped.offscreen < PED_OFFSCREEN_DESPAWN)
+                    && ped.health > 0)
         });
     }
 
@@ -2623,6 +2640,7 @@ impl MapRenderer {
             on_fire: false,
             bus_stop: None,
             train_station: None,
+            guard_spot: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -2698,6 +2716,7 @@ impl MapRenderer {
             on_fire: false,
             bus_stop: None,
             train_station: None,
+            guard_spot: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -2747,6 +2766,7 @@ impl MapRenderer {
             on_fire: false,
             bus_stop: None,
             train_station: None,
+            guard_spot: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -2780,6 +2800,7 @@ impl MapRenderer {
                 on_fire: false,
                 bus_stop: None,
                 train_station: None,
+                guard_spot: None,
                 dead_timer: 0,
                 corpse: None,
                 knockdown: None,

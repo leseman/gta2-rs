@@ -37,17 +37,27 @@
 //! (`Police::IsBeingPursued_56F800`: crews are on the way and the pursuit
 //! is active or the timer runs; `Hud.cpp:539`).
 //!
+//! **The escalation** (the notes §39): the star count asks for the crews of
+//! [`crew_targets`] - the police crews, plus a SWAT crew at the fourth
+//! star; at the FBI and army levels the lower crews are dismissed
+//! (`PoliceCrew::RemoveFromPursuit`) and the FBI and army crews come
+//! instead.  From the third star the traffic spawner also rolls the
+//! roadblocks of the police (`Police::TryBeginRoadblock_577320`): cars
+//! parked across the road with barriers and guards
+//! (`PoliceRoadblock::CreateRoadblock_575FF0`), taken away when nobody
+//! sees them for 200 ticks (`PoliceRoadblock::Update_5757B0`).
+//!
 //! **The rebuild keeps the state machine of the engine, not its crews**:
 //! the crews of the engine are peds with objectives that find their own
 //! way to the criminal; the rebuild marks the police cars themselves with
 //! a [`PursuitTask`] and lets the traffic AI drive them
-//! (`traffic/ai.rs`).  The crew peds, the roadblocks and the escalation to
-//! SWAT, FBI and army crews come with the later phases (the notes §39).
+//! (`traffic/ai.rs`).  The crew peds on foot - their shooting and the
+//! arrest - come with phase 4 (the notes §39).
 
 use super::arrows::*;
 use super::spawn::{
     rect_blocked_by_map, rect_overlaps_cars, rect_overlaps_peds, rect_overlaps_zone,
-    rect_visible_to_view, SpawnRect, POLICE_CAR_MODEL, SPAWN_BLOCKED_ZONE_TYPE,
+    rect_visible_to_view, SpawnRect, SPAWN_BLOCKED_ZONE_TYPE,
 };
 use super::*;
 
@@ -142,12 +152,10 @@ pub(in crate::renderer) struct PolicePursuit {
     /// `PolicePursuitTarget::mX/mY/mZ`: the last place the crews saw the
     /// criminal.
     pub(in crate::renderer) last_seen: (f32, f32, f32),
-    /// `PolicePursuitTarget::mTargetPoliceCrews`: the crews the star count
-    /// asks for.
-    pub(in crate::renderer) target_crews: u8,
     /// The crew that is on its way: the countdown of its
-    /// `EmergencyCrew::mSpawnDelay` (`None` = no crew pending).
-    pub(in crate::renderer) pending: Option<u32>,
+    /// `EmergencyCrew::mSpawnDelay` and the kind of the crew
+    /// (`None` = no crew pending).
+    pub(in crate::renderer) pending: Option<(u32, CrewKind)>,
     /// `PolicePursuitTarget::mCrewGaveUp`: the crews of this search gave
     /// up (`Police.cpp:758`).
     pub(in crate::renderer) gave_up: bool,
@@ -162,10 +170,32 @@ impl PolicePursuit {
             state: PursuitState::Idle,
             timer: 0,
             last_seen: at,
-            target_crews: 0,
             pending: None,
             gave_up: false,
         }
+    }
+}
+
+/// The crews the star count asks for, per kind
+/// (`[police, swat, fbi, army]`, `Police::UpdatePursuitTargets_56FBD0`,
+/// reG2 `Source/Police.cpp:491`).
+///
+/// Police 1 asks for one police crew, police 2 and 3 for two
+/// (`mTargetPoliceCrews`, `Police.cpp:503` and `:519`); the SWAT keeps the
+/// two police crews and adds one SWAT crew (`Police.cpp:542`, the dispatch
+/// at `:672`); the FBI dismisses the police and SWAT crews and comes with
+/// two crews of its own (`mMaxPoliceCars = 2` while `mNumFbiCrews <= 1`,
+/// `Police.cpp:557`); the army dismisses everyone else
+/// (`Police.cpp:567` and `:699`) - the rebuild asks for two army crews,
+/// like the FBI.
+pub(in crate::renderer) fn crew_targets(stars: u8) -> [u8; 4] {
+    match stars {
+        0 => [0, 0, 0, 0],
+        1 => [1, 0, 0, 0],
+        2 | 3 => [2, 0, 0, 0],
+        4 => [2, 1, 0, 0],
+        5 => [0, 0, 2, 0],
+        _ => [0, 0, 0, 2],
     }
 }
 
@@ -209,15 +239,18 @@ impl MapRenderer {
         };
 
         // `Police::UpdatePursuitTargets_56FBD0`: the star count of the
-        // criminal sets the crews the pursuit asks for - police 1 sends one
-        // crew, police 2 and 3 send two.  The SWAT, FBI and army crews of
-        // the higher star counts come with the escalation (phase 3, the
-        // notes §39).
-        pursuit.target_crews = match self.wanted_star_count() {
-            0 => 0,
-            1 => 1,
-            _ => 2,
-        };
+        // criminal sets the crews the pursuit asks for (see
+        // [`crew_targets`]), and the crews it no longer asks for are
+        // dismissed - the FBI dismisses the police and SWAT crews
+        // (`Police.cpp:685`), the army everyone else (`Police.cpp:699`),
+        // and a pursuit that asks for fewer police crews dismisses the
+        // excess (`Police.cpp:715`).
+        //
+        // **A rebuild difference**: the engine dismisses in the
+        // `active_3` case only; the rebuild dismisses whenever the star
+        // count changes, whatever the state of the pursuit.
+        let targets = crew_targets(self.wanted_star_count());
+        self.dismiss_outranked_crews(targets);
 
         // `Police::UpdateFirstPursuitTimer_56FA40`: the timer counts down
         // every tick.
@@ -261,11 +294,14 @@ impl MapRenderer {
         // The crew that is on its way (`EmergencyCrew::Service_5CC480`:
         // `mSpawnDelay` counts down before the car spawns).
         let mut crews = self.pursuing_car_count();
-        if let Some(delay) = pursuit.pending.as_mut() {
+        if let Some((delay, kind)) = pursuit.pending.as_mut() {
             *delay = delay.saturating_sub(1);
             if *delay == 0 {
+                let kind = *kind;
                 pursuit.pending = None;
-                if self.dispatch_police_car(map, pursuit.last_seen) {
+                // The kind is only dispatched while the star count still
+                // asks for it.
+                if targets[kind.idx()] > 0 && self.dispatch_crew_car(map, pursuit.last_seen, kind) {
                     crews += 1;
                 }
             }
@@ -280,12 +316,16 @@ impl MapRenderer {
                     // Crews are already after the criminal (a traffic car
                     // that became one, or a crew that spawned this tick).
                     pursuit.state = PursuitState::Active;
-                } else if pursuit.pending.is_none() && pursuit.target_crews > 0 {
-                    // `sDispatchCrewSpawnDelay = 200` for the first crew.
-                    // The dispatch only happens above the first star
-                    // (`Police.cpp:612`: `if (mWantedLevel > 0)`).
-                    pursuit.pending = Some(DISPATCH_DELAY_FIRST);
-                    pursuit.state = PursuitState::Responding;
+                } else if pursuit.pending.is_none() {
+                    if let Some(kind) = self.next_crew_kind(targets) {
+                        // `sDispatchCrewSpawnDelay = 200` for the first
+                        // crew.  The dispatch only happens above the
+                        // first star (`Police.cpp:612`:
+                        // `if (mWantedLevel > 0)` - `crew_targets` asks
+                        // for nobody at no stars).
+                        pursuit.pending = Some((DISPATCH_DELAY_FIRST, kind));
+                        pursuit.state = PursuitState::Responding;
+                    }
                 }
             }
             PursuitState::Responding => {
@@ -302,12 +342,13 @@ impl MapRenderer {
             PursuitState::Active => {
                 pursuit.gave_up = false;
                 // `Police.cpp:648`: the pursuit sends more crews while the
-                // star count asks for them (`sDispatchCrewSpawnDelay = 50`).
-                let on_the_way = usize::from(pursuit.pending.is_some());
-                if crews + on_the_way < usize::from(pursuit.target_crews)
-                    && pursuit.pending.is_none()
-                {
-                    pursuit.pending = Some(DISPATCH_DELAY_MORE);
+                // star count asks for them - the police crews first, then
+                // the SWAT (`Police.cpp:664` and `:672`) -
+                // (`sDispatchCrewSpawnDelay = 50`).
+                if pursuit.pending.is_none() {
+                    if let Some(kind) = self.next_crew_kind(targets) {
+                        pursuit.pending = Some((DISPATCH_DELAY_MORE, kind));
+                    }
                 }
                 // `Police::UpdateFirstPursuitTimer_56FA40`: the pursuit
                 // turns to searching when the timer runs out.
@@ -340,10 +381,12 @@ impl MapRenderer {
                     // the delay of the first crew.
                     pursuit.gave_up = false;
                     pursuit.state = PursuitState::Idle;
-                } else if crews == 0 && pursuit.pending.is_none() && pursuit.target_crews > 0 {
+                } else if crews == 0 && pursuit.pending.is_none() {
                     // `Police.cpp:764`: no crew is searching and no
                     // police car is on the way: a new one is dispatched.
-                    pursuit.pending = Some(DISPATCH_DELAY_FIRST);
+                    if let Some(kind) = self.next_crew_kind(targets) {
+                        pursuit.pending = Some((DISPATCH_DELAY_FIRST, kind));
+                    }
                 }
             }
         }
@@ -381,6 +424,67 @@ impl MapRenderer {
             .count()
     }
 
+    /// The crews of every kind that chase the criminal right now
+    /// (`[police, swat, fbi, army]`, the counters
+    /// `PolicePursuitTarget::mNumPoliceCrews` and following).
+    pub(in crate::renderer) fn crew_counts(&self) -> [usize; 4] {
+        let mut counts = [0usize; 4];
+        for car in self.parked_cars.iter() {
+            if let Some(task) = car.traffic.as_ref().and_then(|traffic| traffic.pursuit) {
+                counts[task.crew.idx()] += 1;
+            }
+        }
+        counts
+    }
+
+    /// The kind of the next crew the star count asks for, in the order of
+    /// the engine's dispatch (the police first, then the SWAT,
+    /// `Police.cpp:664` and `:672`).
+    ///
+    /// **A rebuild difference**: the FBI and army crews of the engine come
+    /// from the traffic spawner and join the pursuit when they see the
+    /// criminal (`Car.cpp:7503`, `Police::TryAssignCarCrewToCriminal_5706E0`);
+    /// the rebuild dispatches them like the police crews, because the
+    /// patrol assignment comes with the police on foot (phase 4).
+    fn next_crew_kind(&self, targets: [u8; 4]) -> Option<CrewKind> {
+        let counts = self.crew_counts();
+        [
+            CrewKind::Police,
+            CrewKind::Swat,
+            CrewKind::Fbi,
+            CrewKind::Army,
+        ]
+        .into_iter()
+        .find(|kind| counts[kind.idx()] < usize::from(targets[kind.idx()]))
+    }
+
+    /// Dismiss the crews the star count no longer asks for
+    /// (`PoliceCrew::RemoveFromPursuit`, reG2 `Source/Police_38.cpp:95`):
+    /// the FBI dismisses the police and SWAT crews (`Police.cpp:685`),
+    /// the army everyone else (`Police.cpp:699`), and a lower star count
+    /// dismisses the excess police crews (`Police.cpp:715`).
+    ///
+    /// The rebuild clears the pursuit task of the dismissed cars and
+    /// gives them back to the traffic; the engine marks them for despawn
+    /// (`Police::DespawnCrewInCar_56F6D0`).
+    fn dismiss_outranked_crews(&mut self, targets: [u8; 4]) {
+        let mut kept = [0usize; 4];
+        for car in self.parked_cars.iter_mut() {
+            let Some(traffic) = car.traffic.as_mut() else {
+                continue;
+            };
+            let Some(task) = traffic.pursuit else {
+                continue;
+            };
+            if kept[task.crew.idx()] < usize::from(targets[task.crew.idx()]) {
+                kept[task.crew.idx()] += 1;
+            } else {
+                traffic.pursuit = None;
+                car.kind = CarKind::Recycled;
+            }
+        }
+    }
+
     /// The crews leave their cars: the pursuit is cleared from every car
     /// (`Police::DespawnCrewInCar_56F6D0` marks the cars of the crew for
     /// despawn; the rebuild lets the traffic drive them off and recycle
@@ -388,7 +492,9 @@ impl MapRenderer {
     fn release_pursuit_crews(&mut self) {
         for car in self.parked_cars.iter_mut() {
             if let Some(traffic) = car.traffic.as_mut() {
-                traffic.pursuit = None;
+                if traffic.pursuit.take().is_some() {
+                    car.kind = CarKind::Recycled;
+                }
             }
         }
     }
@@ -416,20 +522,25 @@ impl MapRenderer {
         })
     }
 
-    /// Send a police crew after the criminal
+    /// Send a crew of the given kind after the criminal
     /// (`Police::DispatchNewCrewToPursuit_56FAA0` +
     /// `EmergencyCrew::Service_5CC480`).
     ///
     /// The engine looks for a road tile near the last place the crews saw
     /// the criminal (`PathFinder::FindNearbyTileMatchingSlopeType`,
-    /// `Police.cpp:426`) and spawns a `COPCAR` on it, off the screen
-    /// (`CarManager::SpawnCarAtRoadDirection_444D20` checks the green
+    /// `Police.cpp:426`) and spawns the car of the crew on it, off the
+    /// screen (`CarManager::SpawnCarAtRoadDirection_444D20` checks the green
     /// arrow of the tile and calls `SpawnCarOnRoadNetwork_444A70`, which
     /// spawns the car on a route that leaves the screen).  The rebuild
     /// walks the rings of tiles around the last seen place and takes the
     /// first flat road whose tile carries a green arrow and whose
     /// rectangle is off the screen and free.
-    fn dispatch_police_car(&mut self, map: &GmpMap, last_seen: (f32, f32, f32)) -> bool {
+    fn dispatch_crew_car(
+        &mut self,
+        map: &GmpMap,
+        last_seen: (f32, f32, f32),
+        kind: CrewKind,
+    ) -> bool {
         // `CarManager::CanAllocateCarOfKind(car_kind::police_6)`: at most
         // six police units at once (`mUnitCars < 6`, reG2
         // `Source/Car.cpp:1731`).
@@ -465,7 +576,7 @@ impl MapRenderer {
                 // the car decides how big it is; without a style file the
                 // rebuild falls back to a placeholder footprint, like the
                 // traffic spawner (`spawn_at`).
-                let car_info = self.car_info_of(POLICE_CAR_MODEL);
+                let car_info = self.car_info_of(kind.car_model() as u8);
                 let (mut half_w, mut half_h) = car_info
                     .as_ref()
                     .map(|c| (c.w as f32 / 128.0, c.h as f32 / 128.0))
@@ -495,36 +606,45 @@ impl MapRenderer {
                 {
                     continue;
                 }
-                self.spawn_police_car(spawn_x, spawn_y, z, direction, last_seen);
+                self.spawn_crew_car(spawn_x, spawn_y, z, direction, last_seen, kind);
                 return true;
             }
         }
         false
     }
 
-    /// The `COPCAR` of a dispatched crew
+    /// The car of a dispatched crew
     /// (`EmergencyCrew::Service_5CC480`:
-    /// `CarManager::SpawnCarAtRoadDirection(car_model_enum::COPCAR, ...)`).
+    /// `CarManager::SpawnCarAtRoadDirection(car_model_enum::COPCAR, ...)`
+    /// for the police, `car_model_enum::SWATVAN` for the SWAT).
     ///
     /// The car is a traffic car with a [`PursuitTask`]: the traffic AI
     /// drives it (`traffic/ai.rs`), the physics and the collisions are the
     /// ones of every other car.  Its emergency lights are on
     /// (`Police::TryAssignCarCrewToCriminal_5706E0` switches them on,
-    /// `Car::ActivateEmergencyLights_43C920`).
-    fn spawn_police_car(&mut self, x: f32, y: f32, z: f32, direction: u8, target: (f32, f32, f32)) {
-        let model = POLICE_CAR_MODEL;
-        let car_info = self.car_info_of(model);
+    /// `Car::ActivateEmergencyLights_43C920` - except for the army crews).
+    fn spawn_crew_car(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        direction: u8,
+        target: (f32, f32, f32),
+        kind: CrewKind,
+    ) {
+        let model = kind.car_model();
+        let car_info = self.car_info_of(model as u8);
         let (half_w, half_h) = car_info
             .as_ref()
             .map(|c| (c.w as f32 / 128.0, c.h as f32 / 128.0))
             .unwrap_or((0.4, 0.4));
         let angle = angle_of_direction(direction);
-        let mut physics = self.new_traffic_physics(model as u16, half_w, half_h);
+        let mut physics = self.new_traffic_physics(model, half_w, half_h);
         physics.place(x, y, angle);
         physics.z = z;
         let mut traffic = TrafficState::new(direction, POLICE_PURSUIT_MAX_SPEED, 0.0);
-        traffic.pursuit = Some(PursuitTask { target });
-        // Decode the sprite of the car: the police car has its own picture
+        traffic.pursuit = Some(PursuitTask { target, crew: kind });
+        // Decode the sprite of the car: the crew car has its own picture
         // and its own palette (no gang remap).
         let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
         let sprite_index = car_info
@@ -540,7 +660,7 @@ impl MapRenderer {
                 pixels: vec![255; 32 * 32 * 4],
             });
         self.parked_cars.push(ParkedCarSprite {
-            model: model as u16,
+            model,
             x,
             y,
             z,
@@ -573,12 +693,653 @@ impl MapRenderer {
             physics: Some(physics),
             engine_status: crate::cars::engine::EngineStatus::On,
             horn: crate::cars::horn::Horn::new(),
-            emergency_lights: true,
+            // The lights of every crew but the army are switched on
+            // (`Police.cpp:1109`: an army crew gets no lights).
+            emergency_lights: kind != CrewKind::Army,
             trailer_link: None,
             scale: 1.0,
             cargo: None,
             last_speed: 0.0,
         });
+    }
+}
+
+/// The ticks a new roadblock needs before the police may take it away
+/// (`PoliceRoadblock::mStartupTimer = 100`, reG2
+/// `Source/Police_38.cpp:3201`).
+pub(in crate::renderer) const ROADBLOCK_STARTUP_TICKS: u32 = 100;
+
+/// The unseen ticks after which a roadblock that nobody sees is removed
+/// (`PoliceRoadblock::Update`: `++mUnseenTimer <= 200` keeps it, reG2
+/// `Source/Police_38.cpp:2232`).
+pub(in crate::renderer) const ROADBLOCK_UNSEEN_TICKS: u32 = 200;
+
+/// The cooldown of a roadblock begin
+/// (`Police::mRoadblockCooldown = 40`, reG2 `Source/Police.cpp:1155`).
+pub(in crate::renderer) const ROADBLOCK_COOLDOWN_TICKS: u32 = 40;
+
+/// The model of the barriers of a roadblock (`objects::roadblock_21`,
+/// reG2 `Source/enums.hpp:624`; a map object of the style file, like the
+/// bins and cones of the map).
+const ROADBLOCK_BARRIER_MODEL: u16 = 21;
+
+/// The most lanes of a roadblock (`width > 12` refuses it, reG2
+/// `Source/Police_38.cpp:2616`).
+const ROADBLOCK_MAX_LANES: usize = 12;
+
+/// A roadblock across a road (`PoliceRoadblock`, reG2
+/// `Source/Police_38.hpp:143`): the cars the police park across the lanes,
+/// the barriers and the guards.
+#[derive(Debug, Clone)]
+pub(in crate::renderer) struct Roadblock {
+    /// `PoliceRoadblock::mX/mY`: the tile the block was created at.
+    pub(in crate::renderer) center: (f32, f32),
+    /// The height of the block (`z` in the engine): the top of its road.
+    pub(in crate::renderer) z: f32,
+    /// The indices of its cars in the world (`mCar1..mCar6`).
+    pub(in crate::renderer) cars: Vec<usize>,
+    /// The places of its barriers (`mBarrier1..mBarrier12`): they do not
+    /// move, so the place is the identity of the object.
+    pub(in crate::renderer) barriers: Vec<(f32, f32)>,
+    /// The spots of its guards (`mGuard1..mGuard6`).
+    pub(in crate::renderer) guards: Vec<(f32, f32)>,
+    /// `PoliceRoadblock::mStartupTimer`.
+    pub(in crate::renderer) startup: u32,
+    /// `PoliceRoadblock::mUnseenTimer`.
+    pub(in crate::renderer) unseen: u32,
+}
+
+impl MapRenderer {
+    /// May a roadblock begin now? (`Police::TryBeginRoadblock_577320`,
+    /// reG2 `Source/Police.cpp:1149`): the wanted level is police 3 or
+    /// more (the roadblocks start at the third star), the first roadblock
+    /// is free and the cooldown of the last begin has run out.  The
+    /// traffic spawner rolls this on every spawn attempt
+    /// (`Car.cpp:7483`); a begin that succeeds spends the cooldown, even
+    /// when the creation then refuses the place.
+    pub(in crate::renderer) fn try_begin_roadblock(&mut self) -> bool {
+        if self.wanted_star_count() < 3
+            || self.roadblocks[0].is_some()
+            || self.roadblock_cooldown > 0
+        {
+            return false;
+        }
+        self.roadblock_cooldown = ROADBLOCK_COOLDOWN_TICKS;
+        true
+    }
+
+    /// One logic tick of the roadblocks: the update of the blocks
+    /// (`PoliceRoadblock::Update_5757B0`, reG2
+    /// `Source/Police_38.cpp:1894`) and the cooldown of the police
+    /// service (`Police::Service_570270`, reG2 `Source/Police.cpp:854`).
+    ///
+    /// A roadblock stays while anyone sees it: a car on the screen, a
+    /// barrier on the screen or a guard that was seen within 80 ticks
+    /// (`mGuard->mOffscreenCounter < 0x50`).  When nothing of it is seen
+    /// for 200 ticks and the criminal is more than ten tiles away, the
+    /// police take it away (`PoliceRoadblock::RemoveRoadblock_575CA0`).
+    pub(in crate::renderer) fn service_roadblocks(&mut self) {
+        self.roadblock_cooldown = self.roadblock_cooldown.saturating_sub(1);
+        for slot in 0..2 {
+            // The block is taken out of its slot while it is serviced, so
+            // the cars and peds of the world can be looked at freely.
+            let Some(mut block) = self.roadblocks[slot].take() else {
+                continue;
+            };
+            if block.startup > 0 {
+                block.startup -= 1;
+                if block.startup > 0 {
+                    self.roadblocks[slot] = Some(block);
+                    continue;
+                }
+            }
+            // The cars that are gone - or that the player took, which
+            // changes their kind - leave the block (the engine drops the
+            // pointer when the driver ped type is no longer the crew's).
+            block.cars.retain(|index| {
+                self.parked_cars
+                    .get(*index)
+                    .is_some_and(|car| car.kind == CarKind::Roadblock)
+            });
+
+            let mut clear = true;
+            for &index in &block.cars {
+                if let Some(car) = self.parked_cars.get(index) {
+                    if self.point_on_screen(car.x, car.y, car.z) {
+                        clear = false;
+                    }
+                }
+            }
+            for &(bx, by) in &block.barriers {
+                if self.point_on_screen(bx, by, block.z) {
+                    clear = false;
+                }
+            }
+            for &spot in &block.guards {
+                if let Some(ped) = self
+                    .peds
+                    .iter()
+                    .find(|ped| ped.guard_spot == Some(spot) && ped.health > 0)
+                {
+                    if ped.offscreen < 80 {
+                        clear = false;
+                    }
+                }
+            }
+
+            let mut remove = false;
+            if clear {
+                block.unseen += 1;
+                if block.unseen > ROADBLOCK_UNSEEN_TICKS {
+                    remove = self.player.as_ref().is_none_or(|player| {
+                        (player.x - block.center.0)
+                            .abs()
+                            .max((player.y - block.center.1).abs())
+                            > 10.0
+                    });
+                }
+            } else {
+                block.unseen = 0;
+            }
+            if remove {
+                self.remove_roadblock(block);
+            } else {
+                self.roadblocks[slot] = Some(block);
+            }
+        }
+    }
+
+    /// Take a roadblock away (`PoliceRoadblock::RemoveRoadblock_575CA0`):
+    /// its cars are marked for despawn, its barriers deallocated and its
+    /// guards deallocated (a guard that was seen stays as a dummy of the
+    /// street in the engine; the rebuild removes the living guards with
+    /// the block and leaves the corpses of the dead ones).
+    fn remove_roadblock(&mut self, block: Roadblock) {
+        // From the last car to the first: removing a car shifts the
+        // indices of the cars behind it.
+        let mut indices = block.cars;
+        indices.sort_unstable_by(|a, b| b.cmp(a));
+        for index in indices {
+            if self
+                .parked_cars
+                .get(index)
+                .is_some_and(|car| car.kind == CarKind::Roadblock)
+            {
+                self.remove_car(index);
+            }
+        }
+        let barriers = block.barriers;
+        self.script_objects.retain(|object| {
+            !(object.model == ROADBLOCK_BARRIER_MODEL && barriers.contains(&(object.x, object.y)))
+        });
+        let guards = block.guards;
+        self.peds.retain(|ped| {
+            !(ped.health > 0 && ped.guard_spot.is_some_and(|spot| guards.contains(&spot)))
+        });
+    }
+
+    /// Build a roadblock across a road near the player
+    /// (`Police::TryCreateRoadblockAt_577370` +
+    /// `PoliceRoadblock::CreateRoadblock_575FF0`).
+    ///
+    /// The engine creates the block at the tile the traffic spawner just
+    /// picked for a car (off the screen, `Car.cpp:7718`); the rebuild
+    /// walks the rings around the criminal like the dispatch and takes
+    /// the first flat road off the screen whose span across the road is
+    /// free.  The crew kind follows the star count (`Police.cpp:1163`):
+    /// the police cars (and police guards) at police 3 and SWAT, the FBI
+    /// cars (and FBI guards) at the FBI, the tanks of the army at the
+    /// army - without guards, and without a car in the last lane.
+    ///
+    /// **Rebuild simplifications**: one block per begin (the engine's
+    /// "both sides" creates a second block at the same tile), the lanes
+    /// are the contiguous road/pavement/field run across the road (the
+    /// engine counts its edges its own way), and a block with no car is
+    /// refused (the engine keeps the barriers and guards of a full car
+    /// pool).  The barriers are drawn but do not collide with cars - the
+    /// rebuild has no car-object collision; the cars of the block do the
+    /// blocking.
+    pub(in crate::renderer) fn try_create_roadblock(&mut self, map: &GmpMap) -> bool {
+        let Some(player) = self
+            .player
+            .as_ref()
+            .map(|player| (player.x, player.y, player.z))
+        else {
+            return false;
+        };
+        let stars = self.wanted_star_count();
+        if stars < 3 {
+            return false;
+        }
+        let slot = if self.roadblocks[0].is_none() {
+            0
+        } else if self.roadblocks[1].is_none() {
+            1
+        } else {
+            return false;
+        };
+        let center_x = player.0.floor() as i32;
+        let center_y = player.1.floor() as i32;
+        for radius in 0..=DISPATCH_SEARCH_TILES {
+            for (tile_x, tile_y) in ring_tiles(center_x, center_y, radius) {
+                if !(0..256).contains(&tile_x) || !(0..256).contains(&tile_y) {
+                    continue;
+                }
+                // A flat road tile with a green arrow, off the screen
+                // (`Car.cpp:7714`: the block is created at the spawn
+                // candidate, which is not visible to any player).
+                let Some((level, block)) = map.highest_block_at(tile_x, tile_y) else {
+                    continue;
+                };
+                if block.block_type() != BlockType::Road
+                    || slope_gradient(block.slope_type).is_some()
+                {
+                    continue;
+                }
+                let Some(direction) = arrow_direction_of(block.arrows) else {
+                    continue;
+                };
+                let z = level as f32 + 1.0;
+                if self.point_on_screen(tile_x as f32 + 0.5, tile_y as f32 + 0.5, z) {
+                    continue;
+                }
+                // A road that runs north-south is spanned along x (the
+                // orientation 3 of the engine), the other along y (2).
+                let span_x = matches!(direction, ROAD_UP | ROAD_DOWN);
+                if self.create_roadblock_at(map, tile_x, tile_y, level, span_x, stars, slot) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The roadblock across the road at the seed tile
+    /// (`PoliceRoadblock::CreateRoadblock_575FF0`): the lanes are the run
+    /// of road, pavement and field tiles across the road through the
+    /// seed; the cars stand on the odd lanes, the barriers and a guard
+    /// on the even ones the lane before armed with them.
+    #[allow(clippy::too_many_arguments)]
+    fn create_roadblock_at(
+        &mut self,
+        map: &GmpMap,
+        seed_x: i32,
+        seed_y: i32,
+        level: i32,
+        span_x: bool,
+        stars: u8,
+        slot: usize,
+    ) -> bool {
+        let (step_x, step_y) = if span_x { (1, 0) } else { (0, 1) };
+        // The lanes across the road (the two scans of
+        // `PoliceRoadblock::CreateRoadblock`, reG2
+        // `Source/Police_38.cpp:2520`): walk from the seed to the near
+        // edge - road tiles count, the first pavement or field tile is
+        // the edge, air or a second pavement tile ends the scan - then
+        // count the width to the far edge the same way.  At most twelve
+        // tries each way, and a width of at most twelve.
+        let type_at = |x: i32, y: i32| -> Option<BlockType> {
+            map.block_at(x, y, level).map(|b| b.block_type())
+        };
+        let (mut cx, mut cy) = (seed_x, seed_y);
+        let mut edge = false;
+        let mut tries = 0u32;
+        loop {
+            cx -= step_x;
+            cy -= step_y;
+            let found = match type_at(cx, cy) {
+                Some(BlockType::Road) => false,
+                Some(BlockType::Pavement | BlockType::Field) => {
+                    if !edge {
+                        edge = true;
+                        false
+                    } else {
+                        true
+                    }
+                }
+                // Air (or off the map): the scan ends one tile back.
+                _ => {
+                    cx += step_x;
+                    cy += step_y;
+                    true
+                }
+            };
+            tries += 1;
+            if tries > ROADBLOCK_MAX_LANES as u32 {
+                return false;
+            }
+            if found {
+                break;
+            }
+        }
+        // The pavement edge counts as the first lane, and the lanes then
+        // start one tile inside it.
+        let mut width = 0usize;
+        if edge {
+            width = 1;
+            cx += step_x;
+            cy += step_y;
+        }
+        let (start_x, start_y) = (cx, cy);
+        edge = false;
+        tries = 0;
+        loop {
+            cx += step_x;
+            cy += step_y;
+            let found = match type_at(cx, cy) {
+                Some(BlockType::Road) => {
+                    width += 1;
+                    false
+                }
+                Some(BlockType::Pavement | BlockType::Field) if !edge => {
+                    width += 1;
+                    edge = true;
+                    false
+                }
+                Some(BlockType::Pavement | BlockType::Field) => true,
+                _ => true,
+            };
+            tries += 1;
+            if tries > ROADBLOCK_MAX_LANES as u32 {
+                return false;
+            }
+            if found {
+                break;
+            }
+        }
+        if width == 0 || width > ROADBLOCK_MAX_LANES {
+            return false;
+        }
+        let lanes: Vec<(i32, i32)> = (0..width)
+            .map(|i| (start_x + step_x * i as i32, start_y + step_y * i as i32))
+            .collect();
+
+        let z = level as f32 + 1.0;
+        let (first_x, first_y) = lanes[0];
+        let (last_x, last_y) = *lanes.last().expect("the lanes");
+        let rect = if span_x {
+            SpawnRect {
+                left: first_x as f32,
+                right: last_x as f32 + 1.0,
+                top: seed_y as f32,
+                bottom: seed_y as f32 + 1.0,
+            }
+        } else {
+            SpawnRect {
+                left: seed_x as f32,
+                right: seed_x as f32 + 1.0,
+                top: first_y as f32,
+                bottom: last_y as f32 + 1.0,
+            }
+        };
+        // The span rect has to be free
+        // (`PoliceRoadblock::CreateRoadblock`: `CheckRectForCollisions`
+        // and `HasWallInArea` over the whole block).
+        if rect_blocked_by_map(map, rect, level)
+            || rect_overlaps_cars(rect, z, &self.parked_cars)
+            || rect_overlaps_peds(
+                rect,
+                z,
+                &self.peds,
+                self.player
+                    .as_ref()
+                    .map(|player| (player.x, player.y, player.z)),
+            )
+            || rect_overlaps_zone(map, rect, SPAWN_BLOCKED_ZONE_TYPE)
+        {
+            return false;
+        }
+
+        let mut block = Roadblock {
+            center: (seed_x as f32 + 0.5, seed_y as f32 + 0.5),
+            z,
+            cars: Vec::new(),
+            barriers: Vec::new(),
+            guards: Vec::new(),
+            startup: ROADBLOCK_STARTUP_TICKS,
+            unseen: 0,
+        };
+        // The statics `sRoadblockLaneHasBarriers` / `sRoadblockLaneHasGuard`
+        // of the engine: the car of a lane arms the barriers and the guard
+        // of the next even lane (the army tanks disarm both).
+        let mut has_barriers = true;
+        let mut has_guard = true;
+        let lane_count = lanes.len();
+        for (lane, &(lx, ly)) in lanes.iter().enumerate() {
+            if lane % 2 == 1 {
+                let (model, barriers, guard) = match stars {
+                    5 => (crate::cars::models::EDSELFBI, true, true),
+                    6 => (crate::cars::models::TANK, false, false),
+                    _ => (crate::cars::models::COPCAR, true, true),
+                };
+                // The tanks of the army skip the last lane.
+                if !(stars == 6 && lane == lane_count - 1) {
+                    // The middle cars stand at a small random angle
+                    // (`Police_38.cpp:2648` and `:2990`).
+                    let base = if span_x { 90.0 } else { 0.0 };
+                    let angle = if lane > 0 && lane < lane_count - 1 {
+                        let jitter = if span_x {
+                            (self.traffic_rng.int(16) as f32 - 8.0) / 64.0
+                        } else {
+                            (self.traffic_rng.int(32) as f32 - 16.0) / 64.0
+                        };
+                        base + jitter
+                    } else {
+                        base
+                    };
+                    if let Some(index) =
+                        self.spawn_roadblock_car(model, lx as f32 + 0.5, ly as f32 + 0.5, z, angle)
+                    {
+                        block.cars.push(index);
+                    }
+                }
+                has_barriers = barriers;
+                has_guard = guard;
+            } else {
+                if has_barriers {
+                    // Two barriers on the lane (`objects::roadblock_21` at
+                    // the offsets `kFpPoint2` and `kFpPoint8` along the
+                    // road): the engine turns them across the road.
+                    let angle = if span_x { 0.0 } else { 90.0 };
+                    let spots = if span_x {
+                        [
+                            (lx as f32 + 0.5, seed_y as f32 + 0.05),
+                            (lx as f32 + 0.5, seed_y as f32 + 0.2),
+                        ]
+                    } else {
+                        [
+                            (seed_x as f32 + 0.05, ly as f32 + 0.5),
+                            (seed_x as f32 + 0.2, ly as f32 + 0.5),
+                        ]
+                    };
+                    for (bx, by) in spots {
+                        if self.spawn_roadblock_barrier(bx, by, z, angle) {
+                            block.barriers.push((bx, by));
+                        }
+                    }
+                }
+                if has_guard && stars < 6 {
+                    let angle = if span_x { 0.0 } else { 90.0 };
+                    let spot = (lx as f32 + 0.5, ly as f32 + 0.5);
+                    if self.spawn_roadblock_guard(spot.0, spot.1, z, angle, stars) {
+                        block.guards.push(spot);
+                    }
+                }
+            }
+        }
+        if block.cars.is_empty() {
+            return false;
+        }
+        self.roadblocks[slot] = Some(block);
+        true
+    }
+
+    /// A car of a roadblock (`PoliceRoadblock::CreateRoadblock`:
+    /// `CarManager::SpawnCarAtCorrectZ_Scaled` - the car stands across
+    /// the lane, empty, with its lights on).  Returns its index.
+    fn spawn_roadblock_car(
+        &mut self,
+        model: u16,
+        x: f32,
+        y: f32,
+        z: f32,
+        angle: f32,
+    ) -> Option<usize> {
+        // `car_kind::roadblock_car_7`: at most twelve roadblock cars
+        // (`CarManager::CanAllocateCarOfKind`, reG2 `Source/Car.cpp:1733`).
+        let roadblock_cars = self
+            .parked_cars
+            .iter()
+            .filter(|car| car.kind == CarKind::Roadblock)
+            .count();
+        if roadblock_cars >= 12 {
+            return None;
+        }
+        let car_info = self.car_info_of(model as u8);
+        let (half_w, half_h) = car_info
+            .as_ref()
+            .map(|c| (c.w as f32 / 128.0, c.h as f32 / 128.0))
+            .unwrap_or((0.4, 0.4));
+        let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
+        let sprite_index = car_info
+            .as_ref()
+            .map(|c| c.sprite as usize + bases[0] as usize)
+            .unwrap_or(0);
+        let sprite = self
+            .sty_file
+            .parse_sprite(&self.pal_data, sprite_index, crate::sty::SpritePalette::Own)
+            .unwrap_or_else(|| StySprite {
+                width: 32,
+                height: 32,
+                pixels: vec![255; 32 * 32 * 4],
+            });
+        // The lights of the roadblock cars are on
+        // (`ActivateEmergencyLights` when the car has them).
+        let emergency =
+            model == crate::cars::models::COPCAR || model == crate::cars::models::EDSELFBI;
+        self.parked_cars.push(ParkedCarSprite {
+            model,
+            x,
+            y,
+            z,
+            rotation: angle,
+            remap: 255,
+            half_w,
+            half_h,
+            enterable: true,
+            sprite,
+            texture: None,
+            damage_sprite: None,
+            damage_texture: None,
+            // A car of the roadblock stands still: no driver, no AI
+            // (the tank man of an army tank is inside it in the engine;
+            // the rebuild leaves the tanks empty).
+            traffic: None,
+            hijacked: false,
+            kind: CarKind::Roadblock,
+            driver: None,
+            damage: crate::cars::CarDamage::new(),
+            flags: 0,
+            alarm: crate::cars::alarm::CarAlarm::new(),
+            fire: None,
+            is_wreck: false,
+            doors: crate::cars::doors::CarDoors::new(
+                car_info.as_ref().map(|c| c.num_doors as usize).unwrap_or(0),
+            ),
+            physics: None,
+            engine_status: crate::cars::engine::EngineStatus::Off,
+            horn: crate::cars::horn::Horn::new(),
+            emergency_lights: emergency,
+            trailer_link: None,
+            scale: 1.0,
+            cargo: None,
+            last_speed: 0.0,
+        });
+        Some(self.parked_cars.len() - 1)
+    }
+
+    /// A barrier of a roadblock (`Object::NewPhysicsObj(objects::
+    /// roadblock_21, ...)`): the map object 21 of the style file.
+    fn spawn_roadblock_barrier(&mut self, x: f32, y: f32, z: f32, angle: f32) -> bool {
+        let sprite = self
+            .sty_file
+            .map_object_sprite(ROADBLOCK_BARRIER_MODEL as u8)
+            .and_then(|index| {
+                self.sty_file
+                    .parse_sprite(&self.pal_data, index, crate::sty::SpritePalette::Own)
+            })
+            .unwrap_or_else(|| StySprite {
+                width: 32,
+                height: 32,
+                pixels: vec![255; 32 * 32 * 4],
+            });
+        self.script_objects
+            .push(crate::renderer::mesh::ScriptObjectSprite {
+                model: ROADBLOCK_BARRIER_MODEL,
+                x,
+                y,
+                z,
+                rotation: angle,
+                param: 0,
+                sprite,
+                texture: None,
+            });
+        true
+    }
+
+    /// A guard of a roadblock
+    /// (`Police::SpawnRoadblockGuard_56F5C0`): a special ped at his spot
+    /// (`guard_spot_24`) - a police cop with a pistol at police 3 and
+    /// SWAT, an FBI agent with a silenced SMG at the FBI.  He stands at
+    /// his spot; his shooting comes with the police on foot (phase 4).
+    fn spawn_roadblock_guard(&mut self, x: f32, y: f32, z: f32, angle: f32, stars: u8) -> bool {
+        use crate::renderer::peds::{
+            PedKind, PED_GRAPHIC_CHARACTER, PED_GRAPHIC_COP, PED_REMAP_ZAIBATSU,
+        };
+        let (graphic, remap, weapon) = if stars >= 5 {
+            (
+                PED_GRAPHIC_CHARACTER,
+                PED_REMAP_ZAIBATSU,
+                crate::weapons::WeaponType::SilencedSmg,
+            )
+        } else {
+            (PED_GRAPHIC_COP, 0, crate::weapons::WeaponType::Pistol)
+        };
+        self.ensure_ped_sprites(graphic, remap);
+        self.peds.push(crate::renderer::peds::Ped {
+            x,
+            y,
+            z,
+            angle,
+            graphic,
+            remap,
+            kind: PedKind::Cop,
+            elvis_leader: false,
+            health: 200,
+            shock: 0,
+            electrocuted: 0,
+            shock_by_player: false,
+            on_fire: false,
+            bus_stop: None,
+            train_station: None,
+            guard_spot: Some((x, y)),
+            dead_timer: 0,
+            corpse: None,
+            knockdown: None,
+            shoved: None,
+            anim: crate::renderer::player::FrameAnim::new(),
+            state: 7,
+            timer: 0,
+            jitter: 0.0,
+            repulsion: 0,
+            repulsion_angle: 0.0,
+            offscreen: 1,
+            flee_from: None,
+            gang: None,
+            weapon: Some(weapon.index()),
+            fire_timer: 0,
+        });
+        true
     }
 }
 

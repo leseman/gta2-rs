@@ -1379,6 +1379,7 @@ impl MapRenderer {
             on_fire: false,
             bus_stop: None,
             train_station: None,
+            guard_spot: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,

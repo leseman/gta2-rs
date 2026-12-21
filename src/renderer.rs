@@ -441,6 +441,13 @@ pub struct MapRenderer {
     /// `None` while the player is not wanted
     /// (`Police::RegisterCriminal_56F940` / `pursuit_state::ended_4`).
     pub(in crate::renderer) police_pursuit: Option<PolicePursuit>,
+    /// The roadblocks of the police across the roads
+    /// (`Police::mRoadblock1` and `mRoadblock2`, reG2
+    /// `Source/Police_38.hpp:143`).
+    pub(in crate::renderer) roadblocks: [Option<traffic::police::Roadblock>; 2],
+    /// `Police::mRoadblockCooldown`: the ticks until the next roadblock
+    /// may begin (`Police::TryBeginRoadblock_577320`).
+    pub(in crate::renderer) roadblock_cooldown: u32,
     /// `CarManager::mSpawnBlock`: ticks in which no traffic car may appear.
     pub(in crate::renderer) spawn_block: u32,
     /// The RNG stream of the traffic (`TrafficSpawner`).
@@ -717,6 +724,8 @@ impl MapRenderer {
             cop_head_velocity: -1,
             cop_head_icons: [None, None],
             police_pursuit: None,
+            roadblocks: [None, None],
+            roadblock_cooldown: 0,
             spawn_block: 0,
             traffic_rng: PedRng(0x7F4A_7C15),
             removed_car_indices: Vec::new(),
@@ -2490,6 +2499,8 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         cop_head_velocity: -1,
         cop_head_icons: [None, None],
         police_pursuit: None,
+        roadblocks: [None, None],
+        roadblock_cooldown: 0,
         spawn_block: 0,
         traffic_rng: PedRng(0x7F4A_7C15),
         removed_car_indices: Vec::new(),

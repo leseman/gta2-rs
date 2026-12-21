@@ -499,6 +499,15 @@ impl MapRenderer {
         if self.traffic_counter < threshold {
             return false;
         }
+        // `Car.cpp:7483`: the spawner rolls the roadblock of the police on
+        // every spawn attempt (`Police::TryBeginRoadblock_577320`); a
+        // begun roadblock takes the place of the car that would appear
+        // (`Car.cpp:7718`).
+        if self.try_begin_roadblock() {
+            self.try_create_roadblock(map);
+            self.reset_traffic_counter(threshold);
+            return true;
+        }
         // The engine picks one of five cases with the RNG; every case has
         // its own order of the edges of the view and its own side to
         // start on.

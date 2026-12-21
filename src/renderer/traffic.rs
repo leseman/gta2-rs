@@ -228,6 +228,51 @@ pub(super) struct PursuitTask {
     /// crews track him (`PoliceCrew::CanTrackCriminal_572210`), the last
     /// place they saw him after that.
     pub(super) target: (f32, f32, f32),
+    /// The kind of the crew (`crew_kind`, reG2 `Source/enums.hpp:241`):
+    /// the police, the SWAT, the FBI or the army - it decides the car of
+    /// the crew and whether the star count still asks for it.
+    pub(super) crew: CrewKind,
+}
+
+/// The kind of a police crew (`crew_kind`, reG2 `Source/enums.hpp:241`):
+/// which unit is built for the pursuit - and for a roadblock
+/// (`Police::TryCreateRoadblockAt_577370`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CrewKind {
+    /// `crew_kind::police_1`: the ordinary police cars.
+    Police,
+    /// `crew_kind::swat_2`: the SWAT van.
+    Swat,
+    /// `crew_kind::fbi_3`: the cars of the FBI.
+    Fbi,
+    /// `crew_kind::army_4`: the vehicles of the army.
+    Army,
+}
+
+impl CrewKind {
+    /// The index of the kind in the crew counts and targets of the police
+    /// service (`[police, swat, fbi, army]`).
+    pub(super) fn idx(self) -> usize {
+        match self {
+            CrewKind::Police => 0,
+            CrewKind::Swat => 1,
+            CrewKind::Fbi => 2,
+            CrewKind::Army => 3,
+        }
+    }
+
+    /// The car model of the crew (`EmergencyCrew::Service_5CC480` spawns a
+    /// `COPCAR` for the police and a `SWATVAN` for the SWAT; the FBI cars
+    /// of the traffic spawner are the `EDSELFBI` and the army cars the
+    /// `GUNJEEP`, `Car.cpp:7508`).
+    pub(super) fn car_model(self) -> u16 {
+        match self {
+            CrewKind::Police => crate::cars::models::COPCAR,
+            CrewKind::Swat => crate::cars::models::SWATVAN,
+            CrewKind::Fbi => crate::cars::models::EDSELFBI,
+            CrewKind::Army => crate::cars::models::GUNJEEP,
+        }
+    }
 }
 
 impl TrafficState {
@@ -332,6 +377,12 @@ pub(super) enum CarKind {
     /// the police units have their own counter, `mUnitCars`, and they do
     /// not count against the traffic).
     PoliceUnit,
+    /// `car_kind::roadblock_car_7`: a car of a roadblock
+    /// (`PoliceRoadblock::CreateRoadblock`, reG2
+    /// `Source/Police_38.cpp:2504`): the cars the police park across the
+    /// road.  They stand still and do not count against the traffic
+    /// (`mRoadblockCars < 12`).
+    Roadblock,
 }
 
 /// A parked car placed by the level script.
@@ -1236,6 +1287,17 @@ impl MapRenderer {
         // The trains lose the car as well, and their other carriages
         // shift with the cars of the world.
         self.transport.remove_car_from_trains(index);
+        // The roadblocks keep the places of their cars the same way: a
+        // car that is gone is marked, and the roadblock service drops it.
+        for block in self.roadblocks.iter_mut().flatten() {
+            for car_index in block.cars.iter_mut() {
+                if *car_index == index {
+                    *car_index = usize::MAX;
+                } else if *car_index > index {
+                    *car_index -= 1;
+                }
+            }
+        }
         if let Some(player) = self.player.as_mut() {
             if let Some(car_index) = player.car_index() {
                 if car_index == index {
@@ -1328,6 +1390,10 @@ impl MapRenderer {
         // pursuit of the police runs before the traffic moves, so a crew
         // that spawns this tick drives this tick.
         self.service_police(map);
+        // `PoliceRoadblock::Update_5757B0` (reG2
+        // `Source/Police_38.cpp:1894`): the roadblocks stay while anyone
+        // sees them and are taken away unseen.
+        self.service_roadblocks();
         // The movement always runs first: a successful spawn or a full cap
         // never keeps the cars that are already there from moving.
         self.move_traffic(map);

@@ -34,9 +34,11 @@
 //!
 //! The parts of the engine's AI that the rebuild does not have yet are the
 //! chase state machine (`UpdateStateMachine_44E560`), the lane change
-//! (`DetectCarAhead_44D1D0`, `AlignToLaneCenter_44AF00`), the traffic
-//! lights and the objects of the map (the roadblocks and the pedestrian
-//! crossing markers).
+//! (`DetectCarAhead_44D1D0`, `AlignToLaneCenter_44AF00`) and the traffic
+//! lights.  The pursuit of the police has its own branch in
+//! [`traffic_inputs`] (`CarAI::UpdateChase_44E0C0`, `traffic/police.rs`),
+//! and the roadblocks of the police are parked cars with barriers and
+//! guards (`traffic/police.rs`).
 
 use super::arrows::*;
 use super::route::{RouteFinder, ARROW_GREEN};
