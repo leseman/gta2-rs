@@ -737,6 +737,27 @@ const THIEF_SEEK_RANGE: f32 = 16.0;
 /// tiles.
 const THIEF_LOSE_RANGE: f32 = 24.0;
 
+/// The distance at which a mugger punches its victim, in tiles
+/// (Chebyshev; the engine's melee reaches a quarter of a tile,
+/// `Ped.cpp:9531` - the rebuild gives the mugger a little more room so
+/// it can reach a walking player).
+const MUG_PUNCH_RANGE: f32 = 0.6;
+
+/// How far a mugger looks for the player to mug, in tiles.
+const MUG_SEEK_RANGE: f32 = 12.0;
+
+/// The ticks between two punches of a mugger (`Ped::mMugCount` grows
+/// with every landed punch).
+const MUG_PUNCH_DELAY: u32 = 20;
+
+/// The money a mugger takes with every punch, in dollars
+/// (`Ped::AddScore(-10)`, `Ped.cpp:9573`).
+const MUG_STEAL: u32 = 10;
+
+/// The punches of a full mugging: the tenth punch passes the objective
+/// (`mMugCount > 9`, `Ped.cpp:9575`).
+const MUG_PUNCHES: u32 = 10;
+
 /// Is the car a car thief may steal?  Not destroyed, not a train, not a
 /// police or service vehicle, not a bus - the filters of
 /// `Ped::CarThief_AI` on the nearest car it finds
@@ -853,6 +874,11 @@ pub(super) struct Ped {
     /// index of the nearest eligible car in the world.  `None` for every
     /// other ped, and for a thief without a target.
     pub(super) steal_target: Option<usize>,
+    /// The punches a mugger has landed on its victim this mugging
+    /// (`Ped::mMugCount`): the mugging is passed when the count is over
+    /// nine (the tenth punch, `Ped.cpp:9575`), and the mugger then
+    /// flees and becomes an ordinary pedestrian.
+    pub(super) mug_count: u32,
     /// The shock of the ped (`Ped::mShockCounter`).
     ///
     /// Three a tick on an electrified floor, five a tick from the
@@ -2579,6 +2605,88 @@ impl MapRenderer {
                     }
                 }
             }
+            // The mugger (`Ped::Mugger_AI`, reG2 `Source/Ped.cpp:2908`):
+            // it hunts the player on foot and lands ten punches on him -
+            // every punch takes `MUG_STEAL` dollars and no health
+            // (`Ped::AddScore(-10)`, `Ped.cpp:9573`) - and then flees and
+            // becomes an ordinary pedestrian (the tenth punch passes the
+            // objective, `mMugCount > 9`, `Ped.cpp:9575`).  The mugging is
+            // over when the player is not on foot (in a car, dead or
+            // busted) or out of reach.
+            //
+            // **Rebuild simplifications**: the mugger hunts the player;
+            // the engine's mugger hunts the last ped processed on foot,
+            // any pedestrian (`Ped::GetLastProcessedPedOnFoot`,
+            // `Ped.cpp:2921`).  And the rebuild turns the mugger into a
+            // dummy the moment the tenth punch lands, so it can never mug
+            // again; the engine keeps it a mugger while it waits and
+            // flees, and only retires it to a dummy once it is safe
+            // (`wait_on_foot_26` -> `flee_on_foot_till_safe_1` ->
+            // `SetOccupation(dummy)`, `Ped.cpp:2953`).
+            let mut mugger_active = false;
+            if ped.kind == PedKind::Mugger
+                && ped.health > 0
+                && ped.dead_timer == 0
+                && ped.flee_from.is_none()
+            {
+                let on_foot = self.player.as_ref().is_some_and(|player| {
+                    !player.is_dead() && !player.is_busted() && player.car_index().is_none()
+                });
+                if !on_foot {
+                    ped.mug_count = 0;
+                } else {
+                    let (px, py, pz) = {
+                        let player = self.player.as_ref().expect("the player is there");
+                        (player.x, player.y, player.z)
+                    };
+                    let max_abs = (ped.x - px).abs().max((ped.y - py).abs());
+                    let same_level = (ped.z - pz).abs() < 1.0;
+                    if same_level && max_abs <= MUG_PUNCH_RANGE {
+                        // At arm's reach: the punch.
+                        if ped.fire_timer > 0 {
+                            ped.fire_timer -= 1;
+                        } else {
+                            if let Some(player) = self.player.as_mut() {
+                                player.spend_score(MUG_STEAL);
+                                // The pain shout of the victim
+                                // (`SetVoiceEventIfNotOnFire(7)`,
+                                // `Ped.cpp:1651`).
+                                player.set_voice_event(7);
+                            }
+                            // The bark of the mugger
+                            // (`SetVoiceEventIfNotOnFire(8)`,
+                            // `Ped.cpp:1650`).
+                            ped.set_voice_event(8);
+                            ped.fire_timer = MUG_PUNCH_DELAY;
+                            ped.mug_count += 1;
+                            if ped.mug_count > MUG_PUNCHES - 1 {
+                                // The mugging is complete: the mugger
+                                // flees and becomes an ordinary pedestrian
+                                // (`wait_on_foot_26` ->
+                                // `flee_on_foot_till_safe_1` -> dummy).
+                                ped.kind = PedKind::Dummy;
+                                ped.flee_from = Some((px, py));
+                                ped.threat_flee = true;
+                                ped.mug_count = 0;
+                            }
+                        }
+                        // The mugger stands and punches.
+                        ped.state = 7;
+                        ped.angle = angle_between((ped.x, ped.y), (px, py));
+                        ped.timer = GANG_CHASE_TICKS;
+                        mugger_active = true;
+                    } else if same_level && max_abs <= MUG_SEEK_RANGE {
+                        // Chase the player.
+                        ped.state = 4; // the run
+                        ped.angle = angle_between((ped.x, ped.y), (px, py));
+                        ped.timer = GANG_CHASE_TICKS;
+                        mugger_active = true;
+                    } else {
+                        // Out of reach: the mugging is over.
+                        ped.mug_count = 0;
+                    }
+                }
+            }
             // Who fights the player: a member of a gang that is angry
             // about him (`Ped::Occupation_AI` gives the occupation
             // `armed_gang_member_19` the objective `kill_char_on_foot_20`
@@ -2793,6 +2901,7 @@ impl MapRenderer {
                 && !crew_active
                 && !elvis_active
                 && !thief_active
+                && !mugger_active
                 && self.ped_rng.int(32) > 22
             {
                 let mut jitter = (self.ped_rng.int(16) as f32 - 8.0) * 45.0 / 8.0;
@@ -3324,6 +3433,7 @@ impl MapRenderer {
             guard_spot: None,
             crew_car: None,
             steal_target: None,
+            mug_count: 0,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -3409,6 +3519,7 @@ impl MapRenderer {
             guard_spot: None,
             crew_car: None,
             steal_target: None,
+            mug_count: 0,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -3585,6 +3696,7 @@ impl MapRenderer {
             guard_spot: None,
             crew_car: None,
             steal_target: None,
+            mug_count: 0,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -3628,6 +3740,7 @@ impl MapRenderer {
                 guard_spot: None,
                 crew_car: None,
                 steal_target: None,
+                mug_count: 0,
                 dead_timer: 0,
                 corpse: None,
                 knockdown: None,

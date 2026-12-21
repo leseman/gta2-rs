@@ -653,6 +653,7 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         guard_spot: None,
         crew_car: None,
         steal_target: None,
+        mug_count: 0,
         dead_timer: 0,
         corpse: None,
         knockdown: None,

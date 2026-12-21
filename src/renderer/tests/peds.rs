@@ -2504,3 +2504,120 @@ fn a_car_thief_leaves_the_players_car_alone() {
         "the thief found no other car to steal"
     );
 }
+
+/// A mugger hunts the player on foot, lands ten punches on him - every
+/// punch takes ten dollars (`Ped::AddScore(-10)`) - and then flees and
+/// becomes an ordinary pedestrian (`Ped::Mugger_AI`).
+#[test]
+fn a_mugger_steals_money_from_the_player() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.player_mut().expect("the player").set_score(200);
+    // A mugger three tiles away.
+    let mut mugger = test_ped(131.5, 128.5, 2.0, 0.0);
+    mugger.kind = PedKind::Mugger;
+    renderer.peds.push(mugger);
+
+    for _ in 0..600 {
+        renderer.tick_peds(&map);
+        if !renderer.peds.iter().any(|p| p.kind == PedKind::Mugger) {
+            break;
+        }
+    }
+
+    assert!(
+        renderer.player().expect("the player").score() == 100,
+        "the mugger took a hundred dollars: {}",
+        renderer.player().expect("the player").score()
+    );
+    assert!(
+        !renderer.peds.iter().any(|p| p.kind == PedKind::Mugger),
+        "the mugger is no longer a mugger"
+    );
+    let mugger = &renderer.peds[0];
+    assert_eq!(mugger.kind, PedKind::Dummy, "it became a pedestrian");
+    assert!(mugger.flee_from.is_some(), "and it flees");
+}
+
+/// A mugger leaves a player in a car alone: the mugging needs the player
+/// on foot (`punch_char_23` is cancelled when the target has a car,
+/// `Ped.cpp:2944`).
+#[test]
+fn a_mugger_leaves_a_player_in_a_car_alone() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.player_mut().expect("the player").set_score(200);
+    // The player sits in a car.
+    let mut car = test_car(128.5, 128.5, 0.45, 0.45);
+    car.z = 2.0;
+    renderer.parked_cars.push(car);
+    renderer
+        .player_mut()
+        .expect("the player")
+        .set_in_car(true, Some(0));
+    // A mugger right next to the player.
+    let mut mugger = test_ped(129.2, 128.5, 2.0, 0.0);
+    mugger.kind = PedKind::Mugger;
+    renderer.peds.push(mugger);
+
+    for _ in 0..100 {
+        renderer.tick_peds(&map);
+    }
+
+    assert!(
+        renderer.player().expect("the player").score() == 200,
+        "the player in the car was not mugged"
+    );
+    assert!(
+        renderer.peds.iter().any(|p| p.kind == PedKind::Mugger),
+        "the mugger is still a mugger (it found no target on foot)"
+    );
+}
+
+/// The mugging stops when the player drives off mid-mug: the punch count
+/// resets and the mugger leaves the player alone.
+#[test]
+fn the_mugger_stops_when_the_player_drives_off() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.player_mut().expect("the player").set_score(200);
+    // A car for the player to drive off in.
+    let mut car = test_car(128.5, 128.5, 0.45, 0.45);
+    car.z = 2.0;
+    renderer.parked_cars.push(car);
+    // A mugger at arm's reach: it punches at once.
+    let mut mugger = test_ped(129.0, 128.5, 2.0, 0.0);
+    mugger.kind = PedKind::Mugger;
+    renderer.peds.push(mugger);
+
+    // One punch lands.
+    renderer.tick_peds(&map);
+    assert_eq!(renderer.player().expect("the player").score(), 190);
+    assert_eq!(renderer.peds[0].mug_count, 1);
+
+    // The player drives off.
+    renderer
+        .player_mut()
+        .expect("the player")
+        .set_in_car(true, Some(0));
+    for _ in 0..60 {
+        renderer.tick_peds(&map);
+    }
+
+    assert_eq!(
+        renderer.player().expect("the player").score(),
+        190,
+        "no further punch landed"
+    );
+    assert!(
+        renderer.peds.iter().any(|p| p.kind == PedKind::Mugger),
+        "the mugger is still a mugger"
+    );
+    assert_eq!(renderer.peds[0].mug_count, 0, "the punch count reset");
+}

@@ -1382,6 +1382,7 @@ impl MapRenderer {
             guard_spot: None,
             crew_car: None,
             steal_target: None,
+            mug_count: 0,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
