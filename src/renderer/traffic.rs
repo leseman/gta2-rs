@@ -1353,6 +1353,15 @@ impl MapRenderer {
                     ped.crew_car = Some(car_index - 1);
                 }
             }
+            // A car thief walks to the car it means to steal; a gone car
+            // leaves it without a target.
+            if let Some(car_index) = ped.steal_target {
+                if car_index == index {
+                    ped.steal_target = None;
+                } else if car_index > index {
+                    ped.steal_target = Some(car_index - 1);
+                }
+            }
         }
         if let Some(player) = self.player.as_mut() {
             if let Some(car_index) = player.car_index() {

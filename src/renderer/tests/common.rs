@@ -409,6 +409,24 @@ pub(super) fn walkable_flat_map() -> GmpMap {
     map
 }
 
+/// A [`walkable_flat_map`] without the ambient pedestrians: the zone has
+/// no pedestrian density, so `spawn_peds` leaves the map to the peds the
+/// test places itself - for the tests that count the peds or need a
+/// single thief of their own.
+pub(super) fn walkable_flat_map_quiet() -> GmpMap {
+    let mut map = walkable_flat_map();
+    map.zone_infos = vec![crate::map::ZoneInfo {
+        ped_density: 0,
+        mugger_ratio: 0,
+        car_thief_ratio: 0,
+        elvis_ratio: 0,
+        gang_char_ratio: 0,
+        police_ped_ratio: 0,
+        ..Default::default()
+    }];
+    map
+}
+
 pub(super) fn bare_renderer() -> MapRenderer {
     let sty_file = Arc::new(StyFile {
         version: 0,
@@ -634,6 +652,7 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         train_station: None,
         guard_spot: None,
         crew_car: None,
+        steal_target: None,
         dead_timer: 0,
         corpse: None,
         knockdown: None,

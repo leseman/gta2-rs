@@ -11,7 +11,8 @@ use super::player::{
     WALK_FRAMES, WALK_FRAME_DELAY,
 };
 use super::threats::{nearest_threat, THREAT_RANGE, THREAT_SAFE_DISTANCE};
-use super::traffic::ParkedCarSprite;
+use super::traffic::ai::angle_face;
+use super::traffic::{DriverPed, ParkedCarSprite, TrafficState};
 use super::*;
 use crate::weapons::Firing;
 
@@ -722,6 +723,68 @@ pub(super) const GANG_PUNCH_DELAY: u32 = 20;
 /// the unseen counter passes fifteen, reG2 `Source/Ped.cpp:5731`).
 pub(in crate::renderer) const FIGHT_GIVEUP_TICKS: u32 = 15;
 
+/// The speed a car may have for a car thief to enter it, in tiles per
+/// logic tick (`Ped::CarThief_AI`: the entry needs the car slower than
+/// `kFpPoint2`, reG2 `Source/Ped.cpp:3039`).  A faster car is only
+/// followed.
+const THIEF_ENTER_SPEED: f32 = 0.2;
+
+/// How far a car thief looks for a car to steal, in tiles
+/// (`CarManager::GetNearestEnterableCarFromCoord`).
+const THIEF_SEEK_RANGE: f32 = 16.0;
+
+/// How far a car thief follows its target car before it gives up, in
+/// tiles.
+const THIEF_LOSE_RANGE: f32 = 24.0;
+
+/// Is the car a car thief may steal?  Not destroyed, not a train, not a
+/// police or service vehicle, not a bus - the filters of
+/// `Ped::CarThief_AI` on the nearest car it finds
+/// (reG2 `Source/Ped.cpp:3039`).
+fn is_thief_target(car: &ParkedCarSprite) -> bool {
+    use crate::cars::models;
+    !car.damage.is_destroyed()
+        && !models::is_train_model(car.model)
+        && !models::is_police_or_service_vehicle(car.model)
+        && car.model != models::BUS
+}
+
+/// The speed of a car, in tiles per logic tick; a car without physics
+/// stands still.
+fn car_speed(car: &ParkedCarSprite) -> f32 {
+    car.physics.as_ref().map_or(0.0, |physics| physics.speed())
+}
+
+/// The index of the nearest car a thief may steal within `range` tiles
+/// (`CarManager::GetNearestEnterableCarFromCoord_444FA0`, the Manhattan
+/// distance of the engine), or `None`.  The car of the player is never a
+/// target.
+fn nearest_thief_target(
+    cars: &[ParkedCarSprite],
+    player_car: Option<usize>,
+    x: f32,
+    y: f32,
+    range: f32,
+) -> Option<usize> {
+    let mut best: Option<(f32, usize)> = None;
+    for (index, car) in cars.iter().enumerate() {
+        if player_car == Some(index) || !is_thief_target(car) {
+            continue;
+        }
+        if car_speed(car) >= THIEF_ENTER_SPEED {
+            continue;
+        }
+        let distance = ((car.x - x).powi(2) + (car.y - y).powi(2)).sqrt();
+        if distance > range {
+            continue;
+        }
+        if best.is_none_or(|(best_dist, _)| distance < best_dist) {
+            best = Some((distance, index));
+        }
+    }
+    best.map(|(_, index)| index)
+}
+
 /// How many gang members the engine arms at a time.
 ///
 /// `gNumberArmedGangMembers` counts the living armed gang members and a
@@ -785,6 +848,11 @@ pub(super) struct Ped {
     /// (`enter_car_as_driver_35`).  `None` for every other ped, and for a
     /// crew ped whose car is gone.
     pub(super) crew_car: Option<usize>,
+    /// The car a car thief walks to steal
+    /// (`Ped::CarThief_AI`, the objective `enter_car_as_driver_35`): the
+    /// index of the nearest eligible car in the world.  `None` for every
+    /// other ped, and for a thief without a target.
+    pub(super) steal_target: Option<usize>,
     /// The shock of the ped (`Ped::mShockCounter`).
     ///
     /// Three a tick on an electrified floor, five a tick from the
@@ -1890,6 +1958,11 @@ impl MapRenderer {
         // An Elvis killed by the player scatters the chain
         // (`PedGroup::DisbandGroupDueToAttack`): done after the walk.
         let mut scatter_elvis = false;
+        // The cars a car thief jacks this tick, with the thief ped that
+        // gets into them (`Ped::CarThief_AI`): the steal and the removal
+        // of the thief are done after the walk, because they borrow the
+        // whole renderer.
+        let mut carjacks: Vec<(usize, usize)> = Vec::new();
         // The Elvis chain (`PedGroup` type `chain_1`, each member
         // follows the one before it): the index of the ped ahead of
         // every ped, for the follow below.  A chain without its leader
@@ -2452,6 +2525,60 @@ impl MapRenderer {
                     }
                 }
             }
+            // The car thief (`Ped::CarThief_AI`, reG2
+            // `Source/Ped.cpp:2997`): it looks for the nearest car it may
+            // steal (not the player's, not a police car, train or bus,
+            // not wrecked, not moving), walks to it and jacks it - the
+            // steal is done after the walk.
+            let mut thief_active = false;
+            if ped.kind == PedKind::CarThief && ped.health > 0 && ped.dead_timer == 0 {
+                let player_car = self.player.as_ref().and_then(|player| player.car_index());
+                match ped.steal_target {
+                    Some(car_index) => {
+                        let valid = self.parked_cars.get(car_index).is_some_and(|car| {
+                            player_car != Some(car_index)
+                                && is_thief_target(car)
+                                && car_speed(car) < THIEF_ENTER_SPEED
+                        });
+                        if !valid {
+                            ped.steal_target = None;
+                        } else if let Some(car) = self.parked_cars.get(car_index) {
+                            let (cx, cy) = (car.x, car.y);
+                            let distance = ((ped.x - cx).powi(2) + (ped.y - cy).powi(2)).sqrt();
+                            let reach = car.half_w.max(car.half_h) + 0.5;
+                            if distance <= reach {
+                                // At the car: jack it (deferred to after
+                                // the walk).
+                                carjacks.push((ped_index, car_index));
+                                ped.steal_target = None;
+                                thief_active = true;
+                            } else if distance > THIEF_LOSE_RANGE {
+                                ped.steal_target = None;
+                            } else {
+                                // Walk to the car, aiming at it every
+                                // tick and keeping the behaviour timer
+                                // alive so it does not pick a new
+                                // behaviour mid-walk.
+                                ped.state = 4; // the run
+                                ped.angle = angle_between((ped.x, ped.y), (cx, cy));
+                                ped.timer = GANG_CHASE_TICKS;
+                                thief_active = true;
+                            }
+                        }
+                    }
+                    None => {
+                        if let Some(index) = nearest_thief_target(
+                            &self.parked_cars,
+                            player_car,
+                            ped.x,
+                            ped.y,
+                            THIEF_SEEK_RANGE,
+                        ) {
+                            ped.steal_target = Some(index);
+                        }
+                    }
+                }
+            }
             // Who fights the player: a member of a gang that is angry
             // about him (`Ped::Occupation_AI` gives the occupation
             // `armed_gang_member_19` the objective `kill_char_on_foot_20`
@@ -2661,7 +2788,13 @@ impl MapRenderer {
             // walking in a straight line.  The jitter alternates direction so
             // the ped does not spiral off in one direction.  A ped that
             // hunts the player walks straight at him.
-            if !repelled && !chasing && !crew_active && !elvis_active && self.ped_rng.int(32) > 22 {
+            if !repelled
+                && !chasing
+                && !crew_active
+                && !elvis_active
+                && !thief_active
+                && self.ped_rng.int(32) > 22
+            {
                 let mut jitter = (self.ped_rng.int(16) as f32 - 8.0) * 45.0 / 8.0;
                 if jitter != 0.0 && jitter * ped.jitter > 0.0 {
                     jitter = -jitter;
@@ -2814,6 +2947,23 @@ impl MapRenderer {
             for ped in self.peds.iter_mut() {
                 if ped.kind == PedKind::Elvis && ped.health > 0 {
                     ped.flee_always = true;
+                }
+            }
+        }
+
+        // The car thieves jack their cars (`Ped::CarThief_AI`): the
+        // driver is thrown out as a fleeing robbed driver, and the car
+        // drives off with the thief inside.  The thief ped is gone - it
+        // is in its car now.
+        if !carjacks.is_empty() {
+            for (_, car_index) in &carjacks {
+                self.steal_car(map, *car_index);
+            }
+            let mut thieves: Vec<usize> = carjacks.iter().map(|(thief, _)| *thief).collect();
+            thieves.sort_unstable_by(|a, b| b.cmp(a));
+            for thief in thieves {
+                if thief < self.peds.len() {
+                    self.peds.remove(thief);
                 }
             }
         }
@@ -3173,6 +3323,7 @@ impl MapRenderer {
             train_station: None,
             guard_spot: None,
             crew_car: None,
+            steal_target: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -3257,6 +3408,7 @@ impl MapRenderer {
             train_station: None,
             guard_spot: None,
             crew_car: None,
+            steal_target: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -3281,6 +3433,66 @@ impl MapRenderer {
             weapon: None,
             fire_timer: 0,
         });
+    }
+
+    /// A car thief jacks its car (`Ped::CarThief_AI`, the objective
+    /// `enter_car_as_driver_35`): the driver that stands in it is thrown
+    /// out as a fleeing robbed driver (`PedManager::SpawnRunAwayGuy`),
+    /// and a parked car gets the AI of a traffic car, so it drives off
+    /// with the thief at the wheel.
+    ///
+    /// **Rebuild simplifications**: the thrown-out driver always flees
+    /// (the engine rolls 87.5% flee, 7.5% reclaim the car and 2.5% shoot
+    /// the thief - `Ped::RobbedDriver_AI`); the thief drives like any
+    /// other traffic car (the engine drives it aggressively,
+    /// `bDriveAggressively`); and the thief does not abandon the car
+    /// again after 600 ticks (`time_waited_in_car_31`).
+    pub(in crate::renderer) fn steal_car(&mut self, map: &GmpMap, car_index: usize) {
+        let Some(car) = self.parked_cars.get(car_index) else {
+            return;
+        };
+        let (car_x, car_y, car_z, car_rotation, model, has_driver, was_parked) = (
+            car.x,
+            car.y,
+            car.z,
+            car.rotation,
+            car.model,
+            car.driver.is_some(),
+            car.traffic.is_none(),
+        );
+        // The driver is thrown out at the door of the car and runs away.
+        if has_driver {
+            let door = self
+                .usable_car_door(map, car_index)
+                .and_then(|door| self.car_door_position(car_index, door));
+            let (px, py) = match door {
+                Some((door_x, door_y)) => (door_x, door_y),
+                None => {
+                    let (sin, cos) = car_rotation.to_radians().sin_cos();
+                    let distance = car.half_w.max(car.half_h) + PED_HALF_SIZE;
+                    (car_x - cos * distance, car_y + sin * distance)
+                }
+            };
+            self.spawn_robbed_driver(
+                px,
+                py,
+                car_z,
+                (car_rotation - 90.0).rem_euclid(360.0),
+                (car_x, car_y),
+                None,
+            );
+        }
+        // A parked car drives off with the thief at the wheel; the
+        // physics is built by the traffic on the next tick.
+        if was_parked {
+            let direction = angle_face(car_rotation);
+            let max_speed = self.model_physics.max_speed(model as u8).unwrap_or(0.25);
+            let (_band, speed) = self.traffic_speed_of(max_speed);
+            let car = &mut self.parked_cars[car_index];
+            car.traffic = Some(TrafficState::new(direction, speed, 0.0));
+            car.driver = Some(DriverPed::dummy_driver());
+            car.engine_status = crate::cars::engine::EngineStatus::On;
+        }
     }
 
     /// `Ped::HandleShootingAtCar_46FC90` (reG2 `Source/Ped.cpp:11804`):
@@ -3372,6 +3584,7 @@ impl MapRenderer {
             train_station: None,
             guard_spot: None,
             crew_car: None,
+            steal_target: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -3414,6 +3627,7 @@ impl MapRenderer {
                 train_station: None,
                 guard_spot: None,
                 crew_car: None,
+                steal_target: None,
                 dead_timer: 0,
                 corpse: None,
                 knockdown: None,

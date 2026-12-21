@@ -2394,3 +2394,113 @@ fn the_fight_back_expires_when_unseen() {
         "the fight-back expired out of sight"
     );
 }
+
+/// A car thief walks to a parked car, jacks it and drives off with it
+/// (`Ped::CarThief_AI`: the nearest enterable car, `enter_car_as_driver_35`).
+#[test]
+fn a_car_thief_steals_a_parked_car() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A parked car beside the player.
+    let mut car = test_car(130.5, 128.5, 0.45, 0.45);
+    car.z = 2.0;
+    renderer.parked_cars.push(car);
+    // A car thief next to it.
+    let mut thief = test_ped(129.5, 128.5, 2.0, 0.0);
+    thief.kind = PedKind::CarThief;
+    renderer.peds.push(thief);
+
+    for _ in 0..100 {
+        renderer.tick_peds(&map);
+        if renderer.peds.is_empty() {
+            break;
+        }
+    }
+
+    assert!(renderer.peds.is_empty(), "the thief is in its car");
+    let car = &renderer.parked_cars[0];
+    assert!(car.traffic.is_some(), "the stolen car drives off");
+    assert!(car.driver.is_some(), "the thief drives it");
+}
+
+/// The driver of a traffic car a thief jacks is thrown out and flees
+/// (`PedManager::SpawnRunAwayGuy`), and the car keeps driving.
+#[test]
+fn a_car_thief_ejects_the_driver_of_a_traffic_car() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A traffic car with a driver.
+    let mut car = traffic_car(130.5, 128.5, 0.45, 0.45, ROAD_LEFT);
+    car.z = 2.0;
+    car.driver = Some(crate::renderer::traffic::DriverPed::dummy_driver());
+    renderer.parked_cars.push(car);
+    // A car thief next to it.
+    let mut thief = test_ped(129.5, 128.5, 2.0, 0.0);
+    thief.kind = PedKind::CarThief;
+    renderer.peds.push(thief);
+
+    for _ in 0..100 {
+        renderer.tick_peds(&map);
+        // The thief is gone once it has jacked the car.
+        if !renderer.peds.iter().any(|p| p.kind == PedKind::CarThief) {
+            break;
+        }
+    }
+
+    assert!(
+        !renderer.peds.iter().any(|p| p.kind == PedKind::CarThief),
+        "the thief is in its car"
+    );
+    assert!(
+        renderer
+            .peds
+            .iter()
+            .any(|p| p.kind == PedKind::RobbedDriver),
+        "the driver was thrown out and flees"
+    );
+    let car = &renderer.parked_cars[0];
+    assert!(car.traffic.is_some(), "the car keeps driving");
+}
+
+/// A car thief leaves the car of the player alone
+/// (`Ped::CarThief_AI`: the nearest car may not be the player's).
+#[test]
+fn a_car_thief_leaves_the_players_car_alone() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // The only car is the one the player sits in.
+    let mut car = test_car(129.5, 128.5, 0.45, 0.45);
+    car.z = 2.0;
+    renderer.parked_cars.push(car);
+    renderer
+        .player_mut()
+        .expect("the player")
+        .set_in_car(true, Some(0));
+    // A car thief next to it.
+    let mut thief = test_ped(128.5, 129.5, 2.0, 0.0);
+    thief.kind = PedKind::CarThief;
+    renderer.peds.push(thief);
+
+    for _ in 0..60 {
+        renderer.tick_peds(&map);
+    }
+
+    assert!(
+        renderer.player().expect("the player").car_index() == Some(0),
+        "the player keeps their car"
+    );
+    assert!(
+        renderer.parked_cars[0].traffic.is_none(),
+        "the player's car was not stolen"
+    );
+    assert!(
+        renderer.peds.iter().any(|p| p.kind == PedKind::CarThief),
+        "the thief found no other car to steal"
+    );
+}

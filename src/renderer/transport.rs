@@ -1381,6 +1381,7 @@ impl MapRenderer {
             train_station: None,
             guard_spot: None,
             crew_car: None,
+            steal_target: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
