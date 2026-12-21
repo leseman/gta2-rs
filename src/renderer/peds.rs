@@ -10,6 +10,7 @@ use super::player::{
     FrameAnim, PlayerFrame, RUN_FRAMES, RUN_FRAME_DELAY, STANDING_FRAMES, STANDING_FRAME_DELAY,
     WALK_FRAMES, WALK_FRAME_DELAY,
 };
+use super::threats::{nearest_threat, THREAT_RANGE, THREAT_SAFE_DISTANCE};
 use super::traffic::ParkedCarSprite;
 use super::*;
 use crate::weapons::Firing;
@@ -853,6 +854,12 @@ pub(super) struct Ped {
     /// causes comes with the kill score, the notes §40): the Elvis
     /// scatter reads it at the death of a member.
     pub(super) hit_by_player: bool,
+    /// Whether the ped flees a threat on foot (a shot or a hit) rather
+    /// than running from a car it was robbed of: a threat flee is safe
+    /// again more than [`super::threats::THREAT_SAFE_DISTANCE`] tiles
+    /// away (`flee_char_on_foot_till_safe_2`), the car flee at
+    /// [`PED_FLEE_DISTANCE`].
+    pub(super) threat_flee: bool,
     /// The pending voice of the ped (`Ped::mVoiceEvent`): one slot,
     /// overwritten by a new shout, taken by the sound pass of the tick
     /// (`sound_obj::HandlePedVoiceEvent`).
@@ -1211,6 +1218,27 @@ pub(super) fn is_on_pavement(map: &GmpMap, x: f32, y: f32, z: f32) -> bool {
         return false;
     };
     block.block_type() == BlockType::Pavement
+}
+
+/// Is the ped a runner (`threat_reaction_enum::run_away_3`, the default
+/// reaction of the street peds): the dummies, the bus and train
+/// customers, the mugger, the car thief, the robbed drivers and the
+/// Elvises flee a threat; an unarmed gang dummy does too.  The armed
+/// gang members, the walking cop and the police crews are fighters
+/// (`react_as_normal_2` / `react_as_emergency_1`), not runners - they
+/// stand their ground and fight (the notes §40).
+pub(in crate::renderer) fn is_runner(ped: &Ped) -> bool {
+    match ped.kind {
+        PedKind::Dummy
+        | PedKind::BusCustomer
+        | PedKind::TrainCustomer
+        | PedKind::Mugger
+        | PedKind::CarThief
+        | PedKind::RobbedDriver
+        | PedKind::Elvis => true,
+        PedKind::Gang => ped.weapon.is_none(),
+        PedKind::Cop | PedKind::Emergency(_) | PedKind::Crew(_) => false,
+    }
 }
 
 /// `Char::SelectRandomIdleBehavior_54C580`: pick the next idle behaviour.
@@ -1857,6 +1885,12 @@ impl MapRenderer {
             .iter()
             .map(|ped| ped.dead_timer == 0 && self.is_water(map, ped.x, ped.y, ped.z))
             .collect();
+        // The threats of the earlier ticks expire, and the list of this
+        // tick is captured for the runner trigger below (the loop
+        // borrows `self.peds`, so the threats are read through this
+        // reference).
+        self.expire_threats();
+        let threats = &self.threats;
         for (ped_index, ped) in self.peds.iter_mut().enumerate() {
             // A ped that a car shoved flies or slides in the lethal fall
             // (`Char::HandleCarImpact_5538A0` attaches it to a
@@ -2048,6 +2082,23 @@ impl MapRenderer {
                 // The fleeing ped runs: it falls through to the movement code
                 // below, which moves it away from the one that set it alight.
             }
+            // A runner flees the closest threat within `THREAT_RANGE`
+            // tiles: a shot fired or a fast car (`Ped::Threat_Reaction_AI`,
+            // the runner branch, reG2 `Source/Ped.cpp:5547`).  It runs
+            // from the place of the threat until it is safe again (the
+            // flee block below); the voice of the threat is the flee
+            // shout (1 = car, 2 = another weapon, 3 = a gun).
+            if is_runner(ped) && ped.flee_from.is_none() {
+                if let Some(threat) =
+                    nearest_threat(threats, self.logic_ticks, ped.x, ped.y, THREAT_RANGE)
+                {
+                    ped.flee_from = Some((threat.x, threat.y));
+                    ped.threat_flee = true;
+                    ped.set_voice_event(threat.voice);
+                    ped.state = 4; // the run
+                    ped.timer = PED_FLEE_TICKS;
+                }
+            }
             match ped.state {
                 4 => ped.anim.tick(RUN_FRAME_DELAY, RUN_FRAMES),
                 7 => ped.anim.tick(STANDING_FRAME_DELAY, STANDING_FRAMES),
@@ -2066,8 +2117,11 @@ impl MapRenderer {
             // `enter_bus_30`), a customer of the train to its platform
             // (`wait_for_train_29`), and a roadblock guard to his spot
             // (`guard_spot_24`, `Police::SpawnRoadblockGuard_56F5C0`):
-            // none of them chooses a new behaviour while it waits.
-            let waiting_target = if let Some(spot) = ped.guard_spot {
+            // none of them chooses a new behaviour while it waits.  A
+            // ped that flees a threat does not wait (the flee wins).
+            let waiting_target = if ped.flee_from.is_some() {
+                None
+            } else if let Some(spot) = ped.guard_spot {
                 Some(spot)
             } else if let Some(stop_index) = ped.bus_stop {
                 Some(self.transport.stops()[stop_index].waiting_place())
@@ -2514,19 +2568,27 @@ impl MapRenderer {
             } else if ped.fire_timer > 0 {
                 ped.fire_timer -= 1;
             }
-            // The driver of a car that the player took runs away from the
-            // car (`threat_reaction_enum::run_away_3`).  He runs until he is
-            // far enough from the car, and then he walks like every other
+            // The ped that runs away from a threat (a shot or a hit) or
+            // from the car it was robbed of runs until it is safe again:
+            // a threat flee is safe more than `THREAT_SAFE_DISTANCE`
+            // tiles (Chebyshev) from the threat
+            // (`flee_char_on_foot_till_safe_2`), the car flee at
+            // `PED_FLEE_DISTANCE`.  Then it walks like every other
             // pedestrian.
             if let Some((cx, cy)) = ped.flee_from {
-                let distance = ((ped.x - cx).powi(2) + (ped.y - cy).powi(2)).sqrt();
-                if distance > PED_FLEE_DISTANCE {
+                let safe = if ped.threat_flee {
+                    (ped.x - cx).abs().max((ped.y - cy).abs()) > THREAT_SAFE_DISTANCE
+                } else {
+                    ((ped.x - cx).powi(2) + (ped.y - cy).powi(2)).sqrt() > PED_FLEE_DISTANCE
+                };
+                if safe {
                     ped.flee_from = None;
+                    ped.threat_flee = false;
                 } else {
                     ped.state = 4; // the run
                     ped.angle = angle_between((cx, cy), (ped.x, ped.y));
-                    // The driver does not choose a new behaviour while he
-                    // runs away.
+                    // The fleeing ped does not choose a new behaviour while
+                    // it runs away.
                     ped.timer = PED_FLEE_TICKS;
                 }
             }
@@ -2670,6 +2732,9 @@ impl MapRenderer {
         // The shots of the gang members of this tick leave their muzzle.
         for (shot, x, y, z) in gang_shots {
             self.spawn_ped_bullet(&shot, x, y, z);
+            // The shot puts its shooter on the list of the threatening
+            // peds, so the street peds near the shooter run from him.
+            self.add_threat(x, y, super::threats::bullet_threat_voice(shot.model));
         }
         // The thrown objects of the gang members leave their hand.
         for (throw, x, y, z, angle) in gang_throws {
@@ -3063,6 +3128,7 @@ impl MapRenderer {
             flee_from: None,
             flee_always: false,
             hit_by_player: false,
+            threat_flee: false,
             voice_event: 0,
             voice_stamp: 0,
             gang: gang_name,
@@ -3145,12 +3211,70 @@ impl MapRenderer {
             flee_from: Some(car),
             flee_always: false,
             hit_by_player: false,
+            threat_flee: false,
             voice_event: 0,
             voice_stamp: 0,
             gang: None,
             weapon: None,
             fire_timer: 0,
         });
+    }
+
+    /// `Ped::HandleShootingAtCar_46FC90` (reG2 `Source/Ped.cpp:11804`):
+    /// a shot at a stopped car with a dummy driver scares the driver out
+    /// of it.  The driver gets out and runs from the shooter
+    /// (`Ped::SpawnDriverRunAway`).
+    ///
+    /// **Rebuild simplifications**: the driver appears beside the car
+    /// (the engine pulls them out through a door), and the car is left
+    /// without a driver (its AI is cleared, so it stands where it was).
+    pub(in crate::renderer) fn scare_driver_out_of_car(
+        &mut self,
+        car_index: usize,
+        shooter: (f32, f32),
+    ) {
+        let (car_x, car_y, car_z, angle, half_w, half_h) = {
+            let Some(car) = self.parked_cars.get(car_index) else {
+                return;
+            };
+            // Only a car that drives by itself with a driver, standing
+            // still, scares its driver (the engine tests the velocity
+            // for exactly zero).
+            if car.traffic.is_none() || car.driver.is_none() {
+                return;
+            }
+            let stopped = car
+                .physics
+                .as_ref()
+                .is_none_or(|physics| physics.speed() < 0.005);
+            if !stopped || crate::cars::models::is_train_model(car.model) {
+                return;
+            }
+            (car.x, car.y, car.z, car.rotation, car.half_w, car.half_h)
+        };
+        // The car is left behind: its driver is gone.
+        if let Some(car) = self.parked_cars.get_mut(car_index) {
+            car.traffic = None;
+            car.driver = None;
+        }
+        // The driver stands beside the car and runs from the shooter.
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let distance = half_w.max(half_h) + PED_HALF_SIZE;
+        let px = car_x - cos * distance;
+        let py = car_y + sin * distance;
+        self.spawn_robbed_driver(
+            px,
+            py,
+            car_z,
+            (angle - 90.0).rem_euclid(360.0),
+            (car_x, car_y),
+            None,
+        );
+        // The scared driver runs from the shooter, not from the car.
+        if let Some(ped) = self.peds.last_mut() {
+            ped.flee_from = Some(shooter);
+            ped.threat_flee = true;
+        }
     }
 
     /// `SpawnPedChainGroupAt_46DB90`: spawn an elvis chain — a leader snapped
@@ -3199,6 +3323,7 @@ impl MapRenderer {
             flee_from: None,
             flee_always: false,
             hit_by_player: false,
+            threat_flee: false,
             voice_event: 0,
             voice_stamp: 0,
             gang: None,
@@ -3240,6 +3365,7 @@ impl MapRenderer {
                 flee_from: None,
                 flee_always: false,
                 hit_by_player: false,
+                threat_flee: false,
                 voice_event: 0,
                 voice_stamp: 0,
                 gang: None,

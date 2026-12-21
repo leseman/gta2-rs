@@ -12,6 +12,9 @@ use crate::renderer::peds::{
 use crate::renderer::player::{
     FrameAnim, PlayerAnim, PlayerDraw, GAME_TICK, RUN_FRAMES, STANDING_FRAMES, WALK_FRAMES,
 };
+use crate::renderer::threats::car_scares_peds;
+use crate::renderer::traffic::arrows::ROAD_LEFT;
+use crate::renderer::traffic::DriverPed;
 use crate::renderer::*;
 
 /// The ped's sprite faces the way it walks.
@@ -2082,5 +2085,184 @@ fn the_announcer_says_wasted_and_busted() {
         renderer.take_pending_vocal(),
         Some("busted.wav"),
         "the announcer says busted over the arrest"
+    );
+}
+
+/// A shot near a street ped makes it run from the shooter
+/// (`Ped::Threat_Reaction_AI`, the runner branch): the ped within
+/// `THREAT_RANGE` tiles of a threat gets the flee objective and runs
+/// until it is safe again.
+#[test]
+fn a_shot_near_a_ped_makes_it_flee() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    // The player stands west of the ped, out of its way.
+    renderer.set_player(126.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    // A shot two and a half tiles from the ped.
+    let (tx, ty) = (128.5, 131.0);
+    renderer.add_threat(tx, ty, 3);
+
+    let start_dist = {
+        let ped = &renderer.peds[0];
+        (ped.x - tx).abs().max((ped.y - ty).abs())
+    };
+    renderer.tick_peds(&map);
+    assert!(
+        renderer.peds[0].flee_from.is_some(),
+        "the ped fled the shot"
+    );
+    assert!(renderer.peds[0].threat_flee, "it is a threat flee");
+
+    // The ped runs from the shot: the distance grows.
+    for _ in 0..40 {
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+    let end_dist = (ped.x - tx).abs().max((ped.y - ty).abs());
+    assert!(
+        end_dist > start_dist,
+        "the ped ran from the shot: {start_dist} -> {end_dist}"
+    );
+
+    // A shot far away does not scare the ped.
+    let mut renderer = test_renderer();
+    renderer.set_player(126.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    renderer.add_threat(128.5, 140.0, 3);
+    renderer.tick_peds(&map);
+    assert!(
+        renderer.peds[0].flee_from.is_none(),
+        "a shot beyond the range does not scare the ped"
+    );
+}
+
+/// The threat expires: the list of the engine survives the tick of the
+/// shot plus the next one, and a later tick no longer flees it.
+#[test]
+fn the_threat_expires() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(126.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    renderer.add_threat(128.5, 130.0, 3);
+    // The shot is older than the window.
+    renderer.logic_ticks += 5;
+    renderer.tick_peds(&map);
+    assert!(
+        renderer.peds[0].flee_from.is_none(),
+        "the expired threat does not scare the ped"
+    );
+}
+
+/// The flee voice follows the threat: a gun is 3, a car is 1
+/// (`Ped.cpp:5560`).
+#[test]
+fn the_flee_voice_follows_the_threat() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(126.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    renderer.add_threat(128.5, 130.0, 3);
+    renderer.tick_peds(&map);
+    assert_eq!(renderer.peds[0].voice_event, 3, "a gun threat is voice 3");
+
+    let mut renderer = test_renderer();
+    renderer.set_player(126.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    renderer.add_threat(128.5, 130.0, 1);
+    renderer.tick_peds(&map);
+    assert_eq!(renderer.peds[0].voice_event, 1, "a car threat is voice 1");
+}
+
+/// The ped the player punched flees him (`Ped::ReactToAttacker_465B20`:
+/// the runner gets the flee objective regardless of distance).
+#[test]
+fn a_punched_ped_flees_the_player() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // The ped right in front of the player, within the punch range.
+    renderer.peds.push(test_ped(128.5, 128.65, 2.0, 0.0));
+
+    assert!(
+        renderer.apply_player_punch(128.5, 128.5, 2.0),
+        "the punch lands"
+    );
+    let ped = &renderer.peds[0];
+    assert_eq!(
+        ped.flee_from,
+        Some((128.5, 128.5)),
+        "the ped flees the player"
+    );
+    assert!(ped.threat_flee, "it is a threat flee");
+}
+
+/// A shot at a stopped car scares its driver out
+/// (`Ped::HandleShootingAtCar_46FC90`): the driver gets out and runs
+/// from the shooter, and the car is left without a driver.
+#[test]
+fn a_shot_at_a_stopped_car_scares_its_driver_out() {
+    let mut renderer = test_renderer();
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    let mut car = traffic_car(128.5, 128.5, 0.45, 0.45, ROAD_LEFT);
+    car.z = 2.0;
+    car.driver = Some(DriverPed::dummy_driver());
+    renderer.parked_cars.push(car);
+
+    let before = renderer.peds.len();
+    renderer.scare_driver_out_of_car(0, (131.0, 128.5));
+
+    assert!(
+        renderer.parked_cars[0].traffic.is_none(),
+        "the car is left without a driver"
+    );
+    assert_eq!(renderer.peds.len(), before + 1, "the driver got out");
+    let ped = renderer.peds.last().expect("the driver");
+    assert_eq!(
+        ped.flee_from,
+        Some((131.0, 128.5)),
+        "the driver runs from the shooter"
+    );
+    assert!(ped.threat_flee, "it is a threat flee");
+
+    // A car without a driver does not lose one to a shot.
+    let mut car = traffic_car(120.5, 128.5, 0.45, 0.45, ROAD_LEFT);
+    car.z = 2.0;
+    // The driver stays `None`.
+    renderer.parked_cars.push(car);
+    let before = renderer.peds.len();
+    renderer.scare_driver_out_of_car(1, (131.0, 128.5));
+    assert!(
+        renderer.parked_cars[1].traffic.is_some(),
+        "the car is untouched"
+    );
+    assert_eq!(renderer.peds.len(), before, "no driver got out");
+}
+
+/// `CarPhysics::ScarePedsOnDrivingFast_559C30`: a fast car on pavement
+/// or field scares the peds; a slow car, a car without a driver and a
+/// car on a road do not.
+#[test]
+fn a_fast_car_on_pavement_scares_peds() {
+    let map = walkable_flat_map();
+    // The pavement of the test map is at the level under z = 2.0.
+    assert!(
+        car_scares_peds(&map, 128.5, 128.5, 2.0, 0.2, true),
+        "a fast car on pavement scares"
+    );
+    assert!(
+        !car_scares_peds(&map, 128.5, 128.5, 2.0, 0.01, true),
+        "a slow car does not scare"
+    );
+    assert!(
+        !car_scares_peds(&map, 128.5, 128.5, 2.0, 0.2, false),
+        "a car without a driver does not scare"
     );
 }

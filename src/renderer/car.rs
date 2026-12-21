@@ -1493,6 +1493,9 @@ impl MapRenderer {
         car.z = height;
         car.rotation = physics.theta;
         car.physics = Some(physics);
+        // The place for the fast-car scare below (the `car` borrow ends
+        // with the player block, so the threat is added there).
+        let (scare_x, scare_y, scare_z) = (car.x, car.y, car.z);
 
         // The player sits in the car, so the ped follows it, and so does
         // the camera (`Camera::UpdateFollowCarCamera_4364A0`).
@@ -1504,6 +1507,12 @@ impl MapRenderer {
         }
         // The camera of a fast car is higher and in front of the car.
         self.camera.follow_car(car.x, car.y, car.z, velocity);
+        // A fast car on pavement or field scares the street peds
+        // (`CarPhysics::ScarePedsOnDrivingFast_559C30`): the car of the
+        // player puts its driver on the list of the threatening peds.
+        if crate::renderer::threats::car_scares_peds(map, scare_x, scare_y, scare_z, speed, true) {
+            self.add_threat(scare_x, scare_y, 1);
+        }
     }
 }
 

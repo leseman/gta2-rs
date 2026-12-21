@@ -1395,6 +1395,7 @@ impl MapRenderer {
             flee_from: None,
             flee_always: false,
             hit_by_player: false,
+            threat_flee: false,
             voice_event: 0,
             voice_stamp: 0,
             gang: None,

@@ -60,6 +60,7 @@ mod player;
 mod powerups;
 mod skid;
 mod sounds;
+mod threats;
 mod traffic;
 mod traffic_lights;
 pub(super) mod transport;
@@ -593,6 +594,10 @@ pub struct MapRenderer {
     /// the samples the service resolved, for the game to play on the
     /// bank of the city.
     pub(in crate::renderer) ped_voices: Vec<voices::PedVoiceSound>,
+    /// The threatening peds of the street (`gThreateningPedsList`): the
+    /// shots fired and the fast cars the runners run from, with their
+    /// expiry (`threats.rs`).
+    pub(in crate::renderer) threats: Vec<threats::Threat>,
     /// The pending announcer line (`sound_obj::mVocals.mPendingVoice`):
     /// one slot, overwritten by a later line; the game plays it as a
     /// vocal WAV and clears it.
@@ -705,6 +710,7 @@ impl MapRenderer {
             transport: transport::Transport::default(),
             electrocutions: Vec::new(),
             ped_voices: Vec::new(),
+            threats: Vec::new(),
             pending_vocal: None,
             voice_cooldown_global: 0,
             voice_cooldown_1: 0,
@@ -2284,6 +2290,10 @@ impl MapRenderer {
                     None => continue,
                 };
                 self.spawn_bullet(shot, x + sin * shot.muzzle, y + cos * shot.muzzle, z);
+                // Every shot puts the shooter on the list of the
+                // threatening peds (`Ped::AddThreateningPedToList`), so
+                // the street peds near the player run from him.
+                self.add_threat(x, y, threats::bullet_threat_voice(shot.model));
             }
             // The thrown object leaves the hand half a tile above the feet
             // (`kFP16Half_706DA8`).
@@ -2601,6 +2611,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         transport: transport::Transport::default(),
         electrocutions: Vec::new(),
         ped_voices: Vec::new(),
+        threats: Vec::new(),
         pending_vocal: None,
         voice_cooldown_global: 0,
         voice_cooldown_1: 0,

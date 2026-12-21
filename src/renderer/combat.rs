@@ -9,6 +9,7 @@ use super::mesh::{
     sprite_layer,
 };
 use super::peds::angle_between;
+use super::peds::is_runner;
 use super::peds::Ped;
 use super::peds::PedDeath;
 use super::peds::{FLAME_STREAM_FRAMES, FLAME_STREAM_LIFE};
@@ -1165,6 +1166,10 @@ impl MapRenderer {
         let mut impacts = Vec::new();
         // The cars that are hit and the damage they take.
         let mut car_hits: Vec<(usize, i32, (f32, f32))> = Vec::new();
+        // The stopped cars the player shot at, whose drivers get scared
+        // out (`Ped::HandleShootingAtCar`): done after the loop, because
+        // the bullet iteration borrows the renderer.
+        let mut scared_cars: Vec<usize> = Vec::new();
         // The flame streams of the flamethrower shots of this tick, each
         // with the muzzle it starts at and whether a wall stopped it.
         let mut flames: Vec<(f32, f32, f32, f32, bool)> = Vec::new();
@@ -1240,6 +1245,19 @@ impl MapRenderer {
                         }
                         wanted_gain += Self::wanted_points_for_ped(kind, has_gang);
                     }
+                    // A runner the player shot flees him
+                    // (`Ped::ReactToAttacker_465B20`: the runner gets the
+                    // flee objective regardless of distance).
+                    if bullet.from_player
+                        && self.peds[ped_index].health > 0
+                        && self.peds[ped_index].flee_from.is_none()
+                        && is_runner(&self.peds[ped_index])
+                    {
+                        if let Some(player) = self.player.as_ref() {
+                            self.peds[ped_index].flee_from = Some((player.x, player.y));
+                            self.peds[ped_index].threat_flee = true;
+                        }
+                    }
                     dead.push(index);
                     if bullet.model == crate::weapons::bullet::ROCKET {
                         impacts.push((bullet.x, bullet.y, bullet.z));
@@ -1270,6 +1288,12 @@ impl MapRenderer {
                     // does 800.
                     let damage = self.car_damage(bullet, car_index);
                     car_hits.push((car_index, damage, (bullet.x, bullet.y)));
+                    // A shot at a stopped car scares its driver out
+                    // (`Ped::HandleShootingAtCar`); the driver is done
+                    // after the loop.
+                    if bullet.from_player {
+                        scared_cars.push(car_index);
+                    }
                     dead.push(index);
                     if bullet.model == crate::weapons::bullet::ROCKET {
                         impacts.push((bullet.x, bullet.y, bullet.z));
@@ -1289,6 +1313,20 @@ impl MapRenderer {
         // (`Ped::add_wanted_points` via the crime of the shot).
         if wanted_gain > 0 {
             self.add_wanted_points(wanted_gain);
+        }
+        // The drivers of the stopped cars the player shot at get scared
+        // out and run from him (`Ped::HandleShootingAtCar_46FC90`).  This
+        // happens before the damage, so the car indices are still the
+        // ones of the bullet loop.
+        if !scared_cars.is_empty() {
+            let shooter = self
+                .player
+                .as_ref()
+                .map(|player| (player.x, player.y))
+                .unwrap_or((0.0, 0.0));
+            for car_index in scared_cars {
+                self.scare_driver_out_of_car(car_index, shooter);
+            }
         }
         // The cars take their damage.  A car without health explodes and is
         // gone, so the cars are handled from the last to the first: the

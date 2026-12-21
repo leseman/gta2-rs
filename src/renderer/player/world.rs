@@ -7,8 +7,8 @@ use super::movement::{
     PLAYER_TURN_SPEED, PLAYER_WALK_SPEED,
 };
 use super::peds::{
-    angle_between, ped_blocks_move_index, ped_repulsion_angle, set_ped_repulsion, PedDeath,
-    PED_LYING_TIME,
+    angle_between, is_runner, ped_blocks_move_index, ped_repulsion_angle, set_ped_repulsion,
+    PedDeath, PED_LYING_TIME,
 };
 use super::*;
 
@@ -266,6 +266,13 @@ impl MapRenderer {
                     && (health_before <= 30 || self.ped_rng.int(20) < 2)
                 {
                     ped.knock_down(true, PED_LYING_TIME, &mut self.ped_rng);
+                }
+                // The punched runner flees the player
+                // (`Ped::ReactToAttacker_465B20`: the runner gets the
+                // flee objective regardless of distance).
+                if ped.health > 0 && ped.flee_from.is_none() && is_runner(ped) {
+                    ped.flee_from = Some((px, py));
+                    ped.threat_flee = true;
                 }
                 // Repulse the ped away from the player.
                 let angle = angle_between((px, py), (ped.x, ped.y));

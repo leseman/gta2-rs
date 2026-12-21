@@ -173,6 +173,10 @@ impl MapRenderer {
         let mut tank_sounds: Vec<(usize, crate::cars::car_sounds::TankTracksSound)> = Vec::new();
         // The crashes of the cars in this tick.
         let mut crash_sounds: Vec<(f32, f32, crate::cars::car_sounds::CrashSound)> = Vec::new();
+        // The fast cars on pavement or field that scare the street peds
+        // (`CarPhysics::ScarePedsOnDrivingFast`): their places, for the
+        // threats added after the loop (the loop borrows `self`).
+        let mut scared: Vec<(f32, f32)> = Vec::new();
         for index in 0..parked_cars.len() {
             let Some(mut traffic) = parked_cars[index].traffic.take() else {
                 continue;
@@ -408,6 +412,15 @@ impl MapRenderer {
             car.traffic = Some(traffic);
             car.last_speed = speed;
 
+            // A fast car on pavement or field scares the street peds
+            // (`CarPhysics::ScarePedsOnDrivingFast_559C30`); the
+            // threat is added after the loop.
+            if !crate::cars::models::is_train_model(car.model)
+                && crate::renderer::threats::car_scares_peds(map, car.x, car.y, car.z, speed, true)
+            {
+                scared.push((car.x, car.y));
+            }
+
             // The tracks of a tank sound while it drives (`sound_obj::
             // HandleTankMovementSound_414C50`): the sound is a loop, and its
             // loudness follows the speed of the tank.  The loudness falls
@@ -437,6 +450,12 @@ impl MapRenderer {
                     ));
                 }
             }
+        }
+
+        // The fast cars put their drivers on the list of the
+        // threatening peds (`CarPhysics::ScarePedsOnDrivingFast`).
+        for (x, y) in scared {
+            self.add_threat(x, y, 1);
         }
 
         // The air brakes of the cars of the traffic hiss when they stop.
