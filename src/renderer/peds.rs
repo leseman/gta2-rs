@@ -2475,7 +2475,10 @@ impl MapRenderer {
             }
             // The ped walks into the player?  `Char::HandlePedCollision_548BD0`
             // (the dummy's side of the collision): a moving player makes the
-            // ped slow down, a standing one makes it turn to face him.
+            // ped slow down to a crawl, a standing one makes it turn away
+            // from him (`ped_type::dummy_3` against `player_2`,
+            // `char.cpp:2084`: the rotation is the angle from the player
+            // to the ped).
             if let Some(player) = self.player.as_ref() {
                 if (nx - player.x).abs() < PED_HALF_SIZE
                     && (ny - player.y).abs() < PED_HALF_SIZE
@@ -2490,8 +2493,12 @@ impl MapRenderer {
                         ped.y += cos * slow;
                         continue;
                     }
-                    // The ped turns to face the player.
-                    ped.angle = angle_between((ped.x, ped.y), (player.x, player.y));
+                    // The ped turns away from the player, so it walks out
+                    // of his frame again (issue #8: turning towards him
+                    // paced the ped back and forth inside the hitbox for
+                    // ever, because every tick in the frame re-aimed it
+                    // at the centre).
+                    ped.angle = angle_between((player.x, player.y), (ped.x, ped.y));
                 }
             }
             // Whether the ped is currently on pavement.  If not, allow

@@ -1770,3 +1770,41 @@ fn a_jumping_player_is_not_hit_by_a_car() {
     assert_eq!(player.health(), 100, "unhurt");
     assert!(!player.is_down(), "not knocked down");
 }
+
+/// A ped that walks into a standing player turns away from him and
+/// walks out of his frame again (issue #8).
+///
+/// `Char::HandlePedCollision_548BD0` (`ped_type::dummy_3` against
+/// `player_2`, reG2 `Source/char.cpp:2084`): a standing player makes
+/// the dummy turn away (`mRotation` is the angle from the player to
+/// the dummy), a moving one slows it to a crawl.  The rebuild turned
+/// the ped *towards* the player instead, so once inside the player's
+/// frame the ped stepped towards its centre for ever - it paced back
+/// and forth inside the hitbox and never escaped.
+#[test]
+fn a_ped_turns_away_from_a_standing_player_and_escapes() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+
+    // A ped that just walked into the player's frame, still walking
+    // north at him.
+    renderer.peds.push(test_ped(128.5, 128.56, 2.0, 180.0));
+    renderer.peds[0].state = 3; // the brisk walk, 1/32 tile per tick
+    renderer.peds[0].timer = 400;
+
+    for _ in 0..200 {
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+
+    let distance = (ped.x - 128.5).abs().max((ped.y - 128.5).abs());
+    assert!(
+        distance > 1.0,
+        "the ped turned away and left the player's frame: it is \
+         {distance} tiles away after 200 ticks at ({:.2}, {:.2})",
+        ped.x,
+        ped.y
+    );
+}
