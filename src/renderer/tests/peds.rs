@@ -2266,3 +2266,131 @@ fn a_fast_car_on_pavement_scares_peds() {
         "a car without a driver does not scare"
     );
 }
+
+/// An armed gang member the player hit fights back instead of fleeing
+/// (`Ped::ReactToAttacker_465B20`), whatever the respect of its gang.
+#[test]
+fn an_armed_gang_member_fights_back_when_hit() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // An armed gang member of a gang that is not hostile to the player.
+    let mut ped = test_ped(128.5, 128.65, 2.0, 0.0);
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    ped.weapon = Some(crate::weapons::WeaponType::Pistol.index());
+    renderer.peds.push(ped);
+
+    assert!(
+        renderer.apply_player_punch(128.5, 128.5, 2.0),
+        "the punch lands"
+    );
+    assert!(renderer.peds[0].fight_back, "the fighter fights back");
+    assert!(
+        !renderer.peds[0].threat_flee,
+        "a fighter does not flee the hit"
+    );
+}
+
+/// A fighter that fights back closes in on the player it hunts.
+#[test]
+fn the_fight_back_closes_in_on_the_player() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    let mut ped = test_ped(128.5, 132.0, 2.0, 0.0);
+    ped.kind = PedKind::Gang;
+    ped.weapon = Some(crate::weapons::WeaponType::Pistol.index());
+    ped.fight_back = true;
+    renderer.peds.push(ped);
+
+    let start = (renderer.peds[0].x, renderer.peds[0].y);
+    for _ in 0..40 {
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+    let start_dist = ((start.0 - 128.5).powi(2) + (start.1 - 128.5).powi(2)).sqrt();
+    let end_dist = ((ped.x - 128.5).powi(2) + (ped.y - 128.5).powi(2)).sqrt();
+    assert!(
+        end_dist < start_dist - 0.5,
+        "the fighter closed in: {start_dist} -> {end_dist}"
+    );
+}
+
+/// The walking cop engages a player with wanted points
+/// (`Ped::IsPedAThreat_465D00`: the law hunts a criminal).
+#[test]
+fn a_cop_engages_a_wanted_player() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.set_wanted_level(1);
+    let mut cop = test_ped(128.5, 132.0, 2.0, 0.0);
+    cop.kind = PedKind::Cop;
+    cop.weapon = Some(crate::weapons::WeaponType::Pistol.index());
+    renderer.peds.push(cop);
+
+    let start = (renderer.peds[0].x, renderer.peds[0].y);
+    for _ in 0..40 {
+        renderer.tick_peds(&map);
+    }
+    let cop = &renderer.peds[0];
+    let start_dist = ((start.0 - 128.5).powi(2) + (start.1 - 128.5).powi(2)).sqrt();
+    let end_dist = ((cop.x - 128.5).powi(2) + (cop.y - 128.5).powi(2)).sqrt();
+    assert!(
+        end_dist < start_dist - 0.5,
+        "the cop closed in on the criminal: {start_dist} -> {end_dist}"
+    );
+}
+
+/// The cop leaves a player without wanted points alone.
+#[test]
+fn a_cop_ignores_an_unknown_player() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // No wanted level: the player is nobody.
+    let mut cop = test_ped(128.5, 130.0, 2.0, 0.0);
+    cop.kind = PedKind::Cop;
+    cop.weapon = Some(crate::weapons::WeaponType::Pistol.index());
+    renderer.peds.push(cop);
+
+    let start = (renderer.peds[0].x, renderer.peds[0].y);
+    for _ in 0..20 {
+        renderer.tick_peds(&map);
+    }
+    let cop = &renderer.peds[0];
+    let moved = ((cop.x - start.0).powi(2) + (cop.y - start.1).powi(2)).sqrt();
+    assert!(
+        moved < 1.0,
+        "the cop does not hunt an unknown player: moved {moved}"
+    );
+}
+
+/// The fight-back expires when the player is unseen for
+/// `FIGHT_GIVEUP_TICKS` ticks (`Ped::mTargetUnseenCounter`).
+#[test]
+fn the_fight_back_expires_when_unseen() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    let mut ped = test_ped(128.5, 130.0, 2.0, 0.0);
+    ped.kind = PedKind::Gang;
+    ped.weapon = Some(crate::weapons::WeaponType::Pistol.index());
+    ped.fight_back = true;
+    renderer.peds.push(ped);
+
+    // The player drives away, out of sight.
+    renderer.set_player(200.0, 200.0, 2.0, 0.0, jumping_player_sprites(), None);
+    for _ in 0..25 {
+        renderer.tick_peds(&map);
+    }
+    assert!(
+        !renderer.peds[0].fight_back,
+        "the fight-back expired out of sight"
+    );
+}

@@ -649,6 +649,8 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         flee_always: false,
         hit_by_player: false,
         threat_flee: false,
+        fight_back: false,
+        fight_back_unseen: 0,
         voice_event: 0,
         voice_stamp: 0,
         gang: None,

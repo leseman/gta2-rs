@@ -717,6 +717,11 @@ pub(super) const GANG_THROW_DELAY: u32 = 40;
 /// punch animation of their own, so the delay is the rhythm only.
 pub(super) const GANG_PUNCH_DELAY: u32 = 20;
 
+/// The ticks a fighter fights back without seeing its target before it
+/// gives up (`Ped::mTargetUnseenCounter`, the give-up of the fighters:
+/// the unseen counter passes fifteen, reG2 `Source/Ped.cpp:5731`).
+pub(in crate::renderer) const FIGHT_GIVEUP_TICKS: u32 = 15;
+
 /// How many gang members the engine arms at a time.
 ///
 /// `gNumberArmedGangMembers` counts the living armed gang members and a
@@ -860,6 +865,15 @@ pub(super) struct Ped {
     /// away (`flee_char_on_foot_till_safe_2`), the car flee at
     /// [`PED_FLEE_DISTANCE`].
     pub(super) threat_flee: bool,
+    /// Whether the ped fights back against the player who hit it
+    /// (`Ped::ReactToAttacker_465B20`): a fighter that the player
+    /// damages chases and attacks him - a shot when it carries a gun, a
+    /// punch otherwise - whatever the respect of its gang.  It gives up
+    /// when the player is unseen for [`FIGHT_GIVEUP_TICKS`] ticks.
+    pub(super) fight_back: bool,
+    /// The ticks the player has been unseen while the ped fights back
+    /// (`Ped::mTargetUnseenCounter`, the give-up of the fighters).
+    pub(super) fight_back_unseen: u32,
     /// The pending voice of the ped (`Ped::mVoiceEvent`): one slot,
     /// overwritten by a new shout, taken by the sound pass of the tick
     /// (`sound_obj::HandlePedVoiceEvent`).
@@ -1238,6 +1252,29 @@ pub(in crate::renderer) fn is_runner(ped: &Ped) -> bool {
         | PedKind::Elvis => true,
         PedKind::Gang => ped.weapon.is_none(),
         PedKind::Cop | PedKind::Emergency(_) | PedKind::Crew(_) => false,
+    }
+}
+
+/// Is the ped a fighter (`threat_reaction_enum::react_as_normal_2` /
+/// `react_as_emergency_1`): one that stands its ground and fights back
+/// when the player hits it (`Ped::ReactToAttacker_465B20`) instead of
+/// fleeing?  An armed gang member (`react_as_normal_2`) and the walking
+/// cop (`react_as_emergency_1`) are fighters; the unarmed gang dummies
+/// are runners.  The police crews hunt on their own (the police
+/// pursuit), so they need no grudge of their own.
+pub(in crate::renderer) fn is_fighter(ped: &Ped) -> bool {
+    match ped.kind {
+        PedKind::Gang => ped.weapon.is_some(),
+        PedKind::Cop => true,
+        PedKind::Emergency(_)
+        | PedKind::Crew(_)
+        | PedKind::Dummy
+        | PedKind::BusCustomer
+        | PedKind::TrainCustomer
+        | PedKind::Mugger
+        | PedKind::CarThief
+        | PedKind::RobbedDriver
+        | PedKind::Elvis => false,
     }
 }
 
@@ -2415,35 +2452,53 @@ impl MapRenderer {
                     }
                 }
             }
-            // A member of a gang that is angry about the player hunts him
-            // down and shoots at him: `Ped::Occupation_AI` gives the
-            // occupation `armed_gang_member_19` the objective
-            // `kill_char_on_foot_20` when `Ped::IsPedAThreat_465D00` sees
-            // the respect of the gang of the ped under
-            // [`super::gangs::HOSTILE_RESPECT`]
-            // (`Gang::IsRespectNegativeForPlayer_4BEF10`), and
-            // `Ped::ManageWeapon_46F390` pulls the trigger of its weapon.
-            // The engine searches for the player in a line of sight
-            // (`threat_search_enum::line_of_sight_1`), so a wall between the
-            // two ends the hunt.
-            let chasing = !ped.on_fire
-                && ped
-                    .gang
-                    .as_ref()
-                    .is_some_and(|name| hostile.iter().any(|gang| gang == name))
-                && self.player.as_ref().is_some_and(|player| {
-                    let distance = ((ped.x - player.x).powi(2) + (ped.y - player.y).powi(2)).sqrt();
-                    distance <= GANG_ATTACK_RANGE
-                        && (ped.z - player.z).abs() < 1.0
-                        && !shot_hits_wall(
-                            map,
-                            ped.x,
-                            ped.y,
-                            player.x,
-                            player.y,
-                            crate::map::collision_level(ped.z),
-                        )
-                });
+            // Who fights the player: a member of a gang that is angry
+            // about him (`Ped::Occupation_AI` gives the occupation
+            // `armed_gang_member_19` the objective `kill_char_on_foot_20`
+            // when `Ped::IsPedAThreat_465D00` sees the respect of the gang
+            // under [`super::gangs::HOSTILE_RESPECT`]), a fighter the
+            // player hit (`Ped::ReactToAttacker_465B20`), or the walking
+            // cop after a criminal (`Ped::IsPedAThreat_465D00`: the law
+            // engages a player with wanted points or attacking).  The
+            // engine searches in a line of sight
+            // (`threat_search_enum::line_of_sight_1`), so a wall between
+            // the two ends the hunt.
+            let sees_player = self.player.as_ref().is_some_and(|player| {
+                let distance = ((ped.x - player.x).powi(2) + (ped.y - player.y).powi(2)).sqrt();
+                distance <= GANG_ATTACK_RANGE
+                    && (ped.z - player.z).abs() < 1.0
+                    && !shot_hits_wall(
+                        map,
+                        ped.x,
+                        ped.y,
+                        player.x,
+                        player.y,
+                        crate::map::collision_level(ped.z),
+                    )
+            });
+            // The grudge of a fight-back expires when the player is
+            // unseen for `FIGHT_GIVEUP_TICKS` ticks or dead.
+            if ped.fight_back {
+                if sees_player {
+                    ped.fight_back_unseen = 0;
+                } else {
+                    ped.fight_back_unseen += 1;
+                }
+                if ped.fight_back_unseen > FIGHT_GIVEUP_TICKS
+                    || self.player.as_ref().is_some_and(|player| player.is_dead())
+                {
+                    ped.fight_back = false;
+                }
+            }
+            let hostile_gang = ped
+                .gang
+                .as_ref()
+                .is_some_and(|name| hostile.iter().any(|gang| gang == name));
+            let cop_engaged = ped.kind == PedKind::Cop
+                && (self.wanted_level >= 1
+                    || self.player.as_ref().is_some_and(|player| player.attacking));
+            let chasing =
+                !ped.on_fire && (hostile_gang || ped.fight_back || cop_engaged) && sees_player;
             if chasing {
                 let player = self.player.as_ref().expect("the player is there");
                 let (px, py, pz) = (player.x, player.y, player.z);
@@ -3010,6 +3065,10 @@ impl MapRenderer {
                 };
                 (Some(remap), name, weapon)
             }
+            // The walking cop carries a pistol (`Ped::SpawnWalkingGuard`
+            // gives the cop `weapon_type::pistol`), so it can fight the
+            // criminal it hunts.
+            PedKind::Cop => (None, None, Some(crate::weapons::WeaponType::Pistol.index())),
             _ => (None, None, None),
         };
         let (graphic, remap, leader) = match kind {
@@ -3129,6 +3188,8 @@ impl MapRenderer {
             flee_always: false,
             hit_by_player: false,
             threat_flee: false,
+            fight_back: false,
+            fight_back_unseen: 0,
             voice_event: 0,
             voice_stamp: 0,
             gang: gang_name,
@@ -3212,6 +3273,8 @@ impl MapRenderer {
             flee_always: false,
             hit_by_player: false,
             threat_flee: false,
+            fight_back: false,
+            fight_back_unseen: 0,
             voice_event: 0,
             voice_stamp: 0,
             gang: None,
@@ -3324,6 +3387,8 @@ impl MapRenderer {
             flee_always: false,
             hit_by_player: false,
             threat_flee: false,
+            fight_back: false,
+            fight_back_unseen: 0,
             voice_event: 0,
             voice_stamp: 0,
             gang: None,
@@ -3366,6 +3431,8 @@ impl MapRenderer {
                 flee_always: false,
                 hit_by_player: false,
                 threat_flee: false,
+                fight_back: false,
+                fight_back_unseen: 0,
                 voice_event: 0,
                 voice_stamp: 0,
                 gang: None,

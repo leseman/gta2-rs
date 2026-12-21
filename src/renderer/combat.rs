@@ -9,6 +9,7 @@ use super::mesh::{
     sprite_layer,
 };
 use super::peds::angle_between;
+use super::peds::is_fighter;
 use super::peds::is_runner;
 use super::peds::Ped;
 use super::peds::PedDeath;
@@ -1245,17 +1246,20 @@ impl MapRenderer {
                         }
                         wanted_gain += Self::wanted_points_for_ped(kind, has_gang);
                     }
-                    // A runner the player shot flees him
-                    // (`Ped::ReactToAttacker_465B20`: the runner gets the
-                    // flee objective regardless of distance).
-                    if bullet.from_player
-                        && self.peds[ped_index].health > 0
-                        && self.peds[ped_index].flee_from.is_none()
-                        && is_runner(&self.peds[ped_index])
-                    {
-                        if let Some(player) = self.player.as_ref() {
-                            self.peds[ped_index].flee_from = Some((player.x, player.y));
-                            self.peds[ped_index].threat_flee = true;
+                    // The hit of the player (`Ped::ReactToAttacker_465B20`):
+                    // a runner flees him regardless of distance, a fighter
+                    // fights back.
+                    if bullet.from_player && self.peds[ped_index].health > 0 {
+                        if is_runner(&self.peds[ped_index])
+                            && self.peds[ped_index].flee_from.is_none()
+                        {
+                            if let Some(player) = self.player.as_ref() {
+                                self.peds[ped_index].flee_from = Some((player.x, player.y));
+                                self.peds[ped_index].threat_flee = true;
+                            }
+                        } else if is_fighter(&self.peds[ped_index]) {
+                            self.peds[ped_index].fight_back = true;
+                            self.peds[ped_index].fight_back_unseen = 0;
                         }
                     }
                     dead.push(index);
