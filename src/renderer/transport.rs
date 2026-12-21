@@ -1393,6 +1393,8 @@ impl MapRenderer {
             repulsion_angle: 0.0,
             offscreen: 0,
             flee_from: None,
+            flee_always: false,
+            hit_by_player: false,
             gang: None,
             weapon: None,
             fire_timer: 0,

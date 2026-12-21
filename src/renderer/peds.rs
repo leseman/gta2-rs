@@ -628,6 +628,11 @@ pub(super) const ELVIS_FOLLOWERS: usize = 5;
 /// (`kFpPoint1_678480 * (i + 1)` = 0.1, 0.2, ... tiles).
 pub(super) const ELVIS_FOLLOW_OFFSET: f32 = 0.1;
 
+/// Within this Chebyshev distance of the ped ahead, an Elvis follower
+/// stands still (`Ped::FollowTargetStateMachine`: below 3/16 tile the
+/// follower stops, `Ped.cpp:9303`).
+pub(super) const ELVIS_STAND_DISTANCE: f32 = 3.0 / 16.0;
+
 /// At most one elvis leader may be alive at a time
 /// (`gNumberElvisLeadersSpawned_6787CC`).
 pub(super) const MAX_ELVIS_LEADERS: usize = 1;
@@ -835,6 +840,19 @@ pub(super) struct Ped {
     /// The driver of a car that the player took runs away from the car.
     /// The field is `None` for an ordinary pedestrian.
     pub(super) flee_from: Option<(f32, f32)>,
+    /// Whether the ped flees the player for ever
+    /// (`objectives_enum::flee_char_on_foot_always_3`): set on the whole
+    /// Elvis chain when a member is killed by the player - the engine's
+    /// `PedGroup::DisbandGroupDueToAttack` scatters the group at the
+    /// killer, with no pass condition but the target's death.
+    pub(super) flee_always: bool,
+    /// Whether the last damaging hit came from the player.
+    ///
+    /// The rebuild's blame-lite (`Ped::mKillerId` in the engine, set at
+    /// hit time and consumed at death - the full blame with death
+    /// causes comes with the kill score, the notes §40): the Elvis
+    /// scatter reads it at the death of a member.
+    pub(super) hit_by_player: bool,
     /// The gang the ped belongs to (`Ped::mpGang`); `None` for a ped that
     /// is not a member of a gang.
     ///
@@ -1791,6 +1809,31 @@ impl MapRenderer {
         let mut crew_board: Vec<usize> = Vec::new();
         let mut pull_out_from: Option<usize> = None;
         let mut arrest_front: Option<bool> = None;
+        // An Elvis killed by the player scatters the chain
+        // (`PedGroup::DisbandGroupDueToAttack`): done after the walk.
+        let mut scatter_elvis = false;
+        // The Elvis chain (`PedGroup` type `chain_1`, each member
+        // follows the one before it): the index of the ped ahead of
+        // every ped, for the follow below.  A chain without its leader
+        // alive has no follow (the group is disbanded in the engine) -
+        // the leader is the first Elvis in the pool order.
+        let mut elvis_pred: Vec<Option<usize>> = vec![None; self.peds.len()];
+        {
+            let mut prev: Option<usize> = None;
+            let mut leader_alive = false;
+            for (index, ped) in self.peds.iter().enumerate() {
+                if ped.kind == PedKind::Elvis && ped.health > 0 && ped.dead_timer == 0 {
+                    match prev {
+                        None => leader_alive = ped.elvis_leader,
+                        Some(p) if leader_alive => elvis_pred[index] = Some(p),
+                        _ => {}
+                    }
+                    if leader_alive {
+                        prev = Some(index);
+                    }
+                }
+            }
+        }
         // The peds that die of the burning, with the gang of their respect
         // (`Ped::ApplyGangRespectForKill_46F680`).
         let mut burned_out: Vec<(Option<String>, bool)> = Vec::new();
@@ -1808,6 +1851,10 @@ impl MapRenderer {
             // behaviour, and when the shove stops it recovers, lies down
             // or dies as the impact decided.
             if ped.shoved.is_some() {
+                // The blame of the shove (see `hit_by_player`).
+                if ped.shoved.as_ref().is_some_and(|shoved| shoved.by_player) {
+                    ped.hit_by_player = true;
+                }
                 let mut shoved = ped.shoved.take().expect("the shove");
                 shoved.tick();
                 ped.x += shoved.vx;
@@ -1863,6 +1910,13 @@ impl MapRenderer {
                     ped.shoved = Some(shoved);
                 }
                 continue;
+            }
+            // A member of the Elvis chain killed by the player scatters
+            // the chain (`PedGroup::DisbandGroupDueToAttack`, reG2
+            // `Source/PedGroup.cpp:340`): checked here, before the
+            // knockdown below swallows the tick of a fresh corpse.
+            if ped.kind == PedKind::Elvis && ped.health == 0 && ped.hit_by_player {
+                scatter_elvis = true;
             }
             // A ped that was knocked down plays the fall and lies on the
             // ground (`ped_state_2::lying_on_floor_22`, and for a fatal hit
@@ -2233,6 +2287,56 @@ impl MapRenderer {
                     }
                 }
             }
+            // The Elvis chain (`PedGroup::UpdateFormation` for a chain
+            // group, reG2 `Source/PedGroup.cpp:946`): every follower
+            // follows the ped ahead of him (`follow_char_9`) with tiered
+            // speeds and stands within 3/16 tile of him
+            // (`Ped::FollowTargetStateMachine`, `Ped.cpp:9175`).  A
+            // scattered chain flees the player for ever
+            // (`flee_char_on_foot_always_3`) instead.
+            let mut elvis_active = false;
+            if ped.kind == PedKind::Elvis && ped.dead_timer == 0 && ped.health > 0 {
+                if ped.flee_always {
+                    match self.player.as_ref() {
+                        Some(player) if !player.is_dead() => {
+                            ped.state = 4; // the run
+                            ped.angle = angle_between((player.x, player.y), (ped.x, ped.y));
+                            ped.timer = GANG_CHASE_TICKS;
+                            elvis_active = true;
+                        }
+                        _ => ped.flee_always = false,
+                    }
+                } else if !ped.elvis_leader {
+                    if let Some(pred_index) = elvis_pred[ped_index] {
+                        let (tx, ty, tz) = ped_positions[pred_index];
+                        let dist = (ped.x - tx).abs().max((ped.y - ty).abs());
+                        // The ped ahead is on another level (he climbed
+                        // away): no follow this tick.
+                        if (ped.z - tz).abs() < 1.0 {
+                            if dist < ELVIS_STAND_DISTANCE {
+                                ped.state = 7; // stands behind him
+                                ped.timer = GANG_CHASE_TICKS;
+                            } else if ped.timer <= 1 {
+                                // The tiers of the engine (>1/2 run,
+                                // >5/16 brisk, else walk), re-aimed only
+                                // when the behaviour timer runs out, so a
+                                // veer around an obstacle keeps its course
+                                // (like the crew hunt above).
+                                ped.state = if dist > 0.5 {
+                                    4
+                                } else if dist > 5.0 / 16.0 {
+                                    3
+                                } else {
+                                    1
+                                };
+                                ped.angle = angle_between((ped.x, ped.y), (tx, ty));
+                                ped.timer = GANG_CHASE_TICKS;
+                            }
+                            elvis_active = true;
+                        }
+                    }
+                }
+            }
             // A member of a gang that is angry about the player hunts him
             // down and shoots at him: `Ped::Occupation_AI` gives the
             // occupation `armed_gang_member_19` the objective
@@ -2412,7 +2516,7 @@ impl MapRenderer {
             // walking in a straight line.  The jitter alternates direction so
             // the ped does not spiral off in one direction.  A ped that
             // hunts the player walks straight at him.
-            if !repelled && !chasing && !crew_active && self.ped_rng.int(32) > 22 {
+            if !repelled && !chasing && !crew_active && !elvis_active && self.ped_rng.int(32) > 22 {
                 let mut jitter = (self.ped_rng.int(16) as f32 - 8.0) * 45.0 / 8.0;
                 if jitter != 0.0 && jitter * ped.jitter > 0.0 {
                     jitter = -jitter;
@@ -2545,6 +2649,18 @@ impl MapRenderer {
                 if let Some(gang) = gang {
                     self.gangs
                         .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);
+                }
+            }
+        }
+
+        // A member of the Elvis chain died by the player's hand: the
+        // chain scatters (`PedGroup::DisbandGroupDueToAttack` - every
+        // member flees the killer for ever, the leader included; there
+        // is no promotion).
+        if scatter_elvis {
+            for ped in self.peds.iter_mut() {
+                if ped.kind == PedKind::Elvis && ped.health > 0 {
+                    ped.flee_always = true;
                 }
             }
         }
@@ -2912,6 +3028,8 @@ impl MapRenderer {
             repulsion_angle: 0.0,
             offscreen: 1,
             flee_from: None,
+            flee_always: false,
+            hit_by_player: false,
             gang: gang_name,
             weapon: gang_weapon,
             fire_timer: 0,
@@ -2990,6 +3108,8 @@ impl MapRenderer {
             repulsion_angle: 0.0,
             offscreen: 1,
             flee_from: Some(car),
+            flee_always: false,
+            hit_by_player: false,
             gang: None,
             weapon: None,
             fire_timer: 0,
@@ -3040,6 +3160,8 @@ impl MapRenderer {
             repulsion_angle: 0.0,
             offscreen: 1,
             flee_from: None,
+            flee_always: false,
+            hit_by_player: false,
             gang: None,
             weapon: None,
             fire_timer: 0,
@@ -3069,12 +3191,16 @@ impl MapRenderer {
                 shoved: None,
                 anim: FrameAnim::new(),
                 state: 1,
-                timer: self.ped_rng.int(400),
+                // The timer is out: the follower aims at the ped ahead
+                // of him on the first tick.
+                timer: 0,
                 jitter: 0.0,
                 repulsion: 0,
                 repulsion_angle: 0.0,
                 offscreen: 1,
                 flee_from: None,
+                flee_always: false,
+                hit_by_player: false,
                 gang: None,
                 weapon: None,
                 fire_timer: 0,

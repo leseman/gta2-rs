@@ -1771,6 +1771,99 @@ fn a_jumping_player_is_not_hit_by_a_car() {
     assert!(!player.is_down(), "not knocked down");
 }
 
+/// A row of test elvises behind a standing leader, one tile apart.
+fn elvis_chain(renderer: &mut MapRenderer) {
+    let mut leader = test_ped(128.5, 120.5, 2.0, 180.0);
+    leader.kind = PedKind::Elvis;
+    leader.elvis_leader = true;
+    leader.state = 7; // stands still
+    leader.timer = 1_000_000;
+    renderer.peds.push(leader);
+    for i in 1..=5 {
+        let mut follower = test_ped(128.5, 120.5 + i as f32, 2.0, 180.0);
+        follower.kind = PedKind::Elvis;
+        follower.timer = 0; // aims at the ped ahead on the first tick
+        renderer.peds.push(follower);
+    }
+}
+
+/// The Elvis followers trail their leader in a line and bunch up
+/// behind him (`PedGroup` chain groups: `follow_char_9` with tiered
+/// speeds, standing within 3/16 tile of the ped ahead -
+/// `Ped::FollowTargetStateMachine`, reG2 `Source/Ped.cpp:9175`).
+#[test]
+fn the_elvis_followers_trail_their_leader() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(126.5, 122.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    elvis_chain(&mut renderer);
+
+    for _ in 0..400 {
+        renderer.tick_peds(&map);
+    }
+
+    // Every follower stands within a step of the ped ahead of him: the
+    // chain compressed from one tile apart to a bunch behind the
+    // leader.  (Only the six test peds: the ambient spawner adds its
+    // own peds at the end of the pool during the ticks.)
+    for i in 1..6 {
+        let (ahead, ped) = (&renderer.peds[i - 1], &renderer.peds[i]);
+        let dist = (ped.x - ahead.x).abs().max((ped.y - ahead.y).abs());
+        assert!(
+            dist <= 0.35,
+            "follower {i} trailing its ped ahead: {dist} tiles at ({:.2}, {:.2})",
+            ped.x,
+            ped.y
+        );
+    }
+}
+
+/// Killing a member of the Elvis chain scatters the whole chain
+/// fleeing the killer for ever
+/// (`PedGroup::DisbandGroupDueToAttack`, reG2
+/// `Source/PedGroup.cpp:340`).
+#[test]
+fn killing_an_elvis_scatters_the_chain_from_the_player() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    // The player stands south of the chain, inside the view with all of
+    // it (a ped off screen for 40 ticks is deallocated).
+    renderer.set_player(128.5, 123.0, 2.0, 180.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    elvis_chain(&mut renderer);
+    // The last follower is hurt, one punch from death.
+    renderer.peds[5].health = 10;
+
+    assert!(
+        renderer.apply_player_punch(128.5, 125.5, 2.0),
+        "the punch lands on the last follower"
+    );
+    assert_eq!(renderer.peds[5].health, 0, "the follower is down");
+
+    let leader_start_y = renderer.peds[0].y;
+    for _ in 0..40 {
+        renderer.tick_peds(&map);
+    }
+
+    for ped in renderer
+        .peds
+        .iter()
+        .filter(|ped| ped.kind == PedKind::Elvis)
+    {
+        if ped.health > 0 {
+            assert!(ped.flee_always, "the chain fled the killer for ever");
+        }
+    }
+    let leader = &renderer.peds[0];
+    assert!(
+        leader.y < leader_start_y - 1.0,
+        "the leader ran away north from the player: y {:.2} -> {:.2}",
+        leader_start_y,
+        leader.y
+    );
+}
+
 /// A ped that walks into a standing player turns away from him and
 /// walks out of his frame again (issue #8).
 ///

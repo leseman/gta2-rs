@@ -1216,6 +1216,11 @@ impl MapRenderer {
                     // before it lies down.
                     let front =
                         angle_difference(bullet.angle, self.peds[ped_index].angle).abs() > 90.0;
+                    // The blame of the hit (`Ped::mKillerId`, consumed at
+                    // the death of the ped - the rebuild's lite version
+                    // for the Elvis scatter; the full blame with the
+                    // death causes comes with the kill score, §40).
+                    self.peds[ped_index].hit_by_player = bullet.from_player;
                     self.peds[ped_index].take_damage(
                         damage,
                         PedDeath::Killed,

@@ -255,6 +255,8 @@ impl MapRenderer {
                 && ped.z < pz + 1.5
             {
                 let health_before = ped.health;
+                // The blame of the hit (see `hit_by_player`).
+                ped.hit_by_player = true;
                 ped.take_damage(20, PedDeath::Killed, Some(true), &mut self.ped_rng);
                 if ped.dead_timer == 0
                     && ped.knockdown.is_none()
