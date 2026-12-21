@@ -175,6 +175,33 @@ impl Player {
         ));
     }
 
+    /// Is the player arrested by the police on foot?
+    ///
+    /// The punch of a crew ped that knocks the criminal down busts him
+    /// instead of hurting him (`Ped.cpp:9652`: `mBf21C.bBusted = true` for
+    /// `react_as_emergency_1` against the player).
+    pub fn is_busted(&self) -> bool {
+        self.busted
+    }
+
+    /// The police arrest the player (`Player::Busted_5679E0`): he is
+    /// knocked down and lies for the countdown of 70 ticks
+    /// (`mDeathCountdown = 70`, the same 70 as `PLAYER_DEATH_TICKS` in
+    /// `Player::Wasted`), then the restart takes him - with the wanted
+    /// level cleared by the police service (`ClearWantedPoints`).
+    ///
+    /// A dead, down or already arrested ped is not arrested again.
+    pub(in crate::renderer) fn begin_busted(&mut self, front: bool) {
+        if self.is_dead() || self.is_down() || self.busted {
+            return;
+        }
+        // The arrest lies longer than the countdown, so the ped does not
+        // get up before the restart takes him.
+        self.knock_down(front, PLAYER_DEATH_TICKS + 30);
+        self.busted = true;
+        self.busted_left = PLAYER_DEATH_TICKS;
+    }
+
     /// A car hit the player and shoved it along
     /// (`Char::HandleCarImpact_5538A0`): the player flies or slides in the
     /// lethal fall and ends as the shove says - it recovers at once, lies
@@ -389,6 +416,8 @@ impl Player {
         self.shoved = None;
         self.electrocuted = 0;
         self.death_left = 0;
+        self.busted = false;
+        self.busted_left = 0;
         self.weapons.clear();
         self.powerups.clear();
         // The grace period after the respawn: the world is still dangerous

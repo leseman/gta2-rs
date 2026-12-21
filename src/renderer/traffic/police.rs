@@ -51,8 +51,11 @@
 //! the crews of the engine are peds with objectives that find their own
 //! way to the criminal; the rebuild marks the police cars themselves with
 //! a [`PursuitTask`] and lets the traffic AI drive them
-//! (`traffic/ai.rs`).  The crew peds on foot - their shooting and the
-//! arrest - come with phase 4 (the notes §39).
+//! (`traffic/ai.rs`).  The crew peds materialize when they leave their
+//! car (or the player takes it from them): they hunt the criminal on
+//! foot, shoot at him and bust him on the punch, and climb back in when
+//! he escapes them in a car (the crew branch of `tick_peds`, the notes
+//! §39).
 
 use super::arrows::*;
 use super::spawn::{
@@ -291,6 +294,37 @@ impl MapRenderer {
             }
         }
 
+        // A car whose crew is gone - boarded, dead or despawned - drives
+        // again (`crew_out` off, `enter_car_as_driver_35` done).
+        let mut cars_with_crew: Vec<usize> = Vec::new();
+        for ped in &self.peds {
+            if ped.health > 0 && matches!(ped.kind, crate::renderer::peds::PedKind::Crew(_)) {
+                if let Some(car_index) = ped.crew_car {
+                    if !cars_with_crew.contains(&car_index) {
+                        cars_with_crew.push(car_index);
+                    }
+                }
+            }
+        }
+        for (index, car) in self.parked_cars.iter_mut().enumerate() {
+            if cars_with_crew.contains(&index) {
+                continue;
+            }
+            if let Some(task) = car
+                .traffic
+                .as_mut()
+                .and_then(|traffic| traffic.pursuit.as_mut())
+            {
+                task.crew_out = false;
+            }
+        }
+
+        // The crews leave their cars when the criminal is on foot close
+        // by (`leave_car_36`, reG2 `Source/Police_38.cpp:1046`): they
+        // hunt him on foot (`kill_char_on_foot_20`, the crew branch of
+        // `tick_peds`).
+        self.crew_exit_trigger(map, px, py, pz);
+
         // The crew that is on its way (`EmergencyCrew::Service_5CC480`:
         // `mSpawnDelay` counts down before the car spawns).
         let mut crews = self.pursuing_car_count();
@@ -469,7 +503,8 @@ impl MapRenderer {
     /// (`Police::DespawnCrewInCar_56F6D0`).
     fn dismiss_outranked_crews(&mut self, targets: [u8; 4]) {
         let mut kept = [0usize; 4];
-        for car in self.parked_cars.iter_mut() {
+        let mut dismissed: Vec<usize> = Vec::new();
+        for (index, car) in self.parked_cars.iter_mut().enumerate() {
             let Some(traffic) = car.traffic.as_mut() else {
                 continue;
             };
@@ -481,6 +516,19 @@ impl MapRenderer {
             } else {
                 traffic.pursuit = None;
                 car.kind = CarKind::Recycled;
+                dismissed.push(index);
+            }
+        }
+        // The crew peds on foot of a dismissed car have no car to return
+        // to any more: they despawn off screen like ordinary peds.
+        if !dismissed.is_empty() {
+            for ped in self.peds.iter_mut() {
+                if ped
+                    .crew_car
+                    .is_some_and(|car_index| dismissed.contains(&car_index))
+                {
+                    ped.crew_car = None;
+                }
             }
         }
     }
@@ -496,6 +544,240 @@ impl MapRenderer {
                     car.kind = CarKind::Recycled;
                 }
             }
+        }
+        // The crew peds on foot have no pursuit any more: they go back
+        // to being ordinary peds of the street (and despawn off screen).
+        for ped in self.peds.iter_mut() {
+            if matches!(ped.kind, crate::renderer::peds::PedKind::Crew(_)) {
+                ped.crew_car = None;
+            }
+        }
+    }
+
+    /// The crews whose car came within sight of the criminal on foot
+    /// leave their cars (`PoliceCrew::HandleLeaveCarObjective`, reG2
+    /// `Source/Police_38.cpp:1077` - the leader gets the objective
+    /// `leave_car_36` when the criminal is on foot, `Police_38.cpp:1046`).
+    ///
+    /// **A rebuild simplification**: the engine leaves the car at once
+    /// when the criminal is on foot (the crew drove to him first); the
+    /// rebuild leaves it when the car comes within
+    /// [`POLICE_SPOT_TILES`] of him, the same range in which the crew
+    /// sees him.
+    fn crew_exit_trigger(&mut self, map: &GmpMap, px: f32, py: f32, pz: f32) {
+        let on_foot = self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.car_index().is_none() && player.car_transition.is_none());
+        if !on_foot {
+            return;
+        }
+        let mut exits: Vec<usize> = Vec::new();
+        for (index, car) in self.parked_cars.iter().enumerate() {
+            let Some(task) = car.traffic.as_ref().and_then(|traffic| traffic.pursuit) else {
+                continue;
+            };
+            if task.crew_out {
+                continue;
+            }
+            let dx = (car.x - px).abs();
+            let dy = (car.y - py).abs();
+            if dx.max(dy) <= POLICE_SPOT_TILES && (car.z - pz).abs() < 1.0 {
+                exits.push(index);
+            }
+        }
+        for index in exits {
+            self.spawn_crew_from_car(map, index, px, py);
+        }
+    }
+
+    /// The crew of a car gets out beside it
+    /// (`PoliceCrew::HandleLeaveCarObjective`): the members step out and
+    /// hunt the criminal on foot; the car stands still until they are
+    /// back in it (`crew_out`, `enter_car_as_driver_35`).
+    fn spawn_crew_from_car(&mut self, map: &GmpMap, index: usize, px: f32, py: f32) -> bool {
+        let Some(car) = self.parked_cars.get(index) else {
+            return false;
+        };
+        let Some(kind) = car
+            .traffic
+            .as_ref()
+            .and_then(|traffic| traffic.pursuit)
+            .map(|task| task.crew)
+        else {
+            return false;
+        };
+        let (x, y, z, angle, half_w, half_h) =
+            (car.x, car.y, car.z, car.rotation, car.half_w, car.half_h);
+        // The crew steps out on the side of the criminal, not behind
+        // its own car.
+        let door = self
+            .closest_usable_car_door(map, index, px, py)
+            .and_then(|door| self.car_door_position(index, door));
+        let (bx, by) = match door {
+            Some(pos) => pos,
+            None => {
+                let (sin, cos) = angle.to_radians().sin_cos();
+                let distance = half_w.max(half_h) + crate::renderer::peds::PED_HALF_SIZE;
+                (x - cos * distance, y + sin * distance)
+            }
+        };
+        if !self.spawn_crew_peds(
+            map,
+            Some(index),
+            kind,
+            bx,
+            by,
+            z,
+            (angle - 90.0).rem_euclid(360.0),
+        ) {
+            return false;
+        }
+        if let Some(task) = self
+            .parked_cars
+            .get_mut(index)
+            .and_then(|car| car.traffic.as_mut())
+            .and_then(|traffic| traffic.pursuit.as_mut())
+        {
+            task.crew_out = true;
+        }
+        true
+    }
+
+    /// The members of a crew step out of their car
+    /// (`Police::SpawnCrewInCar` - the crew peds of the engine sit in the
+    /// car from its spawn; the rebuild materializes them when they leave
+    /// it, or when the player takes the car from them).
+    ///
+    /// They come out one behind the other along the side of the car, at
+    /// the run (`ped_state_1::flee_or_running_1` is the state of a ped
+    /// that hunts), look and weapons of their kind.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::renderer) fn spawn_crew_peds(
+        &mut self,
+        map: &GmpMap,
+        crew_car: Option<usize>,
+        kind: CrewKind,
+        base_x: f32,
+        base_y: f32,
+        car_z: f32,
+        angle: f32,
+    ) -> bool {
+        use crate::renderer::peds::{
+            ped_ground, PedKind, PED_GRAPHIC_CHARACTER, PED_GRAPHIC_COP, PED_REMAP_ARMY,
+            PED_REMAP_ZAIBATSU,
+        };
+        let (graphic, remap) = match kind {
+            CrewKind::Fbi => (PED_GRAPHIC_CHARACTER, PED_REMAP_ZAIBATSU),
+            CrewKind::Army => (PED_GRAPHIC_COP, PED_REMAP_ARMY),
+            // The police and the SWAT wear the cop art with its blue
+            // remap (the SWAT keeps its own palette in the engine -
+            // `set_remap(-1)` - the rebuild simplification).
+            _ => (PED_GRAPHIC_COP, 0),
+        };
+        self.ensure_ped_sprites(graphic, remap);
+        let stars = self.wanted_star_count();
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let mut spawned = false;
+        for member in 0..kind.member_count() {
+            let px = base_x + sin * 0.5 * member as f32;
+            let py = base_y + cos * 0.5 * member as f32;
+            let ground = ped_ground(map, px, py, car_z, true).unwrap_or(car_z);
+            self.peds.push(crate::renderer::peds::Ped {
+                x: px,
+                y: py,
+                z: ground,
+                angle,
+                graphic,
+                remap,
+                kind: PedKind::Crew(kind),
+                elvis_leader: false,
+                health: kind.health(stars),
+                shock: 0,
+                electrocuted: 0,
+                shock_by_player: false,
+                on_fire: false,
+                bus_stop: None,
+                train_station: None,
+                guard_spot: None,
+                crew_car,
+                dead_timer: 0,
+                corpse: None,
+                knockdown: None,
+                shoved: None,
+                anim: crate::renderer::player::FrameAnim::new(),
+                state: 4,
+                // The timer is out: the hunt aims at the criminal on the
+                // first tick instead of walking the way out of the car.
+                timer: 0,
+                jitter: 0.0,
+                repulsion: 0,
+                repulsion_angle: 0.0,
+                offscreen: 1,
+                flee_from: None,
+                gang: None,
+                weapon: Some(kind.weapon()),
+                fire_timer: 0,
+            });
+            spawned = true;
+        }
+        spawned
+    }
+
+    /// The police arrest the player (`Player::Busted_5679E0`): the punch
+    /// of a crew ped knocks him down and busts him instead of hurting
+    /// him (`Ped.cpp:9652`), the wanted level is cleared
+    /// (`ClearWantedPoints`) and the pursuit ends.
+    ///
+    /// The voice and the message of the engine come with the death/hospital
+    /// presentation the rebuild does not have yet (it has no texts at
+    /// all); the jail card and the lives of the engine are not in the
+    /// rebuild either.
+    pub(in crate::renderer) fn bust_player(&mut self, front: bool) {
+        {
+            let Some(player) = self.player.as_mut() else {
+                return;
+            };
+            if player.is_dead() || player.is_busted() || player.is_down() {
+                return;
+            }
+            player.begin_busted(front);
+        }
+        self.wanted_points = 0;
+        self.wanted_level = 0;
+        self.wanted_cooldown = 0;
+        self.police_pursuit = None;
+        self.release_pursuit_crews();
+    }
+
+    /// A crew ped pulls the criminal out of his car
+    /// (`objectives_enum::pull_driver_out_32`, reG2
+    /// `Source/Police_38.cpp:1183`): the ped steps out beside the car.
+    ///
+    /// **A rebuild simplification**: no climb-out animation - the ped is
+    /// placed beside the car at once, like a car without doors in the
+    /// `CARI` section.
+    pub(in crate::renderer) fn pull_player_from_car(&mut self, map: &GmpMap, car_index: usize) {
+        let Some(car) = self.parked_cars.get(car_index) else {
+            return;
+        };
+        if self.player.as_ref().and_then(|player| player.car_index()) != Some(car_index) {
+            return;
+        }
+        let (car_x, car_y, car_z, car_angle) = (car.x, car.y, car.z, car.rotation);
+        self.stop_car(car_index);
+        let (x, y, z) = self
+            .car_exit_position(map, car_index, None)
+            .unwrap_or((car_x, car_y, car_z));
+        if let Some(player) = self.player.as_mut() {
+            player.x = x;
+            player.y = y;
+            player.z = z;
+            player.angle = car_angle;
+            player.set_in_car(false, None);
+            player.anim = crate::renderer::player::PlayerAnim::Standing(
+                crate::renderer::player::FrameAnim::new(),
+            );
         }
     }
 
@@ -643,7 +925,11 @@ impl MapRenderer {
         physics.place(x, y, angle);
         physics.z = z;
         let mut traffic = TrafficState::new(direction, POLICE_PURSUIT_MAX_SPEED, 0.0);
-        traffic.pursuit = Some(PursuitTask { target, crew: kind });
+        traffic.pursuit = Some(PursuitTask {
+            target,
+            crew: kind,
+            crew_out: false,
+        });
         // Decode the sprite of the car: the crew car has its own picture
         // and its own palette (no gang remap).
         let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
@@ -1323,6 +1609,7 @@ impl MapRenderer {
             bus_stop: None,
             train_station: None,
             guard_spot: Some((x, y)),
+            crew_car: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,

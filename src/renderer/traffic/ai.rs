@@ -1436,6 +1436,16 @@ pub(in crate::renderer) fn traffic_inputs(
     //     physics of the traffic, so the car brakes for the cars and the
     //     peds in its way and crashes into the walls like every other car.
     if let Some(pursuit) = state.pursuit {
+        // The crew is on foot (`crew_phase::on_foot_0`): the car stands
+        // still until the crew is back in it (`leave_car_36` /
+        // `enter_car_as_driver_35`); its driver is not at the wheel.
+        if pursuit.crew_out {
+            return TrafficInputs {
+                foot_brake: true,
+                turn_direction: state.turn_direction,
+                ..TrafficInputs::none()
+            };
+        }
         let speed = physics.speed();
         // The obstacles in the way (`ScanAheadForObstacles_452060`).
         let blocked = scan_ahead_for_obstacles(state, physics, z, half_w, half_h, obstacles, index);

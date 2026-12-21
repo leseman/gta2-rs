@@ -744,6 +744,10 @@ impl MapRenderer {
             // A parked car has no driver: there is nothing to take away.
             return false;
         }
+        // The pursuit task of a crew car, if it has one: its crew gets
+        // out and hunts the thief on foot (`Police::SpawnCrewInCar` - the
+        // crew were in the car).
+        let pursuit = car.traffic.as_ref().and_then(|traffic| traffic.pursuit);
         // The driver gets out of the car and runs away from the thief
         // (`char.cpp:1051`: `PedManager::SpawnRunAwayGuy`).  The engine
         // pulls the driver out through a door of the car
@@ -757,9 +761,14 @@ impl MapRenderer {
             car.half_h,
             car.model,
         );
-        let door = self
-            .usable_car_door(map, index)
-            .and_then(|door| self.car_door_position(index, door));
+        // The door nearest to the player (the crew of a pursuit car
+        // steps out on his side; an ordinary driver is pulled out the
+        // same way).
+        let door = match self.player.as_ref() {
+            Some(player) => self.closest_usable_car_door(map, index, player.x, player.y),
+            None => self.usable_car_door(map, index),
+        }
+        .and_then(|door| self.car_door_position(index, door));
         let (px, py) = match door {
             Some((door_x, door_y)) => (door_x, door_y),
             None => {
@@ -787,21 +796,44 @@ impl MapRenderer {
             // when the handbrake is pulled (`CarPhysics::ApplyDriveForce_5615D0`).
             physics.has_driver = true;
         }
-        // The driver stands on the ground next to the car: the pavement
-        // beside the road is lower than the road the car drives on.
-        let ground = ped_ground(map, px, py, z, true).unwrap_or(z);
-        // The driver of an emergency vehicle is the crew of that vehicle: a
-        // cop, a firefighter, a paramedic, a soldier or an FBI agent
-        // (`emergency_occupant`).
-        let occupant = emergency_occupant(car_model);
-        self.spawn_robbed_driver(
-            px,
-            py,
-            ground,
-            (angle - 90.0).rem_euclid(360.0),
-            (x, y),
-            occupant,
-        );
+        match pursuit {
+            // A crew car whose crew is still inside: the whole crew gets
+            // out and hunts the thief on foot.  A crew that is already out
+            // (`crew_out`, hunting the criminal) stays out.
+            Some(task) if !task.crew_out => {
+                // No car to return to: the car is the thief's now, so the
+                // crew hunts on foot and despawns off screen like every
+                // other ped when it loses him.
+                self.spawn_crew_peds(
+                    map,
+                    None,
+                    task.crew,
+                    px,
+                    py,
+                    z,
+                    (angle - 90.0).rem_euclid(360.0),
+                );
+            }
+            Some(_) => {}
+            None => {
+                // The driver stands on the ground next to the car: the
+                // pavement beside the road is lower than the road the car
+                // drives on.
+                let ground = ped_ground(map, px, py, z, true).unwrap_or(z);
+                // The driver of an emergency vehicle is the crew of that
+                // vehicle: a cop, a firefighter, a paramedic, a soldier or
+                // an FBI agent (`emergency_occupant`).
+                let occupant = emergency_occupant(car_model);
+                self.spawn_robbed_driver(
+                    px,
+                    py,
+                    ground,
+                    (angle - 90.0).rem_euclid(360.0),
+                    (x, y),
+                    occupant,
+                );
+            }
+        }
         true
     }
 

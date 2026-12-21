@@ -218,6 +218,14 @@ pub struct Player {
     /// The ticks the corpse stays before the hospital takes the player
     /// (`Player::Wasted`: `mDeathCountdown = 70`).
     pub(super) death_left: u32,
+    /// Whether the police have arrested the player
+    /// (`Ped::mBf21C.bBusted`, set by the punch of a crew ped,
+    /// `Ped.cpp:9652`): he lies on the ground for the countdown and is
+    /// then taken to the restart point (`Player::Busted_5679E0`).
+    pub(super) busted: bool,
+    /// The ticks the arrested player stays down before the restart takes
+    /// him (`Player::Busted`: `mDeathCountdown = 70`).
+    pub(super) busted_left: u32,
     /// The random of the poses of the deaths and the knockdowns.
     pub(super) rng: crate::renderer::peds::PedRng,
     /// The current animation state.
@@ -394,6 +402,8 @@ impl Player {
             down: None,
             shoved: None,
             death_left: 0,
+            busted: false,
+            busted_left: 0,
             rng: crate::renderer::peds::PedRng(0x2545_F491),
             anim: PlayerAnim::Standing(FrameAnim::new()),
             draw: PlayerDraw::Standing { frame: 0 },

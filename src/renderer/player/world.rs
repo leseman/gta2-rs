@@ -201,6 +201,39 @@ impl MapRenderer {
         true
     }
 
+    /// Take the arrested player away: the restart point, a full health
+    /// and no wanted level (`Player::Busted_5679E0` + `RespawnPlayer` +
+    /// `ClearWantedPoints`).
+    ///
+    /// The twin of [`MapRenderer::respawn_player`]: the arrested ped
+    /// lies for the countdown of 70 ticks first, and the wanted level is
+    /// already cleared when the punch lands.  The engine loses a life
+    /// here unless the ped carries a jail card; the rebuild has no lives
+    /// and no jail card, so the arrest costs the same eight hours as the
+    /// hospital.
+    pub fn respawn_busted_player(&mut self, gmp_map: &GmpMap) -> bool {
+        let Some(player) = self.player.as_ref() else {
+            return false;
+        };
+        if !player.is_busted() || player.busted_left > 0 {
+            return false;
+        }
+        let (x, y, angle) = (player.x, player.y, player.angle);
+        let (x, y) = gmp_map.restart_point(x, y).unwrap_or((x, y));
+        let z = gmp_map.ground_z(x, y).unwrap_or(0.0);
+        self.cancel_player_car_transition();
+        let Some(player) = self.player.as_mut() else {
+            return false;
+        };
+        player.revive(x, y, z, angle);
+        // The camera follows the player, so it has to jump with him.
+        self.camera.center_x = x;
+        self.camera.center_y = y;
+        self.clock = (self.clock + DEATH_HOURS * 60.0).rem_euclid(24.0 * 60.0);
+        self.restore_destroyed_cars();
+        true
+    }
+
     /// The punch of the player hits the peds around it
     /// (`Ped::HandleClosePedInteraction_46F720`, called by
     /// `Char::Attack_54DD70` when the punch animation reaches its contact
@@ -250,6 +283,15 @@ impl MapRenderer {
             .is_some_and(|player| player.is_dead() && player.death_left == 0)
         {
             self.respawn_player(gmp_map);
+        }
+        // An arrested player is taken away when his countdown is over
+        // (`Player::Busted`: `mDeathCountdown = 70`).
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.is_busted() && player.busted_left == 0)
+        {
+            self.respawn_busted_player(gmp_map);
         }
         // A player that was knocked down (or died, was shoved by a car or
         // paralyzed by the shock) does not walk, punch or jump: the world

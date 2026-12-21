@@ -242,16 +242,23 @@ fn a_pursuing_car_closes_in_until_the_player_is_pursued() {
     let (cx, cy, _) = find_car(&renderer);
     let spawn_dist = ((cx - px).powi(2) + (cy - py).powi(2)).sqrt();
 
-    // The car chases the player: it comes closer and sees him, so the
-    // pursuit turns active and the player is pursued.
+    // The crew chases the player: the car comes closer, the crew gets
+    // out beside the on-foot criminal and hunts him down, so the pursuit
+    // turns active and the player is pursued.  The whole world ticks,
+    // because the crew peds walk in `tick_peds`.
     let mut pursued = false;
     let mut closest = f32::MAX;
     for _ in 0..600 {
-        renderer.tick_traffic(&map);
+        renderer.tick_world(&map, 0.05, true);
         pursued |= renderer.is_being_pursued();
         if !police_cars(&renderer).is_empty() {
             let (cx, cy, _) = find_car(&renderer);
             closest = closest.min(((cx - px).powi(2) + (cy - py).powi(2)).sqrt());
+        }
+        for ped in &renderer.peds {
+            if matches!(ped.kind, PedKind::Crew(_)) {
+                closest = closest.min(((ped.x - px).powi(2) + (ped.y - py).powi(2)).sqrt());
+            }
         }
     }
     assert!(
@@ -319,6 +326,7 @@ fn the_cop_heads_shake_while_pursued_and_rest_otherwise() {
     car.traffic.as_mut().expect("the traffic state").pursuit = Some(PursuitTask {
         target: at,
         crew: crate::renderer::traffic::CrewKind::Police,
+        crew_out: false,
     });
     renderer.parked_cars.push(car);
     renderer.police_pursuit = Some(PolicePursuit {
@@ -576,5 +584,247 @@ fn a_roadblock_is_taken_away_when_unseen() {
             .iter()
             .all(|object| object.model != 21),
         "the barriers are gone"
+    );
+}
+
+/// The crew leaves its car beside the on-foot criminal, hunts him down
+/// and busts him on the punch; the wanted level is cleared and the
+/// arrested player comes back at the restart point.
+///
+/// The leader gets `leave_car_36` when the criminal is on foot (reG2
+/// `Source/Police_38.cpp:1046`), then hunts with
+/// `kill_char_on_foot_20`; the punch that knocks the player down busts
+/// him instead of hurting him (`Ped.cpp:9652`), and `Player::Busted`
+/// clears the wanted level and respawns him after the countdown.
+#[test]
+fn the_crew_leaves_the_car_and_busts_the_player_on_foot() {
+    // The flat map: every ground tile at one level, like the real maps
+    // (the `road_map` stacks its road over the pavement, which puts the
+    // player a level above the crew peds beside the road).
+    let map = flat_road_map();
+    let mut renderer = roadblock_renderer(1);
+    // The crew shoots while it approaches; give the player health enough
+    // to be arrested, not shot dead.
+    renderer.player_mut().expect("the player").health = 10_000;
+
+    let mut saw_crew_out = false;
+    for _ in 0..3000 {
+        renderer.tick_world(&map, 0.05, true);
+        if renderer
+            .peds
+            .iter()
+            .any(|ped| matches!(ped.kind, PedKind::Crew(_)))
+        {
+            saw_crew_out = true;
+        }
+        if renderer.player().is_some_and(|player| player.is_busted()) {
+            break;
+        }
+    }
+
+    let player = renderer.player().expect("the player");
+    assert!(player.is_busted(), "the crew busts the player on foot");
+    assert!(saw_crew_out, "the crew hunted the player on foot");
+    assert_eq!(renderer.wanted_points, 0, "the wanted level is cleared");
+    assert_eq!(renderer.wanted_level, 0);
+    assert!(renderer.police_pursuit.is_none(), "the pursuit is over");
+
+    // The countdown runs out and the restart brings the player back.
+    for _ in 0..400 {
+        renderer.tick_world(&map, 0.05, true);
+        if renderer
+            .player()
+            .is_some_and(|player| player.busted && player.busted_left == 0)
+        {
+            break;
+        }
+    }
+    assert!(
+        renderer.respawn_busted_player(&map),
+        "the arrested player respawns"
+    );
+    let player = renderer.player().expect("the player");
+    assert!(!player.is_busted(), "free again");
+    assert_eq!(player.health(), 100, "back with a full health");
+}
+
+/// Taking a pursuing car away puts its whole crew on foot after the
+/// thief.
+///
+/// `Police::SpawnCrewInCar` puts the leader and a passenger in the car;
+/// when the player takes it, both get out (`Ped::PullDriverOutOfCar`,
+/// the crew with `react_as_emergency_1` - they hunt the thief instead
+/// of running away like an ordinary driver).
+#[test]
+fn hijacking_a_pursuing_car_puts_its_crew_on_foot() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.set_wanted_level(1);
+    let mut car = traffic_car(
+        100.5,
+        121.5,
+        0.45,
+        0.45,
+        crate::renderer::traffic::arrows::ROAD_LEFT,
+    );
+    car.z = 2.0;
+    car.model = crate::cars::models::COPCAR;
+    car.traffic.as_mut().expect("the traffic state").pursuit = Some(PursuitTask {
+        target: (100.0, 120.5, 2.0),
+        crew: crate::renderer::traffic::CrewKind::Police,
+        crew_out: false,
+    });
+    renderer.parked_cars.push(car);
+
+    assert!(renderer.hijack_car(0, &map), "the player takes the car");
+
+    let car = &renderer.parked_cars[0];
+    assert!(car.traffic.is_none(), "the AI of the car is gone");
+    assert_eq!(
+        car.kind,
+        CarKind::ProtoRecycled,
+        "the car belongs to the player"
+    );
+    let crew: Vec<_> = renderer
+        .peds
+        .iter()
+        .filter(|ped| {
+            matches!(
+                ped.kind,
+                PedKind::Crew(crate::renderer::traffic::CrewKind::Police)
+            )
+        })
+        .collect();
+    assert_eq!(crew.len(), 2, "the leader and the passenger get out");
+    for ped in &crew {
+        assert_eq!(
+            ped.crew_car, None,
+            "no car to return to: it is the thief's now"
+        );
+        assert_eq!(ped.health, 50, "the health of a first-star crew");
+        assert_eq!(
+            ped.weapon,
+            Some(crate::weapons::WeaponType::Pistol.index()),
+            "the pistol of the crew"
+        );
+    }
+}
+
+/// A crew ped beside a slow car pulls the criminal out of it.
+///
+/// The criminal in a slow car close by loses his driver to the crew
+/// ped on foot (`objectives_enum::pull_driver_out_32`, reG2
+/// `Source/Police_38.cpp:1183`).
+#[test]
+fn a_crew_ped_pulls_the_player_out_of_a_slow_car() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.set_wanted_level(1);
+
+    // The car of the player, stopped; the player sits in it.
+    let mut player_car = test_car(110.5, 121.5, 0.45, 0.45);
+    player_car.z = 2.0;
+    renderer.parked_cars.push(player_car);
+    renderer.set_player(110.5, 121.5, 2.0, 270.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("the player")
+        .set_in_car(true, Some(0));
+    // A crew ped on foot beside the car (his own car is the one at 0 -
+    // the link only has to exist for the hunt).
+    assert!(renderer.spawn_crew_peds(
+        &map,
+        None,
+        crate::renderer::traffic::CrewKind::Police,
+        109.5,
+        121.5,
+        2.0,
+        270.0,
+    ));
+
+    for _ in 0..30 {
+        renderer.tick_world(&map, 0.05, true);
+        if renderer
+            .player()
+            .is_some_and(|player| player.car_index().is_none())
+        {
+            break;
+        }
+    }
+
+    assert!(
+        renderer.player().expect("the player").car_index().is_none(),
+        "the crew ped pulled the player out of the car"
+    );
+}
+
+/// When the criminal escapes in a car, the crew goes back to its own
+/// car and the car drives again.
+///
+/// The criminal too far or too fast for a hunt on foot sends the crew
+/// back in (`enter_car_as_driver_35`, reG2
+/// `Source/Police_38.cpp:1151`): the peds climb in and the car resumes
+/// the chase in its car.
+#[test]
+fn the_crew_returns_to_the_car_when_the_player_escapes_in_a_car() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.set_wanted_level(1);
+
+    // The pursuing car with its crew already out.
+    let mut car = traffic_car(
+        100.5,
+        121.5,
+        0.45,
+        0.45,
+        crate::renderer::traffic::arrows::ROAD_LEFT,
+    );
+    car.z = 2.0;
+    car.model = crate::cars::models::COPCAR;
+    car.traffic.as_mut().expect("the traffic state").pursuit = Some(PursuitTask {
+        target: (140.0, 121.5, 2.0),
+        crew: crate::renderer::traffic::CrewKind::Police,
+        crew_out: true,
+    });
+    renderer.parked_cars.push(car);
+    assert!(renderer.spawn_crew_peds(
+        &map,
+        Some(0),
+        crate::renderer::traffic::CrewKind::Police,
+        103.5,
+        121.5,
+        2.0,
+        270.0,
+    ));
+    // The criminal sits in another car far away (stopped, but far).
+    let mut far_car = test_car(140.5, 121.5, 0.45, 0.45);
+    far_car.z = 2.0;
+    renderer.parked_cars.push(far_car);
+    renderer.set_player(140.5, 121.5, 2.0, 270.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("the player")
+        .set_in_car(true, Some(1));
+
+    let mut back_in = false;
+    for _ in 0..2000 {
+        renderer.tick_world(&map, 0.05, true);
+        let task = renderer.parked_cars[0]
+            .traffic
+            .as_ref()
+            .and_then(|traffic| traffic.pursuit);
+        if task.is_some_and(|task| !task.crew_out) {
+            back_in = true;
+            break;
+        }
+    }
+
+    assert!(back_in, "the crew climbs back into its car");
+    assert!(
+        renderer
+            .peds
+            .iter()
+            .all(|ped| !matches!(ped.kind, PedKind::Crew(_))),
+        "no crew ped is left on foot"
     );
 }

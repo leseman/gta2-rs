@@ -531,6 +531,13 @@ pub(super) enum PedKind {
     /// The driver of an emergency vehicle that the player took
     /// ([`EmergencyOccupant`]).
     Emergency(EmergencyOccupant),
+    /// A member of a police crew on foot
+    /// (`ped_ocupation_enum::police` and following): the crew of a
+    /// pursuing car that left its car to hunt the criminal on foot
+    /// (`objectives_enum::kill_char_on_foot_20`), or that the player took
+    /// the car away from.  He hunts the player, shoots at him and busts
+    /// him on the punch (`Ped.cpp:9652`).
+    Crew(crate::renderer::traffic::CrewKind),
 }
 
 /// The crew of an emergency vehicle.
@@ -762,6 +769,11 @@ pub(super) struct Ped {
     /// shooting and the arrest of the guard come with the police on foot
     /// (phase 4, the notes §39).
     pub(super) guard_spot: Option<(f32, f32)>,
+    /// The car a crew ped came from (`EmergencyCrew::mCar`): the car he
+    /// returns to when the criminal escapes him on foot
+    /// (`enter_car_as_driver_35`).  `None` for every other ped, and for a
+    /// crew ped whose car is gone.
+    pub(super) crew_car: Option<usize>,
     /// The shock of the ped (`Ped::mShockCounter`).
     ///
     /// Three a tick on an electrified floor, five a tick from the
@@ -1771,6 +1783,14 @@ impl MapRenderer {
         // are spawned after the walk, because the walk borrows the peds.
         let mut gang_shots: Vec<(crate::weapons::Shot, f32, f32, f32)> = Vec::new();
         let mut gang_throws: Vec<(Throw, f32, f32, f32, f32)> = Vec::new();
+        // The crew peds that climb back into their car this tick
+        // (`enter_car_as_driver_35`), the car a crew ped pulls the player
+        // out of (`pull_driver_out_32`) and the arrest of the player
+        // (`Ped.cpp:9652`): all three are done after the walk, because
+        // they borrow the whole renderer.
+        let mut crew_board: Vec<usize> = Vec::new();
+        let mut pull_out_from: Option<usize> = None;
+        let mut arrest_front: Option<bool> = None;
         // The peds that die of the burning, with the gang of their respect
         // (`Ped::ApplyGangRespectForKill_46F680`).
         let mut burned_out: Vec<(Option<String>, bool)> = Vec::new();
@@ -2035,6 +2055,184 @@ impl MapRenderer {
                 }
                 continue;
             }
+            // A crew ped on foot hunts the criminal
+            // (`objectives_enum::kill_char_on_foot_20`, reG2
+            // `Source/Police_38.cpp:1087`): he runs at the player, shoots
+            // at him (`Ped::ManageWeapon_46F390`, the line of sight of
+            // `threat_search_enum`) and busts him on the punch
+            // (`Ped.cpp:9652`).  When the criminal escapes him - more
+            // than eight tiles away on foot (`Police_38.cpp:1128`) or
+            // speeding away in a car - he goes back to his car
+            // (`enter_car_as_driver_35`); a slow car close by loses its
+            // driver to him instead (`pull_driver_out_32`,
+            // `Police_38.cpp:1183`).
+            //
+            // **Rebuild simplifications**: the engine waits thirty ticks
+            // of a fast criminal car before re-entering; the rebuild
+            // returns at once.  A crew whose car was taken from it has no
+            // car to return to and hunts on foot until it despawns.
+            let mut crew_active = false;
+            if let PedKind::Crew(_kind) = ped.kind {
+                let hunting = !ped.on_fire
+                    && ped.health > 0
+                    && ped.dead_timer == 0
+                    && self.wanted_points > 0
+                    && self
+                        .player
+                        .as_ref()
+                        .is_some_and(|player| !player.is_dead() && !player.is_busted());
+                if hunting {
+                    let player = self.player.as_ref().expect("the player is there");
+                    let (px, py, pz) = (player.x, player.y, player.z);
+                    let max_abs = (ped.x - px).abs().max((ped.y - py).abs());
+                    let same_level = (ped.z - pz).abs() < 1.0;
+                    // The car the crew came from, while it still carries
+                    // the pursuit (a taken car has no task any more).
+                    let own_car = ped.crew_car.and_then(|index| {
+                        self.parked_cars.get(index).and_then(|car| {
+                            car.traffic
+                                .as_ref()
+                                .and_then(|traffic| traffic.pursuit)
+                                .map(|_| (index, car.x, car.y, car.z))
+                        })
+                    });
+                    let (target, shoot_at) = match player.car_index() {
+                        None => {
+                            if let Some((_, cx, cy, _)) = own_car.filter(|_| max_abs > 8.0) {
+                                // Too far to hunt on foot: back to the car.
+                                (Some((cx, cy)), None)
+                            } else {
+                                // The punch that busts him (`Ped.cpp:9652`):
+                                // at arm's reach on the same level, the
+                                // criminal goes down `busted` instead of
+                                // taking the damage.
+                                if same_level
+                                    && max_abs <= 1.0
+                                    && !player.is_down()
+                                    && !player.is_jumping()
+                                    && player.car_transition.is_none()
+                                {
+                                    let front =
+                                        angle_difference(ped.angle, player.angle).abs() > 90.0;
+                                    arrest_front = Some(front);
+                                }
+                                (Some((px, py)), Some((px, py)))
+                            }
+                        }
+                        Some(car_index) => {
+                            let (car_speed, car_x, car_y, car_z) = self
+                                .parked_cars
+                                .get(car_index)
+                                .map(|car| {
+                                    (
+                                        car.physics.as_ref().map_or(0.0, |physics| physics.speed()),
+                                        car.x,
+                                        car.y,
+                                        car.z,
+                                    )
+                                })
+                                .unwrap_or((0.0, px, py, pz));
+                            let car_dist =
+                                ((ped.x - car_x).powi(2) + (ped.y - car_y).powi(2)).sqrt();
+                            if car_speed <= 0.1 && car_dist <= 1.6 && (ped.z - car_z).abs() < 1.0 {
+                                // `pull_driver_out_32`: the slow car loses
+                                // its driver to the crew ped beside it.
+                                pull_out_from = Some(car_index);
+                                (Some((car_x, car_y)), None)
+                            } else if let Some((_, cx, cy, _)) = own_car {
+                                // The criminal speeds away: back to the car.
+                                (Some((cx, cy)), None)
+                            } else {
+                                (Some((px, py)), Some((px, py)))
+                            }
+                        }
+                    };
+                    if let Some((tx, ty)) = target {
+                        // Boarding their own car (the target is the car of
+                        // the ped and he stands at it): the ped climbs in
+                        // and is gone; the car drives again when the last
+                        // member is back (deferred to after the walk).
+                        let boarding = own_car.is_some_and(|(index, cx, cy, _)| {
+                            ped.crew_car == Some(index)
+                                && (tx - cx).abs() < 0.01
+                                && (ty - cy).abs() < 0.01
+                                && ((ped.x - cx).powi(2) + (ped.y - cy).powi(2)).sqrt() <= 1.2
+                        });
+                        if boarding {
+                            crew_board.push(ped_index);
+                            ped.state = 7;
+                        } else {
+                            ped.state = 4; // the run
+                                           // The ped re-aims at his target only when his
+                                           // behaviour timer runs out: a veer around an
+                                           // obstacle (the walk below turns him by a
+                                           // quarter circle) then keeps its course for
+                                           // the ticks it needs to get around the car he
+                                           // came out of, instead of aiming at the
+                                           // criminal through it every tick.
+                            if ped.timer <= 1 {
+                                ped.angle = angle_between((ped.x, ped.y), (tx, ty));
+                                ped.timer = GANG_CHASE_TICKS;
+                            }
+                        }
+                        crew_active = true;
+                    }
+                    // The shooting (`Ped::ManageWeapon_46F390`): the reload
+                    // of the weapon decides, the aim wanders a little
+                    // (`Ped::ApplyAimJitter_46F1E0`), and a wall between
+                    // the two ends the shots (the line of sight).
+                    if ped.fire_timer > 0 {
+                        ped.fire_timer -= 1;
+                    } else if let Some((tx, ty)) = shoot_at {
+                        let distance = ((ped.x - tx).powi(2) + (ped.y - ty).powi(2)).sqrt();
+                        if distance <= 10.0
+                            && (ped.z - pz).abs() < 1.0
+                            && !shot_hits_wall(
+                                map,
+                                ped.x,
+                                ped.y,
+                                tx,
+                                ty,
+                                crate::map::collision_level(ped.z),
+                            )
+                        {
+                            let mut aim = angle_between((ped.x, ped.y), (tx, ty));
+                            match self.ped_rng.int(5) {
+                                1 => aim -= 10.0,
+                                2 => aim += 10.0,
+                                3 => aim -= 16.0,
+                                4 => aim += 16.0,
+                                _ => {}
+                            }
+                            let aim = aim.rem_euclid(360.0);
+                            let firing = ped
+                                .weapon
+                                .and_then(crate::weapons::WeaponType::from_index)
+                                .and_then(|kind| kind.firing());
+                            if let Some(crate::weapons::Firing::Bullets {
+                                model,
+                                muzzle,
+                                reload,
+                                ..
+                            }) = firing
+                            {
+                                let (sin, cos) = aim.to_radians().sin_cos();
+                                gang_shots.push((
+                                    crate::weapons::Shot {
+                                        model,
+                                        angle: aim,
+                                        muzzle,
+                                    },
+                                    ped.x + sin * muzzle,
+                                    ped.y + cos * muzzle,
+                                    ped.z,
+                                ));
+                                ped.fire_timer = reload as u32;
+                            }
+                        }
+                    }
+                }
+            }
             // A member of a gang that is angry about the player hunts him
             // down and shoots at him: `Ped::Occupation_AI` gives the
             // occupation `armed_gang_member_19` the objective
@@ -2214,7 +2412,7 @@ impl MapRenderer {
             // walking in a straight line.  The jitter alternates direction so
             // the ped does not spiral off in one direction.  A ped that
             // hunts the player walks straight at him.
-            if !repelled && !chasing && self.ped_rng.int(32) > 22 {
+            if !repelled && !chasing && !crew_active && self.ped_rng.int(32) > 22 {
                 let mut jitter = (self.ped_rng.int(16) as f32 - 8.0) * 45.0 / 8.0;
                 if jitter != 0.0 && jitter * ped.jitter > 0.0 {
                     jitter = -jitter;
@@ -2344,6 +2542,53 @@ impl MapRenderer {
             }
         }
 
+        // The crew peds that reached their car climb in
+        // (`enter_car_as_driver_35`): they leave the world, and a car
+        // whose crew is all back in drives again (`crew_out` off).  From
+        // the back, so the indices of the peds before them do not move.
+        if !crew_board.is_empty() {
+            let mut boarded_cars: Vec<usize> = Vec::new();
+            for &index in &crew_board {
+                if let Some(car_index) = self.peds.get(index).and_then(|ped| ped.crew_car) {
+                    if !boarded_cars.contains(&car_index) {
+                        boarded_cars.push(car_index);
+                    }
+                }
+            }
+            crew_board.sort_unstable_by(|a, b| b.cmp(a));
+            for index in crew_board {
+                if index < self.peds.len() {
+                    self.peds.remove(index);
+                }
+            }
+            for car_index in boarded_cars {
+                let crew_left = self.peds.iter().any(|ped| {
+                    ped.crew_car == Some(car_index)
+                        && ped.health > 0
+                        && matches!(ped.kind, PedKind::Crew(_))
+                });
+                if !crew_left {
+                    if let Some(task) = self
+                        .parked_cars
+                        .get_mut(car_index)
+                        .and_then(|car| car.traffic.as_mut())
+                        .and_then(|traffic| traffic.pursuit.as_mut())
+                    {
+                        task.crew_out = false;
+                    }
+                }
+            }
+        }
+        // A crew ped pulled the criminal out of his slow car
+        // (`pull_driver_out_32`), and a crew ped at arm's reach busts him
+        // on the punch (`Ped.cpp:9652`).
+        if let Some(car_index) = pull_out_from {
+            self.pull_player_from_car(map, car_index);
+        }
+        if let Some(front) = arrest_front {
+            self.bust_player(front);
+        }
+
         // `Ped::StateMachineTick_4626B0`: a dummy that stays off screen for
         // `gPedOffscreenDespawnTime_678656` ticks is deallocated.
         let camera = self.camera;
@@ -2357,13 +2602,16 @@ impl MapRenderer {
                 ped.offscreen += 1;
             }
         }
-        // A roadblock guard is a special ped of the police service
-        // (`Police::SpawnRoadblockGuard_56F5C0`), not a dummy of the
-        // street: he stays at his spot however long the roadblock stands
-        // unseen, and the police service removes him with it.
+        // A roadblock guard and a crew ped with a car to return to are
+        // special peds of the police service
+        // (`Police::SpawnRoadblockGuard_56F5C0`, the crews), not dummies
+        // of the street: they stay however long they stand unseen, and
+        // the police service takes them away with their block or car.
         self.peds.retain(|ped| {
             ped.dead_timer > 0
-                || ((ped.guard_spot.is_some() || ped.offscreen < PED_OFFSCREEN_DESPAWN)
+                || ((ped.guard_spot.is_some()
+                    || ped.crew_car.is_some()
+                    || ped.offscreen < PED_OFFSCREEN_DESPAWN)
                     && ped.health > 0)
         });
     }
@@ -2612,6 +2860,9 @@ impl MapRenderer {
                 let (graphic, remap) = occupant.sprite();
                 (graphic, remap, false)
             }
+            // A crew ped on foot is made by the police service, never by
+            // the spawner of the ambient peds.
+            PedKind::Crew(_) => (PED_GRAPHIC_COP, 0, false),
         };
         self.ensure_ped_sprites(graphic, remap);
 
@@ -2641,6 +2892,7 @@ impl MapRenderer {
             bus_stop: None,
             train_station: None,
             guard_spot: None,
+            crew_car: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -2717,6 +2969,7 @@ impl MapRenderer {
             bus_stop: None,
             train_station: None,
             guard_spot: None,
+            crew_car: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -2767,6 +3020,7 @@ impl MapRenderer {
             bus_stop: None,
             train_station: None,
             guard_spot: None,
+            crew_car: None,
             dead_timer: 0,
             corpse: None,
             knockdown: None,
@@ -2801,6 +3055,7 @@ impl MapRenderer {
                 bus_stop: None,
                 train_station: None,
                 guard_spot: None,
+                crew_car: None,
                 dead_timer: 0,
                 corpse: None,
                 knockdown: None,

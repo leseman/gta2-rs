@@ -856,7 +856,9 @@ impl MapRenderer {
             1
         } else if matches!(
             kind,
-            crate::renderer::peds::PedKind::Cop | crate::renderer::peds::PedKind::Emergency(_)
+            crate::renderer::peds::PedKind::Cop
+                | crate::renderer::peds::PedKind::Emergency(_)
+                | crate::renderer::peds::PedKind::Crew(_)
         ) {
             500
         } else {
@@ -2324,6 +2326,11 @@ impl MapRenderer {
                 // the ground (`PLAYER_DEATH_TICKS`) before the hospital.
                 if player.is_dead() && player.death_left > 0 {
                     player.death_left -= 1;
+                }
+                // `Player::Busted`: the countdown of an arrested ped runs
+                // the same way, on the logic tick.
+                if player.is_busted() && player.busted_left > 0 {
+                    player.busted_left -= 1;
                 }
             }
 

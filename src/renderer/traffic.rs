@@ -232,6 +232,11 @@ pub(super) struct PursuitTask {
     /// the police, the SWAT, the FBI or the army - it decides the car of
     /// the crew and whether the star count still asks for it.
     pub(super) crew: CrewKind,
+    /// Whether the crew is on foot (`crew_phase::on_foot_0`): the crew
+    /// left the car to chase the criminal on foot (`leave_car_36`), so
+    /// the car stands still until the crew is back in it
+    /// (`enter_car_as_driver_35`).
+    pub(super) crew_out: bool,
 }
 
 /// The kind of a police crew (`crew_kind`, reG2 `Source/enums.hpp:241`):
@@ -271,6 +276,46 @@ impl CrewKind {
             CrewKind::Swat => crate::cars::models::SWATVAN,
             CrewKind::Fbi => crate::cars::models::EDSELFBI,
             CrewKind::Army => crate::cars::models::GUNJEEP,
+        }
+    }
+
+    /// The members of the crew (`Police::SpawnCrewInCar` puts a leader
+    /// and a passenger in the car; `PoliceCrew::SpawnSWAT` a leader and
+    /// three members).
+    pub(super) fn member_count(self) -> usize {
+        match self {
+            CrewKind::Swat => 4,
+            _ => 2,
+        }
+    }
+
+    /// The health of a crew member at the given star count
+    /// (`Police::SpawnCrewInCar`, reG2 `Source/Police.cpp:951`: the police
+    /// have 50 at the first star and 100 after, the SWAT 400
+    /// (`PoliceCrew::SpawnSWAT`, `Police_38.cpp:252`), the FBI and the
+    /// army 250).
+    pub(super) fn health(self, stars: u8) -> u32 {
+        match self {
+            CrewKind::Police => {
+                if stars <= 1 {
+                    50
+                } else {
+                    100
+                }
+            }
+            CrewKind::Swat => 400,
+            CrewKind::Fbi | CrewKind::Army => 250,
+        }
+    }
+
+    /// The weapon of a crew member (`PoliceCrew::SpawnSWAT` forces a
+    /// pistol, `Police::SpawnCrewInCar` a pistol for the police, a
+    /// silenced SMG for the FBI and an SMG for the army).
+    pub(super) fn weapon(self) -> u8 {
+        match self {
+            CrewKind::Police | CrewKind::Swat => crate::weapons::WeaponType::Pistol.index(),
+            CrewKind::Fbi => crate::weapons::WeaponType::SilencedSmg.index(),
+            CrewKind::Army => crate::weapons::WeaponType::Smg.index(),
         }
     }
 }
@@ -1295,6 +1340,17 @@ impl MapRenderer {
                     *car_index = usize::MAX;
                 } else if *car_index > index {
                     *car_index -= 1;
+                }
+            }
+        }
+        // The crew peds on foot remember the car they came from the same
+        // way; a gone car leaves them without one to return to.
+        for ped in self.peds.iter_mut() {
+            if let Some(car_index) = ped.crew_car {
+                if car_index == index {
+                    ped.crew_car = None;
+                } else if car_index > index {
+                    ped.crew_car = Some(car_index - 1);
                 }
             }
         }
