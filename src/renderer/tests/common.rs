@@ -497,6 +497,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         wanted_level: 0,
         wanted_points: 0,
         wanted_cooldown: 0,
+        recent_crime: 0,
         cop_head_anim: 0,
         cop_head_shake: 0,
         cop_head_velocity: -1,

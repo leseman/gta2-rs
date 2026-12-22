@@ -257,8 +257,17 @@ impl MapRenderer {
     /// already at 30 or below - or one roll in twenty - is knocked down
     /// from the front and lies on the ground (`Ped.cpp:1662`).  Returns
     /// true when a ped was hit.
+    ///
+    /// A punch that kills is a crime (`Ped::ReportCrimeForPed`): the wanted
+    /// points of the ped are added and the recent crime timer starts, so a
+    /// cop in sight engages the player even below the first star.  A punch
+    /// that leaves the ped alive is no crime.
     pub(in crate::renderer) fn apply_player_punch(&mut self, px: f32, py: f32, pz: f32) -> bool {
         let mut hit_any = false;
+        // The wanted points of the peds the punch kills, applied once the
+        // loop is done (the wanted state lives on the renderer, which the
+        // ped iteration borrows).
+        let mut wanted_gain = 0i32;
         for ped in self.peds.iter_mut() {
             if ped.dead_timer > 0 {
                 continue;
@@ -269,12 +278,19 @@ impl MapRenderer {
                 && ped.z < pz + 1.5
             {
                 let health_before = ped.health;
+                let kind = ped.kind;
+                let has_gang = ped.gang.is_some();
                 // The blame of the hit (see `hit_by_player`).
                 ped.hit_by_player = true;
                 // The pain shout of the victim, rate limited
                 // (`Ped::TriggerVoiceEventRateLimited`).
                 ped.trigger_voice_event_rate_limited(self.logic_ticks);
                 ped.take_damage(20, PedDeath::Killed, Some(true), &mut self.ped_rng);
+                // A punch that kills is a crime (`Ped::ReportCrimeForPed`):
+                // the ped was alive before the hit and lies dead after it.
+                if health_before > 0 && ped.health == 0 {
+                    wanted_gain += Self::wanted_points_for_ped(kind, has_gang);
+                }
                 if ped.dead_timer == 0
                     && ped.knockdown.is_none()
                     && (health_before <= 30 || self.ped_rng.int(20) < 2)
@@ -298,6 +314,13 @@ impl MapRenderer {
                 set_ped_repulsion(ped, angle);
                 hit_any = true;
             }
+        }
+        // The peds the player punched to death raise the wanted level and
+        // the recent crime timer (`Ped::add_wanted_points`,
+        // `Ped::SetRecentCrimeTimer`).
+        if wanted_gain > 0 {
+            self.add_wanted_points(wanted_gain);
+            self.set_recent_crime();
         }
         hit_any
     }

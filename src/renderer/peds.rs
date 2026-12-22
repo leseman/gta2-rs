@@ -1924,10 +1924,12 @@ impl MapRenderer {
                 state.forced_stop = CAR_FORCED_STOP_TICKS;
             }
         }
-        // The peds the player ran over raise the wanted level
-        // (`Ped::add_wanted_points` via the crime of the run-over).
+        // The peds the player ran over raise the wanted level and the
+        // recent crime timer (`Ped::add_wanted_points`,
+        // `Ped::SetRecentCrimeTimer` via the crime of the run-over).
         if wanted_gain > 0 {
             self.add_wanted_points(wanted_gain);
+            self.set_recent_crime();
         }
     }
 
@@ -2743,11 +2745,12 @@ impl MapRenderer {
                 .as_ref()
                 .is_some_and(|player| player.attacking && player.weapons.current().is_some());
             // A cop engages the player when the law does (`Ped.cpp:6241`):
-            // he carries wanted points, or he is making an armed attack.  A
-            // cop the player hit himself chases through `fight_back`; a bare
-            // punch at a civilian does not draw the police.
-            let cop_engaged =
-                ped.kind == PedKind::Cop && (self.wanted_level >= 1 || player_armed_attack);
+            // he carries wanted points, he has just committed a crime (the
+            // recent crime timer), or he is making an armed attack.  A cop
+            // the player hit himself chases through `fight_back`; a bare
+            // punch at a civilian that lives does not draw the police.
+            let cop_engaged = ped.kind == PedKind::Cop
+                && (self.wanted_level >= 1 || self.recent_crime > 0 || player_armed_attack);
             let chasing =
                 !ped.on_fire && (hostile_gang || ped.fight_back || cop_engaged) && sees_player;
             if chasing {

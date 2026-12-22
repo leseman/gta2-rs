@@ -133,6 +133,14 @@ const CRASH_SOUND_DISTANCE: f32 = 5.0;
 /// first star (`Police.cpp:584`, `mWantedTimer >= 900`).
 const WANTED_COOLDOWN_TICKS: u32 = 900;
 
+/// The ticks the recent crime timer runs after a crime (`Ped::
+/// SetRecentCrimeTimer`, `Ped.cpp:767`: `mRecentCrimeTimer = 2`).  While it
+/// runs, a cop in sight engages the player even below the first star
+/// (`Ped::IsPedAThreat_465D00`, `Ped.cpp:6241`), which is how a single
+/// crime that is worth less than a star - a punch or a run-over kill of a
+/// civilian, 100 points - still brings the police.
+pub(in crate::renderer) const RECENT_CRIME_TICKS: u32 = 2;
+
 /// How far the sound of the damage of a car is heard (tiles).
 ///
 /// `sound_obj::HandleCarDamageSound_4174B0` (reG2
@@ -424,6 +432,11 @@ pub struct MapRenderer {
     /// (30 s) the wanted level is cleared again - the engine's cool-down of
     /// the first star (`Police.cpp:584`, `mWantedTimer >= 900`).
     pub(in crate::renderer) wanted_cooldown: u32,
+    /// The recent crime timer (`Ped::mRecentCrimeTimer`, `Ped.hpp:1001`):
+    /// the ticks left of the crime the player has just committed.  While it
+    /// runs, a cop in sight engages the player even below the first star
+    /// (`Ped::IsPedAThreat_465D00`, `Ped.cpp:6241`).
+    pub(in crate::renderer) recent_crime: u32,
     /// The animation counter of the cop heads: the frame flips every two
     /// ticks (`Hud_CopHead::UpdateHead`, `Hud.cpp:505`).
     pub(in crate::renderer) cop_head_anim: u32,
@@ -766,6 +779,7 @@ impl MapRenderer {
             wanted_level: 0,
             wanted_points: 0,
             wanted_cooldown: 0,
+            recent_crime: 0,
             cop_head_anim: 0,
             cop_head_shake: 0,
             cop_head_velocity: -1,
@@ -890,6 +904,15 @@ impl MapRenderer {
             self.wanted_level = self.wanted_star_count();
         }
         self.wanted_cooldown = 0;
+    }
+
+    /// The player has just committed a crime: the recent crime timer starts
+    /// (`Ped::SetRecentCrimeTimer`, `Ped.cpp:767`).  While it runs, a cop in
+    /// sight engages the player even below the first star
+    /// (`Ped::IsPedAThreat_465D00`, `Ped.cpp:6241`), so a crime that is
+    /// worth less than a star still brings the police.
+    pub(in crate::renderer) fn set_recent_crime(&mut self) {
+        self.recent_crime = RECENT_CRIME_TICKS;
     }
 
     /// The wanted points killing a ped is worth to the player
@@ -2116,6 +2139,9 @@ impl MapRenderer {
                     self.wanted_cooldown = 0;
                 }
             }
+            // The recent crime timer counts down (`Ped::mRecentCrimeTimer`,
+            // `Ped.cpp:4447`).
+            self.recent_crime = self.recent_crime.saturating_sub(1);
             // The arcs of the electro gun live for one tick; the flame
             // stream lives a few ticks and rises.
             self.electro_arcs.clear();
@@ -2573,6 +2599,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         wanted_level: 0,
         wanted_points: 0,
         wanted_cooldown: 0,
+        recent_crime: 0,
         cop_head_anim: 0,
         cop_head_shake: 0,
         cop_head_velocity: -1,

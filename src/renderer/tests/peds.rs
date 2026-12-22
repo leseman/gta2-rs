@@ -1564,6 +1564,11 @@ fn running_a_civilian_down_raises_the_wanted_level() {
         renderer.wanted_level, 0,
         "100 points are below the first star (600)"
     );
+    assert!(
+        renderer.recent_crime > 0,
+        "the run-over is reported as a recent crime, so a cop in sight can \
+         still be drawn"
+    );
 }
 
 /// Shooting a civilian dead raises the wanted level by 100 points
@@ -2533,6 +2538,88 @@ fn an_armed_cop_holds_fire_on_an_unarmed_player() {
         end_dist < start_dist,
         "the cop closed in on the criminal (he just holds his fire): \
          {start_dist} -> {end_dist}"
+    );
+}
+
+/// A punch that kills is a crime (`Ped::ReportCrimeForPed`): the civilian
+/// is worth 100 wanted points - below the first star - but the recent crime
+/// timer starts, so the police can still be drawn.
+#[test]
+fn a_punch_that_kills_is_a_crime() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A civilian with the health of a single punch.
+    let mut civilian = test_ped(128.5, 129.0, 2.0, 0.0);
+    civilian.health = 20;
+    renderer.peds.push(civilian);
+
+    assert!(renderer.apply_player_punch(128.5, 129.0, 2.0));
+    assert_eq!(
+        renderer.wanted_points, 100,
+        "the civilian kill is worth 100 wanted points"
+    );
+    assert_eq!(
+        renderer.wanted_level, 0,
+        "100 points are below the first star"
+    );
+    assert!(
+        renderer.recent_crime > 0,
+        "the punch-kill is reported as a recent crime"
+    );
+}
+
+/// A punch that leaves the ped alive is no crime: the wanted level and the
+/// recent crime timer stay where they were.
+#[test]
+fn a_punch_that_does_not_kill_is_no_crime() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A civilian with full health: one punch leaves it on its feet.
+    let civilian = test_ped(128.5, 129.0, 2.0, 0.0);
+    renderer.peds.push(civilian);
+
+    assert!(renderer.apply_player_punch(128.5, 129.0, 2.0));
+    assert_eq!(renderer.wanted_points, 0, "a surviving punch is no crime");
+    assert_eq!(
+        renderer.recent_crime, 0,
+        "no crime was reported for a punch that does not kill"
+    );
+}
+
+/// The recent crime timer is what draws the police to a punch-kill: the
+/// civilian is worth less than a star, but the cop in sight engages on the
+/// crime and raises the wanted level to the first star
+/// (`Ped::IsPedAThreat_465D00`, `Ped.cpp:6241`).
+#[test]
+fn a_punch_kill_draws_the_cop() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A civilian with the health of a single punch and a cop in sight.
+    let mut civilian = test_ped(128.5, 129.0, 2.0, 0.0);
+    civilian.health = 20;
+    renderer.peds.push(civilian);
+    let mut cop = test_ped(128.5, 132.0, 2.0, 0.0);
+    cop.kind = PedKind::Cop;
+    cop.weapon = Some(crate::weapons::WeaponType::Pistol.index());
+    renderer.peds.push(cop);
+
+    // The punch kills the civilian: a crime worth less than a star.
+    assert!(renderer.apply_player_punch(128.5, 129.0, 2.0));
+    assert_eq!(
+        renderer.wanted_level, 0,
+        "100 points are below the first star"
+    );
+
+    // The cop engages on the recent crime and raises the wanted level.
+    renderer.tick_peds(&map);
+    assert_eq!(
+        renderer.wanted_level, 1,
+        "the recent crime draws the cop, who raises the wanted level to the \
+         first star"
     );
 }
 
