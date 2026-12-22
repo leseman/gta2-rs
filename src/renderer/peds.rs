@@ -2215,18 +2215,21 @@ pub(super) fn tick_ped_crew_hunt(
 /// One tick of the mugger (`Ped::Mugger_AI`, `Ped.cpp:2908`): it hunts
 /// the player on foot and lands ten punches on him - every punch takes
 /// `MUG_STEAL` dollars and no health (`Ped::AddScore(-10)`,
-/// `Ped.cpp:9573`) - and then flees and becomes an ordinary pedestrian
-/// (the tenth punch passes the objective, `mMugCount > 9`,
-/// `Ped.cpp:9575`).  The mugging is over when the player is not on foot
-/// (in a car, dead or busted) or out of reach.
+/// `Ped.cpp:9573`) - then flees its victim and becomes an ordinary
+/// pedestrian once it is safe (the tenth punch passes the objective,
+/// `mMugCount > 9`, `Ped.cpp:9575`; `wait_on_foot_26` ->
+/// `flee_on_foot_till_safe_1` -> dummy, `Ped.cpp:2964`).  The mugging
+/// is over when the player is not on foot (in a car, dead or busted)
+/// or out of reach.
 ///
-/// **Rebuild simplifications**: the mugger hunts the player; the
+/// The mugger keeps its mugger kind while it flees: the one mugger of
+/// the level (`gNumberMuggersSpawned`, `Char_Pool.cpp:233`) is not
+/// freed for a second mugger to rob the player again, and it retires
+/// to a dummy at the top of the tick once the flee has ended.
+///
+/// **Rebuild simplification**: the mugger hunts the player; the
 /// engine's mugger hunts the last ped processed on foot, any
-/// pedestrian (`Ped::GetLastProcessedPedOnFoot`, `Ped.cpp:2921`).  And
-/// the rebuild turns the mugger into a dummy the moment the tenth punch
-/// lands, so it can never mug again; the engine keeps it a mugger
-/// while it waits and flees, and only retires it to a dummy once it is
-/// safe (`wait_on_foot_26` -> `flee_on_foot_till_safe_1` -> dummy).
+/// pedestrian (`Ped::GetLastProcessedPedOnFoot`, `Ped.cpp:2921`).
 /// Returns true while it mugs or chases (it does not wander).
 pub(super) fn tick_ped_mugger(ped: &mut Ped, player: &mut Player) -> bool {
     if ped.kind != PedKind::Mugger
@@ -2234,6 +2237,15 @@ pub(super) fn tick_ped_mugger(ped: &mut Ped, player: &mut Player) -> bool {
         || ped.dead_timer != 0
         || ped.flee_from.is_some()
     {
+        return false;
+    }
+    // A mugger that has landed its full mugging (the count is over nine)
+    // and is no longer fleeing - it is safe - retires to an ordinary
+    // pedestrian and never mugs again (`flee_on_foot_till_safe_1` sets
+    // the dummy occupation, `Ped.cpp:2973`).
+    if ped.mug_count > MUG_PUNCHES - 1 {
+        ped.kind = PedKind::Dummy;
+        ped.mug_count = 0;
         return false;
     }
     let on_foot = !player.is_dead() && !player.is_busted() && player.car_index().is_none();
@@ -2259,13 +2271,12 @@ pub(super) fn tick_ped_mugger(ped: &mut Ped, player: &mut Player) -> bool {
             ped.fire_timer = MUG_PUNCH_DELAY;
             ped.mug_count += 1;
             if ped.mug_count > MUG_PUNCHES - 1 {
-                // The mugging is complete: the mugger flees and becomes
-                // an ordinary pedestrian (`wait_on_foot_26` ->
-                // `flee_on_foot_till_safe_1` -> dummy).
-                ped.kind = PedKind::Dummy;
+                // The mugging is complete: the mugger flees its victim
+                // (`wait_on_foot_26` -> `flee_on_foot_till_safe_1`,
+                // `Ped.cpp:2964`).  It keeps its mugger kind while it
+                // runs and retires to a dummy once safe.
                 ped.flee_from = Some((px, py));
                 ped.threat_flee = true;
-                ped.mug_count = 0;
             }
         }
         // The mugger stands and punches.

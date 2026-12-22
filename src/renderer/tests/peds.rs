@@ -3119,8 +3119,8 @@ fn a_car_thief_leaves_the_players_car_alone() {
 }
 
 /// A mugger hunts the player on foot, lands ten punches on him - every
-/// punch takes ten dollars (`Ped::AddScore(-10)`) - and then flees and
-/// becomes an ordinary pedestrian (`Ped::Mugger_AI`).
+/// punch takes ten dollars (`Ped::AddScore(-10)`) - and then flees its
+/// victim as a mugger (`Ped::Mugger_AI`).
 #[test]
 fn a_mugger_steals_money_from_the_player() {
     let map = walkable_flat_map_quiet();
@@ -3133,9 +3133,17 @@ fn a_mugger_steals_money_from_the_player() {
     mugger.kind = PedKind::Mugger;
     renderer.peds.push(mugger);
 
+    let mut saw_fleeing_mugger = false;
     for _ in 0..600 {
         renderer.tick_peds(&map);
-        if !renderer.peds.iter().any(|p| p.kind == PedKind::Mugger) {
+        if renderer
+            .peds
+            .iter()
+            .any(|ped| ped.kind == PedKind::Mugger && ped.flee_from.is_some())
+        {
+            saw_fleeing_mugger = true;
+        }
+        if !renderer.peds.iter().any(|ped| ped.kind == PedKind::Mugger) {
             break;
         }
     }
@@ -3146,12 +3154,92 @@ fn a_mugger_steals_money_from_the_player() {
         renderer.player().expect("the player").score()
     );
     assert!(
-        !renderer.peds.iter().any(|p| p.kind == PedKind::Mugger),
+        saw_fleeing_mugger,
+        "the mugger flees its victim while it is still a mugger"
+    );
+    assert!(
+        !renderer.peds.iter().any(|ped| ped.kind == PedKind::Mugger),
         "the mugger is no longer a mugger"
     );
-    let mugger = &renderer.peds[0];
-    assert_eq!(mugger.kind, PedKind::Dummy, "it became a pedestrian");
-    assert!(mugger.flee_from.is_some(), "and it flees");
+}
+
+/// A mugger that has landed its full mugging and is no longer fleeing -
+/// it is safe - retires to an ordinary pedestrian and never mugs again
+/// (`flee_on_foot_till_safe_1`, `Ped.cpp:2973`).
+#[test]
+fn a_mugger_retires_when_it_is_safe() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A mugger whose mugging is complete (ten punches) and whose flee
+    // has ended - it is safe.
+    let mut mugger = test_ped(131.5, 128.5, 2.0, 0.0);
+    mugger.kind = PedKind::Mugger;
+    mugger.mug_count = 10;
+    renderer.peds.push(mugger);
+
+    renderer.tick_peds(&map);
+
+    assert_eq!(
+        renderer.peds[0].kind,
+        PedKind::Dummy,
+        "the safe mugger retires to a pedestrian"
+    );
+    assert_eq!(renderer.peds[0].mug_count, 0, "the punch count clears");
+}
+
+/// While the mugger flees its victim it is still the mugger of the
+/// level (`gNumberMuggersSpawned`, `Char_Pool.cpp:233`): the spawn gate
+/// refuses a second mugger, so no second mugger robs the player while
+/// the first runs.
+#[test]
+fn a_fleeing_mugger_holds_the_mugger_slot() {
+    let mut map = walkable_flat_map_quiet();
+    map.zone_infos = vec![ZoneInfo {
+        mugger_ratio: 1000,
+        ..ZoneInfo::default()
+    }];
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.player_mut().expect("the player").set_score(200);
+    // A mugger three tiles away.
+    let mut mugger = test_ped(131.5, 128.5, 2.0, 0.0);
+    mugger.kind = PedKind::Mugger;
+    renderer.peds.push(mugger);
+
+    let mut saw_fleeing_mugger = false;
+    for _ in 0..600 {
+        renderer.tick_peds(&map);
+        if renderer
+            .peds
+            .iter()
+            .any(|ped| ped.kind == PedKind::Mugger && ped.flee_from.is_some())
+        {
+            saw_fleeing_mugger = true;
+            // The spawn gate refuses a second mugger while this one
+            // flees.
+            renderer.spawn_pedestrian(&map, 128.5, 124.5, 2.0, 0.0);
+            assert_eq!(
+                renderer
+                    .peds
+                    .iter()
+                    .filter(|ped| ped.kind == PedKind::Mugger)
+                    .count(),
+                1,
+                "the fleeing mugger still holds the slot"
+            );
+        }
+        if !renderer.peds.iter().any(|ped| ped.kind == PedKind::Mugger) {
+            break;
+        }
+    }
+
+    assert!(
+        saw_fleeing_mugger,
+        "the mugger flees its victim while it is still a mugger"
+    );
 }
 
 /// A mugger leaves a player in a car alone: the mugging needs the player
