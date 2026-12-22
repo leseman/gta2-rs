@@ -17,6 +17,50 @@
 /// The engine's default camera zoom (`kDefaultZoom`, 0x38CC / 16384).
 pub(in crate::renderer) const ENGINE_DEFAULT_ZOOM: f32 = 0x38CC as f32 / 16384.0;
 
+/// The window width at which [`ENGINE_DEFAULT_ZOOM`] frames the classic
+/// field of view - the 640 pixels of the original game.
+///
+/// The engine draws the same slice of the city at every resolution and
+/// scales the tiles to fill the window (`Camera::UpdateBoundaries_435B90`:
+/// the screen scale follows the window width, so the number of tiles on
+/// screen stays the same).  The rebuild keeps that framing at 640 pixels
+/// and, on a wider window, reveals more of the city instead - see
+/// [`adaptive_zoom`].
+const DESIGN_VIEW_WIDTH: f32 = 640.0;
+
+/// How many times wider than the classic field of view the camera zooms
+/// out at most on a wide window.
+///
+/// The cap keeps a very wide (or maximised on a big monitor) window from
+/// revealing an endless, sparse city; the pedestrians are capped at
+/// [`super::peds::MAX_DUMMY_CHARS`] anyway, so a wider view spreads them
+/// thinner rather than adding more.  Raise it to show more city.
+const MAX_FIELD_OF_VIEW: f32 = 2.5;
+
+/// The zoom that frames the field of view for a window of `screen_width`
+/// pixels, keeping the tiles at the size the classic 640-wide view draws
+/// them at.
+///
+/// The visible width of the world is `(cam_height - z) / zoom` tiles
+/// (`camera_view_bounds`), and a tile is `screen_width * zoom /
+/// (cam_height - z)` pixels wide, so the zoom that holds the tile size at
+/// the classic value falls back as the window grows: `zoom =
+/// ENGINE_DEFAULT_ZOOM * 640 / screen_width`.  A wider window then shows
+/// proportionally more of the city at the classic tile size, instead of
+/// enlarging the tiles of the same slice.
+///
+/// It is capped at [`MAX_FIELD_OF_VIEW`] times the classic field of view
+/// (a window wider than `640 * MAX_FIELD_OF_VIEW` stops revealing more and
+/// starts enlarging the tiles again) and never zooms in past the classic
+/// zoom (a window narrower than 640 keeps the classic framing).
+pub(in crate::renderer) fn adaptive_zoom(screen_width: f32) -> f32 {
+    if screen_width <= 0.0 {
+        return ENGINE_DEFAULT_ZOOM;
+    }
+    let classic = ENGINE_DEFAULT_ZOOM * DESIGN_VIEW_WIDTH / screen_width;
+    classic.clamp(ENGINE_DEFAULT_ZOOM / MAX_FIELD_OF_VIEW, ENGINE_DEFAULT_ZOOM)
+}
+
 /// The camera height above a subject on the street.
 ///
 /// `Camera::UpdateFollowPedCamera_436540` and
@@ -105,6 +149,15 @@ pub struct MapCamera {
     lead_velocity: (f32, f32),
     /// The speed of the height of the camera (`Camera::mCamVelocity.mZ`).
     depth_velocity: f32,
+    /// Whether the zoom follows the window width automatically
+    /// ([`adaptive_zoom`]).
+    ///
+    /// A new camera frames the classic field of view at 640 pixels and
+    /// zooms out as the window grows, so a wider window reveals more of
+    /// the city at the classic tile size.  The first manual zoom (the
+    /// `-`/`=` keys, [`MapCamera::manual_zoom`]) takes the zoom over and
+    /// turns this off; a new area (a new camera) is automatic again.
+    auto_zoom: bool,
 }
 
 impl Default for MapCamera {
@@ -124,7 +177,27 @@ impl MapCamera {
             lead: (0.0, 0.0),
             lead_velocity: (0.0, 0.0),
             depth_velocity: 0.0,
+            auto_zoom: true,
         }
+    }
+
+    /// Frame the field of view for a window of `screen_width` pixels while
+    /// the camera is automatic ([`adaptive_zoom`]).
+    ///
+    /// Called on every drawn frame, so the view follows the window as it
+    /// is resized; a manual zoom ([`MapCamera::manual_zoom`]) turns the
+    /// automatic mode off and the zoom stays where the player put it.
+    pub(in crate::renderer) fn apply_auto_zoom(&mut self, screen_width: f32) {
+        if self.auto_zoom {
+            self.zoom = adaptive_zoom(screen_width);
+        }
+    }
+
+    /// Zoom by `delta` under the player's hand, which takes the zoom over
+    /// from the automatic field of view for good (until a new camera).
+    pub(in crate::renderer) fn manual_zoom(&mut self, delta: f32) {
+        self.auto_zoom = false;
+        self.zoom = (self.zoom + delta).clamp(0.1, 4.0);
     }
 
     /// The camera follows a subject that stands on the ground
@@ -410,5 +483,71 @@ mod tests {
         assert_eq!(camera.depth, ENGINE_STREET_CAM_Z + CAMERA_ELEVATION_STEP);
         camera.decrease_elevation();
         assert_eq!(camera.elevation, 0.0);
+    }
+
+    /// At the classic 640 pixels the automatic field of view is the classic
+    /// zoom, and a narrower window keeps it (it never zooms in).
+    #[test]
+    fn the_classic_width_keeps_the_classic_zoom() {
+        assert_eq!(adaptive_zoom(640.0), ENGINE_DEFAULT_ZOOM);
+        assert_eq!(adaptive_zoom(320.0), ENGINE_DEFAULT_ZOOM);
+        // A zero or negative width falls back to the classic zoom.
+        assert_eq!(adaptive_zoom(0.0), ENGINE_DEFAULT_ZOOM);
+    }
+
+    /// A window twice as wide shows twice the city at the classic tile
+    /// size: the zoom falls back by half.
+    #[test]
+    fn a_wider_window_reveals_more_city() {
+        let twice = adaptive_zoom(1280.0);
+        assert!(
+            (twice - ENGINE_DEFAULT_ZOOM / 2.0).abs() < 1e-6,
+            "the zoom halves: {twice}"
+        );
+        // The visible width is `(cam_height - z) / zoom`, so halving the
+        // zoom doubles the visible width.
+        let cam = 9.0f32; // cam_height - z
+        let classic_tiles = cam / ENGINE_DEFAULT_ZOOM;
+        let wide_tiles = cam / twice;
+        assert!(
+            (wide_tiles - 2.0 * classic_tiles).abs() < 1e-3,
+            "twice the city shows: {classic_tiles} -> {wide_tiles}"
+        );
+    }
+
+    /// A very wide window stops revealing more at [`MAX_FIELD_OF_VIEW`].
+    #[test]
+    fn the_field_of_view_is_capped() {
+        let capped = adaptive_zoom(3840.0);
+        let floor = ENGINE_DEFAULT_ZOOM / MAX_FIELD_OF_VIEW;
+        assert!(
+            (capped - floor).abs() < 1e-6,
+            "the zoom is held at the cap: {capped}"
+        );
+        // An even wider window does not zoom out further.
+        assert_eq!(adaptive_zoom(7680.0), capped);
+    }
+
+    /// The automatic field of view follows the window until the player
+    /// zooms by hand, which takes it over for good.
+    #[test]
+    fn a_manual_zoom_takes_over_from_the_auto() {
+        let mut camera = MapCamera::new();
+        // Automatic: the zoom follows the window width.
+        camera.apply_auto_zoom(1280.0);
+        assert!(
+            (camera.zoom - ENGINE_DEFAULT_ZOOM / 2.0).abs() < 1e-6,
+            "the wide window zoomed out: {}",
+            camera.zoom
+        );
+        camera.apply_auto_zoom(640.0);
+        assert_eq!(camera.zoom, ENGINE_DEFAULT_ZOOM, "back to classic");
+        // The player zooms by hand: the automatic mode is off.
+        camera.manual_zoom(-0.05);
+        let held = camera.zoom;
+        assert!((held - (ENGINE_DEFAULT_ZOOM - 0.05)).abs() < 1e-6);
+        // Resizing the window no longer moves the zoom.
+        camera.apply_auto_zoom(1920.0);
+        assert_eq!(camera.zoom, held, "the manual zoom is kept");
     }
 }

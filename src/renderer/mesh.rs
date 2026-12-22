@@ -861,9 +861,12 @@ impl MapRenderer {
     ///
     /// `Camera::UpdateBoundaries_435B90` sets it to the window width times
     /// the camera zoom, and `MapRenderer::ProjectVert_46BC70` divides it by
-    /// `cam_z + 8 - z`.  Because the scale follows the window width, the
-    /// number of tiles on the screen - and with it the apparent speed of the
-    /// ped - stays the same at every resolution, exactly like the original.
+    /// `cam_z + 8 - z`, which is the pixel size of one tile.  The engine
+    /// holds the number of tiles on the screen fixed and scales the tiles to
+    /// the resolution; the rebuild does the same at 640 pixels, but its
+    /// camera zooms out on a wider window (`camera::adaptive_zoom`), so the
+    /// tiles keep the classic pixel size and more of the city shows - there
+    /// the scale is the constant `640 * ENGINE_DEFAULT_ZOOM`.
     pub(super) fn screen_scale(&self, screen_width: f32) -> f32 {
         screen_width * self.camera.zoom
     }

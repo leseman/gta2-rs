@@ -2511,6 +2511,10 @@ impl MapRenderer {
         // Remember the area: the mouse steering unprojects the pointer into
         // it (see `MapRenderer::aim_angle`).
         self.screen_rect = screen;
+        // The automatic field of view: a wider window reveals more of the
+        // city at the classic tile size (`MapCamera::apply_auto_zoom`),
+        // until the player zooms by hand.
+        self.camera.apply_auto_zoom(screen.width());
 
         // Fill the void background.
         ui.painter_at(screen).rect_filled(screen, 0.0, VOID_COLOR);
@@ -2539,12 +2543,13 @@ impl MapRenderer {
     pub fn handle_input(&mut self, ui: &egui::Ui) {
         let input = ui.input(|i| i.clone());
 
-        // Zoom with minus/equals keys.
+        // Zoom with minus/equals keys; the first one takes the zoom over
+        // from the automatic field of view (`MapCamera::manual_zoom`).
         if input.key_down(egui::Key::Minus) {
-            self.camera.zoom = (self.camera.zoom - 0.05).max(0.1);
+            self.camera.manual_zoom(-0.05);
         }
         if input.key_down(egui::Key::Equals) {
-            self.camera.zoom = (self.camera.zoom + 0.05).min(4.0);
+            self.camera.manual_zoom(0.05);
         }
 
         // Camera height with PageUp/PageDown (`Camera::IncreaseElevation_4357F0`
