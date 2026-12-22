@@ -11,6 +11,7 @@ use super::mesh::{
 use super::peds::angle_between;
 use super::peds::is_fighter;
 use super::peds::is_runner;
+use super::peds::KillCause;
 use super::peds::Ped;
 use super::peds::PedDeath;
 use super::peds::{FLAME_STREAM_FRAMES, FLAME_STREAM_LIFE};
@@ -167,6 +168,21 @@ pub(super) fn bullet_ped_damage(model: u16) -> u32 {
         crate::weapons::bullet::PISTOL => 50,
         _ => 25,
     }
+}
+
+/// Whether a bullet object gives no kill credit (`IsNoKillCreditObject`,
+/// `Car.cpp:4004`): the invisible carriers and the flamethrower shot
+/// never blame their shooter for a death.
+pub(super) fn bullet_gives_kill_credit(model: u16) -> bool {
+    use crate::weapons::bullet;
+    !matches!(
+        model,
+        bullet::INVISIBLE
+            | bullet::INVISIBLE_ROCKET
+            | bullet::INVISIBLE_SHOTGUN
+            | bullet::FLAMETHROWER
+            | bullet::FIRE_TRUCK_GUN
+    )
 }
 
 /// Who the bullet hits.
@@ -438,7 +454,15 @@ impl MapRenderer {
     /// (`sbAllowFlameSegment`), so the stream stops at it; the stream is
     /// the beam that burns the peds it covers - the engine's flame stream
     /// sets them on fire (`fire_hitting_194` → `Ped::SetOnFire_45BE70`).
-    fn emit_flame_stream(&mut self, x: f32, y: f32, z: f32, angle: f32, reach: f32) {
+    fn emit_flame_stream(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        angle: f32,
+        reach: f32,
+        from_player: bool,
+    ) {
         let (sin, cos) = angle.to_radians().sin_cos();
         // The segments of the stream: every tenth of a tile, the frame of
         // the flame cycles as it goes.  `x`, `y` is the nozzle of the gun
@@ -461,20 +485,26 @@ impl MapRenderer {
             });
             // The peds in the flame burn
             // (`fire_hitting_194` → `Ped::SetOnFire_45BE70`).
-            self.burn_peds_in(sx, sy, z + 0.1);
+            self.burn_peds_in(sx, sy, z + 0.1, from_player);
             frame += 1;
             at += 0.1;
         }
     }
 
     /// Set the peds within half a tile of the flame segment on fire.
-    fn burn_peds_in(&mut self, x: f32, y: f32, z: f32) {
+    fn burn_peds_in(&mut self, x: f32, y: f32, z: f32, from_player: bool) {
         for ped in self.peds.iter_mut() {
             if ped.dead_timer > 0 || ped.on_fire {
                 continue;
             }
             if (ped.x - x).abs() <= 0.5 && (ped.y - y).abs() <= 0.5 && (ped.z - z).abs() <= 1.0 {
                 ped.set_on_fire();
+                // The blame of the flame (`fire_hit_14`, in the weapon
+                // group of the score table): the shot itself gives no
+                // credit, the fire it starts does.
+                if from_player {
+                    ped.set_blame(KillCause::Weapon);
+                }
             }
         }
     }
@@ -737,6 +767,9 @@ impl MapRenderer {
             }
             let ped = &mut self.peds[index];
             ped.shock_by_player = true;
+            // The blame of the shock (`electrocuted_2`): consumed when the
+            // ped dies of it in `tick_peds`.
+            ped.set_blame(KillCause::Electrocuted);
             ped.shock = ped.shock.saturating_add(5);
         }
         // Then the cars: an arc and the damage of the shock
@@ -1173,11 +1206,14 @@ impl MapRenderer {
         let mut scared_cars: Vec<usize> = Vec::new();
         // The flame streams of the flamethrower shots of this tick, each
         // with the muzzle it starts at and whether a wall stopped it.
-        let mut flames: Vec<(f32, f32, f32, f32, bool)> = Vec::new();
+        let mut flames: Vec<(f32, f32, f32, f32, bool, bool)> = Vec::new();
         // The wanted points of the peds the player shoots down, applied once
         // the bullet loop is done (the wanted state lives on the renderer,
         // which the bullet iteration borrows).
         let mut wanted_gain = 0i32;
+        // The kills of the player in the bullets of this tick, for the
+        // kill score (`Ped::UpdateStatsForKiller`).
+        let mut kills: Vec<(super::peds::PedKind, bool)> = Vec::new();
         for (index, bullet) in self.bullets.iter().enumerate() {
             let (sin, cos) = bullet.angle.to_radians().sin_cos();
             let nx = bullet.x + sin * bullet.speed;
@@ -1199,6 +1235,7 @@ impl MapRenderer {
                     bullet.z,
                     bullet.angle,
                     hit_wall,
+                    bullet.from_player,
                 ));
             }
             // The damage the bullet does.  The bullets of the player do
@@ -1223,10 +1260,15 @@ impl MapRenderer {
                     let front =
                         angle_difference(bullet.angle, self.peds[ped_index].angle).abs() > 90.0;
                     // The blame of the hit (`Ped::mKillerId`, consumed at
-                    // the death of the ped - the rebuild's lite version
-                    // for the Elvis scatter; the full blame with the
-                    // death causes comes with the kill score, §40).
+                    // the death of the ped): the lite flag for the Elvis
+                    // scatter, and the creditable blame when the bullet
+                    // object gives kill credit (`GetDeathCauseForObjectModel`
+                    // - every bullet cause is in the weapon group of the
+                    // score table).
                     self.peds[ped_index].hit_by_player = bullet.from_player;
+                    if bullet.from_player && bullet_gives_kill_credit(bullet.model) {
+                        self.peds[ped_index].set_blame(KillCause::Weapon);
+                    }
                     self.peds[ped_index].take_damage(
                         damage,
                         PedDeath::Killed,
@@ -1245,6 +1287,9 @@ impl MapRenderer {
                                 .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);
                         }
                         wanted_gain += Self::wanted_points_for_ped(kind, has_gang);
+                        if bullet_gives_kill_credit(bullet.model) {
+                            kills.push((kind, has_gang));
+                        }
                     }
                     // The hit of the player (`Ped::ReactToAttacker_465B20`):
                     // a runner flees him regardless of distance, a fighter
@@ -1318,6 +1363,10 @@ impl MapRenderer {
         if wanted_gain > 0 {
             self.add_wanted_points(wanted_gain);
         }
+        // The kill score of the shot dead (`Ped::UpdateStatsForKiller`).
+        for (kind, has_gang) in kills {
+            self.award_ped_killed(kind, has_gang, KillCause::Weapon);
+        }
         // The drivers of the stopped cars the player shot at get scared
         // out and run from him (`Ped::HandleShootingAtCar_46FC90`).  This
         // happens before the damage, so the car indices are still the
@@ -1370,14 +1419,14 @@ impl MapRenderer {
                 bullet.speed = 0.0;
             }
         }
-        for (sx, sy, sz, angle, hit_wall) in flames {
+        for (sx, sy, sz, angle, hit_wall, from_player) in flames {
             let mut reach = crate::renderer::peds::FLAME_RANGE;
             if hit_wall {
                 // The shot died on a wall: the beam stops before it.
                 reach -= 0.2;
             }
             if reach > 0.0 {
-                self.emit_flame_stream(sx, sy, sz, angle, reach);
+                self.emit_flame_stream(sx, sy, sz, angle, reach, from_player);
             }
         }
         self.bullets.retain(|bullet| bullet.lifetime > 0);

@@ -288,6 +288,139 @@ impl Corpse {
     }
 }
 
+/// How the ped died, for the kill score (`Ped::mDeathCause`,
+/// `ped_death_cause.hpp`): the engine tells the causes apart because the
+/// score of a kill depends on the way the victim died
+/// (`PlayerScoreTracker::AwardPedKilledScore_592660`).  The rebuild folds
+/// the weapon causes the score table treats alike (punched, bullet, bomb,
+/// fire, grenade, molotov, rocket and shotgun) into [`KillCause::Weapon`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KillCause {
+    /// A weapon of the player: a punch, a bullet, a rocket or the fire
+    /// set by the flamethrower (`punched_10`, `bullet_11`, `fire_13` and
+    /// the rest of the weapon group).
+    Weapon,
+    /// Run over by the car of the player (`run_over_1`).
+    RunOver,
+    /// Run over by the car that was stolen from the victim itself
+    /// (`run_over_by_stolen_car_3`, `CarPhysics.cpp:2840`): the score of
+    /// the run-over times ten.
+    RunOverStolenCar,
+    /// Electrocuted (`electrocuted_2`): the score of the weapon times five.
+    Electrocuted,
+    /// Drowned (`drowned_5`): a flat fifty points, and only when the ped
+    /// had a killer (`Char::DrownPed` writes the cause the ped carries).
+    Drowned,
+}
+
+/// The ticks the blame of a hit lives (`Ped::mKillerIdTimer = 50`): a ped
+/// that dies while its timer runs is credited to the hit that set it, and
+/// the timer counts down one a tick (`Ped::UpdateKillerIdTimer_469030`),
+/// except while the ped flies the lethal fall (`knocked_fatal_26`).
+pub(super) const BLAME_TICKS: u32 = 50;
+
+/// The class of a victim for the kill score (`PlayerScoreTracker::
+/// AwardPedKilledScore_592660`: the occupation of the victim, with a
+/// member of a gang of its own row).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum VictimClass {
+    /// The law: the walking cop, the police crews, the paramedics and the
+    /// firemen (`ped_ocupation_enum::police`, `walking_guard_29`,
+    /// `paramedic_23`, `fireman`).
+    Cop,
+    /// The SWAT (`swat`, `walking_swat_guard_30`).
+    Swat,
+    /// The FBI (`fbi`).
+    Fbi,
+    /// The army (`army_army`, `walking_army_guard_31`, the tank crews).
+    Army,
+    /// An Elvis of the chain: a flat hundred points whatever the cause.
+    Elvis,
+    /// The mugger (`mugger`).
+    Mugger,
+    /// The car thief (`car_thief`).
+    CarThief,
+    /// A member of a gang that is not the killer's gang.
+    Gang,
+    /// Anybody else: the civilians.
+    Civilian,
+}
+
+/// The class of a victim for the kill score.
+pub(super) fn victim_class(kind: PedKind, has_gang: bool) -> VictimClass {
+    match kind {
+        PedKind::Cop | PedKind::Crew(crate::renderer::traffic::CrewKind::Police) => {
+            VictimClass::Cop
+        }
+        PedKind::Emergency(
+            EmergencyOccupant::Cop | EmergencyOccupant::Fireman | EmergencyOccupant::Paramedic,
+        ) => VictimClass::Cop,
+        PedKind::Crew(crate::renderer::traffic::CrewKind::Swat) => VictimClass::Swat,
+        PedKind::Crew(crate::renderer::traffic::CrewKind::Fbi)
+        | PedKind::Emergency(EmergencyOccupant::Fbi) => VictimClass::Fbi,
+        PedKind::Crew(crate::renderer::traffic::CrewKind::Army)
+        | PedKind::Emergency(EmergencyOccupant::Army) => VictimClass::Army,
+        PedKind::Elvis => VictimClass::Elvis,
+        PedKind::Mugger => VictimClass::Mugger,
+        PedKind::CarThief => VictimClass::CarThief,
+        _ if has_gang => VictimClass::Gang,
+        _ => VictimClass::Civilian,
+    }
+}
+
+/// The base score of a kill (`PlayerScoreTracker::AwardPedKilledScore`,
+/// `PlayerScoreTracker.cpp:631`): by the class of the victim and the
+/// cause of its death, before the kill-chain multiplier (and the mission
+/// multiplier, which the rebuild does not model - always one).
+pub(super) fn kill_score(class: VictimClass, cause: KillCause) -> u32 {
+    // An Elvis is a flat hundred whatever killed him (`score = 100` set by
+    // the occupation, before the cause table).
+    if class == VictimClass::Elvis {
+        return 100;
+    }
+    match cause {
+        KillCause::Weapon => match class {
+            VictimClass::Gang => 50,
+            VictimClass::Cop => 200,
+            VictimClass::Army => 500,
+            VictimClass::Swat => 300,
+            VictimClass::Fbi => 400,
+            VictimClass::Mugger | VictimClass::CarThief => 40,
+            VictimClass::Civilian | VictimClass::Elvis => 20,
+        },
+        KillCause::RunOver => match class {
+            VictimClass::Gang => 20,
+            VictimClass::Cop => 100,
+            VictimClass::Army => 250,
+            VictimClass::Swat => 150,
+            VictimClass::Fbi => 200,
+            VictimClass::Mugger | VictimClass::CarThief => 20,
+            VictimClass::Civilian | VictimClass::Elvis => 10,
+        },
+        KillCause::Electrocuted => match class {
+            VictimClass::Gang => 200,
+            VictimClass::Cop => 500,
+            VictimClass::Army => 1250,
+            VictimClass::Swat => 750,
+            VictimClass::Fbi => 1000,
+            VictimClass::Mugger | VictimClass::CarThief => 100,
+            VictimClass::Civilian | VictimClass::Elvis => 50,
+        },
+        KillCause::RunOverStolenCar => match class {
+            VictimClass::Gang => 200,
+            VictimClass::Cop => 1000,
+            VictimClass::Army => 2500,
+            VictimClass::Swat => 1500,
+            VictimClass::Fbi => 2000,
+            VictimClass::Mugger | VictimClass::CarThief => 200,
+            VictimClass::Civilian | VictimClass::Elvis => 100,
+        },
+        // The blast cause (`explosion_4`, a flat twenty) never arises:
+        // the rebuild's explosions are only drawn and damage no ped.
+        KillCause::Drowned => 50,
+    }
+}
+
 /// How long a pedestrian stays lying on the ground after a knockdown that
 /// did not kill it (`Char::UpdateStates`, `ped_state_2::lying_on_floor_22`:
 /// `mLyingOnFloorTimer = 60` for a ped that is not the player).
@@ -953,6 +1086,23 @@ pub(super) struct Ped {
     /// causes comes with the kill score, the notes §40): the Elvis
     /// scatter reads it at the death of a member.
     pub(super) hit_by_player: bool,
+    /// The blame of the last creditable hit of the player
+    /// (`Ped::mKillerId` + `Ped::mDeathCause`): the cause of the hit,
+    /// set at hit time when the object gives kill credit
+    /// (`IsNoKillCreditObject` objects never set it) and consumed at the
+    /// death of the ped for the kill score (`Ped::UpdateStatsForKiller`).
+    /// Only the player is tracked: in the single-player game only his
+    /// kills score.
+    pub(super) blame: Option<KillCause>,
+    /// The ticks the blame lives (`Ped::mKillerIdTimer`): counted down
+    /// each tick (except in the lethal fall) and cleared with the blame
+    /// when it runs out.
+    pub(super) blame_ticks: u32,
+    /// The car that was stolen from this ped, by its index in the pool of
+    /// the cars (`Ped::mStolenCar`, set when a thief takes the car of the
+    /// driver, `char.cpp:1064`): being run over by that very car is the
+    /// stolen-car kill.  `None` for a ped nobody stole a car from.
+    pub(super) stolen_car: Option<usize>,
     /// Whether the ped flees a threat on foot (a shot or a hit) rather
     /// than running from a car it was robbed of: a threat flee is safe
     /// again more than [`super::threats::THREAT_SAFE_DISTANCE`] tiles
@@ -1408,6 +1558,15 @@ pub(super) fn ped_choose_behavior(ped: &mut Ped, rng: &mut PedRng) {
 /// the punch): a fatal hit like that plays the fall before the body lies
 /// down, and `None` (the water, the shock) leaves the body at once.
 impl Ped {
+    /// Record the blame of a hit of the player (`Ped::mKillerId`,
+    /// `Ped::mDeathCause`, `Ped::mKillerIdTimer = 50` at the hit sites):
+    /// the last creditable hit wins, and a hit after the timer ran out
+    /// (the blame was cleared) blames anew.
+    pub(super) fn set_blame(&mut self, cause: KillCause) {
+        self.blame = Some(cause);
+        self.blame_ticks = BLAME_TICKS;
+    }
+
     pub fn take_damage(
         &mut self,
         damage: u32,
@@ -1749,6 +1908,8 @@ impl MapRenderer {
         // the loops are done (the wanted state lives on the renderer, which
         // the ped iteration borrows).
         let mut wanted_gain = 0i32;
+        // The kills of the run-over, for the kill score.
+        let mut kills: Vec<(PedKind, bool, KillCause)> = Vec::new();
         for (index, car) in self.parked_cars.iter().enumerate() {
             let traffic = car.traffic.is_some();
             // A train that drives punches through the peds it meets (the
@@ -1790,6 +1951,18 @@ impl MapRenderer {
                     continue;
                 }
                 hit_anyone = true;
+                // The blame of the impact (`CarPhysics.cpp:2834`): the
+                // driver of the car, and the stolen-car cause when the
+                // victim runs under the car that was stolen from him
+                // (`run_over_by_stolen_car_3`).
+                let cause = if ped.stolen_car == Some(index) {
+                    KillCause::RunOverStolenCar
+                } else {
+                    KillCause::RunOver
+                };
+                if by_player {
+                    ped.set_blame(cause);
+                }
                 // A lying ped dies under a car at every speed.
                 if ped.knockdown.is_some() {
                     let gang = ped.gang.clone();
@@ -1802,6 +1975,7 @@ impl MapRenderer {
                                 .apply_kill(&gang, crate::gangs::KILL_RESPECT_RUN_OVER);
                         }
                         wanted_gain += Self::wanted_points_for_ped(kind, has_gang);
+                        kills.push((kind, has_gang, cause));
                     }
                     continue;
                 }
@@ -1833,6 +2007,7 @@ impl MapRenderer {
                                 .apply_kill(&gang, crate::gangs::KILL_RESPECT_RUN_OVER);
                         }
                         wanted_gain += Self::wanted_points_for_ped(kind, has_gang);
+                        kills.push((kind, has_gang, cause));
                     }
                 } else {
                     // Flung in the lethal fall, at half the impact speed
@@ -1931,6 +2106,85 @@ impl MapRenderer {
             self.add_wanted_points(wanted_gain);
             self.set_recent_crime();
         }
+        // The kill score of the run-over dead.
+        for (kind, has_gang, cause) in kills {
+            self.award_ped_killed(kind, has_gang, cause);
+        }
+    }
+
+    /// The player killed a ped: the kill score (`PlayerScoreTracker::
+    /// AwardPedKilledScore_592660`, called from `Ped::
+    /// UpdateStatsForKiller_46F720` when the ped dies with the player
+    /// blamed).
+    ///
+    /// The base score of the victim class and cause ([`kill_score`]) is
+    /// paid times the kill-chain multiplier, which then goes up one (to
+    /// five); the chain, the Elvis chain and the total of the kills pay
+    /// their bonuses at twenty, six and a thousand.  The engine measures
+    /// the chain window in `gpRng` draws (`rng - mLastKillTime > 15`,
+    /// `PlayerScoreTracker.cpp:477`); **a rebuild simplification** uses
+    /// fifteen logic ticks, the rebuild having no global draw counter.
+    /// The mission multiplier of the engine (`Player::AddScore` times
+    /// `mMultipliers`) is not modelled either: it stays one.
+    pub(in crate::renderer) fn award_ped_killed(
+        &mut self,
+        kind: PedKind,
+        has_gang: bool,
+        cause: KillCause,
+    ) {
+        const CHAIN_WINDOW: u32 = 15;
+        let now = self.logic_ticks;
+        if now.wrapping_sub(self.last_kill_tick) > CHAIN_WINDOW {
+            self.kill_chain = 1;
+            self.kill_score_mult = 1;
+        } else {
+            self.kill_chain += 1;
+        }
+        self.total_kills += 1;
+        self.last_kill_tick = now;
+        let class = victim_class(kind, has_gang);
+        if class == VictimClass::Elvis {
+            if now.wrapping_sub(self.last_elvis_kill_tick) > CHAIN_WINDOW {
+                self.elvis_chain = 1;
+            } else {
+                self.elvis_chain += 1;
+            }
+            self.last_elvis_kill_tick = now;
+        }
+        let score = kill_score(class, cause);
+        if score > 0 {
+            let total = self.kill_score_mult * score;
+            if let Some(player) = self.player.as_mut() {
+                player.add_score(total);
+            }
+            if self.kill_score_mult < 5 {
+                self.kill_score_mult += 1;
+            }
+        }
+        // The chain bonuses (`PlayerScoreTracker::Service_591C70`), with
+        // their announcer lines (`voice_line::expiditious_4`, `elvis_8`,
+        // `genocide_5`).
+        if self.kill_chain >= 20 {
+            self.kill_chain = 0;
+            if let Some(player) = self.player.as_mut() {
+                player.add_score(100_000);
+            }
+            self.play_voice_line(4);
+        }
+        if self.elvis_chain >= 6 {
+            self.elvis_chain = 0;
+            if let Some(player) = self.player.as_mut() {
+                player.add_score(30_000);
+            }
+            self.play_voice_line(8);
+        }
+        if self.total_kills >= 1000 {
+            self.total_kills = 0;
+            if let Some(player) = self.player.as_mut() {
+                player.add_score(30_000);
+            }
+            self.play_voice_line(5);
+        }
     }
 
     pub(super) fn tick_peds(&mut self, map: &GmpMap) {
@@ -1953,10 +2207,25 @@ impl MapRenderer {
             // The water is an instant death: the health goes to zero, so the
             // body is left behind like after every other death
             // (`PED_BODY_TIME`).
+            let (kind, gang, blame) = {
+                let ped = &self.peds[index];
+                (ped.kind, ped.gang.clone(), ped.blame)
+            };
             self.peds[index].die(PedDeath::Killed, None, &mut self.ped_rng);
             // The drowning voice (`Char::DrownPed` event 28 - written
             // after the death cry of `die`, which it overwrites).
             self.peds[index].set_voice_event(28);
+            // A drowning with a killer is credited with the drowned cause
+            // (`Char::DrownPed` writes `drowned_5`): the kill score and
+            // the gang respect of the death.
+            if blame.is_some() {
+                let has_gang = gang.is_some();
+                self.award_ped_killed(kind, has_gang, KillCause::Drowned);
+                if let Some(gang) = gang {
+                    self.gangs
+                        .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);
+                }
+            }
         }
 
         // Collect ped positions before moving any of them, so that the
@@ -2020,6 +2289,10 @@ impl MapRenderer {
         // The peds that die of the burning, with the gang of their respect
         // (`Ped::ApplyGangRespectForKill_46F680`).
         let mut burned_out: Vec<(Option<String>, bool)> = Vec::new();
+        // The kills the walk finalizes late (the lethal fall, the shock,
+        // the burning), for the kill score: applied after the walk,
+        // because the award borrows the whole renderer.
+        let mut delayed_kills: Vec<(PedKind, bool, KillCause)> = Vec::new();
         // The water the peds stand in before the walk
         // (`Char::DrownPed` puts out the fire).
         let drowned: Vec<bool> = self
@@ -2034,6 +2307,19 @@ impl MapRenderer {
         self.expire_threats();
         let threats = &self.threats;
         for (ped_index, ped) in self.peds.iter_mut().enumerate() {
+            // The blame timer counts down (`Ped::UpdateKillerIdTimer`),
+            // except in the lethal fall (`knocked_fatal_26`).
+            if ped.blame.is_some()
+                && !ped
+                    .shoved
+                    .as_ref()
+                    .is_some_and(|shoved| shoved.outcome == ShoveOutcome::Fatal)
+            {
+                ped.blame_ticks = ped.blame_ticks.saturating_sub(1);
+                if ped.blame_ticks == 0 {
+                    ped.blame = None;
+                }
+            }
             // A ped that a car shoved flies or slides in the lethal fall
             // (`Char::HandleCarImpact_5538A0` attaches it to a
             // `ped_pushed_110` object): it does not walk or choose a new
@@ -2086,12 +2372,21 @@ impl MapRenderer {
                         ShoveOutcome::Fatal => {
                             let by_player = shoved.by_player;
                             let gang = ped.gang.clone();
+                            let (kind, blame) = (ped.kind, ped.blame);
                             ped.die(PedDeath::Killed, None, &mut self.ped_rng);
                             if by_player {
-                                if let Some(gang) = gang {
+                                if let Some(gang) = &gang {
                                     self.gangs
-                                        .apply_kill(&gang, crate::gangs::KILL_RESPECT_RUN_OVER);
+                                        .apply_kill(gang, crate::gangs::KILL_RESPECT_RUN_OVER);
                                 }
+                                // The kill score of the lethal fall: the
+                                // blame of the impact (the timer froze in
+                                // the fall).
+                                delayed_kills.push((
+                                    kind,
+                                    gang.is_some(),
+                                    blame.unwrap_or(KillCause::RunOver),
+                                ));
                             }
                         }
                     }
@@ -2167,11 +2462,14 @@ impl MapRenderer {
                 if ped.electrocuted > ELECTROCUTED_DEATH_TICKS {
                     let by_player = ped.shock_by_player;
                     let gang = ped.gang.clone();
+                    let (kind, blame) = (ped.kind, ped.blame);
                     ped.die(PedDeath::Charred, None, &mut self.ped_rng);
                     if by_player {
-                        if let Some(gang) = gang {
-                            self.gangs
-                                .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);
+                        if let Some(gang) = &gang {
+                            self.gangs.apply_kill(gang, crate::gangs::KILL_RESPECT_SHOT);
+                        }
+                        if let Some(cause) = blame {
+                            delayed_kills.push((kind, gang.is_some(), cause));
                         }
                     }
                 }
@@ -2209,6 +2507,12 @@ impl MapRenderer {
                 if drowned[ped_index] {
                     ped.on_fire = false;
                 }
+                // The fire keeps hitting the ped: its blame stays fresh
+                // while it burns (a burning ped takes a hundred ticks to
+                // die, past the blame timer).
+                if ped.on_fire && ped.blame.is_some() {
+                    ped.blame_ticks = BLAME_TICKS;
+                }
                 ped.health = ped.health.saturating_sub(1);
                 if ped.health == 0 {
                     let gang = ped.gang.clone();
@@ -2216,8 +2520,14 @@ impl MapRenderer {
                         .player
                         .as_ref()
                         .is_some_and(|player| player.car_index().is_none());
+                    let (kind, blame) = (ped.kind, ped.blame);
                     ped.die(PedDeath::Burned, None, &mut self.ped_rng);
-                    burned_out.push((gang, by_player));
+                    burned_out.push((gang.clone(), by_player));
+                    // The kill score of the burning dead, when the fire
+                    // was the player's (the blame of the flame).
+                    if let Some(cause) = blame {
+                        delayed_kills.push((kind, gang.is_some(), cause));
+                    }
                     // A ped that burned to death lies on the ground as a body.
                     continue;
                 }
@@ -3107,6 +3417,11 @@ impl MapRenderer {
                 }
             }
         }
+        // The kill score of the deaths the walk finalized late (the
+        // lethal fall, the shock, the burning).
+        for (kind, has_gang, cause) in delayed_kills {
+            self.award_ped_killed(kind, has_gang, cause);
+        }
 
         // A member of the Elvis chain died by the player's hand: the
         // chain scatters (`PedGroup::DisbandGroupDueToAttack` - every
@@ -3513,6 +3828,9 @@ impl MapRenderer {
             flee_from: None,
             flee_always: false,
             hit_by_player: false,
+            blame: None,
+            blame_ticks: 0,
+            stolen_car: None,
             threat_flee: false,
             fight_back: false,
             fight_back_unseen: 0,
@@ -3537,6 +3855,13 @@ impl MapRenderer {
     /// `occupant` is the crew of an emergency vehicle
     /// ([`EmergencyOccupant`]); `None` is the ordinary driver of an
     /// ordinary car.
+    ///
+    /// `stolen_car` is the car that was taken from the driver, by its
+    /// index in the pool (`Ped::SetStolenCar`, `char.cpp:1064`): the
+    /// car the thief drove off with, so being run over by it scores the
+    /// stolen-car kill.  A scared driver (shot out of his car) keeps
+    /// `None`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn spawn_robbed_driver(
         &mut self,
         x: f32,
@@ -3545,6 +3870,7 @@ impl MapRenderer {
         angle: f32,
         car: (f32, f32),
         occupant: Option<EmergencyOccupant>,
+        stolen_car: Option<usize>,
     ) {
         // `PedManager::SpawnRunAwayGuy` (`robbed_driver_10`); the driver of
         // an emergency vehicle is the crew of that vehicle: the police
@@ -3600,6 +3926,9 @@ impl MapRenderer {
             flee_from: Some(car),
             flee_always: false,
             hit_by_player: false,
+            blame: None,
+            blame_ticks: 0,
+            stolen_car,
             threat_flee: false,
             fight_back: false,
             fight_back_unseen: 0,
@@ -3656,6 +3985,7 @@ impl MapRenderer {
                 (car_rotation - 90.0).rem_euclid(360.0),
                 (car_x, car_y),
                 None,
+                Some(car_index),
             );
         }
         // A parked car drives off with the thief at the wheel; the
@@ -3720,6 +4050,7 @@ impl MapRenderer {
             (angle - 90.0).rem_euclid(360.0),
             (car_x, car_y),
             None,
+            None,
         );
         // The scared driver runs from the shooter, not from the car.
         if let Some(ped) = self.peds.last_mut() {
@@ -3776,6 +4107,9 @@ impl MapRenderer {
             flee_from: None,
             flee_always: false,
             hit_by_player: false,
+            blame: None,
+            blame_ticks: 0,
+            stolen_car: None,
             threat_flee: false,
             fight_back: false,
             fight_back_unseen: 0,
@@ -3822,6 +4156,9 @@ impl MapRenderer {
                 flee_from: None,
                 flee_always: false,
                 hit_by_player: false,
+                blame: None,
+                blame_ticks: 0,
+                stolen_car: None,
                 threat_flee: false,
                 fight_back: false,
                 fight_back_unseen: 0,

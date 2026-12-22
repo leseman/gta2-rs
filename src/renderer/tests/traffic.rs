@@ -645,6 +645,7 @@ fn traffic_model_selection_includes_police_and_gang_ratios() {
         car_model: 70,
         car_remap: 2,
         respect: 0,
+        kill_reactions: [0; 10],
     };
     assert_eq!(
         renderer_with_roll(799).pick_traffic_model(&zone, Some(&gang)),

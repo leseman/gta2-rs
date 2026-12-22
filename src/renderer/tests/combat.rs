@@ -1155,6 +1155,7 @@ fn the_electrogun_paralyzes_and_kills_a_gang_member() {
         car_model: 37,
         car_remap: 15,
         respect: 0,
+        kill_reactions: [0; 10],
     }]));
     let mut ped = test_ped(129.5, 128.5, 2.0, 270.0);
     ped.kind = crate::renderer::peds::PedKind::Gang;
@@ -1313,6 +1314,7 @@ fn a_burning_ped_flees_and_dies() {
         car_model: 37,
         car_remap: 15,
         respect: 0,
+        kill_reactions: [0; 10],
     }]));
     let mut ped = test_ped(128.5, 128.5, 2.0, 270.0);
     ped.kind = crate::renderer::peds::PedKind::Gang;

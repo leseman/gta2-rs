@@ -437,6 +437,24 @@ pub struct MapRenderer {
     /// runs, a cop in sight engages the player even below the first star
     /// (`Ped::IsPedAThreat_465D00`, `Ped.cpp:6241`).
     pub(in crate::renderer) recent_crime: u32,
+    /// The kill-chain multiplier of the kill score (`PlayerScoreTracker::
+    /// mScoreMult`): one to five, up one with every scored kill and back
+    /// to one when the chain window passes between kills.
+    pub(in crate::renderer) kill_score_mult: u32,
+    /// The kills in a row inside the chain window (`PlayerScoreTracker::
+    /// mExecutionCount`): twenty chained kills pay the EXPEDITIOUS bonus.
+    pub(in crate::renderer) kill_chain: u32,
+    /// The logic tick of the last kill (the engine's `mLastKillTime`, the
+    /// last `gpRng` draw count).
+    pub(in crate::renderer) last_kill_tick: u32,
+    /// The Elvises killed in a row inside the chain window
+    /// (`PlayerScoreTracker::mNumElvisKilled`): six chained pay the bonus.
+    pub(in crate::renderer) elvis_chain: u32,
+    /// The logic tick of the last Elvis kill (`mLastElvisKillTime`).
+    pub(in crate::renderer) last_elvis_kill_tick: u32,
+    /// The kills of the player since the last GENOCIDE bonus
+    /// (`PlayerScoreTracker::mTotalKills`): a thousand pay it.
+    pub(in crate::renderer) total_kills: u32,
     /// The animation counter of the cop heads: the frame flips every two
     /// ticks (`Hud_CopHead::UpdateHead`, `Hud.cpp:505`).
     pub(in crate::renderer) cop_head_anim: u32,
@@ -780,6 +798,12 @@ impl MapRenderer {
             wanted_points: 0,
             wanted_cooldown: 0,
             recent_crime: 0,
+            kill_score_mult: 1,
+            kill_chain: 0,
+            last_kill_tick: 0,
+            elvis_chain: 0,
+            last_elvis_kill_tick: 0,
+            total_kills: 0,
             cop_head_anim: 0,
             cop_head_shake: 0,
             cop_head_velocity: -1,
@@ -2600,6 +2624,12 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         wanted_points: 0,
         wanted_cooldown: 0,
         recent_crime: 0,
+        kill_score_mult: 1,
+        kill_chain: 0,
+        last_kill_tick: 0,
+        elvis_chain: 0,
+        last_elvis_kill_tick: 0,
+        total_kills: 0,
         cop_head_anim: 0,
         cop_head_shake: 0,
         cop_head_velocity: -1,

@@ -3,11 +3,12 @@
 use super::common::*;
 use crate::renderer::mesh::sprite_world_corners;
 use crate::renderer::peds::{
-    angle_between, cars_block_move_index, ped_blocks_move_index, ped_ground, set_ped_repulsion,
-    Corpse, DummyLook, Ped, PedDeath, PedKind, PedRng, PedSpriteSet, ELVIS_FOLLOWERS,
-    ELVIS_FOLLOW_OFFSET, PED_BODY_TIME, PED_GRAPHIC_CHARACTER, PED_GRAPHIC_CIVILIAN,
-    PED_GRAPHIC_COP, PED_LYING_TIME, PED_OFFSCREEN_DESPAWN, PED_REMAP_ELVIS, PED_REMAP_MUGGER,
-    PED_REMAP_NAKED, PED_REPULSION_SPEED, PED_REPULSION_TIME,
+    angle_between, cars_block_move_index, kill_score, ped_blocks_move_index, ped_ground,
+    set_ped_repulsion, victim_class, Corpse, DummyLook, KillCause, Ped, PedDeath, PedKind, PedRng,
+    PedSpriteSet, VictimClass, ELVIS_FOLLOWERS, ELVIS_FOLLOW_OFFSET, PED_BODY_TIME,
+    PED_GRAPHIC_CHARACTER, PED_GRAPHIC_CIVILIAN, PED_GRAPHIC_COP, PED_LYING_TIME,
+    PED_OFFSCREEN_DESPAWN, PED_REMAP_ELVIS, PED_REMAP_MUGGER, PED_REMAP_NAKED, PED_REPULSION_SPEED,
+    PED_REPULSION_TIME,
 };
 use crate::renderer::player::{
     FrameAnim, PlayerAnim, PlayerDraw, GAME_TICK, RUN_FRAMES, STANDING_FRAMES, WALK_FRAMES,
@@ -947,6 +948,7 @@ fn the_members_of_a_gang_walk_in_the_zone_of_their_gang() {
         car_model: 37,
         car_remap: 15,
         respect: 0,
+        kill_reactions: [0; 10],
     };
     // The gang of the zone is the yakuza of the script of `wil`.
     renderer.set_gangs(crate::gangs::Gangs::of_list(vec![gang]));
@@ -1454,6 +1456,7 @@ fn a_car_kills_a_ped_by_band() {
         car_model: 37,
         car_remap: 15,
         respect: 0,
+        kill_reactions: [0; 10],
     }]));
     // The car of the player, driving south at 0.15 tiles/tick.
     let mut car = test_car(128.5, 128.5, 0.35, 1.1);
@@ -2620,6 +2623,295 @@ fn a_punch_kill_draws_the_cop() {
         renderer.wanted_level, 1,
         "the recent crime draws the cop, who raises the wanted level to the \
          first star"
+    );
+}
+
+/// The base score of a kill by the class of the victim and the cause of
+/// its death (`PlayerScoreTracker::AwardPedKilledScore_592660`): the
+/// weapon rows, the run-over, the electrocution (five times the weapon),
+/// the stolen car (ten times the run-over), the flat explosion and
+/// drowned, and the Elvis flat hundred whatever the cause.
+#[test]
+fn the_kill_score_table() {
+    use KillCause::*;
+    use VictimClass::*;
+    // The weapon group.
+    assert_eq!(kill_score(Civilian, Weapon), 20);
+    assert_eq!(kill_score(Gang, Weapon), 50);
+    assert_eq!(kill_score(Cop, Weapon), 200);
+    assert_eq!(kill_score(Swat, Weapon), 300);
+    assert_eq!(kill_score(Fbi, Weapon), 400);
+    assert_eq!(kill_score(Army, Weapon), 500);
+    assert_eq!(kill_score(Mugger, Weapon), 40);
+    assert_eq!(kill_score(CarThief, Weapon), 40);
+    // The run-over.
+    assert_eq!(kill_score(Civilian, RunOver), 10);
+    assert_eq!(kill_score(Gang, RunOver), 20);
+    assert_eq!(kill_score(Cop, RunOver), 100);
+    assert_eq!(kill_score(Army, RunOver), 250);
+    // The electrocution: five times the weapon row.
+    assert_eq!(kill_score(Civilian, Electrocuted), 50);
+    assert_eq!(kill_score(Cop, Electrocuted), 500);
+    assert_eq!(kill_score(Army, Electrocuted), 1250);
+    // The victim's own stolen car: ten times the run-over.
+    assert_eq!(kill_score(Civilian, RunOverStolenCar), 100);
+    assert_eq!(kill_score(Fbi, RunOverStolenCar), 2000);
+    // The flat cause.
+    assert_eq!(kill_score(Cop, Drowned), 50);
+    // An Elvis is a flat hundred whatever killed him.
+    assert_eq!(kill_score(Elvis, Weapon), 100);
+    assert_eq!(kill_score(Elvis, Drowned), 100);
+    // The classes of the kinds.
+    assert_eq!(victim_class(PedKind::Cop, false), Cop);
+    assert_eq!(
+        victim_class(
+            PedKind::Emergency(crate::renderer::peds::EmergencyOccupant::Paramedic),
+            false
+        ),
+        Cop
+    );
+    assert_eq!(
+        victim_class(
+            PedKind::Crew(crate::renderer::traffic::CrewKind::Swat),
+            false
+        ),
+        Swat
+    );
+    assert_eq!(victim_class(PedKind::Gang, true), Gang);
+    assert_eq!(victim_class(PedKind::Dummy, true), Gang);
+    assert_eq!(victim_class(PedKind::Dummy, false), Civilian);
+}
+
+/// A punch that kills pays the kill score: twenty for a civilian, times
+/// the chain multiplier, which goes up one with every scored kill and
+/// back to one when the chain window passes between kills.
+#[test]
+fn a_punch_kill_pays_the_kill_score() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    let score = |renderer: &MapRenderer| renderer.player().expect("player").score;
+    assert_eq!(score(&renderer), 0);
+
+    let mut civilian = test_ped(128.5, 129.0, 2.0, 0.0);
+    civilian.health = 20;
+    renderer.peds.push(civilian);
+    assert!(renderer.apply_player_punch(128.5, 129.0, 2.0));
+    assert_eq!(score(&renderer), 20, "the civilian is worth twenty");
+
+    // The next kill inside the window pays times two.
+    let mut civilian = test_ped(128.5, 129.0, 2.0, 0.0);
+    civilian.health = 20;
+    renderer.peds.push(civilian);
+    assert!(renderer.apply_player_punch(128.5, 129.0, 2.0));
+    assert_eq!(score(&renderer), 20 + 40, "the chain pays times two");
+
+    // Past the window the chain starts over.
+    renderer.logic_ticks += 16;
+    let mut civilian = test_ped(128.5, 129.0, 2.0, 0.0);
+    civilian.health = 20;
+    renderer.peds.push(civilian);
+    assert!(renderer.apply_player_punch(128.5, 129.0, 2.0));
+    assert_eq!(score(&renderer), 60 + 20, "the chain reset pays one times");
+}
+
+/// Twenty chained kills pay the EXPEDITIOUS bonus of a hundred thousand
+/// (`PlayerScoreTracker::Service`: `mExecutionCount >= 20`).
+#[test]
+fn twenty_chained_kills_pay_the_execution_bonus() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    for _ in 0..20 {
+        renderer.award_ped_killed(PedKind::Dummy, false, KillCause::Weapon);
+    }
+    // 20 * (1+2+3+4+5*16) of chain scores (the multiplier caps at five),
+    // plus the bonus.
+    assert_eq!(
+        renderer.player().expect("player").score,
+        20 * (1 + 2 + 3 + 4 + 5 * 16) + 100_000
+    );
+    assert_eq!(
+        renderer.take_pending_vocal(),
+        Some("expiditious.wav"),
+        "the announcer says EXPEDITIOUS"
+    );
+}
+
+/// Six chained Elvis kills pay thirty thousand (`mNumElvisKilled >= 6`).
+#[test]
+fn six_chained_elvis_kills_pay_the_elvis_bonus() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    for _ in 0..6 {
+        renderer.award_ped_killed(PedKind::Elvis, false, KillCause::Weapon);
+    }
+    // 100 * (1+2+3+4+5+5) of Elvis scores (the chain caps at five), plus
+    // the bonus.
+    assert_eq!(
+        renderer.player().expect("player").score,
+        100 * (1 + 2 + 3 + 4 + 5 + 5) + 30_000
+    );
+    assert_eq!(
+        renderer.take_pending_vocal(),
+        Some("elvis.wav"),
+        "the announcer says the Elvis has left the building"
+    );
+}
+
+/// A thousand kills pay the GENOCIDE bonus of thirty thousand
+/// (`mTotalKills >= 1000`).
+#[test]
+fn a_thousand_kills_pay_the_genocide_bonus() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    for _ in 0..1000 {
+        renderer.award_ped_killed(PedKind::Dummy, false, KillCause::Weapon);
+    }
+    assert!(
+        renderer.player().expect("player").score >= 30_000,
+        "the genocide bonus landed"
+    );
+    assert_eq!(
+        renderer.take_pending_vocal(),
+        Some("genocide.wav"),
+        "the announcer says GENOCIDE"
+    );
+}
+
+/// A civilian the player shoots down pays the weapon score of twenty
+/// (`AwardPedKilledScore`).
+#[test]
+fn shooting_a_civilian_pays_the_kill_score() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 130.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.ensure_ped_sprites(PED_GRAPHIC_CIVILIAN, 27);
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    // The bullets of the player: the first wounds, the second kills.
+    for _ in 0..2 {
+        let mut bullet = test_bullet(128.5, 128.7);
+        bullet.angle = 180.0;
+        bullet.from_player = true;
+        bullet.model = crate::weapons::bullet::PISTOL;
+        renderer.bullets.push(bullet);
+        renderer.update_bullets(&map);
+    }
+    assert_eq!(renderer.peds[0].health, 0, "the bullets killed the ped");
+    assert_eq!(
+        renderer.player().expect("player").score,
+        20,
+        "a shot civilian pays twenty"
+    );
+}
+
+/// A bullet of a no-credit object (`IsNoKillCreditObject`: the invisible
+/// carriers) never blames its shooter: the kill pays no score.
+#[test]
+fn a_no_credit_bullet_pays_no_kill_score() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 130.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.ensure_ped_sprites(PED_GRAPHIC_CIVILIAN, 27);
+    let mut ped = test_ped(128.5, 128.5, 2.0, 0.0);
+    ped.health = 20;
+    renderer.peds.push(ped);
+    let mut bullet = test_bullet(128.5, 128.7);
+    bullet.angle = 180.0;
+    bullet.from_player = true;
+    bullet.model = crate::weapons::bullet::INVISIBLE;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+    assert_eq!(renderer.peds[0].health, 0, "the bullet killed the ped");
+    assert_eq!(
+        renderer.player().expect("player").score,
+        0,
+        "an invisible bullet gives no kill credit"
+    );
+    assert_eq!(
+        renderer.wanted_points, 100,
+        "the crime is still reported (the wanted points stay)"
+    );
+}
+
+/// A ped that dies of the shock pays the electrocuted score - five times
+/// the weapon row - when the shock was the player's (`electrocuted_2`).
+#[test]
+fn an_electrocuted_ped_pays_five_times_the_weapon_score() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    let mut ped = test_ped(128.5, 129.0, 2.0, 0.0);
+    ped.shock_by_player = true;
+    ped.set_blame(KillCause::Electrocuted);
+    ped.electrocuted = 10_000;
+    renderer.peds.push(ped);
+    renderer.tick_peds(&map);
+    assert_eq!(renderer.peds[0].health, 0, "the shock killed the ped");
+    assert_eq!(
+        renderer.player().expect("player").score,
+        50,
+        "a civilian electrocuted pays fifty"
+    );
+}
+
+/// A ped that burns to death pays the weapon score when the player set
+/// the fire (the blame of the flame outlives the burning).
+#[test]
+fn a_burned_ped_pays_the_weapon_score() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    let mut ped = test_ped(128.5, 129.0, 2.0, 0.0);
+    ped.health = 3;
+    ped.on_fire = true;
+    ped.set_blame(KillCause::Weapon);
+    renderer.peds.push(ped);
+    for _ in 0..3 {
+        renderer.tick_peds(&map);
+    }
+    assert_eq!(renderer.peds[0].health, 0, "the fire killed the ped");
+    assert_eq!(
+        renderer.player().expect("player").score,
+        20,
+        "the burned civilian pays the weapon score"
+    );
+}
+
+/// Running a civilian down pays the run-over score of ten, and running
+/// him down with the car that was stolen from him pays ten times that
+/// (`run_over_by_stolen_car_3`).
+#[test]
+fn the_run_over_pays_the_run_over_score() {
+    let run_over = |stolen: bool| {
+        let mut renderer = test_renderer();
+        renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+        renderer.screen_rect = ped_screen();
+        let mut car = test_car(128.5, 128.5, 0.35, 1.1);
+        let mut physics = test_car_physics();
+        physics.linvel = (0.0, 0.15);
+        car.physics = Some(physics);
+        renderer.parked_cars.push(car);
+        renderer
+            .player_mut()
+            .expect("player")
+            .set_in_car(true, Some(0));
+        let mut ped = test_ped(128.5, 128.9, 2.0, 0.0);
+        if stolen {
+            ped.stolen_car = Some(0);
+        }
+        renderer.peds.push(ped);
+        renderer.service_car_ped_impacts();
+        renderer.player().expect("player").score
+    };
+    assert_eq!(run_over(false), 10, "a run-over civilian pays ten");
+    assert_eq!(
+        run_over(true),
+        100,
+        "run over by his own stolen car pays a hundred"
     );
 }
 

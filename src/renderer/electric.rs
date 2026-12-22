@@ -202,21 +202,34 @@ impl MapRenderer {
             }
             targets.push(index);
         }
+        let mut kills: Vec<(crate::renderer::peds::PedKind, bool)> = Vec::new();
         for index in targets {
             let gang = self.peds[index].gang.clone();
+            let kind = self.peds[index].kind;
             let health_before = self.peds[index].health;
             let (tx, ty, tz) = {
                 let ped = &self.peds[index];
                 (ped.x, ped.y, ped.z)
             };
             self.push_arc(px, py, pz, tx, ty, tz);
+            // The blame of the shock (`electrocuted_2`).
+            self.peds[index].set_blame(crate::renderer::peds::KillCause::Electrocuted);
             self.peds[index].take_damage(3, PedDeath::Killed, None, &mut self.ped_rng);
             if health_before > 0 && self.peds[index].health == 0 {
+                kills.push((kind, gang.is_some()));
                 if let Some(gang) = gang {
                     self.gangs
                         .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);
                 }
             }
+        }
+        // The kill score of the electrocuted dead.
+        for (kind, has_gang) in kills {
+            self.award_ped_killed(
+                kind,
+                has_gang,
+                crate::renderer::peds::KillCause::Electrocuted,
+            );
         }
     }
 

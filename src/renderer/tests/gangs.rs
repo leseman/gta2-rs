@@ -19,6 +19,7 @@ fn yakuza() -> Gang {
         car_model: 37,
         car_remap: 15,
         respect: 0,
+        kill_reactions: [0; 10],
     }
 }
 
@@ -59,6 +60,7 @@ fn a_member_of_a_gang_carries_the_weapon_of_its_respect() {
         car_model: 41,
         car_remap: 3,
         respect: -60,
+        kill_reactions: [0; 10],
     }]));
     renderer.spawn_pedestrian(&map, 128.5, 128.5, 2.0, 0.0);
     let ped = renderer.peds.last().expect("the ped is spawned");
@@ -199,6 +201,7 @@ fn the_bars_of_respect_are_drawn_on_the_top_left() {
             car_model: 70,
             car_remap: 0,
             respect: 0,
+            kill_reactions: [0; 10],
         },
     ]));
     renderer.set_player(10.0, 10.0, 2.0, 0.0, PlayerSprites::default(), None);

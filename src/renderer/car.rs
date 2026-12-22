@@ -824,6 +824,15 @@ impl MapRenderer {
                 // vehicle: a cop, a firefighter, a paramedic, a soldier or
                 // an FBI agent (`emergency_occupant`).
                 let occupant = emergency_occupant(car_model);
+                // The stolen car of the driver (`char.cpp:1064`): every
+                // driver but the police crew keeps it (`char.cpp:1074`
+                // sets none on the police driver).
+                let stolen_car = if occupant == Some(crate::renderer::peds::EmergencyOccupant::Cop)
+                {
+                    None
+                } else {
+                    Some(index)
+                };
                 self.spawn_robbed_driver(
                     px,
                     py,
@@ -831,6 +840,7 @@ impl MapRenderer {
                     (angle - 90.0).rem_euclid(360.0),
                     (x, y),
                     occupant,
+                    stolen_car,
                 );
             }
         }

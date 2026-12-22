@@ -60,6 +60,18 @@ pub struct Gang {
     /// respect is under -19 (`Gang::IsRespectNegativeForPlayer_4BEF10`).
     /// `mHasHighRespect` is set from 80 up (`Hud_GangRespectBars`).
     pub respect: i8,
+    /// How the other gangs react to a kill of a member of this gang
+    /// (`Gang::mGangKillReaction`, indexed by the gang of the pool):
+    /// every other gang gains `amount * reaction` of respect for the
+    /// player when a member of this gang is killed (`Gang::
+    /// ApplyKillRespectChange_4BEF70`), the script setting the values
+    /// (`SCRCMD_SET_GANG_KILL_REACTION`).
+    ///
+    /// **A rebuild simplification**: the mission scripts that set the
+    /// reactions are not run, so the values stay zero (no gang gains
+    /// respect for a kill) until the script layer lands; the mechanism
+    /// is in place.
+    pub kill_reactions: [i8; 10],
 }
 
 impl Gang {
@@ -135,6 +147,7 @@ impl Gangs {
                 car_model: 0,
                 car_remap: 0,
                 respect: 0,
+                kill_reactions: [0; 10],
             });
         }
         // The info of the script: the command names the gang by the index of
@@ -184,29 +197,60 @@ impl Gangs {
         self.by_name(&zone.name)
     }
 
+    /// Set how the gang at the pool index `gang_idx` reacts to a kill of a
+    /// member of the named gang (`Gang::SetGangKillReaction_4BEF50`, set by
+    /// the mission script command `SET_GANG_KILL_REACTION`).
+    pub fn set_kill_reaction(&mut self, gang_name: &str, gang_idx: usize, value: i8) {
+        if let Some(gang) = self.by_name_mut(gang_name) {
+            if gang_idx < gang.kill_reactions.len() {
+                gang.kill_reactions[gang_idx] = value;
+            }
+        }
+    }
+
     /// The player killed `kills` members of a gang (`Gang::
     /// ApplyKillRespectChange_4BEF70`).
     ///
     /// `Ped::ApplyGangRespectForKill_46F680` gives five for a member that
     /// was shot down and one for a member that was run over by a car; the
-    /// respect of the gang goes down by `kills * mKillRespectChange` and the
-    /// other gangs go up by `kills * mGangKillReaction` - the reactions come
-    /// from the mission scripts, which the rebuild does not run, so only the
-    /// gang of the victim loses respect here.  A gang whose
-    /// `mKillRespectChange` is zero (the police and the almas of `ste`) is
-    /// never angry about the player for a kill.
+    /// respect of the gang goes down by `kills * mKillRespectChange` and
+    /// every other gang goes up by `kills * mGangKillReaction` of the
+    /// victim gang - the reactions come from the mission scripts, which
+    /// the rebuild does not run, so they stay zero for now (see
+    /// [`Gang::kill_reactions`]).  A gang whose `mKillRespectChange` is
+    /// zero (the police and the almas of `ste`) is never angry about the
+    /// player for a kill, and its kills move no respect at all
+    /// (`Ped::ApplyGangRespectForKill` gates on it).
     pub fn apply_kill(&mut self, gang_name: &str, kills: i8) {
-        let Some(gang) = self.0.iter_mut().find(|gang| gang.name == gang_name) else {
+        let Some(victim_idx) = self.0.iter().position(|gang| gang.name == gang_name) else {
             return;
         };
-        if gang.kill_respect == 0 {
+        if self.0[victim_idx].kill_respect == 0 {
             return;
         }
+        let kill_respect = self.0[victim_idx].kill_respect;
+        let reactions = self.0[victim_idx].kill_reactions;
         // `Gang::DecrementRespect_4BEEA0`: the respect never goes under -100.
-        gang.respect = gang
+        self.0[victim_idx].respect = self.0[victim_idx]
             .respect
-            .saturating_sub(kills.saturating_mul(gang.kill_respect))
+            .saturating_sub(kills.saturating_mul(kill_respect))
             .max(-100);
+        // Every other gang gains `kills * mGangKillReaction[i]` of respect
+        // (`Gang::ApplyKillRespectChange_4BEF70`): the engine wraps the
+        // sum in an `s8` and sets 100 when it overflowed past the current
+        // respect or past 100.
+        for (index, gang) in self.0.iter_mut().enumerate() {
+            if index == victim_idx {
+                continue;
+            }
+            let change = kills.saturating_mul(reactions.get(index).copied().unwrap_or(0));
+            let sum = gang.respect.wrapping_add(change);
+            gang.respect = if sum < gang.respect || sum > 100 {
+                100
+            } else {
+                sum
+            };
+        }
     }
 
     /// Whether the gang is angry about the player (`Gang::
@@ -342,6 +386,7 @@ mod tests {
             car_model: 41,
             car_remap: 3,
             respect: 0,
+            kill_reactions: [0; 10],
         };
         assert_eq!(gang.current_weapon(), Some(0), "the basic weapon");
         // `Gang::GetCurrentWeapon_4BF0C0`: the angry weapon from -60 down.
@@ -365,6 +410,7 @@ mod tests {
             car_model: 70,
             car_remap: 0,
             respect: 0,
+            kill_reactions: [0; 10],
         };
         assert_eq!(almas.current_weapon(), None, "no weapon of the game");
     }
@@ -383,6 +429,7 @@ mod tests {
                 car_model: 37,
                 car_remap: 15,
                 respect: 0,
+                kill_reactions: [0; 10],
             },
             // The police of `ste`: a kill of a cop costs no respect.
             Gang {
@@ -394,6 +441,7 @@ mod tests {
                 car_model: 70,
                 car_remap: 0,
                 respect: 0,
+                kill_reactions: [0; 10],
             },
         ]);
         // A member that was shot down costs five (`Ped::
@@ -421,5 +469,47 @@ mod tests {
         let mut calm = gangs.clone();
         calm.by_name_mut("yakuzagang").unwrap().respect = HOSTILE_RESPECT + 1;
         assert!(!calm.is_hostile("yakuzagang"), "-18 is friendly again");
+    }
+
+    /// A kill of a member of a gang makes the other gangs gain respect
+    /// for the player by their reaction (`Gang::ApplyKillRespectChange`):
+    /// the rednecks gain twice five when a yakuza is shot down; the
+    /// respect never goes past 100.
+    #[test]
+    fn a_kill_gains_the_respect_of_reacting_gangs() {
+        let mut gangs = Gangs::of_list(vec![
+            Gang {
+                name: "yakuzagang".to_string(),
+                remap: 13,
+                weapons: [0; 3],
+                arrow_colour: 2,
+                kill_respect: 1,
+                car_model: 37,
+                car_remap: 15,
+                respect: 0,
+                kill_reactions: [0; 10],
+            },
+            Gang {
+                name: "redngang".to_string(),
+                remap: 5,
+                weapons: [0, 1, 4],
+                arrow_colour: 4,
+                kill_respect: 1,
+                car_model: 41,
+                car_remap: 3,
+                respect: 95,
+                kill_reactions: [0; 10],
+            },
+        ]);
+        // The rednecks (the gang at the pool index 1) gain two of respect
+        // per kill of a yakuza (`SET_GANG_KILL_REACTION`).
+        gangs.set_kill_reaction("yakuzagang", 1, 2);
+        gangs.apply_kill("yakuzagang", KILL_RESPECT_SHOT);
+        assert_eq!(gangs.by_name("yakuzagang").unwrap().respect, -5);
+        assert_eq!(
+            gangs.by_name("redngang").unwrap().respect,
+            100,
+            "95 + 2*5 clamps at 100"
+        );
     }
 }

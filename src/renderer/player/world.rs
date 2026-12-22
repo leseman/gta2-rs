@@ -8,7 +8,7 @@ use super::movement::{
 };
 use super::peds::{
     angle_between, is_fighter, is_runner, ped_blocks_move_index, ped_repulsion_angle,
-    set_ped_repulsion, PedDeath, PED_LYING_TIME,
+    set_ped_repulsion, KillCause, PedDeath, PED_LYING_TIME,
 };
 use super::*;
 
@@ -268,6 +268,9 @@ impl MapRenderer {
         // loop is done (the wanted state lives on the renderer, which the
         // ped iteration borrows).
         let mut wanted_gain = 0i32;
+        // The kills of the punch, for the kill score and the gang respect
+        // (`Ped::UpdateStatsForKiller` at the death of the ped).
+        let mut kills: Vec<(super::peds::PedKind, bool, Option<String>)> = Vec::new();
         for ped in self.peds.iter_mut() {
             if ped.dead_timer > 0 {
                 continue;
@@ -282,6 +285,8 @@ impl MapRenderer {
                 let has_gang = ped.gang.is_some();
                 // The blame of the hit (see `hit_by_player`).
                 ped.hit_by_player = true;
+                // The creditable blame of the punch (`punched_10`).
+                ped.set_blame(KillCause::Weapon);
                 // The pain shout of the victim, rate limited
                 // (`Ped::TriggerVoiceEventRateLimited`).
                 ped.trigger_voice_event_rate_limited(self.logic_ticks);
@@ -290,6 +295,7 @@ impl MapRenderer {
                 // the ped was alive before the hit and lies dead after it.
                 if health_before > 0 && ped.health == 0 {
                     wanted_gain += Self::wanted_points_for_ped(kind, has_gang);
+                    kills.push((kind, has_gang, ped.gang.clone()));
                 }
                 if ped.dead_timer == 0
                     && ped.knockdown.is_none()
@@ -321,6 +327,16 @@ impl MapRenderer {
         if wanted_gain > 0 {
             self.add_wanted_points(wanted_gain);
             self.set_recent_crime();
+        }
+        // The kill score and the gang respect of the punched dead
+        // (`Ped::UpdateStatsForKiller`: a punch is not a run-over, so the
+        // respect change is the weapon one, five).
+        for (kind, has_gang, gang) in kills {
+            self.award_ped_killed(kind, has_gang, KillCause::Weapon);
+            if let Some(gang) = gang {
+                self.gangs
+                    .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);
+            }
         }
         hit_any
     }
