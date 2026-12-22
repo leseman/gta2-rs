@@ -1547,6 +1547,1068 @@ pub(super) fn ped_choose_behavior(ped: &mut Ped, rng: &mut PedRng) {
     ped.timer = timer;
 }
 
+/// One tick of a knocked-down ped (`ped_state_2::lying_on_floor_22`, and
+/// for a fatal hit `Char::UpdateDead_552E90`): it plays the fall and lies
+/// on the ground; a fatal fall slides the body backwards while it falls,
+/// inside the map; a knockdown that did not kill the ped gets up when its
+/// lying time is over.  Returns true when the ped had a knockdown (its
+/// tick is spent: it does not walk, choose a new behaviour or shoot).
+pub(super) fn tick_ped_knockdown(ped: &mut Ped) -> bool {
+    if ped.knockdown.is_none() {
+        return false;
+    }
+    let mut down = ped.knockdown.take().expect("the knockdown");
+    let was_settled = down.settled();
+    down.tick();
+    // The landing voice (`Char::UpdateImmobilized`: the non-lethal fall
+    // lands with the event 26, the lethal one screams with 27).
+    if down.settled() && !was_settled {
+        if down.fatal {
+            ped.set_voice_event(27);
+        } else {
+            ped.set_voice_event(26);
+        }
+    }
+    if down.fatal {
+        ped.dead_timer = ped.dead_timer.saturating_sub(1);
+        // `Char::UpdateDead_552E90`: while the body falls it slides
+        // backwards at the repulsion speed (inside the map).
+        if !down.settled()
+            && ped.x.floor() > 1.0
+            && ped.x.floor() < 254.0
+            && ped.y.floor() > 1.0
+            && ped.y.floor() < 254.0
+        {
+            let (sin, cos) = ped.angle.to_radians().sin_cos();
+            ped.x -= sin * PED_REPULSION_SPEED;
+            ped.y -= cos * PED_REPULSION_SPEED;
+        }
+        if down.settled() {
+            ped.corpse = Some(down.pose);
+        }
+    } else if down.lying_left > 0 {
+        down.lying_left -= 1;
+        if down.lying_left == 0 {
+            // The ped gets up (`Char::UpdateStates`: the state walks
+            // again).
+            ped.state = 1;
+            ped.timer = 30;
+            return true;
+        }
+    }
+    ped.knockdown = Some(down);
+    true
+}
+
+/// One tick of a ped that the shock paralyzed (`ped_state_2::
+/// electrocuted_27`): it jolts in place, and after the death ticks it
+/// dies as the charred corpse - with the gang respect and the kill score
+/// of the shock when the player shocked it.  Returns true when the ped
+/// is electrocuted (its tick is spent).
+pub(super) fn tick_ped_electrocuted(
+    ped: &mut Ped,
+    rng: &mut PedRng,
+    gangs: &mut crate::gangs::Gangs,
+    delayed_kills: &mut Vec<(PedKind, bool, KillCause)>,
+) -> bool {
+    if ped.electrocuted == 0 {
+        return false;
+    }
+    ped.electrocuted += 1;
+    if ped.electrocuted > ELECTROCUTED_DEATH_TICKS {
+        let by_player = ped.shock_by_player;
+        let gang = ped.gang.clone();
+        let (kind, blame) = (ped.kind, ped.blame);
+        ped.die(PedDeath::Charred, None, rng);
+        if by_player {
+            if let Some(gang) = &gang {
+                gangs.apply_kill(gang, crate::gangs::KILL_RESPECT_SHOT);
+            }
+            if let Some(cause) = blame {
+                delayed_kills.push((kind, gang.is_some(), cause));
+            }
+        }
+    }
+    true
+}
+
+/// One tick of a ped that a car shoved (`Char::HandleCarImpact_5538A0`
+/// attaches it to a `ped_pushed_110` object): it flies or slides in the
+/// lethal fall, does not walk or choose a new behaviour, and when the
+/// shove stops it recovers, lies down or dies as the impact decided -
+/// with the gang respect and the kill score of the run-over when the
+/// car was the player's.  Its tick is spent.
+pub(super) fn tick_ped_shoved(
+    ped: &mut Ped,
+    map: &GmpMap,
+    rng: &mut PedRng,
+    gangs: &mut crate::gangs::Gangs,
+    delayed_kills: &mut Vec<(PedKind, bool, KillCause)>,
+) {
+    // The blame of the shove (see `hit_by_player`).
+    if ped.shoved.as_ref().is_some_and(|shoved| shoved.by_player) {
+        ped.hit_by_player = true;
+    }
+    let mut shoved = ped.shoved.take().expect("the shove");
+    shoved.tick();
+    ped.x += shoved.vx;
+    ped.y += shoved.vy;
+    // The fall speed grows by `kFpPoint01` (0.01) a tick.
+    shoved.vz -= SHOVE_GRAVITY;
+    ped.z += shoved.vz;
+    let ground = map.ground_z(ped.x, ped.y).unwrap_or(ped.z);
+    let on_ground = ped.z <= ground;
+    if on_ground {
+        ped.z = ground;
+        if shoved.vz < 0.0 {
+            shoved.vz = 0.0;
+        }
+    }
+    // The pushed object slows down.
+    shoved.vx *= SHOVE_FRICTION;
+    shoved.vy *= SHOVE_FRICTION;
+    let speed = (shoved.vx * shoved.vx + shoved.vy * shoved.vy).sqrt();
+    if (on_ground && speed < 0.005) || shoved.age > 300 {
+        match shoved.outcome {
+            ShoveOutcome::Recover => {
+                // The ped gets up at once (`knocked_recover_24` restores
+                // it).
+            }
+            ShoveOutcome::Down => {
+                // It lands and lies on the floor (`knocked_down_25` into
+                // `lying_on_floor_22`, the pose `Lying_On_Floor_10`).
+                ped.knockdown = Some(Knockdown {
+                    front: true,
+                    frame: KNOCKDOWN_FRAMES as u8,
+                    frame_timer: 0,
+                    lying_left: PED_LYING_TIME,
+                    fatal: false,
+                    pose: Corpse::Lying13,
+                });
+            }
+            ShoveOutcome::Fatal => {
+                let by_player = shoved.by_player;
+                let gang = ped.gang.clone();
+                let (kind, blame) = (ped.kind, ped.blame);
+                ped.die(PedDeath::Killed, None, rng);
+                if by_player {
+                    if let Some(gang) = &gang {
+                        gangs.apply_kill(gang, crate::gangs::KILL_RESPECT_RUN_OVER);
+                    }
+                    // The kill score of the lethal fall: the blame of
+                    // the impact (the timer froze in the fall).
+                    delayed_kills.push((kind, gang.is_some(), blame.unwrap_or(KillCause::RunOver)));
+                }
+            }
+        }
+    } else {
+        ped.shoved = Some(shoved);
+    }
+}
+
+/// One tick of a ped that is on fire (`Ped::ManageBurning_45BE90`): it
+/// burns a tick, panics and flees the one that set it on fire
+/// (`flee_on_foot_till_safe_1`), one damage a tick, and the death of it
+/// is the burned corpse.  The fire goes out in the water.  `player` is
+/// the place of the player on foot (the one it flees), when he is;
+/// `player_on_foot` (the player exists and is not in a car) decides the
+/// gang respect of the burning death.  Returns true when the ped burned
+/// to death this tick (its tick is spent); a ped still burning falls
+/// through to the movement below, which moves it away.
+pub(super) fn tick_ped_burning(
+    ped: &mut Ped,
+    in_water: bool,
+    player: Option<(f32, f32)>,
+    player_on_foot: bool,
+    rng: &mut PedRng,
+    burned_out: &mut Vec<(Option<String>, bool)>,
+    delayed_kills: &mut Vec<(PedKind, bool, KillCause)>,
+) -> bool {
+    if !ped.on_fire || ped.shoved.is_some() || ped.knockdown.is_some() {
+        return false;
+    }
+    // The burning ped panics and flees the one that set it on fire.
+    let away = match player {
+        Some((px, py)) => angle_between((ped.x, ped.y), (px, py)) + 180.0,
+        None => ped.angle + 180.0,
+    };
+    ped.state = 4; // the run
+    ped.angle = away;
+    // The burning ped does not choose a new behaviour while it flees
+    // (`Ped::set_objective_timer`): the run below moves it.
+    ped.timer = PED_FLEE_TICKS;
+    // `Char::DrownPed` puts out the fire of a ped that stands in the
+    // water; the water check of the tick runs before the loop.
+    if in_water {
+        ped.on_fire = false;
+    }
+    // The fire keeps hitting the ped: its blame stays fresh while it
+    // burns (a burning ped takes a hundred ticks to die, past the blame
+    // timer).
+    if ped.on_fire && ped.blame.is_some() {
+        ped.blame_ticks = BLAME_TICKS;
+    }
+    ped.health = ped.health.saturating_sub(1);
+    if ped.health == 0 {
+        let gang = ped.gang.clone();
+        let (kind, blame) = (ped.kind, ped.blame);
+        ped.die(PedDeath::Burned, None, rng);
+        burned_out.push((gang.clone(), player_on_foot));
+        // The kill score of the burning dead, when the fire was the
+        // player's (the blame of the flame).
+        if let Some(cause) = blame {
+            delayed_kills.push((kind, gang.is_some(), cause));
+        }
+        // A ped that burned to death lies on the ground as a body.
+        return true;
+    }
+    // The fleeing ped runs: it falls through to the movement code,
+    // which moves it away from the one that set it alight.
+    false
+}
+
+/// The place a waiting ped walks to and waits at: a roadblock guard its
+/// spot (`guard_spot_24`, `Police::SpawnRoadblockGuard_56F5C0`), a bus
+/// customer its stop (`enter_bus_30`), a train customer its platform
+/// (`wait_for_train_29` - while its train takes passengers in, the door
+/// of the coach, `enter_train_37`).  A ped that flees a threat does not
+/// wait (the flee wins): `None` for it and for every other ped.
+pub(super) fn ped_waiting_target(
+    ped: &Ped,
+    transport: &crate::renderer::transport::Transport,
+    parked_cars: &[ParkedCarSprite],
+) -> Option<(f32, f32)> {
+    if ped.flee_from.is_some() {
+        return None;
+    }
+    if let Some(spot) = ped.guard_spot {
+        return Some(spot);
+    }
+    if let Some(stop_index) = ped.bus_stop {
+        return Some(transport.stops()[stop_index].waiting_place());
+    }
+    if let Some(station_index) = ped.train_station {
+        let station = &transport.train_stations()[station_index];
+        // The customer waits on the platform of its station
+        // (`Ped::EnterPublicTransport_45EE70`, `wait_for_train_29`).
+        let mut target = (
+            station.platform.x as f32 + station.platform.w as f32 / 2.0,
+            station.platform.y as f32 + station.platform.h as f32 / 2.0,
+        );
+        // While its train takes passengers in (the platform state 2),
+        // it walks to the door of the coach instead
+        // (`enter_train_37`, `Ped::WaitForTrain_46D030`).
+        if station.platform_state == 2 {
+            if let Some(train) = transport
+                .trains()
+                .iter()
+                .find(|train| train.station == station_index)
+            {
+                if let Some(coach) = train
+                    .carriages
+                    .get(1)
+                    .and_then(|index| parked_cars.get(*index))
+                {
+                    if coach.model == crate::cars::models::TRAIN {
+                        target = super::transport::door_point_beside_coach(coach, ped.x, ped.y);
+                    }
+                }
+            }
+        }
+        return Some(target);
+    }
+    None
+}
+
+/// One tick of the Elvis chain follow (`PedGroup::UpdateFormation` for a
+/// chain group, `follow_char_9`): every follower follows the ped ahead
+/// of him with the tiered speeds and stands within 3/16 tile of him
+/// (`Ped::FollowTargetStateMachine`, `Ped.cpp:9175`); a scattered chain
+/// flees the player for ever instead (`flee_char_on_foot_always_3`).
+/// `player` is the place of the living player, when there is one.
+/// Returns true when the ped is following or fleeing (it does not
+/// wander).
+pub(super) fn tick_ped_elvis_follow(
+    ped: &mut Ped,
+    ped_index: usize,
+    elvis_pred: &[Option<usize>],
+    ped_positions: &[(f32, f32, f32)],
+    player: Option<(f32, f32)>,
+) -> bool {
+    if ped.kind != PedKind::Elvis || ped.dead_timer != 0 || ped.health == 0 {
+        return false;
+    }
+    if ped.flee_always {
+        return match player {
+            Some((px, py)) => {
+                ped.state = 4; // the run
+                ped.angle = angle_between((px, py), (ped.x, ped.y));
+                ped.timer = GANG_CHASE_TICKS;
+                true
+            }
+            None => {
+                ped.flee_always = false;
+                false
+            }
+        };
+    }
+    if ped.elvis_leader {
+        return false;
+    }
+    let Some(pred_index) = elvis_pred[ped_index] else {
+        return false;
+    };
+    let (tx, ty, tz) = ped_positions[pred_index];
+    let dist = (ped.x - tx).abs().max((ped.y - ty).abs());
+    // The ped ahead is on another level (he climbed away): no follow
+    // this tick.
+    if (ped.z - tz).abs() >= 1.0 {
+        return false;
+    }
+    if dist < ELVIS_STAND_DISTANCE {
+        ped.state = 7; // stands behind him
+        ped.timer = GANG_CHASE_TICKS;
+    } else if ped.timer <= 1 {
+        // The tiers of the engine (>1/2 run, >5/16 brisk, else walk),
+        // re-aimed only when the behaviour timer runs out, so a veer
+        // around an obstacle keeps its course (like the crew hunt).
+        ped.state = if dist > 0.5 {
+            4
+        } else if dist > 5.0 / 16.0 {
+            3
+        } else {
+            1
+        };
+        ped.angle = angle_between((ped.x, ped.y), (tx, ty));
+        ped.timer = GANG_CHASE_TICKS;
+    }
+    true
+}
+
+/// One tick of the car thief (`Ped::CarThief_AI`, `Ped.cpp:2997`): it
+/// looks for the nearest car it may steal (not the player's, not a
+/// police car, train or bus, not wrecked, not moving), walks to it and
+/// jacks it (the jack is collected in `carjacks` for after the walk).
+/// Returns true while the thief is at it.
+pub(super) fn tick_ped_car_thief(
+    ped_index: usize,
+    ped: &mut Ped,
+    parked_cars: &[ParkedCarSprite],
+    player_car: Option<usize>,
+    carjacks: &mut Vec<(usize, usize)>,
+) -> bool {
+    if ped.kind != PedKind::CarThief || ped.health == 0 || ped.dead_timer != 0 {
+        return false;
+    }
+    match ped.steal_target {
+        Some(car_index) => {
+            let valid = parked_cars.get(car_index).is_some_and(|car| {
+                player_car != Some(car_index)
+                    && is_thief_target(car)
+                    && car_speed(car) < THIEF_ENTER_SPEED
+            });
+            if !valid {
+                ped.steal_target = None;
+                return false;
+            }
+            let Some(car) = parked_cars.get(car_index) else {
+                return false;
+            };
+            let (cx, cy) = (car.x, car.y);
+            let distance = ((ped.x - cx).powi(2) + (ped.y - cy).powi(2)).sqrt();
+            let reach = car.half_w.max(car.half_h) + 0.5;
+            if distance <= reach {
+                // At the car: jack it (deferred to after the walk).
+                carjacks.push((ped_index, car_index));
+                ped.steal_target = None;
+                return true;
+            }
+            if distance > THIEF_LOSE_RANGE {
+                ped.steal_target = None;
+                return false;
+            }
+            // Walk to the car, aiming at it every tick and keeping the
+            // behaviour timer alive so it does not pick a new behaviour
+            // mid-walk.
+            ped.state = 4; // the run
+            ped.angle = angle_between((ped.x, ped.y), (cx, cy));
+            ped.timer = GANG_CHASE_TICKS;
+            true
+        }
+        None => {
+            if let Some(index) =
+                nearest_thief_target(parked_cars, player_car, ped.x, ped.y, THIEF_SEEK_RANGE)
+            {
+                ped.steal_target = Some(index);
+            }
+            false
+        }
+    }
+}
+
+/// One tick of the flee of a ped that runs away from a threat (a shot or
+/// a hit) or from the car it was robbed of: it runs until it is safe
+/// again - a threat flee is safe more than [`THREAT_SAFE_DISTANCE`]
+/// tiles (Chebyshev) from the threat (`flee_char_on_foot_till_safe_2`),
+/// the car flee at `PED_FLEE_DISTANCE` - then it walks like every other
+/// pedestrian.  The way out is the first open way near the direct way
+/// (the direct way first, then to a side), so the ped runs around what
+/// stands in its way instead of jittering against it.
+pub(super) fn tick_ped_flee(ped: &mut Ped, map: &GmpMap, parked_cars: &[ParkedCarSprite]) {
+    let Some((cx, cy)) = ped.flee_from else {
+        return;
+    };
+    let safe = if ped.threat_flee {
+        (ped.x - cx).abs().max((ped.y - cy).abs()) > THREAT_SAFE_DISTANCE
+    } else {
+        ((ped.x - cx).powi(2) + (ped.y - cy).powi(2)).sqrt() > PED_FLEE_DISTANCE
+    };
+    if safe {
+        ped.flee_from = None;
+        ped.threat_flee = false;
+        return;
+    }
+    ped.state = 4; // the run
+    let away = angle_between((cx, cy), (ped.x, ped.y));
+    let step = ped_speed(4);
+    let mut chosen = away;
+    for offset in [0.0, 90.0, -90.0, 45.0, -45.0] {
+        let candidate = away + offset;
+        let (sin, cos) = candidate.to_radians().sin_cos();
+        let nx = ped.x + sin * step;
+        let ny = ped.y + cos * step;
+        let ahead_x = nx + sin * PED_WALL_PADDING;
+        let ahead_y = ny + cos * PED_WALL_PADDING;
+        let open = !map.wall_blocks_move(ped.x, ped.y, ahead_x, ahead_y, ped.z)
+            && cars_block_move_index(parked_cars, nx, ny, ped.z).is_none();
+        if open {
+            chosen = candidate;
+            break;
+        }
+    }
+    ped.angle = chosen;
+    // The fleeing ped does not choose a new behaviour while it runs away.
+    ped.timer = PED_FLEE_TICKS;
+}
+
+/// One tick of a crew ped on foot hunting the criminal
+/// (`objectives_enum::kill_char_on_foot_20`): he runs at the player,
+/// shoots at him (`Ped::ManageWeapon_46F390`, the line of sight) and
+/// busts him on the punch (`Ped.cpp:9652`); too far away on foot, or
+/// the criminal speeding away in a car, he goes back to his car
+/// (`enter_car_as_driver_35`), and a slow car close by loses its driver
+/// to him (`pull_driver_out_32`).  The boarding, the pull-out and the
+/// arrest are collected for after the walk.  Returns true while it
+/// hunts (it does not wander).
+///
+/// **Rebuild simplifications**: the engine waits thirty ticks of a fast
+/// criminal car before re-entering; the rebuild returns at once.  A
+/// crew whose car was taken from it has no car to return to and hunts
+/// on foot until it despawns.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn tick_ped_crew_hunt(
+    ped_index: usize,
+    ped: &mut Ped,
+    map: &GmpMap,
+    player: &Player,
+    parked_cars: &[ParkedCarSprite],
+    wanted_points: i16,
+    rng: &mut PedRng,
+    gang_shots: &mut Vec<(crate::weapons::Shot, f32, f32, f32)>,
+    crew_board: &mut Vec<usize>,
+    pull_out_from: &mut Option<usize>,
+    arrest_front: &mut Option<bool>,
+) -> bool {
+    if !matches!(ped.kind, PedKind::Crew(_)) {
+        return false;
+    }
+    let hunting = !ped.on_fire
+        && ped.health > 0
+        && ped.dead_timer == 0
+        && wanted_points > 0
+        && !player.is_dead()
+        && !player.is_busted();
+    if !hunting {
+        return false;
+    }
+    let (px, py, pz) = (player.x, player.y, player.z);
+    let max_abs = (ped.x - px).abs().max((ped.y - py).abs());
+    let same_level = (ped.z - pz).abs() < 1.0;
+    // The car the crew came from, while it still carries the pursuit (a
+    // taken car has no task any more).
+    let own_car = ped.crew_car.and_then(|index| {
+        parked_cars.get(index).and_then(|car| {
+            car.traffic
+                .as_ref()
+                .and_then(|traffic| traffic.pursuit)
+                .map(|_| (index, car.x, car.y, car.z))
+        })
+    });
+    let (target, shoot_at) = match player.car_index() {
+        None => {
+            if let Some((_, cx, cy, _)) = own_car.filter(|_| max_abs > 8.0) {
+                // Too far to hunt on foot: back to the car.
+                (Some((cx, cy)), None)
+            } else {
+                // The punch that busts him (`Ped.cpp:9652`): at arm's
+                // reach on the same level, the criminal goes down
+                // `busted` instead of taking the damage.
+                if same_level
+                    && max_abs <= 1.0
+                    && !player.is_down()
+                    && !player.is_jumping()
+                    && player.car_transition.is_none()
+                {
+                    let front = angle_difference(ped.angle, player.angle).abs() > 90.0;
+                    *arrest_front = Some(front);
+                }
+                (Some((px, py)), Some((px, py)))
+            }
+        }
+        Some(car_index) => {
+            let (car_speed, car_x, car_y, car_z) = parked_cars
+                .get(car_index)
+                .map(|car| {
+                    (
+                        car.physics.as_ref().map_or(0.0, |physics| physics.speed()),
+                        car.x,
+                        car.y,
+                        car.z,
+                    )
+                })
+                .unwrap_or((0.0, px, py, pz));
+            let car_dist = ((ped.x - car_x).powi(2) + (ped.y - car_y).powi(2)).sqrt();
+            if car_speed <= 0.1 && car_dist <= 1.6 && (ped.z - car_z).abs() < 1.0 {
+                // `pull_driver_out_32`: the slow car loses its driver to
+                // the crew ped beside it.
+                *pull_out_from = Some(car_index);
+                (Some((car_x, car_y)), None)
+            } else if let Some((_, cx, cy, _)) = own_car {
+                // The criminal speeds away: back to the car.
+                (Some((cx, cy)), None)
+            } else {
+                (Some((px, py)), Some((px, py)))
+            }
+        }
+    };
+    let mut crew_active = false;
+    if let Some((tx, ty)) = target {
+        // Boarding their own car (the target is the car of the ped and
+        // he stands at it): the ped climbs in and is gone; the car
+        // drives again when the last member is back (deferred to after
+        // the walk).
+        let boarding = own_car.is_some_and(|(index, cx, cy, _)| {
+            ped.crew_car == Some(index)
+                && (tx - cx).abs() < 0.01
+                && (ty - cy).abs() < 0.01
+                && ((ped.x - cx).powi(2) + (ped.y - cy).powi(2)).sqrt() <= 1.2
+        });
+        if boarding {
+            crew_board.push(ped_index);
+            ped.state = 7;
+        } else {
+            ped.state = 4; // the run
+                           // The ped re-aims at his target only when his
+                           // behaviour timer runs out: a veer around an
+                           // obstacle (the walk below turns him by a
+                           // quarter circle) then keeps its course for
+                           // the ticks it needs to get around the car he
+                           // came out of, instead of aiming at the
+                           // criminal through it every tick.
+            if ped.timer <= 1 {
+                ped.angle = angle_between((ped.x, ped.y), (tx, ty));
+                ped.timer = GANG_CHASE_TICKS;
+            }
+        }
+        crew_active = true;
+    }
+    // The shooting (`Ped::ManageWeapon_46F390`): the reload of the weapon
+    // decides, the aim wanders a little (`Ped::ApplyAimJitter_46F1E0`),
+    // and a wall between the two ends the shots (the line of sight).
+    if ped.fire_timer > 0 {
+        ped.fire_timer -= 1;
+    } else if let Some((tx, ty)) = shoot_at {
+        let distance = ((ped.x - tx).powi(2) + (ped.y - ty).powi(2)).sqrt();
+        if distance <= 10.0
+            && (ped.z - pz).abs() < 1.0
+            && !shot_hits_wall(
+                map,
+                ped.x,
+                ped.y,
+                tx,
+                ty,
+                crate::map::collision_level(ped.z),
+            )
+        {
+            let mut aim = angle_between((ped.x, ped.y), (tx, ty));
+            match rng.int(5) {
+                1 => aim -= 10.0,
+                2 => aim += 10.0,
+                3 => aim -= 16.0,
+                4 => aim += 16.0,
+                _ => {}
+            }
+            let aim = aim.rem_euclid(360.0);
+            let firing = ped
+                .weapon
+                .and_then(crate::weapons::WeaponType::from_index)
+                .and_then(|kind| kind.firing());
+            if let Some(crate::weapons::Firing::Bullets {
+                model,
+                muzzle,
+                reload,
+                ..
+            }) = firing
+            {
+                let (sin, cos) = aim.to_radians().sin_cos();
+                gang_shots.push((
+                    crate::weapons::Shot {
+                        model,
+                        angle: aim,
+                        muzzle,
+                    },
+                    ped.x + sin * muzzle,
+                    ped.y + cos * muzzle,
+                    ped.z,
+                ));
+                ped.fire_timer = reload as u32;
+            }
+        }
+    }
+    crew_active
+}
+
+/// One tick of the mugger (`Ped::Mugger_AI`, `Ped.cpp:2908`): it hunts
+/// the player on foot and lands ten punches on him - every punch takes
+/// `MUG_STEAL` dollars and no health (`Ped::AddScore(-10)`,
+/// `Ped.cpp:9573`) - and then flees and becomes an ordinary pedestrian
+/// (the tenth punch passes the objective, `mMugCount > 9`,
+/// `Ped.cpp:9575`).  The mugging is over when the player is not on foot
+/// (in a car, dead or busted) or out of reach.
+///
+/// **Rebuild simplifications**: the mugger hunts the player; the
+/// engine's mugger hunts the last ped processed on foot, any
+/// pedestrian (`Ped::GetLastProcessedPedOnFoot`, `Ped.cpp:2921`).  And
+/// the rebuild turns the mugger into a dummy the moment the tenth punch
+/// lands, so it can never mug again; the engine keeps it a mugger
+/// while it waits and flees, and only retires it to a dummy once it is
+/// safe (`wait_on_foot_26` -> `flee_on_foot_till_safe_1` -> dummy).
+/// Returns true while it mugs or chases (it does not wander).
+pub(super) fn tick_ped_mugger(ped: &mut Ped, player: &mut Player) -> bool {
+    if ped.kind != PedKind::Mugger
+        || ped.health == 0
+        || ped.dead_timer != 0
+        || ped.flee_from.is_some()
+    {
+        return false;
+    }
+    let on_foot = !player.is_dead() && !player.is_busted() && player.car_index().is_none();
+    if !on_foot {
+        ped.mug_count = 0;
+        return false;
+    }
+    let (px, py, pz) = (player.x, player.y, player.z);
+    let max_abs = (ped.x - px).abs().max((ped.y - py).abs());
+    let same_level = (ped.z - pz).abs() < 1.0;
+    if same_level && max_abs <= MUG_PUNCH_RANGE {
+        // At arm's reach: the punch.
+        if ped.fire_timer > 0 {
+            ped.fire_timer -= 1;
+        } else {
+            player.spend_score(MUG_STEAL);
+            // The pain shout of the victim
+            // (`SetVoiceEventIfNotOnFire(7)`, `Ped.cpp:1651`).
+            player.set_voice_event(7);
+            // The bark of the mugger (`SetVoiceEventIfNotOnFire(8)`,
+            // `Ped.cpp:1650`).
+            ped.set_voice_event(8);
+            ped.fire_timer = MUG_PUNCH_DELAY;
+            ped.mug_count += 1;
+            if ped.mug_count > MUG_PUNCHES - 1 {
+                // The mugging is complete: the mugger flees and becomes
+                // an ordinary pedestrian (`wait_on_foot_26` ->
+                // `flee_on_foot_till_safe_1` -> dummy).
+                ped.kind = PedKind::Dummy;
+                ped.flee_from = Some((px, py));
+                ped.threat_flee = true;
+                ped.mug_count = 0;
+            }
+        }
+        // The mugger stands and punches.
+        ped.state = 7;
+        ped.angle = angle_between((ped.x, ped.y), (px, py));
+        ped.timer = GANG_CHASE_TICKS;
+        return true;
+    }
+    if same_level && max_abs <= MUG_SEEK_RANGE {
+        // Chase the player.
+        ped.state = 4; // the run
+        ped.angle = angle_between((ped.x, ped.y), (px, py));
+        ped.timer = GANG_CHASE_TICKS;
+        return true;
+    }
+    // Out of reach: the mugging is over.
+    ped.mug_count = 0;
+    false
+}
+
+/// Who fights the player this tick, and the fight (`Ped::
+/// IsPedAThreat_465D00`): a member of a gang that is angry about him, a
+/// fighter the player hit (`Ped::ReactToAttacker_465B20`), or the
+/// walking cop after a criminal (wanted points, a recent crime, or an
+/// armed attack - a bare punch that leaves the ped alive is none of
+/// those).  The engine searches in a line of sight, so a wall between
+/// the two ends the hunt.  While it hunts, the ped runs at the player
+/// and punches him at arm's reach or shoots him (`Ped::
+/// ManageWeapon_46F390`) - a cop holding fire on an unarmed criminal.
+/// The shots and throws are collected for after the walk, and a cop
+/// engaging below the first star raises the wanted level to it
+/// (`Ped.cpp:6270`, collected in `cop_wanted_bump`).  Returns whether
+/// the ped is hunting (it does not wander).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn tick_ped_chase_player(
+    ped: &mut Ped,
+    map: &GmpMap,
+    player: &mut Player,
+    hostile: &[String],
+    wanted_level: u8,
+    recent_crime: u32,
+    logic_ticks: u32,
+    rng: &mut PedRng,
+    gang_shots: &mut Vec<(crate::weapons::Shot, f32, f32, f32)>,
+    gang_throws: &mut Vec<(Throw, f32, f32, f32, f32)>,
+    cop_wanted_bump: &mut bool,
+) -> bool {
+    let sees_player = {
+        let distance = ((ped.x - player.x).powi(2) + (ped.y - player.y).powi(2)).sqrt();
+        distance <= GANG_ATTACK_RANGE
+            && (ped.z - player.z).abs() < 1.0
+            && !shot_hits_wall(
+                map,
+                ped.x,
+                ped.y,
+                player.x,
+                player.y,
+                crate::map::collision_level(ped.z),
+            )
+    };
+    // The grudge of a fight-back expires when the player is unseen for
+    // `FIGHT_GIVEUP_TICKS` ticks or dead.
+    if ped.fight_back {
+        if sees_player {
+            ped.fight_back_unseen = 0;
+        } else {
+            ped.fight_back_unseen += 1;
+        }
+        if ped.fight_back_unseen > FIGHT_GIVEUP_TICKS || player.is_dead() {
+            ped.fight_back = false;
+        }
+    }
+    let hostile_gang = ped
+        .gang
+        .as_ref()
+        .is_some_and(|name| hostile.iter().any(|gang| gang == name));
+    // The player is making an armed attack: he attacks while he holds a
+    // gun (`Weapon::CountsAsArmedAttack`, `Weapon.cpp:191`).  A punch is
+    // not one - the engine tells the two apart when the law decides
+    // whether the player is a threat (`Ped::IsPedAThreat_465D00`,
+    // `Ped.cpp:6238`).
+    let player_armed_attack = player.attacking && player.weapons.current().is_some();
+    // A cop engages the player when the law does (`Ped.cpp:6241`).
+    let cop_engaged =
+        ped.kind == PedKind::Cop && (wanted_level >= 1 || recent_crime > 0 || player_armed_attack);
+    let chasing = !ped.on_fire && (hostile_gang || ped.fight_back || cop_engaged) && sees_player;
+    if !chasing {
+        if ped.fire_timer > 0 {
+            ped.fire_timer -= 1;
+        }
+        return false;
+    }
+    // A cop that runs the criminal down raises the wanted level to the
+    // first star (`Ped::IsPedAThreat_465D00`, `Ped.cpp:6270`).
+    if ped.kind == PedKind::Cop && wanted_level < 1 {
+        *cop_wanted_bump = true;
+    }
+    let (px, py, pz) = (player.x, player.y, player.z);
+    ped.state = 4; // the run
+    ped.angle = angle_between((ped.x, ped.y), (px, py));
+    // The ped does not choose a new behaviour while it hunts
+    // (`Ped::set_objective_timer`).
+    ped.timer = GANG_CHASE_TICKS;
+    // At arm's reach the ped punches instead of shooting
+    // (`Ped::Attack_54DD70`): 10 damage, and the player goes down like a
+    // ped that was punched - when its health was already at 30 or below,
+    // or one roll in twenty (`Ped.cpp:1662`, the rule of the punch).
+    let in_punch_range = (ped.x - px).abs() < PED_HALF_SIZE + 0.1
+        && (ped.y - py).abs() < PED_HALF_SIZE + 0.1
+        && pz >= ped.z - 0.5
+        && pz < ped.z + 1.5;
+    // A cop holds his fire on an unarmed criminal: he runs him down to
+    // arrest him, not shoots him - the engine tells an armed attack
+    // from a punch (`Ped::IsPedAThreat_465D00`).  A cop fires only when
+    // the player fires; gangs and gang fighters shoot as usual.
+    let cop_may_fire = ped.kind != PedKind::Cop || player_armed_attack;
+    // `Ped::ManageWeapon_46F390`: the ped shoots at the player when the
+    // reload of its weapon is over (`Weapon::field_2_reload_timer`).
+    if ped.fire_timer > 0 {
+        ped.fire_timer -= 1;
+    } else if in_punch_range {
+        if !player.is_down()
+            && !player.is_dead()
+            && !player.is_jumping()
+            && player.car_index().is_none()
+        {
+            let front = angle_difference(ped.angle, player.angle).abs() > 90.0;
+            let health_before = player.health();
+            // The pain shout of the player, rate limited (`Ped.cpp:9614`).
+            player.trigger_voice_event_rate_limited(logic_ticks);
+            player.take_damage(10, Some(front));
+            if !player.is_dead() && !player.is_down() && (health_before <= 30 || rng.int(20) < 2) {
+                player.knock_down(front, PLAYER_LYING_TIME);
+            }
+        }
+        ped.fire_timer = GANG_PUNCH_DELAY;
+    } else if let Some(weapon) = ped.weapon.filter(|_| cop_may_fire) {
+        // `Ped::ApplyAimJitter_46F1E0` with `ped_fire_mode::random_shots_0`,
+        // the mode of the gang members: a shot is skipped now and then,
+        // and the aim wanders by up to 16 degrees.
+        let jitter = rng.int(5) as i32;
+        let mut aim = ped.angle;
+        if jitter == 1 {
+            aim -= 10.0;
+        } else if jitter == 2 {
+            aim += 10.0;
+        } else if jitter == 3 {
+            aim -= 16.0;
+        } else if jitter == 4 {
+            aim += 16.0;
+        }
+        let aim = aim.rem_euclid(360.0);
+        // The shot of the engine (`Weapon::pull_trigger_5E3670` of the
+        // weapon of the ped).
+        let firing = crate::weapons::WeaponType::from_index(weapon).and_then(|kind| kind.firing());
+        match firing {
+            Some(Firing::Bullets {
+                model,
+                muzzle,
+                reload,
+                ..
+            }) => {
+                let (sin, cos) = aim.to_radians().sin_cos();
+                gang_shots.push((
+                    crate::weapons::Shot {
+                        model,
+                        angle: aim,
+                        muzzle,
+                    },
+                    ped.x + sin * muzzle,
+                    ped.y + cos * muzzle,
+                    ped.z,
+                ));
+                ped.fire_timer = reload as u32;
+            }
+            // The throwables leave the hand half a tile above the feet
+            // (`Weapon::ChuckThrowable_5E34B0`); the engine throws them
+            // with the strength of a full charge, which is what the
+            // rebuild does here.
+            Some(Firing::Thrown { model, grenade }) => {
+                let charge = crate::weapons::THROW_IN_HAND_CHARGE;
+                gang_throws.push((
+                    Throw {
+                        model,
+                        speed: crate::weapons::throw_speed(
+                            grenade,
+                            crate::weapons::throw_strength(charge),
+                        ),
+                        fuse: if grenade {
+                            crate::weapons::throw_fuse(charge)
+                        } else {
+                            0
+                        },
+                        grenade,
+                    },
+                    ped.x,
+                    ped.y,
+                    ped.z + 0.5,
+                    aim,
+                ));
+                ped.fire_timer = GANG_THROW_DELAY;
+            }
+            // The electro gun beams at the peds around the player; a
+            // gang member that carries one hunts the player without
+            // shooting at him.
+            _ => {}
+        }
+    }
+    // The walk below moves the ped: at the run speed, to the player, and
+    // it does not wander while it hunts.
+    chasing
+}
+
+/// Which behaviours are driving the ped this tick: a hunting ped walks
+/// straight at its quarry instead of wandering (the rotation jitter of
+/// the walk).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ActiveBehaviours {
+    /// The gang/cop hunt of [`tick_ped_chase_player`].
+    pub(super) chasing: bool,
+    /// The crew hunt of [`tick_ped_crew_hunt`].
+    pub(super) crew: bool,
+    /// The Elvis follow of [`tick_ped_elvis_follow`].
+    pub(super) elvis: bool,
+    /// The car thief of [`tick_ped_car_thief`].
+    pub(super) thief: bool,
+    /// The mugger of [`tick_ped_mugger`].
+    pub(super) mugger: bool,
+}
+
+/// The tail of the ped tick: the behaviour timer, the random rotation
+/// jitter (`Char::ApplyRandomRotationJitter_54C6C0` - one tick in 32
+/// turns the ped by up to 45 degrees, alternating so it does not spiral;
+/// a hunting ped walks straight, a fleeing ped keeps its way out), and
+/// the walk itself (`Char::UpdateWalking_54C7E0`): a wall or a car in
+/// the way veers the ped to a free side, another ped is pushed away
+/// (collected in `pushes`), the player is slowed around or turned away
+/// from, and no ground at the destination veers again.  A standing ped
+/// that is not repelled does not move.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn move_ped(
+    ped_index: usize,
+    ped: &mut Ped,
+    map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
+    ped_positions: &[(f32, f32, f32)],
+    pushes: &mut Vec<(usize, f32)>,
+    player: Option<&Player>,
+    rng: &mut PedRng,
+    repelled: bool,
+    actives: ActiveBehaviours,
+) {
+    if ped.timer > 0 {
+        ped.timer -= 1;
+    }
+    if ped.timer == 0 && !repelled {
+        ped_choose_behavior(ped, rng);
+    }
+    if ped.state == 7 && !repelled {
+        return;
+    }
+    if !repelled
+        && !actives.chasing
+        && !actives.crew
+        && !actives.elvis
+        && !actives.thief
+        && !actives.mugger
+        && ped.flee_from.is_none()
+        && rng.int(32) > 22
+    {
+        let mut jitter = (rng.int(16) as f32 - 8.0) * 45.0 / 8.0;
+        if jitter != 0.0 && jitter * ped.jitter > 0.0 {
+            jitter = -jitter;
+        }
+        ped.jitter = jitter;
+        ped.angle = (ped.angle + jitter).rem_euclid(360.0);
+    }
+    // The repulsion replaces the ped's own movement: it walks at the
+    // repulsion speed in the repulsion direction.
+    let step = if repelled {
+        PED_REPULSION_SPEED
+    } else {
+        ped_speed(ped.state)
+    };
+    let move_angle = if repelled {
+        ped.repulsion_angle
+    } else {
+        ped.angle
+    };
+    let (sin, cos) = move_angle.to_radians().sin_cos();
+    let nx = ped.x + sin * step;
+    let ny = ped.y + cos * step;
+    // `Char::UpdateWalking_54C7E0`: the front of the ped
+    // (`PED_WALL_PADDING` ahead of the place it walks to) decides
+    // whether the tile ahead may be entered, so the body of the ped
+    // stays out of the walls - the same check as `ped_can_walk`.
+    let ahead_x = nx + sin * PED_WALL_PADDING;
+    let ahead_y = ny + cos * PED_WALL_PADDING;
+    if map.wall_blocks_move(ped.x, ped.y, ahead_x, ahead_y, ped.z)
+        || cars_block_move_index(parked_cars, nx, ny, ped.z).is_some()
+    {
+        if repelled {
+            // The engine does not veer while it is pushed.
+            return;
+        }
+        // Blocked by a wall or a parked car: veer to a free side
+        // (`Char_B4_state::Veer_Right_From_Wall_8` and its left
+        // counterpart turn the ped by a quarter circle).
+        let turn = if rng.int(2) == 0 { 90.0 } else { -90.0 };
+        ped.angle = (ped.angle + turn).rem_euclid(360.0);
+        ped.timer = ped.timer.min(30);
+        return;
+    }
+    // Blocked by another ped?  The engine pushes that ped away
+    // (`Char::HandlePedCollision_548BD0`), so the moving ped can take
+    // its place.
+    if let Some(blocking_index) =
+        ped_blocks_move_index(ped_positions, Some(ped_index), nx, ny, ped.z)
+    {
+        // The other ped is pushed away from the mover, with the engine's
+        // 16° turn (`TurnBy16Deg_548BD0`).
+        let (bx, by, _) = ped_positions[blocking_index];
+        let angle = angle_between((bx, by), (ped.x, ped.y)) + 180.0 + 16.0;
+        pushes.push((blocking_index, angle.rem_euclid(360.0)));
+    }
+    // The ped walks into the player?  `Char::HandlePedCollision_548BD0`
+    // (the dummy's side of the collision): a moving player makes the
+    // ped slow down to a crawl, a standing one makes it turn away from
+    // him (`ped_type::dummy_3` against `player_2`, `char.cpp:2084`: the
+    // rotation is the angle from the player to the ped).
+    if let Some(player) = player {
+        if (nx - player.x).abs() < PED_HALF_SIZE
+            && (ny - player.y).abs() < PED_HALF_SIZE
+            && player.z >= ped.z
+            && player.z < ped.z + 1.0
+        {
+            // An Elvis that bumps into the player (`CollideWithElvis`
+            // voice event 22, `char.cpp:1911`).
+            if ped.kind == PedKind::Elvis {
+                ped.set_voice_event(22);
+            }
+            if player.speed > 0.0 {
+                // The ped slows down to a crawl.
+                let slow = 1.0 / 128.0;
+                let (was_sin, was_cos) = move_angle.to_radians().sin_cos();
+                ped.x += was_sin * slow;
+                ped.y += was_cos * slow;
+                return;
+            }
+            // The ped turns away from the player, so it walks out of
+            // his frame again (issue #8: turning towards him paced the
+            // ped back and forth inside the hitbox for ever, because
+            // every tick in the frame re-aimed it at the centre).
+            ped.angle = angle_between((player.x, player.y), (ped.x, ped.y));
+        }
+    }
+    // Whether the ped is currently on pavement.  If not, allow walking
+    // onto any surface so the ped can navigate back to pavement after
+    // being pushed onto grass or roads.
+    let allow_escape = !is_on_pavement(map, ped.x, ped.y, ped.z);
+    if let Some(z) = ped_ground(map, nx, ny, ped.z, allow_escape) {
+        ped.x = nx;
+        ped.y = ny;
+        ped.z = z;
+        if repelled {
+            // The engine turns the ped to the repulsion direction while
+            // it is pushed and restores the facing after it.
+            ped.angle = move_angle;
+        }
+    } else {
+        // No ground at the destination: veer.
+        let turn = if rng.int(2) == 0 { 90.0 } else { -90.0 };
+        ped.angle = (ped.angle + turn).rem_euclid(360.0);
+        ped.timer = ped.timer.min(30);
+    }
+}
+
 /// `Ped::TakeDamage_45CE50`: subtract damage from the ped's health.
 ///
 /// The ped dies when health reaches 0.  The body stays on the ground for
@@ -1565,6 +2627,23 @@ impl Ped {
     pub(super) fn set_blame(&mut self, cause: KillCause) {
         self.blame = Some(cause);
         self.blame_ticks = BLAME_TICKS;
+    }
+
+    /// Count the blame timer down one tick (`Ped::UpdateKillerIdTimer_469030`):
+    /// except in the lethal fall (`knocked_fatal_26`), where it freezes.
+    /// When it runs out the blame is cleared with it.
+    pub(super) fn tick_blame(&mut self) {
+        if self.blame.is_some()
+            && !self
+                .shoved
+                .as_ref()
+                .is_some_and(|shoved| shoved.outcome == ShoveOutcome::Fatal)
+        {
+            self.blame_ticks = self.blame_ticks.saturating_sub(1);
+            if self.blame_ticks == 0 {
+                self.blame = None;
+            }
+        }
     }
 
     pub fn take_damage(
@@ -2307,92 +3386,18 @@ impl MapRenderer {
         self.expire_threats();
         let threats = &self.threats;
         for (ped_index, ped) in self.peds.iter_mut().enumerate() {
-            // The blame timer counts down (`Ped::UpdateKillerIdTimer`),
-            // except in the lethal fall (`knocked_fatal_26`).
-            if ped.blame.is_some()
-                && !ped
-                    .shoved
-                    .as_ref()
-                    .is_some_and(|shoved| shoved.outcome == ShoveOutcome::Fatal)
-            {
-                ped.blame_ticks = ped.blame_ticks.saturating_sub(1);
-                if ped.blame_ticks == 0 {
-                    ped.blame = None;
-                }
-            }
-            // A ped that a car shoved flies or slides in the lethal fall
-            // (`Char::HandleCarImpact_5538A0` attaches it to a
-            // `ped_pushed_110` object): it does not walk or choose a new
-            // behaviour, and when the shove stops it recovers, lies down
-            // or dies as the impact decided.
+            // The blame timer counts down (`Ped::UpdateKillerIdTimer`).
+            ped.tick_blame();
+            // A ped that a car shoved flies or slides in the lethal fall:
+            // its tick is spent.
             if ped.shoved.is_some() {
-                // The blame of the shove (see `hit_by_player`).
-                if ped.shoved.as_ref().is_some_and(|shoved| shoved.by_player) {
-                    ped.hit_by_player = true;
-                }
-                let mut shoved = ped.shoved.take().expect("the shove");
-                shoved.tick();
-                ped.x += shoved.vx;
-                ped.y += shoved.vy;
-                // The fall speed grows by `kFpPoint01` (0.01) a tick.
-                shoved.vz -= SHOVE_GRAVITY;
-                ped.z += shoved.vz;
-                let ground = map.ground_z(ped.x, ped.y).unwrap_or(ped.z);
-                let on_ground = ped.z <= ground;
-                if on_ground {
-                    ped.z = ground;
-                    if shoved.vz < 0.0 {
-                        shoved.vz = 0.0;
-                    }
-                }
-                // The pushed object slows down.
-                shoved.vx *= SHOVE_FRICTION;
-                shoved.vy *= SHOVE_FRICTION;
-                let speed = (shoved.vx * shoved.vx + shoved.vy * shoved.vy).sqrt();
-                if (on_ground && speed < 0.005) || shoved.age > 300 {
-                    match shoved.outcome {
-                        ShoveOutcome::Recover => {
-                            // The ped gets up at once
-                            // (`knocked_recover_24` restores it).
-                        }
-                        ShoveOutcome::Down => {
-                            // It lands and lies on the floor
-                            // (`knocked_down_25` into
-                            // `ped_state_2::lying_on_floor_22`, the pose
-                            // `Lying_On_Floor_10`).
-                            ped.knockdown = Some(Knockdown {
-                                front: true,
-                                frame: KNOCKDOWN_FRAMES as u8,
-                                frame_timer: 0,
-                                lying_left: PED_LYING_TIME,
-                                fatal: false,
-                                pose: Corpse::Lying13,
-                            });
-                        }
-                        ShoveOutcome::Fatal => {
-                            let by_player = shoved.by_player;
-                            let gang = ped.gang.clone();
-                            let (kind, blame) = (ped.kind, ped.blame);
-                            ped.die(PedDeath::Killed, None, &mut self.ped_rng);
-                            if by_player {
-                                if let Some(gang) = &gang {
-                                    self.gangs
-                                        .apply_kill(gang, crate::gangs::KILL_RESPECT_RUN_OVER);
-                                }
-                                // The kill score of the lethal fall: the
-                                // blame of the impact (the timer froze in
-                                // the fall).
-                                delayed_kills.push((
-                                    kind,
-                                    gang.is_some(),
-                                    blame.unwrap_or(KillCause::RunOver),
-                                ));
-                            }
-                        }
-                    }
-                } else {
-                    ped.shoved = Some(shoved);
-                }
+                tick_ped_shoved(
+                    ped,
+                    map,
+                    &mut self.ped_rng,
+                    &mut self.gangs,
+                    &mut delayed_kills,
+                );
                 continue;
             }
             // A member of the Elvis chain killed by the player scatters
@@ -2403,76 +3408,13 @@ impl MapRenderer {
                 scatter_elvis = true;
             }
             // A ped that was knocked down plays the fall and lies on the
-            // ground (`ped_state_2::lying_on_floor_22`, and for a fatal hit
-            // `Char::UpdateDead_552E90`): it does not walk, choose a new
-            // behaviour or shoot.  A fatal fall slides the body backwards
-            // while it falls, inside the map; a knockdown that did not
-            // kill the ped gets up when its lying time is over.
-            if ped.knockdown.is_some() {
-                let mut down = ped.knockdown.take().expect("the knockdown");
-                let was_settled = down.settled();
-                down.tick();
-                // The landing voice (`Char::UpdateImmobilized`: the
-                // non-lethal fall lands with the event 26, the lethal
-                // one screams with 27).
-                if down.settled() && !was_settled {
-                    if down.fatal {
-                        ped.set_voice_event(27);
-                    } else {
-                        ped.set_voice_event(26);
-                    }
-                }
-                if down.fatal {
-                    ped.dead_timer = ped.dead_timer.saturating_sub(1);
-                    // `Char::UpdateDead_552E90`: while the body falls it
-                    // slides backwards at the repulsion speed (inside the
-                    // map).
-                    if !down.settled()
-                        && ped.x.floor() > 1.0
-                        && ped.x.floor() < 254.0
-                        && ped.y.floor() > 1.0
-                        && ped.y.floor() < 254.0
-                    {
-                        let (sin, cos) = ped.angle.to_radians().sin_cos();
-                        ped.x -= sin * PED_REPULSION_SPEED;
-                        ped.y -= cos * PED_REPULSION_SPEED;
-                    }
-                    if down.settled() {
-                        ped.corpse = Some(down.pose);
-                    }
-                } else if down.lying_left > 0 {
-                    down.lying_left -= 1;
-                    if down.lying_left == 0 {
-                        // The ped gets up (`Char::UpdateStates`: the state
-                        // walks again).
-                        ped.state = 1;
-                        ped.timer = 30;
-                        continue;
-                    }
-                }
-                ped.knockdown = Some(down);
+            // ground: its tick is spent.
+            if tick_ped_knockdown(ped) {
                 continue;
             }
-            // A ped that the shock paralyzed jolts in place
-            // (`ped_state_2::electrocuted_27`): it does not walk or choose
-            // a new behaviour, and after the death ticks it dies as the
-            // charred corpse.
-            if ped.electrocuted > 0 {
-                ped.electrocuted += 1;
-                if ped.electrocuted > ELECTROCUTED_DEATH_TICKS {
-                    let by_player = ped.shock_by_player;
-                    let gang = ped.gang.clone();
-                    let (kind, blame) = (ped.kind, ped.blame);
-                    ped.die(PedDeath::Charred, None, &mut self.ped_rng);
-                    if by_player {
-                        if let Some(gang) = &gang {
-                            self.gangs.apply_kill(gang, crate::gangs::KILL_RESPECT_SHOT);
-                        }
-                        if let Some(cause) = blame {
-                            delayed_kills.push((kind, gang.is_some(), cause));
-                        }
-                    }
-                }
+            // A ped that the shock paralyzed jolts in place: its tick is
+            // spent.
+            if tick_ped_electrocuted(ped, &mut self.ped_rng, &mut self.gangs, &mut delayed_kills) {
                 continue;
             }
             // A dead ped stays on the ground as a body; its body timer counts
@@ -2482,57 +3424,25 @@ impl MapRenderer {
                 ped.dead_timer -= 1;
                 continue;
             }
-            // The ped that is on fire burns a tick, panics and flees
-            // (`Ped::ManageBurning_45BE90`): one damage a tick, and the
-            // death of it is the charred corpse.  The fire goes out in the
-            // water and in the car (the car explodes in the engine).
-            if ped.on_fire && !ped.shoved.is_some() && !ped.knockdown.is_some() {
-                let (bx, by) = (ped.x, ped.y);
-                // `Ped::ManageBurning_45BE90`: the burning ped panics and
-                // flees the one that set it on fire, `flee_on_foot_till_safe_1`.
-                let away = match self.player.as_ref() {
-                    Some(player) if !player.is_dead() && player.car_index().is_none() => {
-                        angle_between((bx, by), (player.x, player.y)) + 180.0
-                    }
-                    _ => ped.angle + 180.0,
-                };
-                ped.state = 4; // the run
-                ped.angle = away;
-                // The burning ped does not choose a new behaviour while it
-                // flees (`Ped::set_objective_timer`): the run below moves it.
-                ped.timer = PED_FLEE_TICKS;
-                // `Char::DrownPed` puts out the fire of a ped that stands
-                // in the water; the water check of the tick runs before the
-                // loop.
-                if drowned[ped_index] {
-                    ped.on_fire = false;
-                }
-                // The fire keeps hitting the ped: its blame stays fresh
-                // while it burns (a burning ped takes a hundred ticks to
-                // die, past the blame timer).
-                if ped.on_fire && ped.blame.is_some() {
-                    ped.blame_ticks = BLAME_TICKS;
-                }
-                ped.health = ped.health.saturating_sub(1);
-                if ped.health == 0 {
-                    let gang = ped.gang.clone();
-                    let by_player = self
-                        .player
-                        .as_ref()
-                        .is_some_and(|player| player.car_index().is_none());
-                    let (kind, blame) = (ped.kind, ped.blame);
-                    ped.die(PedDeath::Burned, None, &mut self.ped_rng);
-                    burned_out.push((gang.clone(), by_player));
-                    // The kill score of the burning dead, when the fire
-                    // was the player's (the blame of the flame).
-                    if let Some(cause) = blame {
-                        delayed_kills.push((kind, gang.is_some(), cause));
-                    }
-                    // A ped that burned to death lies on the ground as a body.
-                    continue;
-                }
-                // The fleeing ped runs: it falls through to the movement code
-                // below, which moves it away from the one that set it alight.
+            // The ped that is on fire burns a tick, panics and flees;
+            // a still-burning ped falls through to the movement below.
+            let fleeing_from = self.player.as_ref().and_then(|player| {
+                (!player.is_dead() && player.car_index().is_none()).then_some((player.x, player.y))
+            });
+            let player_on_foot = self
+                .player
+                .as_ref()
+                .is_some_and(|player| player.car_index().is_none());
+            if tick_ped_burning(
+                ped,
+                drowned[ped_index],
+                fleeing_from,
+                player_on_foot,
+                &mut self.ped_rng,
+                &mut burned_out,
+                &mut delayed_kills,
+            ) {
+                continue;
             }
             // A runner flees the closest threat within `THREAT_RANGE`
             // tiles: a shot fired or a fast car (`Ped::Threat_Reaction_AI`,
@@ -2564,53 +3474,7 @@ impl MapRenderer {
             if repelled {
                 ped.repulsion -= 1;
             }
-            // A customer of the bus walks to its stop and waits there
-            // (`Ped::EnterPublicTransport_45EE70`, the objective
-            // `enter_bus_30`), a customer of the train to its platform
-            // (`wait_for_train_29`), and a roadblock guard to his spot
-            // (`guard_spot_24`, `Police::SpawnRoadblockGuard_56F5C0`):
-            // none of them chooses a new behaviour while it waits.  A
-            // ped that flees a threat does not wait (the flee wins).
-            let waiting_target = if ped.flee_from.is_some() {
-                None
-            } else if let Some(spot) = ped.guard_spot {
-                Some(spot)
-            } else if let Some(stop_index) = ped.bus_stop {
-                Some(self.transport.stops()[stop_index].waiting_place())
-            } else if let Some(station_index) = ped.train_station {
-                let station = &self.transport.train_stations()[station_index];
-                // The customer waits on the platform of its station
-                // (`Ped::EnterPublicTransport_45EE70`, `wait_for_train_29`).
-                let mut target = (
-                    station.platform.x as f32 + station.platform.w as f32 / 2.0,
-                    station.platform.y as f32 + station.platform.h as f32 / 2.0,
-                );
-                // While its train takes passengers in (the platform state
-                // 2), it walks to the door of the coach instead
-                // (`enter_train_37`, `Ped::WaitForTrain_46D030`).
-                if station.platform_state == 2 {
-                    if let Some(train) = self
-                        .transport
-                        .trains()
-                        .iter()
-                        .find(|train| train.station == station_index)
-                    {
-                        if let Some(coach) = train
-                            .carriages
-                            .get(1)
-                            .and_then(|index| self.parked_cars.get(*index))
-                        {
-                            if coach.model == crate::cars::models::TRAIN {
-                                target =
-                                    super::transport::door_point_beside_coach(coach, ped.x, ped.y);
-                            }
-                        }
-                    }
-                }
-                Some(target)
-            } else {
-                None
-            };
+            let waiting_target = ped_waiting_target(ped, &self.transport, &self.parked_cars);
             if let Some((stop_x, stop_y)) = waiting_target {
                 let distance = ((ped.x - stop_x).powi(2) + (ped.y - stop_y).powi(2)).sqrt();
                 if distance < 0.4 {
@@ -2639,757 +3503,76 @@ impl MapRenderer {
                 }
                 continue;
             }
-            // A crew ped on foot hunts the criminal
-            // (`objectives_enum::kill_char_on_foot_20`, reG2
-            // `Source/Police_38.cpp:1087`): he runs at the player, shoots
-            // at him (`Ped::ManageWeapon_46F390`, the line of sight of
-            // `threat_search_enum`) and busts him on the punch
-            // (`Ped.cpp:9652`).  When the criminal escapes him - more
-            // than eight tiles away on foot (`Police_38.cpp:1128`) or
-            // speeding away in a car - he goes back to his car
-            // (`enter_car_as_driver_35`); a slow car close by loses its
-            // driver to him instead (`pull_driver_out_32`,
-            // `Police_38.cpp:1183`).
-            //
-            // **Rebuild simplifications**: the engine waits thirty ticks
-            // of a fast criminal car before re-entering; the rebuild
-            // returns at once.  A crew whose car was taken from it has no
-            // car to return to and hunts on foot until it despawns.
-            let mut crew_active = false;
-            if let PedKind::Crew(_kind) = ped.kind {
-                let hunting = !ped.on_fire
-                    && ped.health > 0
-                    && ped.dead_timer == 0
-                    && self.wanted_points > 0
-                    && self
-                        .player
-                        .as_ref()
-                        .is_some_and(|player| !player.is_dead() && !player.is_busted());
-                if hunting {
-                    let player = self.player.as_ref().expect("the player is there");
-                    let (px, py, pz) = (player.x, player.y, player.z);
-                    let max_abs = (ped.x - px).abs().max((ped.y - py).abs());
-                    let same_level = (ped.z - pz).abs() < 1.0;
-                    // The car the crew came from, while it still carries
-                    // the pursuit (a taken car has no task any more).
-                    let own_car = ped.crew_car.and_then(|index| {
-                        self.parked_cars.get(index).and_then(|car| {
-                            car.traffic
-                                .as_ref()
-                                .and_then(|traffic| traffic.pursuit)
-                                .map(|_| (index, car.x, car.y, car.z))
-                        })
-                    });
-                    let (target, shoot_at) = match player.car_index() {
-                        None => {
-                            if let Some((_, cx, cy, _)) = own_car.filter(|_| max_abs > 8.0) {
-                                // Too far to hunt on foot: back to the car.
-                                (Some((cx, cy)), None)
-                            } else {
-                                // The punch that busts him (`Ped.cpp:9652`):
-                                // at arm's reach on the same level, the
-                                // criminal goes down `busted` instead of
-                                // taking the damage.
-                                if same_level
-                                    && max_abs <= 1.0
-                                    && !player.is_down()
-                                    && !player.is_jumping()
-                                    && player.car_transition.is_none()
-                                {
-                                    let front =
-                                        angle_difference(ped.angle, player.angle).abs() > 90.0;
-                                    arrest_front = Some(front);
-                                }
-                                (Some((px, py)), Some((px, py)))
-                            }
-                        }
-                        Some(car_index) => {
-                            let (car_speed, car_x, car_y, car_z) = self
-                                .parked_cars
-                                .get(car_index)
-                                .map(|car| {
-                                    (
-                                        car.physics.as_ref().map_or(0.0, |physics| physics.speed()),
-                                        car.x,
-                                        car.y,
-                                        car.z,
-                                    )
-                                })
-                                .unwrap_or((0.0, px, py, pz));
-                            let car_dist =
-                                ((ped.x - car_x).powi(2) + (ped.y - car_y).powi(2)).sqrt();
-                            if car_speed <= 0.1 && car_dist <= 1.6 && (ped.z - car_z).abs() < 1.0 {
-                                // `pull_driver_out_32`: the slow car loses
-                                // its driver to the crew ped beside it.
-                                pull_out_from = Some(car_index);
-                                (Some((car_x, car_y)), None)
-                            } else if let Some((_, cx, cy, _)) = own_car {
-                                // The criminal speeds away: back to the car.
-                                (Some((cx, cy)), None)
-                            } else {
-                                (Some((px, py)), Some((px, py)))
-                            }
-                        }
-                    };
-                    if let Some((tx, ty)) = target {
-                        // Boarding their own car (the target is the car of
-                        // the ped and he stands at it): the ped climbs in
-                        // and is gone; the car drives again when the last
-                        // member is back (deferred to after the walk).
-                        let boarding = own_car.is_some_and(|(index, cx, cy, _)| {
-                            ped.crew_car == Some(index)
-                                && (tx - cx).abs() < 0.01
-                                && (ty - cy).abs() < 0.01
-                                && ((ped.x - cx).powi(2) + (ped.y - cy).powi(2)).sqrt() <= 1.2
-                        });
-                        if boarding {
-                            crew_board.push(ped_index);
-                            ped.state = 7;
-                        } else {
-                            ped.state = 4; // the run
-                                           // The ped re-aims at his target only when his
-                                           // behaviour timer runs out: a veer around an
-                                           // obstacle (the walk below turns him by a
-                                           // quarter circle) then keeps its course for
-                                           // the ticks it needs to get around the car he
-                                           // came out of, instead of aiming at the
-                                           // criminal through it every tick.
-                            if ped.timer <= 1 {
-                                ped.angle = angle_between((ped.x, ped.y), (tx, ty));
-                                ped.timer = GANG_CHASE_TICKS;
-                            }
-                        }
-                        crew_active = true;
-                    }
-                    // The shooting (`Ped::ManageWeapon_46F390`): the reload
-                    // of the weapon decides, the aim wanders a little
-                    // (`Ped::ApplyAimJitter_46F1E0`), and a wall between
-                    // the two ends the shots (the line of sight).
-                    if ped.fire_timer > 0 {
-                        ped.fire_timer -= 1;
-                    } else if let Some((tx, ty)) = shoot_at {
-                        let distance = ((ped.x - tx).powi(2) + (ped.y - ty).powi(2)).sqrt();
-                        if distance <= 10.0
-                            && (ped.z - pz).abs() < 1.0
-                            && !shot_hits_wall(
-                                map,
-                                ped.x,
-                                ped.y,
-                                tx,
-                                ty,
-                                crate::map::collision_level(ped.z),
-                            )
-                        {
-                            let mut aim = angle_between((ped.x, ped.y), (tx, ty));
-                            match self.ped_rng.int(5) {
-                                1 => aim -= 10.0,
-                                2 => aim += 10.0,
-                                3 => aim -= 16.0,
-                                4 => aim += 16.0,
-                                _ => {}
-                            }
-                            let aim = aim.rem_euclid(360.0);
-                            let firing = ped
-                                .weapon
-                                .and_then(crate::weapons::WeaponType::from_index)
-                                .and_then(|kind| kind.firing());
-                            if let Some(crate::weapons::Firing::Bullets {
-                                model,
-                                muzzle,
-                                reload,
-                                ..
-                            }) = firing
-                            {
-                                let (sin, cos) = aim.to_radians().sin_cos();
-                                gang_shots.push((
-                                    crate::weapons::Shot {
-                                        model,
-                                        angle: aim,
-                                        muzzle,
-                                    },
-                                    ped.x + sin * muzzle,
-                                    ped.y + cos * muzzle,
-                                    ped.z,
-                                ));
-                                ped.fire_timer = reload as u32;
-                            }
-                        }
-                    }
-                }
-            }
-            // The Elvis chain (`PedGroup::UpdateFormation` for a chain
-            // group, reG2 `Source/PedGroup.cpp:946`): every follower
-            // follows the ped ahead of him (`follow_char_9`) with tiered
-            // speeds and stands within 3/16 tile of him
-            // (`Ped::FollowTargetStateMachine`, `Ped.cpp:9175`).  A
-            // scattered chain flees the player for ever
-            // (`flee_char_on_foot_always_3`) instead.
-            let mut elvis_active = false;
-            if ped.kind == PedKind::Elvis && ped.dead_timer == 0 && ped.health > 0 {
-                if ped.flee_always {
-                    match self.player.as_ref() {
-                        Some(player) if !player.is_dead() => {
-                            ped.state = 4; // the run
-                            ped.angle = angle_between((player.x, player.y), (ped.x, ped.y));
-                            ped.timer = GANG_CHASE_TICKS;
-                            elvis_active = true;
-                        }
-                        _ => ped.flee_always = false,
-                    }
-                } else if !ped.elvis_leader {
-                    if let Some(pred_index) = elvis_pred[ped_index] {
-                        let (tx, ty, tz) = ped_positions[pred_index];
-                        let dist = (ped.x - tx).abs().max((ped.y - ty).abs());
-                        // The ped ahead is on another level (he climbed
-                        // away): no follow this tick.
-                        if (ped.z - tz).abs() < 1.0 {
-                            if dist < ELVIS_STAND_DISTANCE {
-                                ped.state = 7; // stands behind him
-                                ped.timer = GANG_CHASE_TICKS;
-                            } else if ped.timer <= 1 {
-                                // The tiers of the engine (>1/2 run,
-                                // >5/16 brisk, else walk), re-aimed only
-                                // when the behaviour timer runs out, so a
-                                // veer around an obstacle keeps its course
-                                // (like the crew hunt above).
-                                ped.state = if dist > 0.5 {
-                                    4
-                                } else if dist > 5.0 / 16.0 {
-                                    3
-                                } else {
-                                    1
-                                };
-                                ped.angle = angle_between((ped.x, ped.y), (tx, ty));
-                                ped.timer = GANG_CHASE_TICKS;
-                            }
-                            elvis_active = true;
-                        }
-                    }
-                }
-            }
-            // The car thief (`Ped::CarThief_AI`, reG2
-            // `Source/Ped.cpp:2997`): it looks for the nearest car it may
-            // steal (not the player's, not a police car, train or bus,
-            // not wrecked, not moving), walks to it and jacks it - the
-            // steal is done after the walk.
-            let mut thief_active = false;
-            if ped.kind == PedKind::CarThief && ped.health > 0 && ped.dead_timer == 0 {
-                let player_car = self.player.as_ref().and_then(|player| player.car_index());
-                match ped.steal_target {
-                    Some(car_index) => {
-                        let valid = self.parked_cars.get(car_index).is_some_and(|car| {
-                            player_car != Some(car_index)
-                                && is_thief_target(car)
-                                && car_speed(car) < THIEF_ENTER_SPEED
-                        });
-                        if !valid {
-                            ped.steal_target = None;
-                        } else if let Some(car) = self.parked_cars.get(car_index) {
-                            let (cx, cy) = (car.x, car.y);
-                            let distance = ((ped.x - cx).powi(2) + (ped.y - cy).powi(2)).sqrt();
-                            let reach = car.half_w.max(car.half_h) + 0.5;
-                            if distance <= reach {
-                                // At the car: jack it (deferred to after
-                                // the walk).
-                                carjacks.push((ped_index, car_index));
-                                ped.steal_target = None;
-                                thief_active = true;
-                            } else if distance > THIEF_LOSE_RANGE {
-                                ped.steal_target = None;
-                            } else {
-                                // Walk to the car, aiming at it every
-                                // tick and keeping the behaviour timer
-                                // alive so it does not pick a new
-                                // behaviour mid-walk.
-                                ped.state = 4; // the run
-                                ped.angle = angle_between((ped.x, ped.y), (cx, cy));
-                                ped.timer = GANG_CHASE_TICKS;
-                                thief_active = true;
-                            }
-                        }
-                    }
-                    None => {
-                        if let Some(index) = nearest_thief_target(
-                            &self.parked_cars,
-                            player_car,
-                            ped.x,
-                            ped.y,
-                            THIEF_SEEK_RANGE,
-                        ) {
-                            ped.steal_target = Some(index);
-                        }
-                    }
-                }
-            }
-            // The mugger (`Ped::Mugger_AI`, reG2 `Source/Ped.cpp:2908`):
-            // it hunts the player on foot and lands ten punches on him -
-            // every punch takes `MUG_STEAL` dollars and no health
-            // (`Ped::AddScore(-10)`, `Ped.cpp:9573`) - and then flees and
-            // becomes an ordinary pedestrian (the tenth punch passes the
-            // objective, `mMugCount > 9`, `Ped.cpp:9575`).  The mugging is
-            // over when the player is not on foot (in a car, dead or
-            // busted) or out of reach.
-            //
-            // **Rebuild simplifications**: the mugger hunts the player;
-            // the engine's mugger hunts the last ped processed on foot,
-            // any pedestrian (`Ped::GetLastProcessedPedOnFoot`,
-            // `Ped.cpp:2921`).  And the rebuild turns the mugger into a
-            // dummy the moment the tenth punch lands, so it can never mug
-            // again; the engine keeps it a mugger while it waits and
-            // flees, and only retires it to a dummy once it is safe
-            // (`wait_on_foot_26` -> `flee_on_foot_till_safe_1` ->
-            // `SetOccupation(dummy)`, `Ped.cpp:2953`).
-            let mut mugger_active = false;
-            if ped.kind == PedKind::Mugger
-                && ped.health > 0
-                && ped.dead_timer == 0
-                && ped.flee_from.is_none()
-            {
-                let on_foot = self.player.as_ref().is_some_and(|player| {
-                    !player.is_dead() && !player.is_busted() && player.car_index().is_none()
-                });
-                if !on_foot {
-                    ped.mug_count = 0;
-                } else {
-                    let (px, py, pz) = {
-                        let player = self.player.as_ref().expect("the player is there");
-                        (player.x, player.y, player.z)
-                    };
-                    let max_abs = (ped.x - px).abs().max((ped.y - py).abs());
-                    let same_level = (ped.z - pz).abs() < 1.0;
-                    if same_level && max_abs <= MUG_PUNCH_RANGE {
-                        // At arm's reach: the punch.
-                        if ped.fire_timer > 0 {
-                            ped.fire_timer -= 1;
-                        } else {
-                            if let Some(player) = self.player.as_mut() {
-                                player.spend_score(MUG_STEAL);
-                                // The pain shout of the victim
-                                // (`SetVoiceEventIfNotOnFire(7)`,
-                                // `Ped.cpp:1651`).
-                                player.set_voice_event(7);
-                            }
-                            // The bark of the mugger
-                            // (`SetVoiceEventIfNotOnFire(8)`,
-                            // `Ped.cpp:1650`).
-                            ped.set_voice_event(8);
-                            ped.fire_timer = MUG_PUNCH_DELAY;
-                            ped.mug_count += 1;
-                            if ped.mug_count > MUG_PUNCHES - 1 {
-                                // The mugging is complete: the mugger
-                                // flees and becomes an ordinary pedestrian
-                                // (`wait_on_foot_26` ->
-                                // `flee_on_foot_till_safe_1` -> dummy).
-                                ped.kind = PedKind::Dummy;
-                                ped.flee_from = Some((px, py));
-                                ped.threat_flee = true;
-                                ped.mug_count = 0;
-                            }
-                        }
-                        // The mugger stands and punches.
-                        ped.state = 7;
-                        ped.angle = angle_between((ped.x, ped.y), (px, py));
-                        ped.timer = GANG_CHASE_TICKS;
-                        mugger_active = true;
-                    } else if same_level && max_abs <= MUG_SEEK_RANGE {
-                        // Chase the player.
-                        ped.state = 4; // the run
-                        ped.angle = angle_between((ped.x, ped.y), (px, py));
-                        ped.timer = GANG_CHASE_TICKS;
-                        mugger_active = true;
-                    } else {
-                        // Out of reach: the mugging is over.
-                        ped.mug_count = 0;
-                    }
-                }
-            }
-            // Who fights the player: a member of a gang that is angry
-            // about him (`Ped::Occupation_AI` gives the occupation
-            // `armed_gang_member_19` the objective `kill_char_on_foot_20`
-            // when `Ped::IsPedAThreat_465D00` sees the respect of the gang
-            // under [`super::gangs::HOSTILE_RESPECT`]), a fighter the
-            // player hit (`Ped::ReactToAttacker_465B20`), or the walking
-            // cop after a criminal (`Ped::IsPedAThreat_465D00`: the law
-            // engages a player with wanted points or attacking).  The
-            // engine searches in a line of sight
-            // (`threat_search_enum::line_of_sight_1`), so a wall between
-            // the two ends the hunt.
-            let sees_player = self.player.as_ref().is_some_and(|player| {
-                let distance = ((ped.x - player.x).powi(2) + (ped.y - player.y).powi(2)).sqrt();
-                distance <= GANG_ATTACK_RANGE
-                    && (ped.z - player.z).abs() < 1.0
-                    && !shot_hits_wall(
-                        map,
-                        ped.x,
-                        ped.y,
-                        player.x,
-                        player.y,
-                        crate::map::collision_level(ped.z),
-                    )
-            });
-            // The grudge of a fight-back expires when the player is
-            // unseen for `FIGHT_GIVEUP_TICKS` ticks or dead.
-            if ped.fight_back {
-                if sees_player {
-                    ped.fight_back_unseen = 0;
-                } else {
-                    ped.fight_back_unseen += 1;
-                }
-                if ped.fight_back_unseen > FIGHT_GIVEUP_TICKS
-                    || self.player.as_ref().is_some_and(|player| player.is_dead())
-                {
-                    ped.fight_back = false;
-                }
-            }
-            let hostile_gang = ped
-                .gang
-                .as_ref()
-                .is_some_and(|name| hostile.iter().any(|gang| gang == name));
-            // The player is making an armed attack: he attacks while he
-            // holds a gun (`Weapon::CountsAsArmedAttack`, `Weapon.cpp:191`).
-            // A punch is not one - the engine tells the two apart when the
-            // law decides whether the player is a threat
-            // (`Ped::IsPedAThreat_465D00`, `Ped.cpp:6238`).
-            let player_armed_attack = self
+            // A crew ped on foot hunts the criminal: while it hunts
+            // it does not wander.
+            let crew_active = {
+                let player = self.player.as_ref().expect("the player is there");
+                tick_ped_crew_hunt(
+                    ped_index,
+                    ped,
+                    map,
+                    player,
+                    &self.parked_cars,
+                    self.wanted_points,
+                    &mut self.ped_rng,
+                    &mut gang_shots,
+                    &mut crew_board,
+                    &mut pull_out_from,
+                    &mut arrest_front,
+                )
+            };
+            // The Elvis chain follow (a scattered chain flees the
+            // player for ever): while it follows or flees it does not
+            // wander.
+            let elvis_player = self
                 .player
                 .as_ref()
-                .is_some_and(|player| player.attacking && player.weapons.current().is_some());
-            // A cop engages the player when the law does (`Ped.cpp:6241`):
-            // he carries wanted points, he has just committed a crime (the
-            // recent crime timer), or he is making an armed attack.  A cop
-            // the player hit himself chases through `fight_back`; a bare
-            // punch at a civilian that lives does not draw the police.
-            let cop_engaged = ped.kind == PedKind::Cop
-                && (self.wanted_level >= 1 || self.recent_crime > 0 || player_armed_attack);
-            let chasing =
-                !ped.on_fire && (hostile_gang || ped.fight_back || cop_engaged) && sees_player;
-            if chasing {
-                // A cop that runs the criminal down raises the wanted level
-                // to the first star (`Ped::IsPedAThreat_465D00`,
-                // `Ped.cpp:6270`).
-                if ped.kind == PedKind::Cop && self.wanted_level < 1 {
-                    cop_wanted_bump = true;
-                }
-                let player = self.player.as_ref().expect("the player is there");
-                let (px, py, pz) = (player.x, player.y, player.z);
-                ped.state = 4; // the run
-                ped.angle = angle_between((ped.x, ped.y), (px, py));
-                // The ped does not choose a new behaviour while it hunts
-                // (`Ped::set_objective_timer`).
-                ped.timer = GANG_CHASE_TICKS;
-                // At arm's reach the ped punches instead of shooting
-                // (`Ped::Attack_54DD70`): 10 damage, and the player goes
-                // down like a ped that was punched - when its health was
-                // already at 30 or below, or one roll in twenty
-                // (`Ped.cpp:1662`, the rule of the punch).
-                let in_punch_range = (ped.x - px).abs() < PED_HALF_SIZE + 0.1
-                    && (ped.y - py).abs() < PED_HALF_SIZE + 0.1
-                    && pz >= ped.z - 0.5
-                    && pz < ped.z + 1.5;
-                // A cop holds his fire on an unarmed criminal: he runs him
-                // down to arrest him, not shoots him - the engine tells an
-                // armed attack from a punch (`Ped::IsPedAThreat_465D00`).  A
-                // cop fires only when the player fires; gangs and gang
-                // fighters shoot as usual.
-                let cop_may_fire = ped.kind != PedKind::Cop || player_armed_attack;
-                // `Ped::ManageWeapon_46F390`: the ped shoots at the player
-                // when the reload of its weapon is over
-                // (`Weapon::field_2_reload_timer`).
-                if ped.fire_timer > 0 {
-                    ped.fire_timer -= 1;
-                } else if in_punch_range {
-                    let now = self.logic_ticks;
-                    if let Some(player) = self.player.as_mut() {
-                        if !player.is_down()
-                            && !player.is_dead()
-                            && !player.is_jumping()
-                            && player.car_index().is_none()
-                        {
-                            let front = angle_difference(ped.angle, player.angle).abs() > 90.0;
-                            let health_before = player.health();
-                            // The pain shout of the player, rate limited
-                            // (`Ped.cpp:9614`).
-                            player.trigger_voice_event_rate_limited(now);
-                            player.take_damage(10, Some(front));
-                            if !player.is_dead()
-                                && !player.is_down()
-                                && (health_before <= 30 || self.ped_rng.int(20) < 2)
-                            {
-                                player.knock_down(front, PLAYER_LYING_TIME);
-                            }
-                        }
-                    }
-                    ped.fire_timer = GANG_PUNCH_DELAY;
-                } else if let Some(weapon) = ped.weapon.filter(|_| cop_may_fire) {
-                    // `Ped::ApplyAimJitter_46F1E0` with
-                    // `ped_fire_mode::random_shots_0`, the mode of the gang
-                    // members: a shot is skipped now and then, and the aim
-                    // wanders by up to 16 degrees.
-                    let jitter = self.ped_rng.int(5) as i32;
-                    let mut aim = ped.angle;
-                    if jitter == 1 {
-                        aim -= 10.0;
-                    } else if jitter == 2 {
-                        aim += 10.0;
-                    } else if jitter == 3 {
-                        aim -= 16.0;
-                    } else if jitter == 4 {
-                        aim += 16.0;
-                    }
-                    let aim = aim.rem_euclid(360.0);
-                    // The shot of the engine (`Weapon::pull_trigger_5E3670`
-                    // of the weapon of the ped).
-                    let firing = crate::weapons::WeaponType::from_index(weapon)
-                        .and_then(|kind| kind.firing());
-                    match firing {
-                        Some(Firing::Bullets {
-                            model,
-                            muzzle,
-                            reload,
-                            ..
-                        }) => {
-                            let (sin, cos) = aim.to_radians().sin_cos();
-                            gang_shots.push((
-                                crate::weapons::Shot {
-                                    model,
-                                    angle: aim,
-                                    muzzle,
-                                },
-                                ped.x + sin * muzzle,
-                                ped.y + cos * muzzle,
-                                ped.z,
-                            ));
-                            ped.fire_timer = reload as u32;
-                        }
-                        // The throwables leave the hand half a tile above the
-                        // feet (`Weapon::ChuckThrowable_5E34B0`); the engine
-                        // throws them with the strength of a full charge,
-                        // which is what the rebuild does here.
-                        Some(Firing::Thrown { model, grenade }) => {
-                            let charge = crate::weapons::THROW_IN_HAND_CHARGE;
-                            gang_throws.push((
-                                Throw {
-                                    model,
-                                    speed: crate::weapons::throw_speed(
-                                        grenade,
-                                        crate::weapons::throw_strength(charge),
-                                    ),
-                                    fuse: if grenade {
-                                        crate::weapons::throw_fuse(charge)
-                                    } else {
-                                        0
-                                    },
-                                    grenade,
-                                },
-                                ped.x,
-                                ped.y,
-                                ped.z + 0.5,
-                                aim,
-                            ));
-                            ped.fire_timer = GANG_THROW_DELAY;
-                        }
-                        // The electro gun beams at the peds around the
-                        // player; a gang member that carries one hunts the
-                        // player without shooting at him.
-                        _ => {}
-                    }
-                }
-                // The walk below moves the ped: at the run speed, to the
-                // player, and it does not wander while it hunts.
-            } else if ped.fire_timer > 0 {
-                ped.fire_timer -= 1;
-            }
-            // The ped that runs away from a threat (a shot or a hit) or
-            // from the car it was robbed of runs until it is safe again:
-            // a threat flee is safe more than `THREAT_SAFE_DISTANCE`
-            // tiles (Chebyshev) from the threat
-            // (`flee_char_on_foot_till_safe_2`), the car flee at
-            // `PED_FLEE_DISTANCE`.  Then it walks like every other
-            // pedestrian.
-            if let Some((cx, cy)) = ped.flee_from {
-                let safe = if ped.threat_flee {
-                    (ped.x - cx).abs().max((ped.y - cy).abs()) > THREAT_SAFE_DISTANCE
-                } else {
-                    ((ped.x - cx).powi(2) + (ped.y - cy).powi(2)).sqrt() > PED_FLEE_DISTANCE
-                };
-                if safe {
-                    ped.flee_from = None;
-                    ped.threat_flee = false;
-                } else {
-                    ped.state = 4; // the run
-                                   // Run away from the threat - and around whatever stands
-                                   // in the way: the direct way first, then to a side,
-                                   // until a way is open.  The old code re-aimed straight
-                                   // at the threat's opposite every tick and overwrote the
-                                   // veer of the walk below, so a ped with a wall behind it
-                                   // was reset into the wall over and over and jittered on
-                                   // the spot instead of running away.  The candidates stay
-                                   // within a right angle of the way out, so the ped never
-                                   // runs back toward the threat.
-                    let away = angle_between((cx, cy), (ped.x, ped.y));
-                    let step = ped_speed(4);
-                    let mut chosen = away;
-                    for offset in [0.0, 90.0, -90.0, 45.0, -45.0] {
-                        let candidate = away + offset;
-                        let (sin, cos) = candidate.to_radians().sin_cos();
-                        let nx = ped.x + sin * step;
-                        let ny = ped.y + cos * step;
-                        let ahead_x = nx + sin * PED_WALL_PADDING;
-                        let ahead_y = ny + cos * PED_WALL_PADDING;
-                        let open = !map.wall_blocks_move(ped.x, ped.y, ahead_x, ahead_y, ped.z)
-                            && cars_block_move_index(&self.parked_cars, nx, ny, ped.z).is_none();
-                        if open {
-                            chosen = candidate;
-                            break;
-                        }
-                    }
-                    ped.angle = chosen;
-                    // The fleeing ped does not choose a new behaviour while
-                    // it runs away.
-                    ped.timer = PED_FLEE_TICKS;
-                }
-            }
-            if ped.timer > 0 {
-                ped.timer -= 1;
-            }
-            if ped.timer == 0 && !repelled {
-                ped_choose_behavior(ped, &mut self.ped_rng);
-            }
-            if ped.state == 7 && !repelled {
-                continue;
-            }
-            // `Char::ApplyRandomRotationJitter_54C6C0`: one tick in 32 turns
-            // the ped by up to 45 degrees, which makes it wander instead of
-            // walking in a straight line.  The jitter alternates direction so
-            // the ped does not spiral off in one direction.  A ped that
-            // hunts the player walks straight at him, and a ped that runs
-            // away keeps its way out (the engine's flee pathfinds, it does
-            // not wander).
-            if !repelled
-                && !chasing
-                && !crew_active
-                && !elvis_active
-                && !thief_active
-                && !mugger_active
-                && ped.flee_from.is_none()
-                && self.ped_rng.int(32) > 22
-            {
-                let mut jitter = (self.ped_rng.int(16) as f32 - 8.0) * 45.0 / 8.0;
-                if jitter != 0.0 && jitter * ped.jitter > 0.0 {
-                    jitter = -jitter;
-                }
-                ped.jitter = jitter;
-                ped.angle = (ped.angle + jitter).rem_euclid(360.0);
-            }
-            // The repulsion replaces the ped's own movement: it walks at the
-            // repulsion speed in the repulsion direction.
-            let step = if repelled {
-                PED_REPULSION_SPEED
-            } else {
-                ped_speed(ped.state)
-            };
-            let move_angle = if repelled {
-                ped.repulsion_angle
-            } else {
-                ped.angle
-            };
-            let (sin, cos) = move_angle.to_radians().sin_cos();
-            let nx = ped.x + sin * step;
-            let ny = ped.y + cos * step;
-            // `Char::UpdateWalking_54C7E0`: the front of the ped
-            // (`PED_WALL_PADDING` ahead of the place it walks to) decides
-            // whether the tile ahead may be entered, so the body of the
-            // ped stays out of the walls - the same check as
-            // `ped_can_walk`.
-            let ahead_x = nx + sin * PED_WALL_PADDING;
-            let ahead_y = ny + cos * PED_WALL_PADDING;
-            if map.wall_blocks_move(ped.x, ped.y, ahead_x, ahead_y, ped.z)
-                || cars_block_move_index(&self.parked_cars, nx, ny, ped.z).is_some()
-            {
-                if repelled {
-                    // The engine does not veer while it is pushed.
-                    continue;
-                }
-                // Blocked by a wall or a parked car: veer to a free side
-                // (`Char_B4_state::Veer_Right_From_Wall_8` and its left
-                // counterpart turn the ped by a quarter circle).
-                let turn = if self.ped_rng.int(2) == 0 {
-                    90.0
-                } else {
-                    -90.0
-                };
-                ped.angle = (ped.angle + turn).rem_euclid(360.0);
-                ped.timer = ped.timer.min(30);
-                continue;
-            }
-            // Blocked by another ped?  The engine pushes that ped away
-            // (`Char::HandlePedCollision_548BD0`), so the moving ped can
-            // take its place.
-            if let Some(blocking_index) =
-                ped_blocks_move_index(&ped_positions, Some(ped_index), nx, ny, ped.z)
-            {
-                // The other ped is pushed away from the mover, with the
-                // engine's 16° turn (`TurnBy16Deg_548BD0`).
-                let (bx, by, _) = ped_positions[blocking_index];
-                let angle = angle_between((bx, by), (ped.x, ped.y)) + 180.0 + 16.0;
-                pushes.push((blocking_index, angle.rem_euclid(360.0)));
-            }
-            // The ped walks into the player?  `Char::HandlePedCollision_548BD0`
-            // (the dummy's side of the collision): a moving player makes the
-            // ped slow down to a crawl, a standing one makes it turn away
-            // from him (`ped_type::dummy_3` against `player_2`,
-            // `char.cpp:2084`: the rotation is the angle from the player
-            // to the ped).
-            if let Some(player) = self.player.as_ref() {
-                if (nx - player.x).abs() < PED_HALF_SIZE
-                    && (ny - player.y).abs() < PED_HALF_SIZE
-                    && player.z >= ped.z
-                    && player.z < ped.z + 1.0
-                {
-                    // An Elvis that bumps into the player
-                    // (`CollideWithElvis` voice event 22, `char.cpp:1911`).
-                    if ped.kind == PedKind::Elvis {
-                        ped.set_voice_event(22);
-                    }
-                    if player.speed > 0.0 {
-                        // The ped slows down to a crawl.
-                        let slow = 1.0 / 128.0;
-                        let (sin, cos) = move_angle.to_radians().sin_cos();
-                        ped.x += sin * slow;
-                        ped.y += cos * slow;
-                        continue;
-                    }
-                    // The ped turns away from the player, so it walks out
-                    // of his frame again (issue #8: turning towards him
-                    // paced the ped back and forth inside the hitbox for
-                    // ever, because every tick in the frame re-aimed it
-                    // at the centre).
-                    ped.angle = angle_between((player.x, player.y), (ped.x, ped.y));
-                }
-            }
-            // Whether the ped is currently on pavement.  If not, allow
-            // walking onto any surface so the ped can navigate back to
-            // pavement after being pushed onto grass or roads.
-            let allow_escape = !is_on_pavement(map, ped.x, ped.y, ped.z);
-            if let Some(z) = ped_ground(map, nx, ny, ped.z, allow_escape) {
-                ped.x = nx;
-                ped.y = ny;
-                ped.z = z;
-                if repelled {
-                    // The engine turns the ped to the repulsion direction
-                    // while it is pushed and restores the facing after it.
-                    ped.angle = move_angle;
-                }
-            } else {
-                // No ground at the destination: veer.
-                let turn = if self.ped_rng.int(2) == 0 {
-                    90.0
-                } else {
-                    -90.0
-                };
-                ped.angle = (ped.angle + turn).rem_euclid(360.0);
-                ped.timer = ped.timer.min(30);
-            }
+                .and_then(|player| (!player.is_dead()).then_some((player.x, player.y)));
+            let elvis_active =
+                tick_ped_elvis_follow(ped, ped_index, &elvis_pred, &ped_positions, elvis_player);
+            // The car thief walks to its car and jacks it (after the
+            // walk).
+            let player_car = self.player.as_ref().and_then(|player| player.car_index());
+            let thief_active =
+                tick_ped_car_thief(ped_index, ped, &self.parked_cars, player_car, &mut carjacks);
+            // The mugger hunts the player on foot.
+            let mugger_active =
+                tick_ped_mugger(ped, self.player.as_mut().expect("the player is there"));
+            // Who fights the player, and the fight.
+            let chasing = tick_ped_chase_player(
+                ped,
+                map,
+                self.player.as_mut().expect("the player is there"),
+                &hostile,
+                self.wanted_level,
+                self.recent_crime,
+                self.logic_ticks,
+                &mut self.ped_rng,
+                &mut gang_shots,
+                &mut gang_throws,
+                &mut cop_wanted_bump,
+            );
+            // The flee of a threat (or of the robbed car) until safe.
+            tick_ped_flee(ped, map, &self.parked_cars);
+            // The behaviour timer, the wander jitter and the walk.
+            move_ped(
+                ped_index,
+                ped,
+                map,
+                &self.parked_cars,
+                &ped_positions,
+                &mut pushes,
+                self.player.as_ref(),
+                &mut self.ped_rng,
+                repelled,
+                ActiveBehaviours {
+                    chasing,
+                    crew: crew_active,
+                    elvis: elvis_active,
+                    thief: thief_active,
+                    mugger: mugger_active,
+                },
+            );
         }
 
         // Apply the deferred repulses now that the movement loop has ended.
