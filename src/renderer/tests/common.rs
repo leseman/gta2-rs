@@ -427,6 +427,72 @@ pub(super) fn walkable_flat_map_quiet() -> GmpMap {
     map
 }
 
+/// A map with pavement in the north (y < 128) and field in the south
+/// (y >= 128), both flat at the same height (a ped stands at z = 2.0), for
+/// the tests of the walk back to the pavement.
+///
+/// The north is pavement (`is_on_pavement` is true there), the south is
+/// field (false).  A ped on the field can walk on it (the escape) and
+/// heads back to the nearest pavement; a fleeing ped on the pavement can
+/// run onto the field to get away.  No ambient peds spawn (ped_density 0).
+pub(super) fn pavement_field_map() -> GmpMap {
+    use crate::map::Column;
+    let flat = |slope_type: u8| BlockInfo {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+        lid: 5,
+        arrows: 0,
+        slope_type,
+    };
+    let mut base = vec![[0u16; 256]; 256];
+    let mut columns: Vec<Option<Column>> = vec![None; 256 * 256];
+    for y in 0..256i32 {
+        for x in 0..256i32 {
+            // North (y < 128): pavement (block 1); south: field (block 2).
+            let id: u16 = if y < 128 { 1 } else { 2 };
+            base[y as usize][x as usize] = 1; // has a column
+            columns[y as usize * 256 + x as usize] = Some(Column {
+                height: 2,
+                offset: 1,
+                block_ids: vec![id],
+            });
+        }
+    }
+    GmpMap {
+        base,
+        columns,
+        blocks: vec![
+            BlockInfo {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 0,
+                lid: 0,
+                arrows: 0,
+                slope_type: 0,
+            }, // block 0 = air (never referenced)
+            flat(0x02), // block 1 = pavement
+            flat(0x03), // block 2 = field
+        ],
+        lights: Vec::new(),
+        tile_animations: Vec::new(),
+        map_objects: Vec::new(),
+        zones: Vec::new(),
+        zone_info_indices: vec![0; 256 * 256],
+        zone_infos: vec![crate::map::ZoneInfo {
+            ped_density: 0,
+            mugger_ratio: 0,
+            car_thief_ratio: 0,
+            elvis_ratio: 0,
+            gang_char_ratio: 0,
+            police_ped_ratio: 0,
+            ..Default::default()
+        }],
+    }
+}
+
 pub(super) fn bare_renderer() -> MapRenderer {
     let sty_file = Arc::new(StyFile {
         version: 0,

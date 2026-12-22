@@ -1991,6 +1991,40 @@ pub(super) fn tick_ped_flee(ped: &mut Ped, map: &GmpMap, parked_cars: &[ParkedCa
     ped.timer = PED_FLEE_TICKS;
 }
 
+/// The way to the nearest pavement within `radius` tiles of the ped, for a
+/// ped that stands off the pavement and heads back to it; `None` when there
+/// is no pavement in reach (the ped keeps wandering).
+///
+/// A ped that ran onto a road or a field to escape a car or a shot (the
+/// flee of [`move_ped`] lets it leave the pavement) walks back to the
+/// nearest pavement once the danger is gone, instead of wandering at
+/// random on the road.  The scan checks the centre of every tile in the
+/// square at the ped's own height, so on a slope it finds the pavement at
+/// the ped's level.
+fn nearest_pavement_angle(ped: &Ped, map: &GmpMap, radius: i32) -> Option<f32> {
+    let px = ped.x.floor() as i32;
+    let py = ped.y.floor() as i32;
+    let mut best: Option<(i32, f32, f32)> = None;
+    for dy in -radius..=radius {
+        for dx in -radius..=radius {
+            let (tx, ty) = (px + dx, py + dy);
+            if !(0..256).contains(&tx) || !(0..256).contains(&ty) {
+                continue;
+            }
+            let (cx, cy) = (tx as f32 + 0.5, ty as f32 + 0.5);
+            if !is_on_pavement(map, cx, cy, ped.z) {
+                continue;
+            }
+            let dist = dx * dx + dy * dy;
+            if best.is_none_or(|(b, _, _)| dist < b) {
+                best = Some((dist, cx, cy));
+            }
+        }
+    }
+    let (_, x, y) = best?;
+    Some(angle_between((ped.x, ped.y), (x, y)))
+}
+
 /// One tick of a crew ped on foot hunting the criminal
 /// (`objectives_enum::kill_char_on_foot_20`): he runs at the player,
 /// shoots at him (`Ped::ManageWeapon_46F390`, the line of sight) and
@@ -2460,6 +2494,10 @@ pub(super) struct ActiveBehaviours {
     pub(super) thief: bool,
     /// The mugger of [`tick_ped_mugger`].
     pub(super) mugger: bool,
+    /// The walk back to the pavement of a ped that ran onto the road or a
+    /// field to escape: it walks straight at the pavement instead of
+    /// wandering (the rotation jitter of the walk).
+    pub(super) returning: bool,
 }
 
 /// The tail of the ped tick: the behaviour timer, the random rotation
@@ -2499,6 +2537,7 @@ pub(super) fn move_ped(
         && !actives.elvis
         && !actives.thief
         && !actives.mugger
+        && !actives.returning
         && ped.flee_from.is_none()
         && rng.int(32) > 22
     {
@@ -2588,10 +2627,13 @@ pub(super) fn move_ped(
             ped.angle = angle_between((player.x, player.y), (ped.x, ped.y));
         }
     }
-    // Whether the ped is currently on pavement.  If not, allow walking
-    // onto any surface so the ped can navigate back to pavement after
-    // being pushed onto grass or roads.
-    let allow_escape = !is_on_pavement(map, ped.x, ped.y, ped.z);
+    // Whether the ped may walk onto any surface instead of only the
+    // pavement.  A ped that is not on the pavement (pushed onto grass or
+    // a road) may navigate back to it, and a fleeing ped may run off the
+    // pavement to escape: a car that drives onto the pavement blocks it,
+    // and a ped that could only ever step on the pavement would be stuck
+    // against the car, jittering in place instead of running away.
+    let allow_escape = !is_on_pavement(map, ped.x, ped.y, ped.z) || ped.flee_from.is_some();
     if let Some(z) = ped_ground(map, nx, ny, ped.z, allow_escape) {
         ped.x = nx;
         ped.y = ny;
@@ -3554,6 +3596,26 @@ impl MapRenderer {
             );
             // The flee of a threat (or of the robbed car) until safe.
             tick_ped_flee(ped, map, &self.parked_cars);
+            // A ped that stands off the pavement - it ran there to escape a
+            // car or a shot - heads back to the nearest pavement once the
+            // danger is gone, instead of wandering at random on the road.
+            // It walks straight at it (no wander jitter) until it is back.
+            let mut returning = false;
+            if ped.flee_from.is_none()
+                && !crew_active
+                && !elvis_active
+                && !thief_active
+                && !mugger_active
+                && !chasing
+                && !is_on_pavement(map, ped.x, ped.y, ped.z)
+            {
+                if let Some(angle) = nearest_pavement_angle(ped, map, 5) {
+                    ped.angle = angle;
+                    ped.state = 1; // walk
+                    ped.timer = PED_FLEE_TICKS; // hold the walk until it arrives
+                    returning = true;
+                }
+            }
             // The behaviour timer, the wander jitter and the walk.
             move_ped(
                 ped_index,
@@ -3571,6 +3633,7 @@ impl MapRenderer {
                     elvis: elvis_active,
                     thief: thief_active,
                     mugger: mugger_active,
+                    returning,
                 },
             );
         }

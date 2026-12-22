@@ -3,10 +3,10 @@
 use super::common::*;
 use crate::renderer::mesh::sprite_world_corners;
 use crate::renderer::peds::{
-    angle_between, cars_block_move_index, kill_score, ped_blocks_move_index, ped_ground,
-    set_ped_repulsion, victim_class, Corpse, DummyLook, KillCause, Ped, PedDeath, PedKind, PedRng,
-    PedSpriteSet, VictimClass, ELVIS_FOLLOWERS, ELVIS_FOLLOW_OFFSET, PED_BODY_TIME,
-    PED_GRAPHIC_CHARACTER, PED_GRAPHIC_CIVILIAN, PED_GRAPHIC_COP, PED_LYING_TIME,
+    angle_between, cars_block_move_index, is_on_pavement, kill_score, ped_blocks_move_index,
+    ped_ground, set_ped_repulsion, victim_class, Corpse, DummyLook, KillCause, Ped, PedDeath,
+    PedKind, PedRng, PedSpriteSet, VictimClass, ELVIS_FOLLOWERS, ELVIS_FOLLOW_OFFSET,
+    PED_BODY_TIME, PED_GRAPHIC_CHARACTER, PED_GRAPHIC_CIVILIAN, PED_GRAPHIC_COP, PED_LYING_TIME,
     PED_OFFSCREEN_DESPAWN, PED_REMAP_ELVIS, PED_REMAP_MUGGER, PED_REMAP_NAKED, PED_REPULSION_SPEED,
     PED_REPULSION_TIME,
 };
@@ -2229,6 +2229,74 @@ fn a_panicking_ped_runs_around_a_car() {
         aside > 0.3,
         "the ped ran around the car (it moved {aside:.2} aside) instead of \
          jittering on the spot against it"
+    );
+}
+
+/// A fleeing ped can leave the pavement: a car (or a shot) on the
+/// pavement blocks it, and a ped that could only ever step on the
+/// pavement would be stuck against it, jittering in place.  The flee
+/// lets it run out onto the field to get away.
+#[test]
+fn a_fleeing_ped_can_leave_the_pavement() {
+    let map = pavement_field_map(); // pavement north, field south
+    let mut renderer = test_renderer();
+    // The player stands beside the action (on the pavement) to keep the
+    // ped on screen.
+    renderer.set_player(131.0, 127.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A ped on the pavement near the border, fleeing a threat to its
+    // north: it runs south, towards the field.
+    let mut ped = test_ped(128.5, 127.0, 2.0, 0.0);
+    ped.flee_from = Some((128.5, 124.0));
+    ped.threat_flee = true;
+    renderer.peds.push(ped);
+    assert!(
+        is_on_pavement(&map, 128.5, 127.0, 2.0),
+        "the ped starts on the pavement"
+    );
+
+    for _ in 0..30 {
+        renderer.tick_peds(&map);
+        assert!(!renderer.peds.is_empty(), "the ped was not despawned");
+    }
+    let ped = &renderer.peds[0];
+    assert!(
+        !is_on_pavement(&map, ped.x, ped.y, ped.z),
+        "the fleeing ped escaped the pavement onto the field: it is at \
+         ({:.1}, {:.1})",
+        ped.x,
+        ped.y
+    );
+}
+
+/// A ped that stands off the pavement - it ran there to escape a car or a
+/// shot - walks back to the nearest pavement once the danger is gone,
+/// instead of wandering at random on the field.
+#[test]
+fn a_ped_off_the_pavement_walks_back_to_it() {
+    let map = pavement_field_map(); // pavement north, field south
+    let mut renderer = test_renderer();
+    // The player stands beside the ped (on the field) to keep it on
+    // screen; the ped is south, on the field, with the pavement to its
+    // north.
+    renderer.set_player(131.0, 130.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 130.0, 2.0, 0.0));
+    assert!(
+        !is_on_pavement(&map, 128.5, 130.0, 2.0),
+        "the ped starts on the field"
+    );
+
+    let y0 = renderer.peds[0].y;
+    for _ in 0..30 {
+        renderer.tick_peds(&map);
+        assert!(!renderer.peds.is_empty(), "the ped was not despawned");
+    }
+    let ped = &renderer.peds[0];
+    assert!(
+        ped.y < y0 - 0.2,
+        "the ped walked back towards the pavement: y {y0} -> {:.2}",
+        ped.y
     );
 }
 
