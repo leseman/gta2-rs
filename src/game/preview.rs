@@ -93,7 +93,7 @@ impl Pictures<'_> {
         let height = image.height();
         let x = (u * width as f32).floor().clamp(0.0, width as f32 - 1.0) as usize;
         let y = (v * height as f32).floor().clamp(0.0, height as f32 - 1.0) as usize;
-        let pixel = image.pixels[y * width + x];
+        let pixel = image.pixels()[y * width + x];
         [
             pixel[0] as f32 / 255.0,
             pixel[1] as f32 / 255.0,

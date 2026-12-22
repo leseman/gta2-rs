@@ -1017,7 +1017,7 @@ fn loading_an_area_builds_its_map() {
     // The map of Downtown has water in it.
     let water = area_map
         .image()
-        .pixels
+        .pixels()
         .iter()
         .filter(|pixel| **pixel == egui::Color32::from_rgb(24, 52, 120))
         .count();

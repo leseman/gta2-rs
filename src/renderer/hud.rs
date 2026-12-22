@@ -198,7 +198,7 @@ impl MapRenderer {
         let icon = weapon
             .as_ref()
             .and_then(|(kind, _)| self.weapon_icon(*kind, ui.ctx()));
-        let icon_size = icon.as_ref().map_or([0, 0], |texture| texture.size());
+        let icon_size = icon.as_ref().map_or([0, 0], |texture| texture.resolution());
         let layout = hud_layout(screen, icon_size);
         let right = layout.right;
         let top = layout.top;

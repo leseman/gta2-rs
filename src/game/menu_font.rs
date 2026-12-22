@@ -111,7 +111,14 @@ pub(super) const MENU_BOTTOM_SPACE: f32 = 40.0;
 pub(super) const MENU_SIDE_MARGIN: f32 = 12.0;
 
 /// The smallest size the menu font is scaled down to.
-pub(super) const MENU_MIN_FONT_SCALE: f32 = 0.5;
+///
+/// The floor keeps the menu text readable; the auto-fit of
+/// [`menu_font_scale`](crate::game::menu) never scales below it.  It is
+/// low enough for the densest menu - the control settings, with its
+/// eleven bindings, two hint lines and the title - to fit into the
+/// 640x480 design space: that menu's auto-fit wants ~0.39, and the last
+/// rows of it would run off the window if the font were held at 0.5.
+pub(super) const MENU_MIN_FONT_SCALE: f32 = 0.45;
 
 /// The space a question of a dialog takes, with the space below it.
 ///

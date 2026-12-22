@@ -973,7 +973,7 @@ impl eframe::App for GameApp {
                     // The movie fills the window, keeping its aspect ratio: a
                     // resized (e.g. maximised) window makes it bigger.
                     let available = ui.available_rect_before_wrap();
-                    let size = movie_display_size(tex.size_vec2(), available.size());
+                    let size = movie_display_size(tex.resolution_vec2(), available.size());
                     let rect = egui::Rect::from_center_size(available.center(), size);
                     // The bars around the movie are black.
                     ui.painter_at(available)

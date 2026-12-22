@@ -339,7 +339,7 @@ pub(super) fn texture_names(
 /// The brightest pixel of a texture, ignoring the transparent ones.
 pub(super) fn brightest_pixel(image: &egui::ColorImage) -> Option<[u8; 4]> {
     image
-        .pixels
+        .pixels()
         .iter()
         .filter(|pixel| pixel[3] != 0)
         .max_by_key(|pixel| pixel[0].max(pixel[1]).max(pixel[2]))

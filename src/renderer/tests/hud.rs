@@ -303,7 +303,7 @@ fn the_invisible_player_is_drawn_grey() {
         let pictures = frame_pictures(&output);
         pictures
             .values()
-            .find(|image| image.size == [18, 16])
+            .find(|image| image.resolution() == [18, 16])
             .cloned()
             .expect("the texture of the player")
     };
@@ -312,7 +312,7 @@ fn the_invisible_player_is_drawn_grey() {
     let mut output = output;
     output.textures_delta.clear();
 
-    for pixel in texture.pixels.iter() {
+    for pixel in texture.pixels().iter() {
         assert_eq!(pixel[0], pixel[1], "the pixel is grey: {pixel:?}");
         assert_eq!(pixel[1], pixel[2], "the pixel is grey: {pixel:?}");
     }

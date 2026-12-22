@@ -1099,7 +1099,7 @@ pub(super) fn uploaded_pictures(output: &mut egui::FullOutput) -> Vec<Vec<egui::
         .values()
         .flat_map(|deltas| deltas.iter())
         .map(|delta| match &delta.image {
-            egui::ImageData::Color(image) => image.pixels.clone(),
+            egui::ImageData::Color(image) => image.pixels().to_vec(),
         })
         .collect();
     output.textures_delta.clear();

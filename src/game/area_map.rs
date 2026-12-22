@@ -460,7 +460,7 @@ mod tests {
             zone_infos: Vec::new(),
         };
         let area_map = AreaMap::build(&map, &[], &TileGroups::default(), MapStyle::Surfaces);
-        let pixel = area_map.image().pixels[0];
+        let pixel = area_map.image().pixels()[0];
         assert_eq!(pixel, egui::Color32::BLACK, "the cell is not black");
     }
 
