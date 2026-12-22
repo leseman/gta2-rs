@@ -2414,6 +2414,128 @@ fn a_cop_ignores_an_unknown_player() {
     );
 }
 
+/// A bare punch at a civilian does not draw the police: the engine tells
+/// the punch from an armed attack when the law decides whether the player
+/// is a threat (`Ped::IsPedAThreat_465D00`, `Ped.cpp:6238`, with
+/// `Weapon::CountsAsArmedAttack`, `Weapon.cpp:191`).  The player swings
+/// his fists at a passer-by; the cop in sight stays where he is and the
+/// wanted level stays at zero.
+#[test]
+fn a_cop_ignores_a_punch_at_a_civilian() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // The player swings his fists - he attacks, but he has no weapon.
+    renderer.player_mut().expect("player").attacking = true;
+    // A civilian right in front of him and a cop in sight of the pair.
+    let civilian = test_ped(128.5, 129.0, 2.0, 0.0);
+    renderer.peds.push(civilian);
+    let mut cop = test_ped(128.5, 132.0, 2.0, 0.0);
+    cop.kind = PedKind::Cop;
+    cop.weapon = Some(crate::weapons::WeaponType::Pistol.index());
+    renderer.peds.push(cop);
+
+    // The punch lands on the civilian.
+    assert!(renderer.apply_player_punch(128.5, 129.0, 2.0));
+
+    for _ in 0..20 {
+        renderer.tick_peds(&map);
+    }
+    // The cop is the only one who could raise the wanted level here (the
+    // punch itself is no crime), and he raises it only by engaging - so a
+    // wanted level of zero says he left the puncher alone.
+    assert_eq!(
+        renderer.wanted_level, 0,
+        "the punch draws no police: the cop does not engage, so no wanted \
+         level rises"
+    );
+    let cop = renderer
+        .peds
+        .iter()
+        .find(|ped| ped.kind == PedKind::Cop)
+        .expect("the cop is still around");
+    // A bare punch is not an armed attack, so the cop stays on his beat
+    // instead of running the puncher down (state 4 is the hunt).
+    assert_ne!(
+        cop.state, 4,
+        "the cop does not hunt the puncher: a bare punch is not an armed \
+         attack"
+    );
+}
+
+/// Gunfire is an armed attack (`Weapon::CountsAsArmedAttack`,
+/// `Weapon.cpp:191`): the cop in sight engages the shooter and raises the
+/// wanted level to the first star (`Ped::IsPedAThreat_465D00`,
+/// `Ped.cpp:6270`).
+#[test]
+fn gunfire_draws_the_cop_and_raises_the_wanted_level() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // The player fires his pistol: the weapon is in his hands and he
+    // attacks (the pickup of `PlayerWeapons::add_weapon_with_ammo` puts
+    // the gun in the hands when he had no ammo at all).
+    renderer
+        .player_mut()
+        .expect("player")
+        .weapons
+        .add_weapon_with_ammo(crate::weapons::WeaponType::Pistol, 5);
+    renderer.player_mut().expect("player").attacking = true;
+    // A cop in sight.
+    let mut cop = test_ped(128.5, 132.0, 2.0, 0.0);
+    cop.kind = PedKind::Cop;
+    cop.weapon = Some(crate::weapons::WeaponType::Pistol.index());
+    renderer.peds.push(cop);
+
+    assert_eq!(renderer.wanted_level, 0, "the player starts clean");
+    renderer.tick_peds(&map);
+    assert_eq!(
+        renderer.wanted_level, 1,
+        "the cop's engagement raises the wanted level to the first star"
+    );
+}
+
+/// A cop runs an unarmed criminal down to arrest him, not to shoot him:
+/// the engine tells the armed attack from the punch
+/// (`Ped::IsPedAThreat_465D00`).  The engaged cop closes in on the
+/// wanted player but never fires a shot while the player carries no gun.
+#[test]
+fn an_armed_cop_holds_fire_on_an_unarmed_player() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // The player is wanted but unarmed and he does not fire.
+    renderer.set_wanted_level(1);
+    // A cop with a pistol in sight, out of punch range.
+    let mut cop = test_ped(128.5, 133.0, 2.0, 0.0);
+    cop.kind = PedKind::Cop;
+    cop.weapon = Some(crate::weapons::WeaponType::Pistol.index());
+    renderer.peds.push(cop);
+
+    let start = (renderer.peds[0].x, renderer.peds[0].y);
+    for _ in 0..10 {
+        renderer.tick_peds(&map);
+        // The cop stays out of punch range, so the only thing that could
+        // set his fire timer is a shot: it stays at zero, he holds fire.
+        assert_eq!(
+            renderer.peds[0].fire_timer, 0,
+            "the cop does not shoot the unarmed player"
+        );
+    }
+    // The cop engaged: he closed in on the criminal - he just holds fire.
+    let cop = &renderer.peds[0];
+    let start_dist = ((start.0 - 128.5).powi(2) + (start.1 - 128.5).powi(2)).sqrt();
+    let end_dist = ((cop.x - 128.5).powi(2) + (cop.y - 128.5).powi(2)).sqrt();
+    assert!(
+        end_dist < start_dist,
+        "the cop closed in on the criminal (he just holds his fire): \
+         {start_dist} -> {end_dist}"
+    );
+}
+
 /// The fight-back expires when the player is unseen for
 /// `FIGHT_GIVEUP_TICKS` ticks (`Ped::mTargetUnseenCounter`).
 #[test]

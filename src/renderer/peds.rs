@@ -1981,6 +1981,10 @@ impl MapRenderer {
         let mut crew_board: Vec<usize> = Vec::new();
         let mut pull_out_from: Option<usize> = None;
         let mut arrest_front: Option<bool> = None;
+        // A cop that runs the criminal down raises the wanted level to the
+        // first star (`Ped::IsPedAThreat_465D00`, `Ped.cpp:6270`): done
+        // after the walk, because it borrows the whole renderer.
+        let mut cop_wanted_bump = false;
         // An Elvis killed by the player scatters the chain
         // (`PedGroup::DisbandGroupDueToAttack`): done after the walk.
         let mut scatter_elvis = false;
@@ -2729,12 +2733,30 @@ impl MapRenderer {
                 .gang
                 .as_ref()
                 .is_some_and(|name| hostile.iter().any(|gang| gang == name));
-            let cop_engaged = ped.kind == PedKind::Cop
-                && (self.wanted_level >= 1
-                    || self.player.as_ref().is_some_and(|player| player.attacking));
+            // The player is making an armed attack: he attacks while he
+            // holds a gun (`Weapon::CountsAsArmedAttack`, `Weapon.cpp:191`).
+            // A punch is not one - the engine tells the two apart when the
+            // law decides whether the player is a threat
+            // (`Ped::IsPedAThreat_465D00`, `Ped.cpp:6238`).
+            let player_armed_attack = self
+                .player
+                .as_ref()
+                .is_some_and(|player| player.attacking && player.weapons.current().is_some());
+            // A cop engages the player when the law does (`Ped.cpp:6241`):
+            // he carries wanted points, or he is making an armed attack.  A
+            // cop the player hit himself chases through `fight_back`; a bare
+            // punch at a civilian does not draw the police.
+            let cop_engaged =
+                ped.kind == PedKind::Cop && (self.wanted_level >= 1 || player_armed_attack);
             let chasing =
                 !ped.on_fire && (hostile_gang || ped.fight_back || cop_engaged) && sees_player;
             if chasing {
+                // A cop that runs the criminal down raises the wanted level
+                // to the first star (`Ped::IsPedAThreat_465D00`,
+                // `Ped.cpp:6270`).
+                if ped.kind == PedKind::Cop && self.wanted_level < 1 {
+                    cop_wanted_bump = true;
+                }
                 let player = self.player.as_ref().expect("the player is there");
                 let (px, py, pz) = (player.x, player.y, player.z);
                 ped.state = 4; // the run
@@ -2751,6 +2773,12 @@ impl MapRenderer {
                     && (ped.y - py).abs() < PED_HALF_SIZE + 0.1
                     && pz >= ped.z - 0.5
                     && pz < ped.z + 1.5;
+                // A cop holds his fire on an unarmed criminal: he runs him
+                // down to arrest him, not shoots him - the engine tells an
+                // armed attack from a punch (`Ped::IsPedAThreat_465D00`).  A
+                // cop fires only when the player fires; gangs and gang
+                // fighters shoot as usual.
+                let cop_may_fire = ped.kind != PedKind::Cop || player_armed_attack;
                 // `Ped::ManageWeapon_46F390`: the ped shoots at the player
                 // when the reload of its weapon is over
                 // (`Weapon::field_2_reload_timer`).
@@ -2779,7 +2807,7 @@ impl MapRenderer {
                         }
                     }
                     ped.fire_timer = GANG_PUNCH_DELAY;
-                } else if let Some(weapon) = ped.weapon {
+                } else if let Some(weapon) = ped.weapon.filter(|_| cop_may_fire) {
                     // `Ped::ApplyAimJitter_46F1E0` with
                     // `ped_fire_mode::random_shots_0`, the mode of the gang
                     // members: a shot is skipped now and then, and the aim
@@ -3151,6 +3179,11 @@ impl MapRenderer {
         }
         if let Some(front) = arrest_front {
             self.bust_player(front);
+        }
+        // A cop that engaged the criminal below the first star raises the
+        // wanted level to it (`Ped::IsPedAThreat_465D00`, `Ped.cpp:6270`).
+        if cop_wanted_bump {
+            self.raise_wanted_to_first_star();
         }
 
         // `Ped::StateMachineTick_4626B0`: a dummy that stays off screen for
