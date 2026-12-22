@@ -772,6 +772,15 @@ impl GameApp {
         }
     }
 
+    /// Apply the current field-of-view setting to the renderer: the cap of
+    /// the automatic field of view, in multiples of the classic 640-wide
+    /// view (the setting is stored in tenths).
+    pub(super) fn apply_field_of_view(&mut self) {
+        if let Some(renderer) = self.map_renderer.as_mut() {
+            renderer.set_field_of_view(self.settings.field_of_view as f32 / 10.0);
+        }
+    }
+
     /// Check whether the manager signaled a settings reload (SIGUSR1) and, if
     /// so, re-read the settings file and GXT. Returns true if reloaded.
     pub(super) fn maybe_reload_settings(&mut self) -> bool {

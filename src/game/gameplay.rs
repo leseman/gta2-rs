@@ -577,6 +577,8 @@ impl GameApp {
                     // Set initial brightness from settings.
                     if let Some(renderer) = self.map_renderer.as_mut() {
                         renderer.brightness = 0.5 + (self.settings.gamma as f32 / 30.0) * 0.5;
+                        // The field-of-view cap from the Display Setup setting.
+                        renderer.set_field_of_view(self.settings.field_of_view as f32 / 10.0);
                         // The cheat codes stay on when the player goes to
                         // another area.
                         renderer.set_dummy_look(self.cheats.dummy_look());

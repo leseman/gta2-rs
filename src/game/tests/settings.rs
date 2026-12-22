@@ -631,6 +631,7 @@ fn settings_roundtrip_through_toml() {
     let mut s = Settings::load(Path::new("/nonexistent/gta2.toml"));
     s.language = 'f';
     s.gamma = 17;
+    s.field_of_view = 30;
     s.cd_vol = 40;
     s.sfx_vol = 90;
     s.lighting_mode = LightingMode::Dusk;
@@ -641,6 +642,7 @@ fn settings_roundtrip_through_toml() {
     let loaded = Settings::load(&path);
     assert_eq!(loaded.language, 'f');
     assert_eq!(loaded.gamma, 17);
+    assert_eq!(loaded.field_of_view, 30);
     assert_eq!(loaded.cd_vol, 40);
     assert_eq!(loaded.sfx_vol, 90);
     assert_eq!(loaded.lighting_mode, LightingMode::Dusk);
@@ -712,6 +714,20 @@ fn settings_gamma_defaults_to_10_and_parses() {
 }
 
 #[test]
+fn settings_field_of_view_defaults_to_2_5x_and_clamps() {
+    // absent [video] field_of_view key => the default 25 (2.5x)
+    let s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert_eq!(s.field_of_view, 25);
+    let s = settings_from_toml("fov", "[video]\nfield_of_view = 40\n");
+    assert_eq!(s.field_of_view, 40);
+    // The setting is stored in tenths and clamped to the 1.0x..4.0x range.
+    let s = settings_from_toml("fov_low", "[video]\nfield_of_view = 1\n");
+    assert_eq!(s.field_of_view, 10);
+    let s = settings_from_toml("fov_high", "[video]\nfield_of_view = 99\n");
+    assert_eq!(s.field_of_view, 40);
+}
+
+#[test]
 fn settings_start_mode_defaults_to_windowed() {
     // absent [video] start_mode key => default 1 = Window; the mapping is
     // inverted (true = Window, false = Full Screen).
@@ -754,6 +770,7 @@ fn settings_defaults_when_the_file_is_missing() {
     assert_eq!(s.language, DEFAULT_LANGUAGE);
     assert_eq!(s.lighting_mode, LightingMode::TimeBased);
     assert_eq!(s.gamma, 10);
+    assert_eq!(s.field_of_view, 25);
     assert!(s.max_frame_rate);
     assert!(s.start_mode);
     assert!(s.do_play_movie);

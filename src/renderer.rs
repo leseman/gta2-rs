@@ -2505,6 +2505,14 @@ impl MapRenderer {
     }
 
     /// Render the map with authentic semi-3D depth.
+    /// Set the cap of the automatic field of view (the Display Setup
+    /// setting), in multiples of the classic 640-wide view; 1 is the
+    /// engine's fixed framing.  It takes effect on the next drawn frame
+    /// while the camera has not been zoomed by hand.
+    pub fn set_field_of_view(&mut self, max: f32) {
+        self.camera.set_max_field_of_view(max);
+    }
+
     pub fn render(&mut self, ui: &mut egui::Ui, gmp_map: &GmpMap) {
         let ctx = ui.ctx().clone();
         let screen = ui.available_rect_before_wrap();

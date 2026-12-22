@@ -129,6 +129,10 @@ pub(super) struct Settings {
     pub(super) language: char,
     pub(super) lighting_mode: LightingMode,
     pub(super) gamma: u32,
+    /// `[video] field_of_view` — the cap of the automatic field of view, in
+    /// tenths: 10 is the classic 640-wide framing (no zoom-out), 25 (the
+    /// default) is 2.5x the city, up to 40.  See `camera::adaptive_zoom`.
+    pub(super) field_of_view: u32,
     pub(super) max_frame_rate: bool,
     pub(super) start_mode: bool,
     pub(super) do_play_movie: bool,
@@ -629,6 +633,7 @@ impl Settings {
             language,
             lighting_mode,
             gamma: get_u32("gamma", 10),
+            field_of_view: get_u32("field_of_view", 25).clamp(10, 40),
             max_frame_rate: get_bool("max_frame_rate", true),
             start_mode: get_bool("start_mode", true),
             do_play_movie: get_bool("do_play_movie", true),
@@ -691,6 +696,7 @@ impl Settings {
         wl!("lighting = {}", self.lighting_mode != LightingMode::Noon);
         wl!("lighting_mode = \"{}\"", self.lighting_mode.key());
         wl!("gamma = {}", self.gamma);
+        wl!("field_of_view = {}", self.field_of_view);
         wl!("max_frame_rate = {}", self.max_frame_rate);
         wl!("start_mode = {}", self.start_mode);
         wl!("do_play_movie = {}", self.do_play_movie);

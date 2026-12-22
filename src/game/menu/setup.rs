@@ -253,19 +253,22 @@ impl GameApp {
             "DISPLAY SETUP".to_string(),
             "LIGHTING".to_string(),
             "BRIGHTNESS".to_string(),
+            "FIELD OF VIEW".to_string(),
+            "4.0x".to_string(),
             "RESTORE DEFAULTS".to_string(),
             "BACK".to_string(),
         ];
         // Title, the lighting selector, the brightness label and readout,
-        // restore and back.
-        let scale = self.menu_font_scale(ui, &labels, 6, 60.0);
+        // the field-of-view label and readout, restore and back.
+        let scale = self.menu_font_scale(ui, &labels, 8, 84.0);
 
         ui.add_space(MENU_TOP_SPACE);
         self.draw_centered_label(ui, "DISPLAY SETUP", false, true, scale);
         ui.add_space(MENU_TITLE_SPACE);
 
-        // Four rows: Lighting selector (0), Brightness (1), Restore defaults (2), Back (3).
-        let n_rows = 4;
+        // Five rows: Lighting selector (0), Brightness (1), Field of view
+        // (2), Restore defaults (3), Back (4).
+        let n_rows = 5;
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
             self.menu_selected = if self.menu_selected == 0 {
                 n_rows - 1
@@ -377,44 +380,104 @@ impl GameApp {
             self.menu_selected = 1;
         }
 
-        // Row 2: Restore defaults.
+        // Row 2: Field of view slider - the cap of the automatic field of
+        // view, in multiples of the classic 640-wide view (stored in
+        // tenths: 10 is the classic framing, 25 the default 2.5x).
+        let fov_selected = row == 2;
+        self.draw_centered_label(ui, "FIELD OF VIEW", fov_selected, true, scale);
+        ui.add_space(4.0);
+
+        let (fov_hovered, fov_dragged) = {
+            // The same red accent as the brightness slider.
+            let visuals = ui.visuals_mut();
+            visuals.selection.bg_fill = egui::Color32::RED;
+            visuals.widgets.hovered.bg_fill = egui::Color32::RED;
+            visuals.widgets.active.bg_fill = egui::Color32::from_rgb(255, 96, 96);
+            visuals.widgets.hovered.fg_stroke.color = egui::Color32::WHITE;
+            visuals.widgets.active.fg_stroke.color = egui::Color32::WHITE;
+
+            let mut value = self.settings.field_of_view.clamp(10, 40);
+            let response = ui.add_sized(
+                egui::vec2(320.0, 18.0),
+                egui::Slider::new(&mut value, 10..=40).show_value(false),
+            );
+            let dragged = response.dragged();
+            if response.changed() {
+                self.settings.field_of_view = value;
+                // Live feedback when a map is loaded (the menu usually has
+                // none; it applies on the next load).
+                self.apply_field_of_view();
+            }
+            (response.hovered(), dragged)
+        };
+        ui.add_space(2.0);
+        let fov_text = format!("{:.1}x", self.settings.field_of_view as f32 / 10.0);
+        self.draw_centered_label(ui, &fov_text, fov_selected, true, scale);
+
+        // Arrow keys for the field of view when row 2 is selected.
+        if !fov_dragged && self.menu_selected == 2 {
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+                self.settings.field_of_view = self.settings.field_of_view.saturating_sub(1);
+                self.apply_field_of_view();
+                self.save_settings();
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                self.settings.field_of_view = (self.settings.field_of_view + 1).min(40);
+                self.apply_field_of_view();
+                self.save_settings();
+            }
+        }
+
+        // Restore the default field of view when row 2 is selected.
+        if self.menu_selected == 2 && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.settings.field_of_view = 25;
+            self.apply_field_of_view();
+            self.save_settings();
+        }
+        if fov_hovered {
+            self.menu_selected = 2;
+        }
+
+        // Row 3: Restore defaults.
         let mut restore = {
             let response = self.draw_centered_label(
                 ui,
                 "RESTORE DEFAULTS",
-                self.menu_selected == 2,
+                self.menu_selected == 3,
                 true,
                 scale,
             );
-            if response.hovered() {
-                self.menu_selected = 2;
-            }
-            response.clicked()
-        };
-        if self.menu_selected == 2 {
-            restore |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        }
-        if restore {
-            self.settings.lighting_mode = LightingMode::TimeBased;
-            self.settings.gamma = 10;
-            self.apply_lighting_mode();
-            self.save_settings();
-            self.play_sfx_id(SfxId::MenuSelect);
-            self.status = "Display settings restored to defaults".into();
-            self.menu_selected = 0; // Reset cursor
-        }
-
-        // Row 3: Back.
-        ui.add_space(28.0);
-        let mut back = {
-            let response =
-                self.draw_centered_label(ui, "BACK", self.menu_selected == 3, true, scale);
             if response.hovered() {
                 self.menu_selected = 3;
             }
             response.clicked()
         };
         if self.menu_selected == 3 {
+            restore |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        }
+        if restore {
+            self.settings.lighting_mode = LightingMode::TimeBased;
+            self.settings.gamma = 10;
+            self.settings.field_of_view = 25;
+            self.apply_lighting_mode();
+            self.apply_field_of_view();
+            self.save_settings();
+            self.play_sfx_id(SfxId::MenuSelect);
+            self.status = "Display settings restored to defaults".into();
+            self.menu_selected = 0; // Reset cursor
+        }
+
+        // Row 4: Back.
+        ui.add_space(28.0);
+        let mut back = {
+            let response =
+                self.draw_centered_label(ui, "BACK", self.menu_selected == 4, true, scale);
+            if response.hovered() {
+                self.menu_selected = 4;
+            }
+            response.clicked()
+        };
+        if self.menu_selected == 4 {
             back |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
         if back || ui.input(|i| i.key_pressed(egui::Key::Escape)) {

@@ -31,10 +31,15 @@ const DESIGN_VIEW_WIDTH: f32 = 640.0;
 /// How many times wider than the classic field of view the camera zooms
 /// out at most on a wide window.
 ///
+/// The default cap on the field of view: how many times wider than the
+/// classic 640-wide view the automatic field of view may reveal on a wide
+/// window.  The player can change it in the Display Setup; it is the
+/// default a new camera starts with.
+///
 /// The cap keeps a very wide (or maximised on a big monitor) window from
 /// revealing an endless, sparse city; the pedestrians are capped at
 /// [`super::peds::MAX_DUMMY_CHARS`] anyway, so a wider view spreads them
-/// thinner rather than adding more.  Raise it to show more city.
+/// thinner rather than adding more.
 const MAX_FIELD_OF_VIEW: f32 = 2.5;
 
 /// The zoom that frames the field of view for a window of `screen_width`
@@ -49,16 +54,19 @@ const MAX_FIELD_OF_VIEW: f32 = 2.5;
 /// proportionally more of the city at the classic tile size, instead of
 /// enlarging the tiles of the same slice.
 ///
-/// It is capped at [`MAX_FIELD_OF_VIEW`] times the classic field of view
-/// (a window wider than `640 * MAX_FIELD_OF_VIEW` stops revealing more and
+/// It is capped at `max_field_of_view` times the classic field of view (a
+/// window wider than `640 * max_field_of_view` stops revealing more and
 /// starts enlarging the tiles again) and never zooms in past the classic
 /// zoom (a window narrower than 640 keeps the classic framing).
-pub(in crate::renderer) fn adaptive_zoom(screen_width: f32) -> f32 {
+pub(in crate::renderer) fn adaptive_zoom(screen_width: f32, max_field_of_view: f32) -> f32 {
     if screen_width <= 0.0 {
         return ENGINE_DEFAULT_ZOOM;
     }
     let classic = ENGINE_DEFAULT_ZOOM * DESIGN_VIEW_WIDTH / screen_width;
-    classic.clamp(ENGINE_DEFAULT_ZOOM / MAX_FIELD_OF_VIEW, ENGINE_DEFAULT_ZOOM)
+    classic.clamp(
+        ENGINE_DEFAULT_ZOOM / max_field_of_view.max(1.0),
+        ENGINE_DEFAULT_ZOOM,
+    )
 }
 
 /// The camera height above a subject on the street.
@@ -158,6 +166,11 @@ pub struct MapCamera {
     /// `-`/`=` keys, [`MapCamera::manual_zoom`]) takes the zoom over and
     /// turns this off; a new area (a new camera) is automatic again.
     auto_zoom: bool,
+    /// The cap of the automatic field of view: how many times wider than
+    /// the classic 640-wide view the camera zooms out at most
+    /// ([`adaptive_zoom`]).  The Display Setup setting; a new camera starts
+    /// at [`MAX_FIELD_OF_VIEW`].
+    max_field_of_view: f32,
 }
 
 impl Default for MapCamera {
@@ -178,6 +191,7 @@ impl MapCamera {
             lead_velocity: (0.0, 0.0),
             depth_velocity: 0.0,
             auto_zoom: true,
+            max_field_of_view: MAX_FIELD_OF_VIEW,
         }
     }
 
@@ -189,8 +203,15 @@ impl MapCamera {
     /// automatic mode off and the zoom stays where the player put it.
     pub(in crate::renderer) fn apply_auto_zoom(&mut self, screen_width: f32) {
         if self.auto_zoom {
-            self.zoom = adaptive_zoom(screen_width);
+            self.zoom = adaptive_zoom(screen_width, self.max_field_of_view);
         }
+    }
+
+    /// Set the cap of the automatic field of view (the Display Setup
+    /// setting); it takes effect on the next frame while the camera is
+    /// automatic.
+    pub(in crate::renderer) fn set_max_field_of_view(&mut self, max: f32) {
+        self.max_field_of_view = max.max(1.0);
     }
 
     /// Zoom by `delta` under the player's hand, which takes the zoom over
@@ -489,17 +510,17 @@ mod tests {
     /// zoom, and a narrower window keeps it (it never zooms in).
     #[test]
     fn the_classic_width_keeps_the_classic_zoom() {
-        assert_eq!(adaptive_zoom(640.0), ENGINE_DEFAULT_ZOOM);
-        assert_eq!(adaptive_zoom(320.0), ENGINE_DEFAULT_ZOOM);
+        assert_eq!(adaptive_zoom(640.0, MAX_FIELD_OF_VIEW), ENGINE_DEFAULT_ZOOM);
+        assert_eq!(adaptive_zoom(320.0, MAX_FIELD_OF_VIEW), ENGINE_DEFAULT_ZOOM);
         // A zero or negative width falls back to the classic zoom.
-        assert_eq!(adaptive_zoom(0.0), ENGINE_DEFAULT_ZOOM);
+        assert_eq!(adaptive_zoom(0.0, MAX_FIELD_OF_VIEW), ENGINE_DEFAULT_ZOOM);
     }
 
     /// A window twice as wide shows twice the city at the classic tile
     /// size: the zoom falls back by half.
     #[test]
     fn a_wider_window_reveals_more_city() {
-        let twice = adaptive_zoom(1280.0);
+        let twice = adaptive_zoom(1280.0, MAX_FIELD_OF_VIEW);
         assert!(
             (twice - ENGINE_DEFAULT_ZOOM / 2.0).abs() < 1e-6,
             "the zoom halves: {twice}"
@@ -515,17 +536,37 @@ mod tests {
         );
     }
 
-    /// A very wide window stops revealing more at [`MAX_FIELD_OF_VIEW`].
+    /// A very wide window stops revealing more at the cap.
     #[test]
     fn the_field_of_view_is_capped() {
-        let capped = adaptive_zoom(3840.0);
+        let capped = adaptive_zoom(3840.0, MAX_FIELD_OF_VIEW);
         let floor = ENGINE_DEFAULT_ZOOM / MAX_FIELD_OF_VIEW;
         assert!(
             (capped - floor).abs() < 1e-6,
             "the zoom is held at the cap: {capped}"
         );
         // An even wider window does not zoom out further.
-        assert_eq!(adaptive_zoom(7680.0), capped);
+        assert_eq!(adaptive_zoom(7680.0, MAX_FIELD_OF_VIEW), capped);
+    }
+
+    /// The Display Setup setting is the cap: a lower cap shows less city on
+    /// the same wide window, and a cap of 1 is the classic framing everywhere.
+    #[test]
+    fn the_field_of_view_setting_is_the_cap() {
+        // At 1.5x the wide window is held at 1.5, not the default 2.5.
+        let capped = adaptive_zoom(3840.0, 1.5);
+        assert!(
+            (capped - ENGINE_DEFAULT_ZOOM / 1.5).abs() < 1e-6,
+            "the lower cap holds: {capped}"
+        );
+        // A cap of 1 is the classic zoom at every width (auto-FOV off).
+        assert_eq!(adaptive_zoom(3840.0, 1.0), ENGINE_DEFAULT_ZOOM);
+        assert_eq!(adaptive_zoom(1280.0, 1.0), ENGINE_DEFAULT_ZOOM);
+        // The camera applies its own cap.
+        let mut camera = MapCamera::new();
+        camera.set_max_field_of_view(1.0);
+        camera.apply_auto_zoom(1920.0);
+        assert_eq!(camera.zoom, ENGINE_DEFAULT_ZOOM, "a 1x cap stays classic");
     }
 
     /// The automatic field of view follows the window until the player
