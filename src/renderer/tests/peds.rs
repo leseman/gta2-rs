@@ -2232,6 +2232,65 @@ fn a_panicking_ped_runs_around_a_car() {
     );
 }
 
+/// A ped on the platform stairs of `ste.gmp` fleeing a shooter to its
+/// north-east runs down the stairs west and cools down: the direct way
+/// away from the shooter is south into the stairwell wall and the side
+/// way east is the platform wall, so a ped that re-aims every tick
+/// crept back and forth in that corner for hundreds of ticks - jittering
+/// against the wall, never safe, never de-panicking.  The shortest
+/// walkable way to a safe tile is west, down the stairs.
+#[test]
+fn a_fleeing_ped_runs_down_the_stairs() {
+    let Ok(data) = std::fs::read(crate::test_data::data_file("ste.gmp")) else {
+        return;
+    };
+    let map = crate::map::parse_gmp(&data).expect("ste.gmp should parse");
+    let mut renderer = test_renderer();
+    // The shooter stands on the platform by the train, north-east of
+    // the stairs.  The zoom is shrunk so the fleeing ped stays on
+    // screen for the whole run (an offscreen ped is despawned).
+    renderer.set_player(118.5, 131.5, 3.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.camera.center_x = 118.5;
+    renderer.camera.center_y = 131.5;
+    renderer.camera.zoom = 0.01;
+    // A ped on the top step of the stairs (the slope tile at (117, 134),
+    // west of the platform, descending to the pavement at x=115),
+    // fleeing the shooter.
+    let z = map.ground_z(117.5, 134.5).expect("the stairs have ground");
+    let mut ped = test_ped(117.5, 134.5, z, 0.0);
+    ped.remap = 99;
+    ped.flee_from = Some((118.5, 131.5));
+    ped.threat_flee = true;
+    ped.state = 4;
+    renderer.peds.push(ped);
+
+    let mut cooled_down_at = None;
+    let mut westmost = f32::MAX;
+    for tick in 0..400 {
+        renderer.tick_peds(&map);
+        let ped = renderer
+            .peds
+            .iter()
+            .find(|ped| ped.remap == 99)
+            .expect("the fleeing ped was not despawned");
+        westmost = westmost.min(ped.x);
+        if ped.flee_from.is_none() {
+            cooled_down_at = Some(tick);
+            break;
+        }
+    }
+
+    assert!(
+        westmost < 115.0,
+        "the ped ran down the stairs west (westmost {westmost:.2})"
+    );
+    assert!(
+        cooled_down_at.is_some(),
+        "the ped got safe and cooled down instead of panicking in the corner"
+    );
+}
+
 /// A fleeing ped can leave the pavement: a car (or a shot) on the
 /// pavement blocks it, and a ped that could only ever step on the
 /// pavement would be stuck against it, jittering in place.  The flee

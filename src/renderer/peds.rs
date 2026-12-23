@@ -1951,9 +1951,21 @@ pub(super) fn tick_ped_car_thief(
 /// again - a threat flee is safe more than [`THREAT_SAFE_DISTANCE`]
 /// tiles (Chebyshev) from the threat (`flee_char_on_foot_till_safe_2`),
 /// the car flee at `PED_FLEE_DISTANCE` - then it walks like every other
-/// pedestrian.  The way out is the first open way near the direct way
-/// (the direct way first, then to a side), so the ped runs around what
-/// stands in its way instead of jittering against it.
+/// pedestrian.
+///
+/// The way out is the first step of the shortest walkable way to a safe
+/// tile ([`flee_escape_angle`]): the engine's ped keeps its flee facing
+/// and veers around walls until it is safe, and a greedy step-by-step
+/// choice does not.  On the stairs of `ste.gmp` at (117, 134) the
+/// shooter north-east of the ped makes the direct way south and the
+/// side way east, both into walls - a ped re-aiming every tick crept
+/// back and forth in the corner for hundreds of ticks, its angle
+/// flipping between the two, and never got safe or cooled down.  The
+/// shortest way out is west, down the stairs, so the ped runs down
+/// them instead.
+///
+/// When no safe tile is in reach, the ped takes the free, walkable way
+/// that gains the most distance from the threat this tick.
 pub(super) fn tick_ped_flee(ped: &mut Ped, map: &GmpMap, parked_cars: &[ParkedCarSprite]) {
     let Some((cx, cy)) = ped.flee_from else {
         return;
@@ -1969,26 +1981,179 @@ pub(super) fn tick_ped_flee(ped: &mut Ped, map: &GmpMap, parked_cars: &[ParkedCa
         return;
     }
     ped.state = 4; // the run
-    let away = angle_between((cx, cy), (ped.x, ped.y));
     let step = ped_speed(4);
-    let mut chosen = away;
-    for offset in [0.0, 90.0, -90.0, 45.0, -45.0] {
-        let candidate = away + offset;
-        let (sin, cos) = candidate.to_radians().sin_cos();
+    // The way out: the first step of the shortest walkable way to a
+    // safe tile, when that step is open from where the ped stands.
+    let mut chosen = flee_escape_angle(ped, map, parked_cars, (cx, cy)).filter(|&angle| {
+        let (sin, cos) = angle.to_radians().sin_cos();
         let nx = ped.x + sin * step;
         let ny = ped.y + cos * step;
-        let ahead_x = nx + sin * PED_WALL_PADDING;
-        let ahead_y = ny + cos * PED_WALL_PADDING;
-        let open = !map.wall_blocks_move(ped.x, ped.y, ahead_x, ahead_y, ped.z)
-            && cars_block_move_index(parked_cars, nx, ny, ped.z).is_none();
-        if open {
-            chosen = candidate;
-            break;
+        !map.wall_blocks_move(
+            ped.x,
+            ped.y,
+            nx + sin * PED_WALL_PADDING,
+            ny + cos * PED_WALL_PADDING,
+            ped.z,
+        ) && cars_block_move_index(parked_cars, nx, ny, ped.z).is_none()
+            && ped_ground(map, nx, ny, ped.z, true).is_some()
+    });
+    if chosen.is_none() {
+        // No safe tile in reach: the free, walkable way that gains the
+        // most distance from the threat.  The direct way is tried first
+        // and only a strictly better way replaces it.
+        let away = angle_between((cx, cy), (ped.x, ped.y));
+        let mut best_gain = f32::MIN;
+        chosen = Some(away);
+        for offset in [0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0] {
+            let candidate = away + offset;
+            let (sin, cos) = candidate.to_radians().sin_cos();
+            let nx = ped.x + sin * step;
+            let ny = ped.y + cos * step;
+            let ahead_x = nx + sin * PED_WALL_PADDING;
+            let ahead_y = ny + cos * PED_WALL_PADDING;
+            let open = !map.wall_blocks_move(ped.x, ped.y, ahead_x, ahead_y, ped.z)
+                && cars_block_move_index(parked_cars, nx, ny, ped.z).is_none()
+                && ped_ground(map, nx, ny, ped.z, true).is_some();
+            if !open {
+                continue;
+            }
+            let gain = ((nx - cx).powi(2) + (ny - cy).powi(2)).sqrt();
+            if gain > best_gain {
+                best_gain = gain;
+                chosen = Some(candidate);
+            }
         }
     }
-    ped.angle = chosen;
+    ped.angle = chosen.expect("the flee always chooses a way");
     // The fleeing ped does not choose a new behaviour while it runs away.
     ped.timer = PED_FLEE_TICKS;
+}
+
+/// The direction of the first step of the shortest walkable way from the
+/// ped to a tile that is safe from the threat at (`cx`, `cy`) - beyond
+/// [`THREAT_SAFE_DISTANCE`] (Chebyshev) for a threat flee, beyond
+/// [`PED_FLEE_DISTANCE`] for the car flee - or `None` when no safe tile
+/// is within twelve tiles or the ped's own tile is already safe.
+///
+/// A tile step is walkable when the centre-to-centre move crosses no
+/// wall (`GmpMap::wall_blocks_move`), the far tile has walkable
+/// ground from the near tile's height ([`ped_ground`], escaping onto
+/// any surface) and no car stands on the far tile.  `None` also when
+/// the ped stands on a safe tile centre but is itself not safe yet
+/// (at its edge): the caller then takes the way that gains distance
+/// until it leaves the tile.
+fn flee_escape_angle(
+    ped: &Ped,
+    map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
+    threat: (f32, f32),
+) -> Option<f32> {
+    const RADIUS: i32 = 12;
+    let (cx, cy) = threat;
+    let is_goal = |tx: i32, ty: i32| {
+        let (ccx, ccy) = (tx as f32 + 0.5, ty as f32 + 0.5);
+        if ped.threat_flee {
+            (ccx - cx).abs().max((ccy - cy).abs()) > THREAT_SAFE_DISTANCE
+        } else {
+            ((ccx - cx).powi(2) + (ccy - cy).powi(2)).sqrt() > PED_FLEE_DISTANCE
+        }
+    };
+    let (sx, sy) = (ped.x.floor() as i32, ped.y.floor() as i32);
+    if is_goal(sx, sy) {
+        return None;
+    }
+    let start_top = ped_ground(map, sx as f32 + 0.5, sy as f32 + 0.5, ped.z, true).unwrap_or(ped.z);
+    let size = (2 * RADIUS + 1) as usize;
+    let index = |x: i32, y: i32| -> Option<usize> {
+        let dx = x - sx + RADIUS;
+        let dy = y - sy + RADIUS;
+        if dx < 0 || dy < 0 || dx as usize >= size || dy as usize >= size {
+            None
+        } else {
+            Some(dy as usize * size + dx as usize)
+        }
+    };
+    // The parent of each reached tile, the height walked on in it and
+    // the cost of the way there.  The way out is the cheapest: a step
+    // costs one, plus two more when it takes the ped closer to the
+    // threat - so the ped runs down the stairs west, away from the
+    // shooter, instead of east past him along the platform to the
+    // south safe tile that is a step nearer.
+    let distance =
+        |tx: i32, ty: i32| ((tx as f32 + 0.5 - cx).powi(2) + (ty as f32 + 0.5 - cy).powi(2)).sqrt();
+    let mut reached: Vec<Option<(usize, f32, f32)>> = vec![None; size * size];
+    let start = index(sx, sy)?;
+    reached[start] = Some((start, start_top, 0.0));
+    // The heap holds (cost, tile) reversed; the costs are whole numbers
+    // (one per step, three toward the threat), scaled so the tile index
+    // is the tiebreak of the reversed pair.
+    let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(u32, usize)>> =
+        std::collections::BinaryHeap::new();
+    heap.push(std::cmp::Reverse((0, start)));
+    let mut goal = None;
+    while let Some(std::cmp::Reverse((scaled, here))) = heap.pop() {
+        let Some(&(_, here_top, here_cost)) = reached.get(here).and_then(|r| r.as_ref()) else {
+            continue;
+        };
+        if (here_cost * 16.0) as u32 != scaled {
+            continue;
+        }
+        let (x, y) = (
+            sx + (here % size) as i32 - RADIUS,
+            sy + (here / size) as i32 - RADIUS,
+        );
+        if here != start && is_goal(x, y) {
+            goal = Some(here);
+            break;
+        }
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (tx, ty) = (x + dx, y + dy);
+            if !(0..256).contains(&tx) || !(0..256).contains(&ty) {
+                continue;
+            }
+            let Some(next) = index(tx, ty) else {
+                continue;
+            };
+            let (scx, scy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (dcx, dcy) = (tx as f32 + 0.5, ty as f32 + 0.5);
+            if map.wall_blocks_move(scx, scy, dcx, dcy, here_top) {
+                continue;
+            }
+            let Some(top) = ped_ground(map, dcx, dcy, here_top, true) else {
+                continue;
+            };
+            // A tile whose centre a car stands on is no way through:
+            // the ped runs around the car, not into it.
+            if cars_block_move_index(parked_cars, dcx, dcy, top).is_some() {
+                continue;
+            }
+            let step_cost = if distance(tx, ty) < distance(x, y) {
+                3.0
+            } else {
+                1.0
+            };
+            let cost = here_cost + step_cost;
+            if reached[next].is_some_and(|(_, _, known)| cost >= known) {
+                continue;
+            }
+            reached[next] = Some((here, top, cost));
+            heap.push(std::cmp::Reverse(((cost * 16.0) as u32, next)));
+        }
+    }
+    let mut step_idx = goal?;
+    // Walk back from the goal to the tile right after the ped's own.
+    while reached[step_idx].expect("the goal is reached").0 != start {
+        step_idx = reached[step_idx].expect("the goal is reached").0;
+    }
+    if step_idx == start {
+        return None;
+    }
+    let gx = sx + (step_idx % size) as i32 - RADIUS;
+    let gy = sy + (step_idx / size) as i32 - RADIUS;
+    Some(angle_between(
+        (ped.x, ped.y),
+        (gx as f32 + 0.5, gy as f32 + 0.5),
+    ))
 }
 
 /// The way to the nearest pavement within `radius` tiles of the ped, for a
