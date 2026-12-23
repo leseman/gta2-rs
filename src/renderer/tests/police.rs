@@ -648,6 +648,57 @@ fn the_crew_leaves_the_car_and_busts_the_player_on_foot() {
     assert_eq!(player.health(), 100, "back with a full health");
 }
 
+/// A crew whose car stops nine tiles from the on-foot criminal drives
+/// on, leaves the car within the hunt range and closes in on foot: the
+/// exit must not fire beyond the eight tiles of the hunt on foot
+/// (`kFpEight`, reG2 `Source/Police_38.cpp:1128`), or the ped steps
+/// out, finds the criminal too far to hunt and climbs straight back
+/// in - over and over, never closing in.
+#[test]
+fn the_crew_closes_in_from_nine_tiles() {
+    let map = flat_road_map();
+    let mut renderer = roadblock_renderer(1);
+    // A pursuing car nine tiles east of the criminal: inside the range
+    // in which the crew sees him, outside the range of the hunt.
+    let mut car = traffic_car(
+        109.5,
+        121.5,
+        0.45,
+        0.45,
+        crate::renderer::traffic::arrows::ROAD_LEFT,
+    );
+    car.z = 1.0;
+    car.model = crate::cars::models::COPCAR;
+    car.traffic.as_mut().expect("the traffic state").pursuit = Some(PursuitTask {
+        target: (100.0, 120.5, 1.0),
+        crew: crate::renderer::traffic::CrewKind::Police,
+        crew_out: false,
+    });
+    renderer.parked_cars.push(car);
+
+    let mut saw_crew_out = false;
+    let mut closest = f32::MAX;
+    for _ in 0..900 {
+        renderer.tick_world(&map, 0.05, true);
+        for ped in &renderer.peds {
+            if matches!(ped.kind, PedKind::Crew(_)) {
+                saw_crew_out = true;
+                let dist = ((ped.x - 100.0).powi(2) + (ped.y - 120.5).powi(2)).sqrt();
+                closest = closest.min(dist);
+            }
+        }
+        if renderer.player().is_some_and(|player| player.is_busted()) {
+            break;
+        }
+    }
+
+    assert!(saw_crew_out, "the crew left its car");
+    assert!(
+        closest < 1.5,
+        "a crew ped closed in on the criminal: closest {closest}"
+    );
+}
+
 /// Taking a pursuing car away puts its whole crew on foot after the
 /// thief.
 ///

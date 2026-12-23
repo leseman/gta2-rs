@@ -554,16 +554,19 @@ impl MapRenderer {
         }
     }
 
-    /// The crews whose car came within sight of the criminal on foot
-    /// leave their cars (`PoliceCrew::HandleLeaveCarObjective`, reG2
+    /// The crews whose car came close to the criminal on foot leave
+    /// their cars (`PoliceCrew::HandleLeaveCarObjective`, reG2
     /// `Source/Police_38.cpp:1077` - the leader gets the objective
     /// `leave_car_36` when the criminal is on foot, `Police_38.cpp:1046`).
     ///
     /// **A rebuild simplification**: the engine leaves the car at once
     /// when the criminal is on foot (the crew drove to him first); the
-    /// rebuild leaves it when the car comes within
-    /// [`POLICE_SPOT_TILES`] of him, the same range in which the crew
-    /// sees him.
+    /// rebuild leaves it when the car comes within eight tiles of him -
+    /// the range of the hunt on foot, which sends the ped back to his
+    /// car beyond it (`kFpEight`, `Police_38.cpp:1128`).  Leaving the
+    /// car any farther away would loop forever: the ped steps out,
+    /// sees the criminal too far to hunt, climbs straight back in and
+    /// the car leaves him out again, without anyone ever closing in.
     fn crew_exit_trigger(&mut self, map: &GmpMap, px: f32, py: f32, pz: f32) {
         let on_foot = self
             .player
@@ -582,7 +585,7 @@ impl MapRenderer {
             }
             let dx = (car.x - px).abs();
             let dy = (car.y - py).abs();
-            if dx.max(dy) <= POLICE_SPOT_TILES && (car.z - pz).abs() < 1.0 {
+            if dx.max(dy) <= 8.0 && (car.z - pz).abs() < 1.0 {
                 exits.push(index);
             }
         }
