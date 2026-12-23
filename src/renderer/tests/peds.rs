@@ -2291,6 +2291,131 @@ fn a_fleeing_ped_runs_down_the_stairs() {
     );
 }
 
+/// A walking cop below the platform stairs spots the wanted player on
+/// the platform by the train - no line of sight through the platform
+/// wall, but within the area search - and runs up the stairs after
+/// him instead of ignoring him or jittering against the slope.
+///
+/// On `ste.gmp`: the cop on the street at (115.5, 134.5), the player on
+/// the platform at (118.5, 131.5) one level up.
+#[test]
+fn a_cop_runs_up_the_stairs_after_a_wanted_player() {
+    let Ok(data) = std::fs::read(crate::test_data::data_file("ste.gmp")) else {
+        return;
+    };
+    let map = crate::map::parse_gmp(&data).expect("ste.gmp should parse");
+    let mut renderer = test_renderer();
+    renderer.set_player(118.5, 131.5, 3.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.camera.center_x = 118.5;
+    renderer.camera.center_y = 131.5;
+    renderer.camera.zoom = 0.01;
+    renderer.set_wanted_level(1);
+    let mut cop = test_ped(115.5, 134.5, 2.0, 0.0);
+    cop.kind = PedKind::Cop;
+    cop.remap = 98;
+    renderer.peds.push(cop);
+
+    let mut closest = f32::MAX;
+    for _ in 0..400 {
+        renderer.tick_peds(&map);
+        let cop = renderer
+            .peds
+            .iter()
+            .find(|ped| ped.remap == 98)
+            .expect("the cop was not despawned");
+        let dist = ((cop.x - 118.5).powi(2) + (cop.y - 131.5).powi(2)).sqrt();
+        closest = closest.min(dist);
+    }
+
+    assert!(
+        closest < 0.5,
+        "the cop ran up the stairs to the criminal: closest {closest:.2}"
+    );
+}
+
+/// A walking cop on the far side of the railway crosses the tracks
+/// after the wanted player instead of jittering at the track edge:
+/// the track tiles are not pavement, and a hunting ped may walk onto
+/// any surface after its target.
+///
+/// On `ste.gmp`: the cop east of the tracks at (124.5, 131.5), the
+/// player on the platform at (119.5, 131.5).
+#[test]
+fn a_cop_crosses_the_tracks_after_a_wanted_player() {
+    let Ok(data) = std::fs::read(crate::test_data::data_file("ste.gmp")) else {
+        return;
+    };
+    let map = crate::map::parse_gmp(&data).expect("ste.gmp should parse");
+    let mut renderer = test_renderer();
+    renderer.set_player(119.5, 131.5, 3.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.camera.center_x = 119.5;
+    renderer.camera.center_y = 131.5;
+    renderer.camera.zoom = 0.01;
+    renderer.set_wanted_level(1);
+    let cz = map.ground_z(124.5, 131.5).expect("the far side has ground");
+    let mut cop = test_ped(124.5, 131.5, cz, 0.0);
+    cop.kind = PedKind::Cop;
+    cop.remap = 98;
+    renderer.peds.push(cop);
+
+    let mut closest = f32::MAX;
+    for _ in 0..400 {
+        renderer.tick_peds(&map);
+        let cop = renderer
+            .peds
+            .iter()
+            .find(|ped| ped.remap == 98)
+            .expect("the cop was not despawned");
+        let dist = ((cop.x - 119.5).powi(2) + (cop.y - 131.5).powi(2)).sqrt();
+        closest = closest.min(dist);
+    }
+
+    assert!(
+        closest < 0.5,
+        "the cop crossed the tracks to the criminal: closest {closest:.2}"
+    );
+}
+
+/// A gang fighter that fights back crosses the field after the player
+/// instead of jittering at the pavement edge: a hunting ped may walk
+/// onto any surface after its target, as a gang member does when the
+/// respect of its gang went negative and it hunts the player across
+/// the road.
+#[test]
+fn a_fighting_ped_crosses_the_field_after_the_player() {
+    let map = pavement_field_map(); // pavement north (y < 128), field south
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 130.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.camera.center_x = 128.5;
+    renderer.camera.center_y = 130.5;
+    renderer.camera.zoom = 0.01;
+    let mut ped = test_ped(128.5, 126.5, 2.0, 0.0);
+    ped.kind = PedKind::Gang;
+    ped.fight_back = true;
+    ped.remap = 98;
+    renderer.peds.push(ped);
+
+    let mut closest = f32::MAX;
+    for _ in 0..200 {
+        renderer.tick_peds(&map);
+        let ped = renderer
+            .peds
+            .iter()
+            .find(|ped| ped.remap == 98)
+            .expect("the fighter was not despawned");
+        let dist = ((ped.x - 128.5).powi(2) + (ped.y - 130.5).powi(2)).sqrt();
+        closest = closest.min(dist);
+    }
+
+    assert!(
+        closest < 1.0,
+        "the fighter crossed the field to the player: closest {closest:.2}"
+    );
+}
+
 /// A fleeing ped can leave the pavement: a car (or a shot) on the
 /// pavement blocks it, and a ped that could only ever step on the
 /// pavement would be stuck against it, jittering in place.  The flee

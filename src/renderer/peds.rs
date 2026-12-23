@@ -2048,25 +2048,65 @@ fn flee_escape_angle(
     parked_cars: &[ParkedCarSprite],
     threat: (f32, f32),
 ) -> Option<f32> {
-    const RADIUS: i32 = 12;
     let (cx, cy) = threat;
-    let is_goal = |tx: i32, ty: i32| {
-        let (ccx, ccy) = (tx as f32 + 0.5, ty as f32 + 0.5);
-        if ped.threat_flee {
-            (ccx - cx).abs().max((ccy - cy).abs()) > THREAT_SAFE_DISTANCE
-        } else {
-            ((ccx - cx).powi(2) + (ccy - cy).powi(2)).sqrt() > PED_FLEE_DISTANCE
-        }
-    };
+    tile_path_angle(
+        ped,
+        map,
+        parked_cars,
+        &|tx, ty| {
+            let (ccx, ccy) = (tx as f32 + 0.5, ty as f32 + 0.5);
+            if ped.threat_flee {
+                (ccx - cx).abs().max((ccy - cy).abs()) > THREAT_SAFE_DISTANCE
+            } else {
+                ((ccx - cx).powi(2) + (ccy - cy).powi(2)).sqrt() > PED_FLEE_DISTANCE
+            }
+        },
+        Some(threat),
+        12,
+    )
+}
+
+/// The direction of the first step of the shortest walkable way from the
+/// ped to the tile of the target at (`tx`, `ty`) - the way a hunting ped
+/// (cop, crew, hostile gang member) runs around the walls between it
+/// and its target instead of jittering against them, or `None` when no
+/// such way is within sixteen tiles or the ped already stands on the
+/// target tile.  A tile step is walkable as in [`flee_escape_angle`],
+/// stepping onto any surface: a hunter crosses roads and tracks after
+/// its target.
+fn chase_path_angle(
+    ped: &Ped,
+    map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
+    target: (f32, f32),
+) -> Option<f32> {
+    let goal = (target.0.floor() as i32, target.1.floor() as i32);
+    tile_path_angle(ped, map, parked_cars, &|tx, ty| (tx, ty) == goal, None, 16)
+}
+
+/// The first step of the cheapest walkable way from the ped's tile to a
+/// tile satisfying `is_goal`, within `radius` tiles - a Dijkstra search
+/// over the tile grid.  A step costs one, plus two more when
+/// `avoid_from` is given and the step takes the ped closer to that
+/// place than the tile it leaves.  `None` when no goal tile is in reach
+/// or the ped's own tile already satisfies the goal.
+fn tile_path_angle(
+    ped: &Ped,
+    map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
+    is_goal: &dyn Fn(i32, i32) -> bool,
+    avoid_from: Option<(f32, f32)>,
+    radius: i32,
+) -> Option<f32> {
     let (sx, sy) = (ped.x.floor() as i32, ped.y.floor() as i32);
     if is_goal(sx, sy) {
         return None;
     }
     let start_top = ped_ground(map, sx as f32 + 0.5, sy as f32 + 0.5, ped.z, true).unwrap_or(ped.z);
-    let size = (2 * RADIUS + 1) as usize;
+    let size = (2 * radius + 1) as usize;
     let index = |x: i32, y: i32| -> Option<usize> {
-        let dx = x - sx + RADIUS;
-        let dy = y - sy + RADIUS;
+        let dx = x - sx + radius;
+        let dy = y - sy + radius;
         if dx < 0 || dy < 0 || dx as usize >= size || dy as usize >= size {
             None
         } else {
@@ -2076,11 +2116,13 @@ fn flee_escape_angle(
     // The parent of each reached tile, the height walked on in it and
     // the cost of the way there.  The way out is the cheapest: a step
     // costs one, plus two more when it takes the ped closer to the
-    // threat - so the ped runs down the stairs west, away from the
-    // shooter, instead of east past him along the platform to the
-    // south safe tile that is a step nearer.
-    let distance =
-        |tx: i32, ty: i32| ((tx as f32 + 0.5 - cx).powi(2) + (ty as f32 + 0.5 - cy).powi(2)).sqrt();
+    // place it avoids - so the fleeing ped runs down the stairs west,
+    // away from the shooter, instead of east past him along the
+    // platform to the south safe tile that is a step nearer.
+    let distance = |tx: i32, ty: i32| match avoid_from {
+        Some((ax, ay)) => ((tx as f32 + 0.5 - ax).powi(2) + (ty as f32 + 0.5 - ay).powi(2)).sqrt(),
+        None => 0.0,
+    };
     let mut reached: Vec<Option<(usize, f32, f32)>> = vec![None; size * size];
     let start = index(sx, sy)?;
     reached[start] = Some((start, start_top, 0.0));
@@ -2099,8 +2141,8 @@ fn flee_escape_angle(
             continue;
         }
         let (x, y) = (
-            sx + (here % size) as i32 - RADIUS,
-            sy + (here / size) as i32 - RADIUS,
+            sx + (here % size) as i32 - radius,
+            sy + (here / size) as i32 - radius,
         );
         if here != start && is_goal(x, y) {
             goal = Some(here);
@@ -2148,12 +2190,31 @@ fn flee_escape_angle(
     if step_idx == start {
         return None;
     }
-    let gx = sx + (step_idx % size) as i32 - RADIUS;
-    let gy = sy + (step_idx / size) as i32 - RADIUS;
+    let gx = sx + (step_idx % size) as i32 - radius;
+    let gy = sy + (step_idx / size) as i32 - radius;
     Some(angle_between(
         (ped.x, ped.y),
         (gx as f32 + 0.5, gy as f32 + 0.5),
     ))
+}
+
+/// Whether a running ped may step in the direction `angle` from where
+/// it stands: no wall ahead, no car on the step, and walkable ground on
+/// any surface (a hunting or fleeing ped crosses roads and tracks after
+/// its target - the pavement rule of the wander is for walking about).
+fn chase_step_open(ped: &Ped, map: &GmpMap, parked_cars: &[ParkedCarSprite], angle: f32) -> bool {
+    let step = ped_speed(4);
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let nx = ped.x + sin * step;
+    let ny = ped.y + cos * step;
+    !map.wall_blocks_move(
+        ped.x,
+        ped.y,
+        nx + sin * PED_WALL_PADDING,
+        ny + cos * PED_WALL_PADDING,
+        ped.z,
+    ) && cars_block_move_index(parked_cars, nx, ny, ped.z).is_none()
+        && ped_ground(map, nx, ny, ped.z, true).is_some()
 }
 
 /// The way to the nearest pavement within `radius` tiles of the ped, for a
@@ -2315,7 +2376,18 @@ pub(super) fn tick_ped_crew_hunt(
                            // came out of, instead of aiming at the
                            // criminal through it every tick.
             if ped.timer <= 1 {
-                ped.angle = angle_between((ped.x, ped.y), (tx, ty));
+                // Straight at the target when that step is open, else
+                // around the walls in the way ([`chase_path_angle`]) -
+                // a crew ped re-aiming through a wall every thirty
+                // ticks jitters against it on the stairs and tracks.
+                let direct = angle_between((ped.x, ped.y), (tx, ty));
+                ped.angle = if chase_step_open(ped, map, parked_cars, direct) {
+                    direct
+                } else {
+                    chase_path_angle(ped, map, parked_cars, (tx, ty))
+                        .filter(|&angle| chase_step_open(ped, map, parked_cars, angle))
+                        .unwrap_or(direct)
+                };
                 ped.timer = GANG_CHASE_TICKS;
             }
         }
@@ -2560,8 +2632,12 @@ pub(super) fn tick_ped_mugger(
 /// walking cop after a criminal (wanted points, a recent crime, or an
 /// armed attack - a bare punch that leaves the ped alive is none of
 /// those).  The engine searches in a line of sight, so a wall between
-/// the two ends the hunt.  While it hunts, the ped runs at the player
-/// and punches him at arm's reach or shoots him (`Ped::
+/// the two ends the hunt - but it first spots the player in its area
+/// search (`FindBestTargetPed_Mode5`, three rings, no line of sight),
+/// so a hunter within a few tiles engages and runs the way around the
+/// wall to him.  While it hunts, the ped runs at the player - around
+/// the walls in its way ([`chase_path_angle`]), across roads and
+/// tracks - and punches him at arm's reach or shoots him (`Ped::
 /// ManageWeapon_46F390`) - a cop holding fire on an unarmed criminal.
 /// The shots and throws are collected for after the walk, and a cop
 /// engaging below the first star raises the wanted level to it
@@ -2571,6 +2647,7 @@ pub(super) fn tick_ped_mugger(
 pub(super) fn tick_ped_chase_player(
     ped: &mut Ped,
     map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
     player: &mut Player,
     hostile: &[String],
     wanted_level: u8,
@@ -2619,7 +2696,27 @@ pub(super) fn tick_ped_chase_player(
     // A cop engages the player when the law does (`Ped.cpp:6241`).
     let cop_engaged =
         ped.kind == PedKind::Cop && (wanted_level >= 1 || recent_crime > 0 || player_armed_attack);
-    let chasing = !ped.on_fire && (hostile_gang || ped.fight_back || cop_engaged) && sees_player;
+    let wants_chase = !ped.on_fire && (hostile_gang || ped.fight_back || cop_engaged);
+    let (px, py, pz) = (player.x, player.y, player.z);
+    let direct = angle_between((ped.x, ped.y), (px, py));
+    // The way to the player: straight at him when that step is open,
+    // else around the walls in the way ([`chase_path_angle`]).  The
+    // routed way also acquires the player without a line of sight -
+    // the engine's area search spots him within a few tiles
+    // (`FindBestTargetPed_Mode5`) - so a hunter below the platform
+    // stairs runs up them to the criminal instead of ignoring him
+    // behind the platform wall.  Farther away with no line of sight
+    // there is no hunt.
+    let mut routed = None;
+    if wants_chase && (!sees_player || !chase_step_open(ped, map, parked_cars, direct)) {
+        let chebyshev = (ped.x - px).abs().max((ped.y - py).abs());
+        let level_diff = (ped.z - pz).abs();
+        if sees_player || (chebyshev <= 4.0 && level_diff <= 1.5) {
+            routed = chase_path_angle(ped, map, parked_cars, (px, py))
+                .filter(|&angle| chase_step_open(ped, map, parked_cars, angle));
+        }
+    }
+    let chasing = wants_chase && (sees_player || routed.is_some());
     if !chasing {
         if ped.fire_timer > 0 {
             ped.fire_timer -= 1;
@@ -2631,9 +2728,8 @@ pub(super) fn tick_ped_chase_player(
     if ped.kind == PedKind::Cop && wanted_level < 1 {
         *cop_wanted_bump = true;
     }
-    let (px, py, pz) = (player.x, player.y, player.z);
     ped.state = 4; // the run
-    ped.angle = angle_between((ped.x, ped.y), (px, py));
+    ped.angle = routed.unwrap_or(direct);
     // The ped does not choose a new behaviour while it hunts
     // (`Ped::set_objective_timer`).
     ped.timer = GANG_CHASE_TICKS;
@@ -2660,7 +2756,7 @@ pub(super) fn tick_ped_chase_player(
             && !player.is_jumping()
             && player.car_index().is_none()
         {
-            let front = angle_difference(ped.angle, player.angle).abs() > 90.0;
+            let front = angle_difference(direct, player.angle).abs() > 90.0;
             let health_before = player.health();
             // The pain shout of the player, rate limited (`Ped.cpp:9614`).
             player.trigger_voice_event_rate_limited(logic_ticks);
@@ -2670,12 +2766,13 @@ pub(super) fn tick_ped_chase_player(
             }
         }
         ped.fire_timer = GANG_PUNCH_DELAY;
-    } else if let Some(weapon) = ped.weapon.filter(|_| cop_may_fire) {
+    } else if let Some(weapon) = ped.weapon.filter(|_| cop_may_fire && sees_player) {
         // `Ped::ApplyAimJitter_46F1E0` with `ped_fire_mode::random_shots_0`,
         // the mode of the gang members: a shot is skipped now and then,
-        // and the aim wanders by up to 16 degrees.
+        // and the aim wanders by up to 16 degrees.  The aim is at the
+        // player, not along the way around the wall the ped runs.
         let jitter = rng.int(5) as i32;
-        let mut aim = ped.angle;
+        let mut aim = direct;
         if jitter == 1 {
             aim -= 10.0;
         } else if jitter == 2 {
@@ -2897,11 +2994,20 @@ pub(super) fn move_ped(
     }
     // Whether the ped may walk onto any surface instead of only the
     // pavement.  A ped that is not on the pavement (pushed onto grass or
-    // a road) may navigate back to it, and a fleeing ped may run off the
-    // pavement to escape: a car that drives onto the pavement blocks it,
-    // and a ped that could only ever step on the pavement would be stuck
-    // against the car, jittering in place instead of running away.
-    let allow_escape = !is_on_pavement(map, ped.x, ped.y, ped.z) || ped.flee_from.is_some();
+    // a road) may navigate back to it, a fleeing ped may run off the
+    // pavement to escape (a car that drives onto the pavement blocks
+    // it, and a ped that could only ever step on the pavement would be
+    // stuck against the car, jittering in place instead of running
+    // away), and a ped hunting the player - a cop, a crew ped, a gang
+    // member whose respect went negative - crosses roads and tracks
+    // after him instead of jittering at the pavement edge.
+    let allow_escape = !is_on_pavement(map, ped.x, ped.y, ped.z)
+        || ped.flee_from.is_some()
+        || actives.chasing
+        || actives.crew
+        || actives.thief
+        || actives.mugger
+        || actives.elvis;
     if let Some(z) = ped_ground(map, nx, ny, ped.z, allow_escape) {
         ped.x = nx;
         ped.y = ny;
@@ -3869,6 +3975,7 @@ impl MapRenderer {
             let chasing = tick_ped_chase_player(
                 ped,
                 map,
+                &self.parked_cars,
                 self.player.as_mut().expect("the player is there"),
                 &hostile,
                 self.wanted_level,
