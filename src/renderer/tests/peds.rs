@@ -679,6 +679,68 @@ fn the_ped_sprite_sets_decode() {
     }
 }
 
+/// An armed ped shows its gun: the walk and the run with the weapon in
+/// its hands (`weapon_ofs = 37`, reG2 `Source/char.cpp:789`) and the
+/// firing frame while it stands and fires (`baseId + 139`,
+/// `Source/char.cpp:840`).  The four armed gang members of the engine
+/// shoot with the gun visible; an unarmed ped shows the plain frames.
+#[test]
+fn an_armed_ped_shows_its_gun() {
+    let data = match std::fs::read(crate::test_data::data_file("wil.sty")) {
+        Ok(data) => data,
+        Err(_) => return,
+    };
+    let sty = crate::sty::StyFile::parse(&data).unwrap();
+    let pal = sty.extract_palette_data();
+    let set = PedSpriteSet::load(&sty, &pal, PED_GRAPHIC_CHARACTER, 25);
+    assert_eq!(
+        set.walk_weapon.len(),
+        WALK_FRAMES as usize,
+        "the walk-with-gun frames decode"
+    );
+    assert_eq!(
+        set.run_weapon.len(),
+        RUN_FRAMES as usize,
+        "the run-with-gun frames decode"
+    );
+    assert_eq!(set.standing_fire.len(), 1, "the firing frame decodes");
+
+    let mut ped = test_ped(128.5, 128.5, 2.0, 0.0);
+    ped.weapon = Some(crate::weapons::WeaponType::Pistol.index());
+    // Running with the gun in its hands, as a gang member chasing the
+    // player while it shoots.
+    ped.state = 4;
+    assert!(
+        std::ptr::eq(set.frame(&ped).expect("a frame"), &set.run_weapon[0]),
+        "the running armed ped shows the run-with-gun frame"
+    );
+    // Walking with the gun.
+    ped.state = 1;
+    assert!(
+        std::ptr::eq(set.frame(&ped).expect("a frame"), &set.walk_weapon[0]),
+        "the walking armed ped shows the walk-with-gun frame"
+    );
+    // Standing idle: no gun shown, as in the engine.
+    ped.state = 7;
+    assert!(
+        std::ptr::eq(set.frame(&ped).expect("a frame"), &set.standing[0]),
+        "the standing armed ped shows no gun until it fires"
+    );
+    // Standing and firing (the reload timer of the shot just fired).
+    ped.fire_timer = 5;
+    assert!(
+        std::ptr::eq(set.frame(&ped).expect("a frame"), &set.standing_fire[0]),
+        "the standing firing ped shows the firing frame"
+    );
+    // Unarmed: the plain frames, gun or no gun in the set.
+    ped.weapon = None;
+    ped.state = 4;
+    assert!(
+        std::ptr::eq(set.frame(&ped).expect("a frame"), &set.run[0]),
+        "the unarmed ped shows the plain run frame"
+    );
+}
+
 /// The player cannot walk into a ped.
 #[test]
 fn the_player_cannot_walk_into_a_ped() {

@@ -117,6 +117,18 @@ pub(super) const PED_RUN_PED: usize = 8;
 /// (`Char_Anim_state::Standing_2`: `baseId + 53 + frame`).
 pub(super) const PED_STANDING_PED: usize = 53;
 
+/// The sprite id offset of a ped that holds a weapon
+/// (`Char::UpdateAnimState_546360`: `weapon_ofs = 37` while the ped has
+/// a selected weapon, reG2 `Source/char.cpp:789`): the walk with the
+/// gun is at 37, the run with the gun at 37 + 8, so an armed gang
+/// member runs with its gun in its hands.
+pub(super) const PED_WEAPON_OFS: usize = 37;
+
+/// The local sprite index of the standing ped firing its weapon
+/// (`Char_Anim_state::Standing_2` while attacking: `baseId + 139`,
+/// reG2 `Source/char.cpp:840`).
+pub(super) const PED_STANDING_FIRE_PED: usize = 139;
+
 /// The local sprite index of the first frame of the fall of a ped that
 /// was hit from the front (`Char_Anim_state::Knocked_Down_Hit_Front_15`:
 /// `baseId + 65 + frame`, eight frames).
@@ -1153,6 +1165,15 @@ pub(super) struct PedSpriteSet {
     pub(super) walk: Vec<PlayerFrame>,
     pub(super) run: Vec<PlayerFrame>,
     pub(super) standing: Vec<PlayerFrame>,
+    /// The walk with the weapon in the ped's hands
+    /// (`baseId + 37 + frame`).
+    pub(super) walk_weapon: Vec<PlayerFrame>,
+    /// The run with the weapon in the ped's hands
+    /// (`baseId + 37 + frame + 8`).
+    pub(super) run_weapon: Vec<PlayerFrame>,
+    /// The one frame of the standing ped firing its weapon
+    /// (`baseId + 139`).
+    pub(super) standing_fire: Vec<PlayerFrame>,
     /// The bodies of the dead peds, one per [`Corpse`]; a `None` is a body
     /// the style file does not have.
     pub(super) corpses: Vec<Option<PlayerFrame>>,
@@ -1185,6 +1206,9 @@ impl PedSpriteSet {
                 walk: Vec::new(),
                 run: Vec::new(),
                 standing: Vec::new(),
+                walk_weapon: Vec::new(),
+                run_weapon: Vec::new(),
+                standing_fire: Vec::new(),
                 corpses: Vec::new(),
                 knockdown_front: Vec::new(),
                 knockdown_behind: Vec::new(),
@@ -1210,6 +1234,9 @@ impl PedSpriteSet {
             walk: frames(PED_WALK_PED, WALK_FRAMES as usize),
             run: frames(PED_RUN_PED, RUN_FRAMES as usize),
             standing: frames(PED_STANDING_PED, STANDING_FRAMES as usize),
+            walk_weapon: frames(PED_WALK_PED + PED_WEAPON_OFS, WALK_FRAMES as usize),
+            run_weapon: frames(PED_RUN_PED + PED_WEAPON_OFS, RUN_FRAMES as usize),
+            standing_fire: frames(PED_STANDING_FIRE_PED, 1),
             // The bodies are one frame each, so a frame that the style file
             // does not have leaves a `None` behind and the rest keep their
             // place.
@@ -1227,20 +1254,57 @@ impl PedSpriteSet {
     /// The frames of the animation the ped is showing and the index of the
     /// current frame.
     ///
+    /// A ped that holds a weapon shows the weapon frames
+    /// (`weapon_ofs = 37`, reG2 `Source/char.cpp:789`): the walk and the
+    /// run with the gun in its hands, and the firing frame while it
+    /// stands and fires (`baseId + 139` while attacking,
+    /// `Source/char.cpp:840` - here while its reload timer runs, set by
+    /// the shot it just fired).  A set without the weapon frames falls
+    /// back to the unarmed frames.
+    ///
     /// A dead ped does not animate: its body is one frame ([`Corpse`]), so
     /// the walk frames of the list are not used for it.
     pub(super) fn frames(&self, ped: &Ped) -> (&[PlayerFrame], usize) {
+        let index = ped.frame_index();
+        if ped.weapon.is_some() {
+            match ped.animation() {
+                PedAnimation::Walking if !self.walk_weapon.is_empty() => {
+                    return (&self.walk_weapon, index);
+                }
+                PedAnimation::Running if !self.run_weapon.is_empty() => {
+                    return (&self.run_weapon, index);
+                }
+                PedAnimation::Standing if ped.fire_timer > 0 && !self.standing_fire.is_empty() => {
+                    return (&self.standing_fire, 0);
+                }
+                _ => {}
+            }
+        }
         let frames = match ped.animation() {
             PedAnimation::Walking => &self.walk,
             PedAnimation::Running => &self.run,
             PedAnimation::Standing => &self.standing,
         };
-        (frames, ped.frame_index())
+        (frames, index)
     }
 
     /// The frames of the animation the ped is showing, ready to be changed.
     pub(super) fn frames_mut(&mut self, ped: &Ped) -> (&mut Vec<PlayerFrame>, usize) {
         let index = ped.frame_index();
+        if ped.weapon.is_some() {
+            match ped.animation() {
+                PedAnimation::Walking if !self.walk_weapon.is_empty() => {
+                    return (&mut self.walk_weapon, index);
+                }
+                PedAnimation::Running if !self.run_weapon.is_empty() => {
+                    return (&mut self.run_weapon, index);
+                }
+                PedAnimation::Standing if ped.fire_timer > 0 && !self.standing_fire.is_empty() => {
+                    return (&mut self.standing_fire, 0);
+                }
+                _ => {}
+            }
+        }
         match ped.animation() {
             PedAnimation::Walking => (&mut self.walk, index),
             PedAnimation::Running => (&mut self.run, index),

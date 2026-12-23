@@ -1101,6 +1101,9 @@ pub(super) fn test_ped_sprite_set(width: u16, height: u16) -> PedSpriteSet {
         walk: vec![PlayerFrame::new(sprite.clone())],
         run: vec![PlayerFrame::new(sprite.clone())],
         standing: vec![PlayerFrame::new(sprite.clone())],
+        walk_weapon: Vec::new(),
+        run_weapon: Vec::new(),
+        standing_fire: Vec::new(),
         // No body sprites: the tests that need a dead ped build their own
         // set with them (`renderer_with_sty` reads the real ones).
         corpses: std::iter::repeat_with(|| None)
