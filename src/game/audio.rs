@@ -213,12 +213,25 @@ pub(super) fn random_seed() -> u64 {
 ///
 /// The engine uses it to pick a sound at random - the burp or the fart of
 /// the ped (`sound_obj::HandlePedVoiceEvent`: `manRandomTable[0] % 2`).
+///
+/// A SplitMix64 step over the per-process seed ([`random_seed`]): the
+/// parity of the system clock is no coin - on macOS the clock ticks in
+/// whole microseconds, so the nanoseconds are always even and the ped
+/// only ever farted, never burped.
 pub(super) fn random_bit() -> bool {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    nanos.is_multiple_of(2)
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STATE: AtomicU64 = AtomicU64::new(0);
+    let mut z = STATE.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
+    if z == 0 {
+        // The first caller seeds the sequence; the counter keeps every
+        // caller on its own step of it either way.
+        z = random_seed();
+        STATE.store(z, Ordering::Relaxed);
+        z = STATE.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
+    }
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) & 1 == 1
 }
 
 /// Pick a pseudo-random radio station (0-based into `RADIO_STATIONS`) for a

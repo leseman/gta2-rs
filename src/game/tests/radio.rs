@@ -185,6 +185,25 @@ fn random_station_is_in_range_and_stable_per_car() {
     assert!(other < RADIO_STATION_COUNT);
 }
 
+/// The burp-or-fart bit takes both values: the parity of the system
+/// clock is no coin (macOS ticks in whole microseconds, always even),
+/// so the pick has to come from a real sequence - the ped burps about
+/// as often as he farts.
+#[test]
+fn random_bit_takes_both_values() {
+    let mut seen_true = false;
+    let mut seen_false = false;
+    for _ in 0..128 {
+        if crate::game::audio::random_bit() {
+            seen_true = true;
+        } else {
+            seen_false = true;
+        }
+    }
+    assert!(seen_true, "the bit is also set");
+    assert!(seen_false, "the bit is also clear");
+}
+
 #[test]
 fn car_radio_assigns_a_station_per_car_and_keeps_it() {
     let mut app = test_app();
