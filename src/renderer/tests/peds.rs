@@ -3242,6 +3242,43 @@ fn a_fleeing_mugger_holds_the_mugger_slot() {
     );
 }
 
+/// The mugger beats the nearest ped on foot even when the player is
+/// further away: the engine's mugger mugs the last ped it processed on
+/// foot (`Ped::GetLastProcessedPedOnFoot`, `Ped.cpp:2921`), which the
+/// rebuild approximates with the nearest.  The punch on a ped is a
+/// beating of ten damage (`Ped.cpp:9587`) and the ped runs from the
+/// mugger.
+#[test]
+fn a_mugger_beats_the_nearest_ped_over_the_player() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.player_mut().expect("the player").set_score(200);
+    // The mugger at (131.5, 128.5) with a ped right beside it (half a
+    // tile, inside the punch range); the player is three tiles away.
+    let mut mugger = test_ped(131.5, 128.5, 2.0, 0.0);
+    mugger.kind = PedKind::Mugger;
+    renderer.peds.push(mugger);
+    renderer.peds.push(test_ped(131.0, 128.5, 2.0, 0.0));
+
+    renderer.tick_peds(&map);
+
+    assert_eq!(
+        renderer.peds[1].health, 90,
+        "the mugger beat the ped for ten, not the player"
+    );
+    assert!(
+        renderer.peds[1].flee_from.is_some(),
+        "the beaten ped runs from the mugger"
+    );
+    assert_eq!(
+        renderer.player().expect("the player").score(),
+        200,
+        "the player was not mugged"
+    );
+}
+
 /// A mugger leaves a player in a car alone: the mugging needs the player
 /// on foot (`punch_char_23` is cancelled when the target has a car,
 /// `Ped.cpp:2944`).

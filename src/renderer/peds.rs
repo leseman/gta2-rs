@@ -2212,26 +2212,57 @@ pub(super) fn tick_ped_crew_hunt(
     crew_active
 }
 
+/// The victim of a mugger: the player or a pedestrian.  The engine's
+/// mugger mugs the last ped processed on foot, any pedestrian
+/// (`Ped::GetLastProcessedPedOnFoot`, `Ped.cpp:2921`); the rebuild
+/// approximates it with the nearest one.
+enum MugVictim {
+    Player,
+    /// The index of the ped and its place.
+    Ped(usize, f32, f32),
+}
+
+/// A mugger's punch on a pedestrian, recorded during the walk and
+/// applied after it (the walk borrows the peds).
+#[derive(Clone, Copy)]
+pub(super) struct MuggerPunch {
+    /// The ped that is punched.
+    pub(super) target: usize,
+    /// The place of the mugger that throws the punch - the victim runs
+    /// from here.
+    pub(super) from_x: f32,
+    pub(super) from_y: f32,
+}
+
 /// One tick of the mugger (`Ped::Mugger_AI`, `Ped.cpp:2908`): it hunts
-/// the player on foot and lands ten punches on him - every punch takes
-/// `MUG_STEAL` dollars and no health (`Ped::AddScore(-10)`,
-/// `Ped.cpp:9573`) - then flees its victim and becomes an ordinary
-/// pedestrian once it is safe (the tenth punch passes the objective,
-/// `mMugCount > 9`, `Ped.cpp:9575`; `wait_on_foot_26` ->
-/// `flee_on_foot_till_safe_1` -> dummy, `Ped.cpp:2964`).  The mugging
-/// is over when the player is not on foot (in a car, dead or busted)
-/// or out of reach.
+/// the nearest ped on foot - the player or a pedestrian - and lands ten
+/// punches.  On the player every punch takes `MUG_STEAL` dollars
+/// (`Ped::AddScore(-10)`, `Ped.cpp:9573`); the tenth punch passes the
+/// objective (`mMugCount > 9`, `Ped.cpp:9575`), the mugger flees its
+/// victim and becomes an ordinary pedestrian once it is safe
+/// (`wait_on_foot_26` -> `flee_on_foot_till_safe_1` -> dummy,
+/// `Ped.cpp:2964`).  On a pedestrian the punch is a beating - ten
+/// damage (`Ped.cpp:9587`) - and the ped runs from the mugger, which
+/// goes on to the next victim.
 ///
 /// The mugger keeps its mugger kind while it flees: the one mugger of
 /// the level (`gNumberMuggersSpawned`, `Char_Pool.cpp:233`) is not
 /// freed for a second mugger to rob the player again, and it retires
 /// to a dummy at the top of the tick once the flee has ended.
 ///
-/// **Rebuild simplification**: the mugger hunts the player; the
-/// engine's mugger hunts the last ped processed on foot, any
-/// pedestrian (`Ped::GetLastProcessedPedOnFoot`, `Ped.cpp:2921`).
-/// Returns true while it mugs or chases (it does not wander).
-pub(super) fn tick_ped_mugger(ped: &mut Ped, player: &mut Player) -> bool {
+/// **Rebuild simplifications**: the mugger hunts the nearest ped on
+/// foot; the engine hunts the last ped processed on foot
+/// (`Ped::GetLastProcessedPedOnFoot`, `Ped.cpp:2921`), an arbitrary one.
+/// A punched ped runs from the mugger; the engine's fighters also fight
+/// their attacker, and the rebuild's fight-back is aimed at the player
+/// only.  Returns true while it mugs or chases (it does not wander).
+pub(super) fn tick_ped_mugger(
+    ped: &mut Ped,
+    ped_index: usize,
+    mug_targets: &[(usize, f32, f32, f32)],
+    player: &mut Player,
+    mugger_punch: &mut Option<MuggerPunch>,
+) -> bool {
     if ped.kind != PedKind::Mugger
         || ped.health == 0
         || ped.dead_timer != 0
@@ -2248,53 +2279,114 @@ pub(super) fn tick_ped_mugger(ped: &mut Ped, player: &mut Player) -> bool {
         ped.mug_count = 0;
         return false;
     }
-    let on_foot = !player.is_dead() && !player.is_busted() && player.car_index().is_none();
-    if !on_foot {
+    // The victim: the nearest ped on foot within the seek range - the
+    // player or a pedestrian (`Ped::GetLastProcessedPedOnFoot`).
+    let mut victim: Option<(f32, MugVictim)> = None;
+    let player_on_foot = !player.is_dead() && !player.is_busted() && player.car_index().is_none();
+    if player_on_foot
+        && (ped.z - player.z).abs() < 1.0
+        && (ped.x - player.x).abs().max((ped.y - player.y).abs()) <= MUG_SEEK_RANGE
+    {
+        let dist = ((ped.x - player.x).powi(2) + (ped.y - player.y).powi(2)).sqrt();
+        if victim.as_ref().is_none_or(|(d, _)| dist < *d) {
+            victim = Some((dist, MugVictim::Player));
+        }
+    }
+    for &(index, tx, ty, tz) in mug_targets {
+        if index == ped_index || (ped.z - tz).abs() >= 1.0 {
+            continue;
+        }
+        if (ped.x - tx).abs().max((ped.y - ty).abs()) > MUG_SEEK_RANGE {
+            continue;
+        }
+        let dist = ((ped.x - tx).powi(2) + (ped.y - ty).powi(2)).sqrt();
+        if victim.as_ref().is_none_or(|(d, _)| dist < *d) {
+            victim = Some((dist, MugVictim::Ped(index, tx, ty)));
+        }
+    }
+    let Some((_, victim)) = victim else {
+        // No victim in reach: the mugging is over.
         ped.mug_count = 0;
         return false;
-    }
-    let (px, py, pz) = (player.x, player.y, player.z);
-    let max_abs = (ped.x - px).abs().max((ped.y - py).abs());
-    let same_level = (ped.z - pz).abs() < 1.0;
-    if same_level && max_abs <= MUG_PUNCH_RANGE {
-        // At arm's reach: the punch.
-        if ped.fire_timer > 0 {
-            ped.fire_timer -= 1;
-        } else {
-            player.spend_score(MUG_STEAL);
-            // The pain shout of the victim
-            // (`SetVoiceEventIfNotOnFire(7)`, `Ped.cpp:1651`).
-            player.set_voice_event(7);
-            // The bark of the mugger (`SetVoiceEventIfNotOnFire(8)`,
-            // `Ped.cpp:1650`).
-            ped.set_voice_event(8);
-            ped.fire_timer = MUG_PUNCH_DELAY;
-            ped.mug_count += 1;
-            if ped.mug_count > MUG_PUNCHES - 1 {
-                // The mugging is complete: the mugger flees its victim
-                // (`wait_on_foot_26` -> `flee_on_foot_till_safe_1`,
-                // `Ped.cpp:2964`).  It keeps its mugger kind while it
-                // runs and retires to a dummy once safe.
-                ped.flee_from = Some((px, py));
-                ped.threat_flee = true;
+    };
+    match victim {
+        MugVictim::Player => {
+            let (px, py, pz) = (player.x, player.y, player.z);
+            let max_abs = (ped.x - px).abs().max((ped.y - py).abs());
+            let same_level = (ped.z - pz).abs() < 1.0;
+            if same_level && max_abs <= MUG_PUNCH_RANGE {
+                // At arm's reach: the punch.
+                if ped.fire_timer > 0 {
+                    ped.fire_timer -= 1;
+                } else {
+                    player.spend_score(MUG_STEAL);
+                    // The pain shout of the victim
+                    // (`SetVoiceEventIfNotOnFire(7)`, `Ped.cpp:1651`).
+                    player.set_voice_event(7);
+                    // The bark of the mugger (`SetVoiceEventIfNotOnFire(8)`,
+                    // `Ped.cpp:1650`).
+                    ped.set_voice_event(8);
+                    ped.fire_timer = MUG_PUNCH_DELAY;
+                    ped.mug_count += 1;
+                    if ped.mug_count > MUG_PUNCHES - 1 {
+                        // The mugging is complete: the mugger flees its
+                        // victim (`wait_on_foot_26` ->
+                        // `flee_on_foot_till_safe_1`, `Ped.cpp:2964`).  It
+                        // keeps its mugger kind while it runs and retires
+                        // to a dummy once safe.
+                        ped.flee_from = Some((px, py));
+                        ped.threat_flee = true;
+                    }
+                }
+                // The mugger stands and punches.
+                ped.state = 7;
+                ped.angle = angle_between((ped.x, ped.y), (px, py));
+                ped.timer = GANG_CHASE_TICKS;
+                return true;
             }
+            if same_level && max_abs <= MUG_SEEK_RANGE {
+                // Chase the player.
+                ped.state = 4; // the run
+                ped.angle = angle_between((ped.x, ped.y), (px, py));
+                ped.timer = GANG_CHASE_TICKS;
+                return true;
+            }
+            // Out of reach: the mugging is over.
+            ped.mug_count = 0;
+            false
         }
-        // The mugger stands and punches.
-        ped.state = 7;
-        ped.angle = angle_between((ped.x, ped.y), (px, py));
-        ped.timer = GANG_CHASE_TICKS;
-        return true;
+        MugVictim::Ped(index, tx, ty) => {
+            let max_abs = (ped.x - tx).abs().max((ped.y - ty).abs());
+            if max_abs <= MUG_PUNCH_RANGE {
+                // At arm's reach: the punch on the ped.  The beating
+                // (`Ped.cpp:9587`: ten damage on a non-player) and the
+                // reaction of the victim are applied after the walk,
+                // because the walk borrows the peds.
+                if ped.fire_timer > 0 {
+                    ped.fire_timer -= 1;
+                } else {
+                    *mugger_punch = Some(MuggerPunch {
+                        target: index,
+                        from_x: ped.x,
+                        from_y: ped.y,
+                    });
+                    // The bark of the mugger (`Ped.cpp:1650`).
+                    ped.set_voice_event(8);
+                    ped.fire_timer = MUG_PUNCH_DELAY;
+                }
+                // The mugger stands and punches.
+                ped.state = 7;
+                ped.angle = angle_between((ped.x, ped.y), (tx, ty));
+                ped.timer = GANG_CHASE_TICKS;
+                return true;
+            }
+            // Chase the ped.
+            ped.state = 4; // the run
+            ped.angle = angle_between((ped.x, ped.y), (tx, ty));
+            ped.timer = GANG_CHASE_TICKS;
+            true
+        }
     }
-    if same_level && max_abs <= MUG_SEEK_RANGE {
-        // Chase the player.
-        ped.state = 4; // the run
-        ped.angle = angle_between((ped.x, ped.y), (px, py));
-        ped.timer = GANG_CHASE_TICKS;
-        return true;
-    }
-    // Out of reach: the mugging is over.
-    ped.mug_count = 0;
-    false
 }
 
 /// Who fights the player this tick, and the fight (`Ped::
@@ -3365,6 +3457,18 @@ impl MapRenderer {
         // at the same time.
         let ped_positions: Vec<(f32, f32, f32)> =
             self.peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
+        // The living peds the mugger can mug - the index and the place of
+        // each - for the victim search of the mugger below; the mugger
+        // records its punch on a ped and the beating is applied after the
+        // walk, because the walk borrows the peds.
+        let mug_targets: Vec<(usize, f32, f32, f32)> = self
+            .peds
+            .iter()
+            .enumerate()
+            .filter(|(_, ped)| ped.health > 0 && ped.dead_timer == 0)
+            .map(|(index, ped)| (index, ped.x, ped.y, ped.z))
+            .collect();
+        let mut mugger_punch: Option<MuggerPunch> = None;
         // Peds to push out of the way after the movement loop, since we
         // cannot mutably borrow `self.peds` while iterating it.
         let mut pushes: Vec<(usize, f32)> = Vec::new();
@@ -3588,9 +3692,14 @@ impl MapRenderer {
             let player_car = self.player.as_ref().and_then(|player| player.car_index());
             let thief_active =
                 tick_ped_car_thief(ped_index, ped, &self.parked_cars, player_car, &mut carjacks);
-            // The mugger hunts the player on foot.
-            let mugger_active =
-                tick_ped_mugger(ped, self.player.as_mut().expect("the player is there"));
+            // The mugger hunts the nearest ped on foot.
+            let mugger_active = tick_ped_mugger(
+                ped,
+                ped_index,
+                &mug_targets,
+                self.player.as_mut().expect("the player is there"),
+                &mut mugger_punch,
+            );
             // Who fights the player, and the fight.
             let chasing = tick_ped_chase_player(
                 ped,
@@ -3652,6 +3761,25 @@ impl MapRenderer {
         // Apply the deferred repulses now that the movement loop has ended.
         for (index, angle) in pushes {
             set_ped_repulsion(&mut self.peds[index], angle);
+        }
+        // The mugger's punch on a pedestrian (`Ped.cpp:9587`: the
+        // mugger's punch on a non-player is a beating of ten damage): the
+        // victim cries out and, when it is a runner and still on its feet,
+        // runs from the mugger.  Applied after the walk, because the walk
+        // borrows the peds.
+        if let Some(punch) = mugger_punch {
+            if let Some(victim) = self.peds.get_mut(punch.target) {
+                if victim.health > 0 && victim.dead_timer == 0 {
+                    // The pain shout of the victim
+                    // (`Ped::TriggerVoiceEventRateLimited`).
+                    victim.trigger_voice_event_rate_limited(self.logic_ticks);
+                    victim.take_damage(10, PedDeath::Killed, Some(true), &mut self.ped_rng);
+                    if victim.health > 0 && is_runner(victim) && victim.flee_from.is_none() {
+                        victim.flee_from = Some((punch.from_x, punch.from_y));
+                        victim.threat_flee = true;
+                    }
+                }
+            }
         }
         // The shots of the gang members of this tick leave their muzzle.
         for (shot, x, y, z) in gang_shots {
