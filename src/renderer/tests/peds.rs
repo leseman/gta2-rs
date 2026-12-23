@@ -2353,6 +2353,149 @@ fn a_fleeing_ped_runs_down_the_stairs() {
     );
 }
 
+/// A ped that flees off a one-block ledge falls in the fall animation
+/// and lands unhurt, then keeps fleeing (`ped_state_2::falling_19`):
+/// the drop is over in about fifteen ticks, before the hurting frames
+/// of the fall (10 to 13, reG2 `Source/char.cpp:1529`).
+#[test]
+fn a_ped_falls_off_a_ledge_and_gets_up() {
+    let map = ledge_map(3); // north top z=3, south top z=2: a one-block drop
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 124.0, 3.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.camera.center_x = 128.5;
+    renderer.camera.center_y = 128.0;
+    renderer.camera.zoom = 0.01;
+    renderer.ensure_ped_sprites(PED_GRAPHIC_CIVILIAN, 27);
+    let mut ped = test_ped(128.5, 126.5, 3.0, 0.0);
+    ped.remap = 99;
+    ped.flee_from = Some((128.5, 124.0));
+    ped.threat_flee = true;
+    ped.state = 4;
+    renderer.peds.push(ped);
+
+    let mut saw_fall_sprite = false;
+    let mut landed = false;
+    let mut was_falling = false;
+    for _ in 0..300 {
+        renderer.tick_peds(&map);
+        let ped = renderer
+            .peds
+            .iter()
+            .find(|ped| ped.remap == 99)
+            .expect("the falling ped was not despawned");
+        if let Some(falling) = &ped.falling {
+            was_falling = true;
+            let set = renderer
+                .ped_sprites
+                .get(&(PED_GRAPHIC_CIVILIAN, 27))
+                .expect("the ped sprite set");
+            if std::ptr::eq(
+                set.frame(ped).expect("a fall frame"),
+                &set.fall[falling.frame as usize],
+            ) {
+                saw_fall_sprite = true;
+            }
+        } else if was_falling {
+            landed = true;
+            assert_eq!(ped.z, 2.0, "the ped landed on the lower pavement");
+            assert_eq!(ped.health, 100, "a one-block fall does no damage");
+            break;
+        }
+    }
+
+    assert!(was_falling, "the ped fell off the ledge");
+    assert!(
+        saw_fall_sprite,
+        "the ped showed the fall animation while falling"
+    );
+    assert!(landed, "the ped landed");
+}
+
+/// A ped that falls two blocks lands hurt: the middle frames of the
+/// fall animation deal their damage (`TakeDamage(4)` a tick while the
+/// frames 10 to 13 show, reG2 `Source/char.cpp:1533`).
+#[test]
+fn a_ped_is_hurt_falling_two_blocks() {
+    let map = ledge_map(4); // north top z=4, south top z=2: a two-block drop
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 124.0, 4.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.camera.center_x = 128.5;
+    renderer.camera.center_y = 128.0;
+    renderer.camera.zoom = 0.01;
+    let mut ped = test_ped(128.5, 126.5, 4.0, 0.0);
+    ped.remap = 99;
+    ped.flee_from = Some((128.5, 124.0));
+    ped.threat_flee = true;
+    ped.state = 4;
+    renderer.peds.push(ped);
+
+    let mut was_falling = false;
+    let mut landed_health = None;
+    for _ in 0..300 {
+        renderer.tick_peds(&map);
+        let ped = renderer
+            .peds
+            .iter()
+            .find(|ped| ped.remap == 99)
+            .expect("the falling ped was not despawned");
+        if ped.falling.is_some() {
+            was_falling = true;
+        } else if was_falling {
+            landed_health = Some(ped.health);
+            assert_eq!(ped.z, 2.0, "the ped landed on the lower pavement");
+            assert_eq!(ped.dead_timer, 0, "the ped survived the fall");
+            break;
+        }
+    }
+
+    assert!(was_falling, "the ped fell off the ledge");
+    let health = landed_health.expect("the ped landed");
+    assert!(health < 100, "the fall hurt the ped: health {health}");
+}
+
+/// A ped that falls from very high dies where it lands: the fall
+/// reaches frame 14 of the fall animation, which turns it lethal
+/// (`Char_Anim_state::Lethal_Fall_12`, reG2 `Source/char.cpp:1551`;
+/// the landing kills, `Source/char.cpp:6049`).
+#[test]
+fn a_ped_dies_falling_from_a_high_ledge() {
+    let map = ledge_map(7); // north top z=7, south top z=2: a five-block drop
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 124.0, 7.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.camera.center_x = 128.5;
+    renderer.camera.center_y = 128.0;
+    renderer.camera.zoom = 0.01;
+    let mut ped = test_ped(128.5, 126.5, 7.0, 0.0);
+    ped.remap = 99;
+    ped.flee_from = Some((128.5, 124.0));
+    ped.threat_flee = true;
+    ped.state = 4;
+    renderer.peds.push(ped);
+
+    let mut was_falling = false;
+    for _ in 0..400 {
+        renderer.tick_peds(&map);
+        let ped = renderer
+            .peds
+            .iter()
+            .find(|ped| ped.remap == 99)
+            .expect("the falling ped was not despawned");
+        if ped.falling.is_some() {
+            was_falling = true;
+        } else if was_falling {
+            assert_eq!(ped.z, 2.0, "the ped landed on the lower pavement");
+            assert_eq!(ped.health, 0, "the lethal fall killed the ped");
+            assert!(ped.dead_timer > 0, "the ped lies dead where it landed");
+            return;
+        }
+    }
+
+    panic!("the ped fell off the ledge and landed");
+}
+
 /// A walking cop below the platform stairs spots the wanted player on
 /// the platform by the train - no line of sight through the platform
 /// wall, but within the area search - and runs up the stairs after

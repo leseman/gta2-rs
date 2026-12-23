@@ -1387,6 +1387,7 @@ impl MapRenderer {
             corpse: None,
             knockdown: None,
             shoved: None,
+            falling: None,
             anim: super::player::FrameAnim::new(),
             state: 3,
             timer: 300,

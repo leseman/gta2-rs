@@ -493,6 +493,67 @@ pub(super) fn pavement_field_map() -> GmpMap {
     }
 }
 
+/// A flat map with a ledge: pavement at height `upper_top` in the north
+/// (y < 128), pavement at height 2 in the south - a ped walking south
+/// off the edge falls `upper_top - 2` tiles.  No ambient peds spawn.
+pub(super) fn ledge_map(upper_top: u8) -> GmpMap {
+    use crate::map::Column;
+    let flat = |slope_type: u8| BlockInfo {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+        lid: 5,
+        arrows: 0,
+        slope_type,
+    };
+    let mut base = vec![[0u16; 256]; 256];
+    let mut columns: Vec<Option<Column>> = vec![None; 256 * 256];
+    for y in 0..256i32 {
+        for x in 0..256i32 {
+            base[y as usize][x as usize] = 1;
+            // North stacks blocks up to `upper_top`, south one block at
+            // level 1 (top at z=2).
+            let blocks = if y < 128 {
+                vec![1u16; (upper_top - 1) as usize]
+            } else {
+                vec![1u16]
+            };
+            let height = blocks.len() as u8 + 1;
+            columns[y as usize * 256 + x as usize] = Some(Column {
+                height,
+                offset: 1,
+                block_ids: blocks,
+            });
+        }
+    }
+    GmpMap {
+        base,
+        columns,
+        blocks: vec![
+            BlockInfo {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 0,
+                lid: 0,
+                arrows: 0,
+                slope_type: 0,
+            },
+            flat(0x02),
+        ],
+        lights: Vec::new(),
+        tile_animations: Vec::new(),
+        map_objects: Vec::new(),
+        zones: Vec::new(),
+        zone_info_indices: vec![0; 256 * 256],
+        zone_infos: vec![crate::map::ZoneInfo {
+            ped_density: 0,
+            ..Default::default()
+        }],
+    }
+}
+
 pub(super) fn bare_renderer() -> MapRenderer {
     let sty_file = Arc::new(StyFile {
         version: 0,
@@ -731,6 +792,7 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         corpse: None,
         knockdown: None,
         shoved: None,
+        falling: None,
         anim: FrameAnim::new(),
         state: 1,
         timer: 400,

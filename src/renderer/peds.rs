@@ -553,6 +553,53 @@ impl Shoved {
     }
 }
 
+/// A ped that walked off a ledge and is falling
+/// (`ped_state_2::falling_19`, `Char::UpdateWalking_54C7E0` start_falling
+/// and the falling case of `Char::UpdateStates`, reG2
+/// `Source/char.cpp:3480` and `:6021`): it keeps the horizontal speed it
+/// walked with, its vertical speed grows by `FALL_Z_ACCEL` a tick to
+/// `FALL_Z_SPEED_MAX`, and it plays the fall frames (`baseId + 81`,
+/// every two ticks, capped at frame 16 like [`Shoved::tick`]).  Frames
+/// 10 to 13 of the fall hurt (`TakeDamage(4)` a tick,
+/// `Source/char.cpp:1529`); reaching frame 14 turns the fall lethal -
+/// the ped dies where it lands (`Source/char.cpp:1551`, `:6049`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Falling {
+    /// The vertical speed, in tiles per logic tick (downward).
+    pub(super) z_speed: f32,
+    /// The horizontal drift speed it walked off with, in tiles per
+    /// logic tick (`mFallSpeed = mVelocity`).
+    pub(super) horiz_speed: f32,
+    /// The frame of the fall, 0..17.
+    pub(super) frame: u8,
+    /// Ticks in the current fall frame (`mFrameTimer`).
+    pub(super) frame_timer: u32,
+}
+
+impl Falling {
+    /// A fall starting from a walk or run at `horiz_speed` tiles a tick.
+    pub(super) fn new(horiz_speed: f32) -> Self {
+        Self {
+            z_speed: 0.0,
+            horiz_speed,
+            frame: 0,
+            frame_timer: 0,
+        }
+    }
+
+    /// Advance the fall animation by one logic tick (the frame delay is
+    /// 1: a frame shows for two ticks, capped at the last one).
+    pub(super) fn tick_frame(&mut self) {
+        if self.frame < 16 {
+            self.frame_timer += 1;
+            if self.frame_timer > 1 {
+                self.frame_timer = 0;
+                self.frame += 1;
+            }
+        }
+    }
+}
+
 /// The ticks the corpse of the player stays on the ground before the
 /// player comes back at the hospital (`Player::Wasted`:
 /// `mDeathCountdown = 70`).
@@ -1058,6 +1105,10 @@ pub(super) struct Ped {
     /// (`ped_state_2::knocked_recover_24` / `knocked_down_25` /
     /// `knocked_fatal_26` with its `ped_pushed_110` object).
     pub(super) shoved: Option<Shoved>,
+    /// A ped that walked off a ledge and is falling
+    /// (`ped_state_2::falling_19`, `Char_Anim_state::Normal_Fall_11` /
+    /// `Lethal_Fall_12`).
+    pub(super) falling: Option<Falling>,
     /// The current animation frame (`Char::field_68_animation_frame`).
     pub(super) anim: FrameAnim,
     /// `Char::field_10_char_state`: 1 = walk, 3 = brisk walk, 4 = run,
@@ -1339,6 +1390,9 @@ impl PedSpriteSet {
         if let Some(corpse) = ped.corpse {
             return self.corpses.get(corpse as usize)?.as_ref();
         }
+        if let Some(falling) = &ped.falling {
+            return self.fall.get(falling.frame as usize);
+        }
         let (frames, index) = self.frames(ped);
         frames.get(index)
     }
@@ -1365,6 +1419,9 @@ impl PedSpriteSet {
         }
         if let Some(corpse) = ped.corpse {
             return self.corpses.get_mut(corpse as usize)?.as_mut();
+        }
+        if let Some(falling) = &ped.falling {
+            return self.fall.get_mut(falling.frame as usize);
         }
         let (frames, index) = self.frames_mut(ped);
         frames.get_mut(index)
@@ -1692,6 +1749,66 @@ pub(super) fn tick_ped_electrocuted(
                 delayed_kills.push((kind, gang.is_some(), cause));
             }
         }
+    }
+    true
+}
+
+/// One tick of a ped that walked off a ledge and is falling
+/// (`ped_state_2::falling_19`, reG2 `Source/char.cpp:6021`): it drifts
+/// forward with the speed it walked off with, its vertical speed grows
+/// by `FALL_Z_ACCEL` a tick to `FALL_Z_SPEED_MAX`, and it lands within
+/// `FALL_LANDING_HEIGHT` of the ground - the same numbers as the fall
+/// of the player.  Frames
+/// 10 to 13 of the fall animation hurt (4 damage a tick,
+/// `Source/char.cpp:1533`); a fall that reaches frame 14 is lethal and
+/// the ped dies where it lands (`Source/char.cpp:6049`).  Its tick is
+/// spent.  Returns true when the ped is falling.
+pub(super) fn tick_ped_falling(
+    ped: &mut Ped,
+    map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
+    rng: &mut PedRng,
+) -> bool {
+    use super::player::{FALL_LANDING_HEIGHT, FALL_Z_ACCEL, FALL_Z_SPEED_MAX};
+    let Some(mut fall) = ped.falling else {
+        return false;
+    };
+    fall.tick_frame();
+    // The drift forward with the speed it walked off with, where the
+    // next tile can be stepped on.
+    let (sin, cos) = ped.angle.to_radians().sin_cos();
+    let nx = ped.x + sin * fall.horiz_speed;
+    let ny = ped.y + cos * fall.horiz_speed;
+    if !map.wall_blocks_move(ped.x, ped.y, nx, ny, ped.z)
+        && cars_block_move_index(parked_cars, nx, ny, ped.z).is_none()
+    {
+        ped.x = nx;
+        ped.y = ny;
+    }
+    let ground = map.ground_z_below(ped.x, ped.y, ped.z);
+    if ped.z < ground || ped.z >= ground + FALL_LANDING_HEIGHT {
+        // Still falling: speed up, and the middle frames of the fall
+        // animation hurt.
+        fall.z_speed = (fall.z_speed + FALL_Z_ACCEL).min(FALL_Z_SPEED_MAX);
+        ped.z -= fall.z_speed;
+        if (10..=13).contains(&fall.frame) {
+            ped.health = ped.health.saturating_sub(4);
+        }
+        ped.falling = Some(fall);
+        return true;
+    }
+    // Landed.
+    ped.z = ground;
+    let lethal = fall.frame >= 14 || ped.health == 0;
+    ped.falling = None;
+    if lethal {
+        // The lethal fall: the ped dies where it lands (voice 27, then
+        // the death cry of `Ped::Kill` in `die`).
+        ped.die(PedDeath::Killed, None, rng);
+    } else {
+        // The landing grunt (`SetVoiceEventIfNotOnFire(26)`,
+        // `Source/char.cpp:6094`); the ped resumes its walking.
+        ped.set_voice_event(26);
     }
     true
 }
@@ -3154,6 +3271,14 @@ pub(super) fn move_ped(
         || actives.mugger
         || actives.elvis;
     if let Some(z) = ped_ground(map, nx, ny, ped.z, allow_escape) {
+        // Off a ledge: the ground falls away by more than the landing
+        // height - the ped starts falling (`start_falling`,
+        // `Source/char.cpp:3479`) instead of being placed on the lower
+        // ground, and falls in the fall animation until it lands.
+        if ped.falling.is_none() && ped.z - z > super::player::FALL_LANDING_HEIGHT {
+            ped.falling = Some(Falling::new(step));
+            return;
+        }
         ped.x = nx;
         ped.y = ny;
         ped.z = z;
@@ -3973,6 +4098,13 @@ impl MapRenderer {
                 );
                 continue;
             }
+            // A ped that walked off a ledge is falling: its tick is
+            // spent falling until it lands.
+            if ped.falling.is_some() {
+                ped.repulsion = ped.repulsion.saturating_sub(1);
+                tick_ped_falling(ped, map, &self.parked_cars, &mut self.ped_rng);
+                continue;
+            }
             // A member of the Elvis chain killed by the player scatters
             // the chain (`PedGroup::DisbandGroupDueToAttack`, reG2
             // `Source/PedGroup.cpp:340`): checked here, before the
@@ -4628,6 +4760,7 @@ impl MapRenderer {
             corpse: None,
             knockdown: None,
             shoved: None,
+            falling: None,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
@@ -4725,6 +4858,7 @@ impl MapRenderer {
             corpse: None,
             knockdown: None,
             shoved: None,
+            falling: None,
             anim: FrameAnim::new(),
             // The driver runs (`Char::field_10_char_state`: 4 = run).
             state: 4,
@@ -4907,6 +5041,7 @@ impl MapRenderer {
             corpse: None,
             knockdown: None,
             shoved: None,
+            falling: None,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
@@ -4954,6 +5089,7 @@ impl MapRenderer {
                 corpse: None,
                 knockdown: None,
                 shoved: None,
+                falling: None,
                 anim: FrameAnim::new(),
                 state: 1,
                 // The timer is out: the follower aims at the ped ahead
