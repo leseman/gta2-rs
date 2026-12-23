@@ -2440,6 +2440,104 @@ fn a_cop_crosses_the_tracks_after_a_wanted_player() {
     );
 }
 
+/// A car thief whose car stands on the other side of a building runs
+/// around it and jacks it instead of jittering against the wall.
+///
+/// On `ste.gmp` at y=143: the thief east of the west building
+/// (x=111..112, walled faces), its car on the street west of it.
+#[test]
+fn a_car_thief_runs_around_a_building_to_its_car() {
+    let Ok(data) = std::fs::read(crate::test_data::data_file("ste.gmp")) else {
+        return;
+    };
+    let map = crate::map::parse_gmp(&data).expect("ste.gmp should parse");
+    let mut renderer = test_renderer();
+    renderer.set_player(119.5, 131.5, 3.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.camera.center_x = 115.0;
+    renderer.camera.center_y = 140.0;
+    renderer.camera.zoom = 0.01;
+    let mut car = test_car(110.5, 143.5, 0.45, 0.45);
+    car.z = 2.0;
+    renderer.parked_cars.push(car);
+    let mut thief = test_ped(113.5, 143.5, 2.0, 0.0);
+    thief.kind = PedKind::CarThief;
+    thief.remap = 99;
+    renderer.peds.push(thief);
+
+    // The thief runs north around the building, down the street west
+    // of it and jacks the car (the ped leaves the world with the car).
+    let mut jacked = false;
+    for _ in 0..600 {
+        renderer.tick_peds(&map);
+        if !renderer.peds.iter().any(|ped| ped.remap == 99) {
+            jacked = true;
+            break;
+        }
+    }
+
+    assert!(
+        jacked,
+        "the thief ran around the building and jacked its car"
+    );
+}
+
+/// A mugger whose victim stands on the other side of a building runs
+/// around it and punches the victim instead of jittering against the
+/// wall.
+///
+/// On `ste.gmp` at y=143: the mugger east of the west building
+/// (x=111..112, walled faces), the victim on the street west of it.
+#[test]
+fn a_mugger_runs_around_a_building_to_its_victim() {
+    let Ok(data) = std::fs::read(crate::test_data::data_file("ste.gmp")) else {
+        return;
+    };
+    let map = crate::map::parse_gmp(&data).expect("ste.gmp should parse");
+    let mut renderer = test_renderer();
+    renderer.set_player(119.5, 131.5, 3.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.camera.center_x = 115.0;
+    renderer.camera.center_y = 140.0;
+    renderer.camera.zoom = 0.01;
+    let mut victim = test_ped(110.5, 143.5, 2.0, 0.0);
+    victim.state = 7;
+    victim.remap = 97;
+    renderer.peds.push(victim);
+    let mut mugger = test_ped(113.5, 143.5, 2.0, 0.0);
+    mugger.kind = PedKind::Mugger;
+    mugger.remap = 99;
+    renderer.peds.push(mugger);
+
+    let mut closest = f32::MAX;
+    for _ in 0..600 {
+        renderer.tick_peds(&map);
+        let (Some(mugger), Some(victim)) = (
+            renderer.peds.iter().find(|ped| ped.remap == 99),
+            renderer.peds.iter().find(|ped| ped.remap == 97),
+        ) else {
+            break;
+        };
+        let dist = ((mugger.x - victim.x).powi(2) + (mugger.y - victim.y).powi(2)).sqrt();
+        closest = closest.min(dist);
+    }
+
+    assert!(
+        closest < 1.0,
+        "the mugger ran around the building to its victim: closest {closest:.2}"
+    );
+    let victim = renderer
+        .peds
+        .iter()
+        .find(|ped| ped.remap == 97)
+        .expect("the victim");
+    assert!(
+        victim.health < 100,
+        "the mugger punched the victim: health {}",
+        victim.health
+    );
+}
+
 /// A gang fighter that fights back crosses the field after the player
 /// instead of jittering at the pavement edge: a hunting ped may walk
 /// onto any surface after its target, as a gang member does when the

@@ -1957,6 +1957,7 @@ pub(super) fn tick_ped_elvis_follow(
 pub(super) fn tick_ped_car_thief(
     ped_index: usize,
     ped: &mut Ped,
+    map: &GmpMap,
     parked_cars: &[ParkedCarSprite],
     player_car: Option<usize>,
     carjacks: &mut Vec<(usize, usize)>,
@@ -1991,11 +1992,14 @@ pub(super) fn tick_ped_car_thief(
                 ped.steal_target = None;
                 return false;
             }
-            // Walk to the car, aiming at it every tick and keeping the
-            // behaviour timer alive so it does not pick a new behaviour
-            // mid-walk.
+            // Walk to the car - straight at it when that step is open,
+            // else around the walls in the way ([`chase_path_angle`]):
+            // aiming through a wall every tick left the thief jittering
+            // against it while its car stood on the other side.  The
+            // behaviour timer stays alive so it does not pick a new
+            // behaviour mid-walk.
             ped.state = 4; // the run
-            ped.angle = angle_between((ped.x, ped.y), (cx, cy));
+            ped.angle = direct_or_routed(ped, map, parked_cars, (cx, cy));
             ped.timer = GANG_CHASE_TICKS;
             true
         }
@@ -2048,19 +2052,8 @@ pub(super) fn tick_ped_flee(ped: &mut Ped, map: &GmpMap, parked_cars: &[ParkedCa
     let step = ped_speed(4);
     // The way out: the first step of the shortest walkable way to a
     // safe tile, when that step is open from where the ped stands.
-    let mut chosen = flee_escape_angle(ped, map, parked_cars, (cx, cy)).filter(|&angle| {
-        let (sin, cos) = angle.to_radians().sin_cos();
-        let nx = ped.x + sin * step;
-        let ny = ped.y + cos * step;
-        !map.wall_blocks_move(
-            ped.x,
-            ped.y,
-            nx + sin * PED_WALL_PADDING,
-            ny + cos * PED_WALL_PADDING,
-            ped.z,
-        ) && cars_block_move_index(parked_cars, nx, ny, ped.z).is_none()
-            && ped_ground(map, nx, ny, ped.z, true).is_some()
-    });
+    let mut chosen = flee_escape_angle(ped, map, parked_cars, (cx, cy))
+        .and_then(|angle| open_near_angle(ped, map, parked_cars, angle));
     if chosen.is_none() {
         // No safe tile in reach: the free, walkable way that gains the
         // most distance from the threat.  The direct way is tried first
@@ -2229,8 +2222,12 @@ fn tile_path_angle(
                 continue;
             };
             // A tile whose centre a car stands on is no way through:
-            // the ped runs around the car, not into it.
-            if cars_block_move_index(parked_cars, dcx, dcy, top).is_some() {
+            // the ped runs around the car, not into it - except the
+            // goal tile of a chase (the tile of the car or the player
+            // hunted), which the ped must reach.
+            if cars_block_move_index(parked_cars, dcx, dcy, top).is_some()
+                && (avoid_from.is_some() || !is_goal(tx, ty))
+            {
                 continue;
             }
             let step_cost = if distance(tx, ty) < distance(x, y) {
@@ -2262,23 +2259,105 @@ fn tile_path_angle(
     ))
 }
 
+/// The open way nearest to the wanted direction `desired`: the wanted
+/// direction when it is open ([`chase_step_open`]), else the first open
+/// direction turning away from it in 22.5 degree steps - the veer of
+/// the engine's walker around a wall corner, where the straight line
+/// to the next tile centre crosses the solid half of a diagonal wall
+/// tile the ped stands beside.  `None` when every way is blocked.
+fn open_near_angle(
+    ped: &Ped,
+    map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
+    desired: f32,
+) -> Option<f32> {
+    for offset in [
+        0.0, 22.5, -22.5, 45.0, -45.0, 67.5, -67.5, 90.0, -90.0, 135.0, -135.0, 180.0,
+    ] {
+        let angle = desired + offset;
+        if chase_step_open(ped, map, parked_cars, angle) {
+            return Some(angle);
+        }
+    }
+    None
+}
+
 /// Whether a running ped may step in the direction `angle` from where
 /// it stands: no wall ahead, no car on the step, and walkable ground on
 /// any surface (a hunting or fleeing ped crosses roads and tracks after
 /// its target - the pavement rule of the wander is for walking about).
 fn chase_step_open(ped: &Ped, map: &GmpMap, parked_cars: &[ParkedCarSprite], angle: f32) -> bool {
+    chase_step_open_at(map, parked_cars, ped.x, ped.y, ped.z, angle)
+}
+
+/// Whether a running ped may step in the direction `angle` from
+/// (`x`, `y`) at height `z` - see [`chase_step_open`].
+fn chase_step_open_at(
+    map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
+    x: f32,
+    y: f32,
+    z: f32,
+    angle: f32,
+) -> bool {
     let step = ped_speed(4);
     let (sin, cos) = angle.to_radians().sin_cos();
-    let nx = ped.x + sin * step;
-    let ny = ped.y + cos * step;
+    let nx = x + sin * step;
+    let ny = y + cos * step;
     !map.wall_blocks_move(
-        ped.x,
-        ped.y,
+        x,
+        y,
         nx + sin * PED_WALL_PADDING,
         ny + cos * PED_WALL_PADDING,
-        ped.z,
-    ) && cars_block_move_index(parked_cars, nx, ny, ped.z).is_none()
-        && ped_ground(map, nx, ny, ped.z, true).is_some()
+        z,
+    ) && cars_block_move_index(parked_cars, nx, ny, z).is_none()
+        && ped_ground(map, nx, ny, z, true).is_some()
+}
+
+/// Whether walking straight at the target stays open: twelve steps
+/// re-aimed at the target from wherever each step lands.  Less
+/// lookahead is not enough at a pocket mouth - the first steps in are
+/// open, the wall is a few steps on, and a ped that only routes when
+/// the very next step is blocked ping-pongs in and out of the pocket
+/// forever (seen at (113, 140) of `ste.gmp`, three steps deep).
+fn chase_direct_stays_open(
+    ped: &Ped,
+    map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
+    target: (f32, f32),
+) -> bool {
+    let step = ped_speed(4);
+    let (mut x, mut y, mut z) = (ped.x, ped.y, ped.z);
+    for _ in 0..12 {
+        let angle = angle_between((x, y), target);
+        if !chase_step_open_at(map, parked_cars, x, y, z, angle) {
+            return false;
+        }
+        let (sin, cos) = angle.to_radians().sin_cos();
+        x += sin * step;
+        y += cos * step;
+        z = ped_ground(map, x, y, z, true).unwrap_or(z);
+    }
+    true
+}
+
+/// The way a hunting ped runs to its target: straight at it when that
+/// way stays open, else the first step of the shortest walkable way
+/// (near-open turned, [`open_near_angle`]), else straight at it and
+/// let the walk veer.
+fn direct_or_routed(
+    ped: &Ped,
+    map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
+    target: (f32, f32),
+) -> f32 {
+    let direct = angle_between((ped.x, ped.y), target);
+    if chase_direct_stays_open(ped, map, parked_cars, target) {
+        return direct;
+    }
+    chase_path_angle(ped, map, parked_cars, target)
+        .and_then(|angle| open_near_angle(ped, map, parked_cars, angle))
+        .unwrap_or(direct)
 }
 
 /// The way to the nearest pavement within `radius` tiles of the ped, for a
@@ -2444,14 +2523,7 @@ pub(super) fn tick_ped_crew_hunt(
                 // around the walls in the way ([`chase_path_angle`]) -
                 // a crew ped re-aiming through a wall every thirty
                 // ticks jitters against it on the stairs and tracks.
-                let direct = angle_between((ped.x, ped.y), (tx, ty));
-                ped.angle = if chase_step_open(ped, map, parked_cars, direct) {
-                    direct
-                } else {
-                    chase_path_angle(ped, map, parked_cars, (tx, ty))
-                        .filter(|&angle| chase_step_open(ped, map, parked_cars, angle))
-                        .unwrap_or(direct)
-                };
+                ped.angle = direct_or_routed(ped, map, parked_cars, (tx, ty));
                 ped.timer = GANG_CHASE_TICKS;
             }
         }
@@ -2560,6 +2632,8 @@ pub(super) struct MuggerPunch {
 pub(super) fn tick_ped_mugger(
     ped: &mut Ped,
     ped_index: usize,
+    map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
     mug_targets: &[(usize, f32, f32, f32)],
     player: &mut Player,
     mugger_punch: &mut Option<MuggerPunch>,
@@ -2580,6 +2654,12 @@ pub(super) fn tick_ped_mugger(
         ped.mug_count = 0;
         return false;
     }
+    // The way to the victim: straight at him when that step is open,
+    // else around the walls in the way ([`chase_path_angle`]) - aiming
+    // through a wall every tick left the mugger jittering against it
+    // while its victim stood on the other side.
+    let chase_angle =
+        |ped: &Ped, tx: f32, ty: f32| -> f32 { direct_or_routed(ped, map, parked_cars, (tx, ty)) };
     // The victim: the nearest ped on foot within the seek range - the
     // player or a pedestrian (`Ped::GetLastProcessedPedOnFoot`).
     let mut victim: Option<(f32, MugVictim)> = None;
@@ -2648,7 +2728,7 @@ pub(super) fn tick_ped_mugger(
             if same_level && max_abs <= MUG_SEEK_RANGE {
                 // Chase the player.
                 ped.state = 4; // the run
-                ped.angle = angle_between((ped.x, ped.y), (px, py));
+                ped.angle = chase_angle(ped, px, py);
                 ped.timer = GANG_CHASE_TICKS;
                 return true;
             }
@@ -2683,7 +2763,7 @@ pub(super) fn tick_ped_mugger(
             }
             // Chase the ped.
             ped.state = 4; // the run
-            ped.angle = angle_between((ped.x, ped.y), (tx, ty));
+            ped.angle = chase_angle(ped, tx, ty);
             ped.timer = GANG_CHASE_TICKS;
             true
         }
@@ -2772,12 +2852,13 @@ pub(super) fn tick_ped_chase_player(
     // behind the platform wall.  Farther away with no line of sight
     // there is no hunt.
     let mut routed = None;
-    if wants_chase && (!sees_player || !chase_step_open(ped, map, parked_cars, direct)) {
+    let direct_stays_open = chase_direct_stays_open(ped, map, parked_cars, (px, py));
+    if wants_chase && (!sees_player || !direct_stays_open) {
         let chebyshev = (ped.x - px).abs().max((ped.y - py).abs());
         let level_diff = (ped.z - pz).abs();
         if sees_player || (chebyshev <= 4.0 && level_diff <= 1.5) {
             routed = chase_path_angle(ped, map, parked_cars, (px, py))
-                .filter(|&angle| chase_step_open(ped, map, parked_cars, angle));
+                .and_then(|angle| open_near_angle(ped, map, parked_cars, angle));
         }
     }
     let chasing = wants_chase && (sees_player || routed.is_some());
@@ -4025,12 +4106,20 @@ impl MapRenderer {
             // The car thief walks to its car and jacks it (after the
             // walk).
             let player_car = self.player.as_ref().and_then(|player| player.car_index());
-            let thief_active =
-                tick_ped_car_thief(ped_index, ped, &self.parked_cars, player_car, &mut carjacks);
+            let thief_active = tick_ped_car_thief(
+                ped_index,
+                ped,
+                map,
+                &self.parked_cars,
+                player_car,
+                &mut carjacks,
+            );
             // The mugger hunts the nearest ped on foot.
             let mugger_active = tick_ped_mugger(
                 ped,
                 ped_index,
+                map,
+                &self.parked_cars,
                 &mug_targets,
                 self.player.as_mut().expect("the player is there"),
                 &mut mugger_punch,
