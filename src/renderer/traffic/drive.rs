@@ -97,20 +97,16 @@ impl MapRenderer {
     pub(in crate::renderer) fn move_traffic(&mut self, map: &GmpMap) {
         // The obstacles in the way of the traffic: the other cars and the
         // pedestrians.  The engine asks the sprite grid for them
-        // (`ScanAheadForObstacles_452060`); the rebuild knows them.
-        //
-        // The car of the player is an obstacle as well: it is a car in the
-        // road, also when the player took it from its driver.
-        let player_car = self.player.as_ref().and_then(|player| player.car_index());
+        // (`CarAI::ScanAheadForObstacles_452060`, reG2 `Source/CarAI.cpp:4376`:
+        // `FindCollidingSpritePreferType` for any sprite), so the rebuild
+        // knows every car of the world: the cars of the traffic, the car
+        // of the player, the parked cars of the level and the wrecks -
+        // a wreck is still a car sprite, and the traffic brakes for it
+        // instead of driving into it and pushing it along the road.
         let obstacles: Vec<Obstacle> = self
             .parked_cars
             .iter()
             .enumerate()
-            .filter(|(index, car)| {
-                car.traffic.is_some()
-                    || Some(*index) == player_car
-                    || self.transport.is_train_car(*index)
-            })
             .map(|(index, car)| Obstacle {
                 x: car.x,
                 y: car.y,

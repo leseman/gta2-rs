@@ -335,6 +335,49 @@ fn the_traffic_car_brakes_for_the_car_in_front() {
     assert!(speed < 0.02, "the car in the back is slow: {speed}");
 }
 
+/// The traffic car brakes for a wreck in its lane instead of driving
+/// into it: the engine's probe asks the sprite grid for any colliding
+/// sprite (`CarAI::ScanAheadForObstacles_452060`), and a wreck is still
+/// a car sprite in the world.
+///
+/// The style and handling are set so the wreck gets its physics when it
+/// is hit, as in the live game - without them the hit alone would stop
+/// the traffic car and the test would pass with the defect in place.
+#[test]
+fn the_traffic_car_brakes_for_a_wreck() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.sty_file = std::sync::Arc::new(style_with_car_info(13, 32, 64, 20, -14));
+    renderer.set_model_physics(vec![handling_of(13)]);
+    renderer
+        .parked_cars
+        .push(traffic_car(107.0, 121.5, 0.45, 0.45, ROAD_LEFT));
+    let mut wreck = test_car(104.0, 121.5, 0.45, 0.45);
+    wreck.is_wreck = true;
+    wreck.enterable = false;
+    wreck.damage.damage = crate::cars::damage::DESTROYED_DAMAGE;
+    renderer.parked_cars.push(wreck);
+
+    for _ in 0..300 {
+        renderer.tick_traffic(&map);
+        renderer.move_standing_cars(&map);
+    }
+
+    let wreck = &renderer.parked_cars[1];
+    assert_eq!(wreck.x, 104.0, "the wreck was not pushed: {}", wreck.x);
+    let car = &renderer.parked_cars[0];
+    assert!(
+        car.x > wreck.x + 0.9,
+        "the traffic car stopped behind the wreck: {}",
+        car.x
+    );
+    let speed = car.traffic.as_ref().expect("the traffic state").speed;
+    assert!(
+        speed < 0.02,
+        "the traffic car stands behind the wreck: {speed}"
+    );
+}
+
 /// The traffic car turns where the road asks for it.
 ///
 /// The arrows of the block in front of the car say where it drives to
