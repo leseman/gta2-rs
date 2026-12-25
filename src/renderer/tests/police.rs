@@ -879,3 +879,4 @@ fn the_crew_returns_to_the_car_when_the_player_escapes_in_a_car() {
         "no crew ped is left on foot"
     );
 }
+

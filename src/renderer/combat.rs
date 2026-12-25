@@ -282,6 +282,45 @@ pub(super) struct ThrownObject {
     pub(super) origin_y: f32,
 }
 
+/// What a dropped object is: a mine or an oil slick
+/// (`objects::mine_10`, `objects::animating_oil_8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DroppedKind {
+    /// A mine dropped behind the car (`Weapon::car_mine_5E2550`).
+    Mine,
+    /// An oil slick dropped behind the car (`Weapon::oil_stain_5E1E80`).
+    Oil,
+}
+
+/// An object dropped from a car: a mine or an oil slick.
+///
+/// The engine makes them physics objects
+/// (`gObject_5C->NewPhysicsObj`): the mine waits where it lands until
+/// a car or a ped touches it, the oil slick spins out every car that
+/// drives over it.  They are serviced in `shop.rs`.
+pub(super) struct DroppedObject {
+    /// What the object is.
+    pub(super) kind: DroppedKind,
+    /// The position in tiles.
+    pub(super) x: f32,
+    /// The position in tiles.
+    pub(super) y: f32,
+    /// The height in tiles.
+    pub(super) z: f32,
+    /// The direction of the car that dropped it, in degrees.
+    pub(super) angle: f32,
+    /// The graphics of the object; the oil slick animates.
+    pub(super) sprites: Vec<StySprite>,
+    /// The uploaded textures.
+    pub(super) textures: Vec<Option<egui::TextureHandle>>,
+    /// The frame of the animation.
+    pub(super) frame: usize,
+    /// The ticks the frame is shown.
+    pub(super) frame_counter: u8,
+    /// The ticks a frame is shown (`field_64_next_frame_max`).
+    pub(super) frame_max: u8,
+}
+
 /// An explosion (`Explosion` in the engine).
 ///
 /// The explosion of the engine is a particle system; the rebuild draws the
@@ -616,6 +655,60 @@ impl MapRenderer {
             grenade: throw.grenade,
             origin_x: x,
             origin_y: y,
+        });
+    }
+
+    /// Drop an object from a car (`Weapon::car_mine_5E2550`,
+    /// `Weapon::oil_stain_5E1E80`): a mine or an oil slick at the place
+    /// behind the car, on the ground there.
+    ///
+    /// The mine and the oil slick are **map objects** (`objects::
+    /// mine_10`, `objects::animating_oil_8`), not code objects: their
+    /// sprites live in the map object range of the style file
+    /// (`ObjectDefinitions::CreateMapObjectDefinitions_533300`).
+    pub(super) fn spawn_dropped(
+        &mut self,
+        kind: DroppedKind,
+        model: u16,
+        x: f32,
+        y: f32,
+        z: f32,
+        angle: f32,
+    ) {
+        let sprites: Vec<StySprite> = match self.sty_file.map_object_sprite(model as u8) {
+            Some(index) => {
+                let count = self
+                    .sty_file
+                    .map_object_sprite_count(model as u8)
+                    .unwrap_or(1)
+                    .max(1);
+                (0..count)
+                    .filter_map(|frame| {
+                        self.sty_file.parse_sprite(
+                            &self.pal_data,
+                            index + frame,
+                            crate::sty::SpritePalette::Own,
+                        )
+                    })
+                    .collect()
+            }
+            None => self.code_object_sprites(model),
+        };
+        if sprites.is_empty() {
+            return;
+        }
+        let frame_max = if sprites.len() > 1 { 2 } else { 0 };
+        self.dropped.push(DroppedObject {
+            kind,
+            x,
+            y,
+            z,
+            angle,
+            textures: (0..sprites.len()).map(|_| None).collect(),
+            sprites,
+            frame: 0,
+            frame_counter: 0,
+            frame_max,
         });
     }
 
@@ -1582,6 +1675,7 @@ impl MapRenderer {
         layer: i32,
     ) {
         if self.thrown.is_empty()
+            && self.dropped.is_empty()
             && self.explosions.is_empty()
             && self.electro_arcs.is_empty()
             && self.flame_stream.is_empty()
@@ -1609,6 +1703,49 @@ impl MapRenderer {
                         egui::ColorImage::from_rgba_unmultiplied([width, height], &sprite.pixels);
                     *slot = Some(ui.ctx().load_texture(
                         "thrown_object",
+                        image,
+                        egui::TextureOptions::NEAREST,
+                    ));
+                }
+                slot.as_ref().map(|t| t.id())
+            });
+            let Some(texture) = texture else {
+                continue;
+            };
+            let z = (object.z * 64.0).round() / 64.0;
+            draw_flat_sprite(
+                ui,
+                screen,
+                &camera,
+                screen_scale,
+                texture,
+                sprite,
+                object.x,
+                object.y,
+                z,
+                object.angle,
+                1.0,
+            );
+        }
+
+        for object in &mut self.dropped {
+            if sprite_layer(gmp_map, object.x, object.y, object.z) != layer {
+                continue;
+            }
+            let Some(sprite) = object.sprites.get(object.frame) else {
+                continue;
+            };
+            let width = sprite.width as usize;
+            let height = sprite.height as usize;
+            if width == 0 || height == 0 {
+                continue;
+            }
+            let texture = object.textures.get_mut(object.frame).and_then(|slot| {
+                if slot.is_none() {
+                    let image =
+                        egui::ColorImage::from_rgba_unmultiplied([width, height], &sprite.pixels);
+                    *slot = Some(ui.ctx().load_texture(
+                        "dropped_object",
                         image,
                         egui::TextureOptions::NEAREST,
                     ));

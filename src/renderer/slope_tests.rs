@@ -79,6 +79,9 @@ fn ste_car(x: f32, y: f32, z: f32, rotation: f32) -> ParkedCarSprite {
         trailer_link: None,
         scale: 1.0,
         cargo: None,
+        car_weapons: [None; 4],
+        bomb_armed: false,
+        bomb_timer: 0,
         last_speed: 0.0,
     }
 }
@@ -547,3 +550,114 @@ fn the_slope_at_179_243_rises_to_the_east() {
     let slope = slope_gradient(block.slope_type).expect("a gradient slope");
     assert_eq!(slope.direction, crate::map::SlopeDirection::East);
 }
+
+
+/// The car does not fall through the stairs at (116..117, 134) while
+/// creeping up them.
+///
+/// On `ste.gmp` the stairs are the gradient slopes of (116,134) and
+/// (117,134) on the level 2, over the `0xFC` blocks of the level 1
+/// under them.  A car that stalls and rolls back on the slope ends a
+/// hair off the surface at its centre; the engine keeps the slope
+/// surface (`Sprite::IsTouchingSlopeBlock`, the guard at the end of
+/// `CarPhysics::UpdateZPhysics_55AD90`), while a centre-only surface
+/// test flipped the car to `Air`, and the fall then found the ground
+/// *under* the slope - the car dropped through the stairs to the
+/// street level inside the slope column and oscillated there.
+///
+/// The assertion is the support invariant: the car is never under the
+/// surface that supports it (`ground_z_below` half a tile above the
+/// car), on either lane that used to fall through - eastbound on the
+/// lane y=134.75 and southbound on the tile border x=118.
+#[test]
+fn the_car_does_not_fall_through_the_stairs_at_116_134() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    for (sx, sy, rot) in [(110.5f32, 134.75f32, 90.0f32), (118.0, 124.5, 0.0)] {
+        // A fresh car per lane: drive() pushes a new one and seats the
+        // player in it.
+        renderer.parked_cars.clear();
+        let z = ground(&map, sx, sy);
+        drive(&mut renderer, sx, sy, z, rot);
+        for tick in 1..=420 {
+            renderer.update_world(&map, 1.0 / 30.0);
+            let car = &renderer.parked_cars[0];
+            let support = map.ground_z_below(car.x, car.y, car.z + 0.5);
+            assert!(
+                car.z >= support - 0.05,
+                "the car fell through the stairs on the lane ({sx},{sy}) \
+                 at tick {tick}: pos=({:.2},{:.2}) z={:.3} support={support:.3}",
+                car.x,
+                car.y,
+                car.z
+            );
+        }
+    }
+}
+
+/// The steepest slope cannot be driven up on engine power alone, but
+/// the handbrake held while moving lets the car climb it.
+///
+/// The slope of (29,4) on `ste.gmp` is a one-step gradient slope
+/// (`sb3`, rising eastward from z=3 to z=4 on the level 3): the pull
+/// of `CarPhysics::HandleGravityOnSlope_55AA00` beats the thrust of
+/// the car, so on gas alone the car stalls at the foot of the slope
+/// and rolls back.  With the handbrake held the pull is off and the
+/// thrust climbs - the workaround of the original game.  It needs
+/// motion: from a standstill the handbrake zeroes the engine torque
+/// (`ComputeEngineTorque_561970`), so the car approaches over the
+/// `saf` slope west of it that drops eastward to the foot, and the
+/// handbrake goes on at speed.
+#[test]
+fn the_handbrake_lets_a_car_climb_the_steep_slope_at_29_4() {
+    let (Some(map), Some(mut renderer)) = (ste_map(), ste_renderer()) else {
+        return; // The game data is not there.
+    };
+    // Gas alone: the car stalls at the foot of the slope.
+    drive(&mut renderer, 27.5, 4.5, ground(&map, 27.5, 4.5), 90.0);
+    let mut max_x: f32 = 27.5;
+    for _ in 0..600 {
+        renderer.update_world(&map, 1.0 / 30.0);
+        max_x = max_x.max(renderer.parked_cars[0].x);
+    }
+    assert!(
+        max_x < 29.5,
+        "on gas alone the car cannot climb the steep slope: it reached x={max_x}"
+    );
+
+    // The handbrake held from speed: the car climbs over the slope.
+    renderer.parked_cars.clear();
+    drive(&mut renderer, 27.5, 4.5, ground(&map, 27.5, 4.5), 90.0);
+    let mut hand_on = false;
+    for _ in 0..600 {
+        if !hand_on {
+            let (cx, vel_x) = {
+                let car = &renderer.parked_cars[0];
+                (
+                    car.x,
+                    car.physics.as_ref().map(|p| p.linvel.0).unwrap_or(0.0),
+                )
+            };
+            if cx >= 28.3 && vel_x > 0.03 {
+                renderer.set_car_input(CarInput {
+                    forward_gas: true,
+                    hand_brake: true,
+                    ..Default::default()
+                });
+                hand_on = true;
+            }
+        }
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    assert!(hand_on, "the car reached the foot of the slope at speed");
+    let car = &renderer.parked_cars[0];
+    assert!(
+        car.x > 32.0,
+        "with the handbrake held the car climbs the steep slope and drives on:          it ended at ({:.2},{:.2})",
+        car.x,
+        car.y
+    );
+}
+
+

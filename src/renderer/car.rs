@@ -113,7 +113,8 @@ fn slope_kind(direction: SlopeDirection) -> CarSurfaceType {
 }
 
 /// `Map_0x370::IsZOnGround_4E4DB0`.  Simplified faithful checks; the
-/// rebuild skips `CheckCornerZCollisions` and `IsTouchingSlopeBlock`.
+/// corner cases around it (`CheckCornerZCollisions`,
+/// `IsTouchingSlopeBlock`) live in [`query_car_surface`].
 fn is_z_on_ground(map: &GmpMap, x: f32, y: f32, z: f32) -> bool {
     let tile_x = x.floor() as i32;
     let tile_y = y.floor() as i32;
@@ -144,8 +145,24 @@ fn is_z_on_ground(map: &GmpMap, x: f32, y: f32, z: f32) -> bool {
     false
 }
 
-/// `Map_0x370::GetBlockSurfaceType_49EBE0` + `IsZOnGround`, simplified.
-pub(in crate::renderer) fn query_car_surface(map: &GmpMap, x: f32, y: f32, z: f32) -> CarSurface {
+/// `Map_0x370::GetBlockSurfaceType_49EBE0` + `IsZOnGround`, with the
+/// corner rescue of `CarPhysics::ProcessGroundCollisionAndSurfaceType_1315`:
+/// a centre that is not exactly on the ground is not in the air while a
+/// corner of the car still touches the ground, or while the car was on
+/// a slope and a corner is over a gradient-slope block
+/// (`Sprite::IsTouchingSlopeBlock_5A21F0`).  Without the rescue a car
+/// creeping on a slope flips to `Air` on the first tick its height is a
+/// hair off the surface at the centre and falls through the slope to
+/// the block under it.  The corner impulses of the engine for the
+/// corners that are not on the ground are skipped, as before.
+pub(in crate::renderer) fn query_car_surface(
+    map: &GmpMap,
+    x: f32,
+    y: f32,
+    z: f32,
+    prev: &CarSurface,
+    corners: &[(f32, f32); 4],
+) -> CarSurface {
     let tile_x = x.floor() as i32;
     let tile_y = y.floor() as i32;
     let mut query_z = z;
@@ -172,21 +189,51 @@ pub(in crate::renderer) fn query_car_surface(map: &GmpMap, x: f32, y: f32, z: f3
             }
         }
     }
-    if !is_z_on_ground(map, x, y, z) {
-        return CarSurface {
-            kind: CarSurfaceType::Air,
-            ..Default::default()
-        };
+    if is_z_on_ground(map, x, y, z) {
+        if read.kind == CarSurfaceType::NoBlock {
+            read.kind = CarSurfaceType::Flat;
+        }
+        return read;
     }
-    if read.kind == CarSurfaceType::NoBlock {
-        read.kind = CarSurfaceType::Flat;
+    // The centre is not on the ground: the corners may still hold the
+    // car (`CheckCornerZCollisions`, `IsTouchingSlopeBlock`).
+    let corners_on_ground = corners
+        .iter()
+        .any(|&(cx, cy)| is_z_on_ground(map, cx, cy, z));
+    let prev_is_slope = matches!(
+        prev.kind,
+        CarSurfaceType::SlopeNorth
+            | CarSurfaceType::SlopeSouth
+            | CarSurfaceType::SlopeWest
+            | CarSurfaceType::SlopeEast
+    );
+    let touching_slope = prev_is_slope
+        && corners.iter().any(|&(cx, cy)| {
+            let (tx, ty) = (cx.floor() as i32, cy.floor() as i32);
+            let z_int = z.floor() as i32;
+            [z_int, z_int - 1].iter().any(|&lvl| {
+                map.block_at(tx, ty, lvl).is_some_and(|block| {
+                    block.block_type() != BlockType::Air
+                        && slope_gradient(block.slope_type).is_some()
+                })
+            })
+        });
+    if corners_on_ground || touching_slope {
+        if read.kind != CarSurfaceType::NoBlock {
+            return read;
+        }
+        return *prev;
     }
-    read
+    CarSurface {
+        kind: CarSurfaceType::Air,
+        ..Default::default()
+    }
 }
 
 /// `CarPhysics::ProcessGroundCollisionAndSurfaceType_1315`, simplified
-/// (the `IsZOnGround` + `GetBlockSurfaceType` reads; the corner pushes,
-/// the water remap and the `no_block` fallback keep `mSurfaceType`).
+/// (the `IsZOnGround` + `GetBlockSurfaceType` reads with the corner
+/// rescue of [`query_car_surface`]; the corner pushes and the water
+/// remap are skipped, and the `no_block` fallback keeps `mSurfaceType`).
 ///
 /// The engine reads the surface group of the block under the car here as
 /// well (`mBlockSpec`, `Map_0x370::GetBlockSpec_4E00A0`): the group tells
@@ -195,12 +242,29 @@ pub(in crate::renderer) fn process_ground_collision_and_surface_type(
     map: &GmpMap,
     sty_file: &crate::sty::StyFile,
     physics: &mut CarPhysics,
+    half_w: f32,
+    half_h: f32,
 ) {
     if physics.surface == CarSurfaceType::Air && physics.air_z_vel > -FALL_SPEED_LIMIT {
         // `mAirZVel -= kFP16One64th` while `mAirZVel > -kFP16Eighth`.
         physics.air_z_vel -= ONE_64TH;
     }
-    let query = query_car_surface(map, physics.x, physics.y, physics.z);
+    let prev = CarSurface {
+        kind: physics.surface,
+        gradient_size: physics.slope_length,
+        gradient_level: physics.slope_left_tiles,
+        tile_z: physics.current_tile_z,
+    };
+    let corners = CarBox {
+        x: physics.x,
+        y: physics.y,
+        angle: physics.theta,
+        z: physics.z,
+        half_w,
+        half_h,
+    }
+    .world_corners();
+    let query = query_car_surface(map, physics.x, physics.y, physics.z, &prev, &corners);
     if query.kind != CarSurfaceType::NoBlock {
         physics.surface = query.kind;
         physics.slope_length = query.gradient_size;
@@ -215,19 +279,28 @@ pub(in crate::renderer) fn process_ground_collision_and_surface_type(
 /// moved the car; the z update of one logic tick.  The map queries are
 /// `FindGroundZForCoord`, `FindGroundZBelowCoord`, `GetGroundZBelowCoord`
 /// at the place the car moved to.
-pub(in crate::renderer) fn update_z_after_move(map: &GmpMap, physics: &mut CarPhysics) {
+pub(in crate::renderer) fn update_z_after_move(
+    map: &GmpMap,
+    physics: &mut CarPhysics,
+    half_w: f32,
+    half_h: f32,
+) {
     let x = physics.x;
     let y = physics.y;
     let ground_z = match map.ground_z(x, y) {
         Some(ground) if ground != 0.0 => ground,
         _ => K_FP_ONE, // `kFP16Zero` / no block → `kFpOne`
     };
-    // `mCp3` clamped for the air query, `mCp3 - kFP16One64th`.
+    // `mCp3` clamped for the air query.  The engine asks
+    // `FindGroundZBelowCoord(mCp1, mCp3)` in the air branch - with
+    // `mCp3` itself, not one 64th less: a car a hair above a slope
+    // surface still finds that surface as its ground below, instead of
+    // the block under the slope, through which it would fall.
     let mut cp3_for_query = physics.z;
     if physics.surface == CarSurfaceType::Air && cp3_for_query > K_MAX_Z {
         cp3_for_query = K_MAX_Z;
     }
-    let ground_z_below_current = map.ground_z_below(x, y, cp3_for_query - ONE_64TH);
+    let ground_z_below_current = map.ground_z_below(x, y, cp3_for_query);
     let find_ground_z_below = |arg: f32| map.ground_z_below(x, y, arg);
     let get_ground_z_below = |arg: f32| map.ground_z_below_or_zero(x, y, arg);
     let query = ZQuery {
@@ -246,8 +319,30 @@ pub(in crate::renderer) fn update_z_after_move(map: &GmpMap, physics: &mut CarPh
         &find_ground_z_below,
         &get_ground_z_below,
     );
-    physics.z = update.z;
-    physics.z_vel = update.z_vel;
+    // The guard of the engine at the end of `UpdateZPhysics_55AD90`: a
+    // height below the current one is taken only when the sprite of
+    // the car fits at the new height (`CheckSpriteMovementRegion`);
+    // when it would collide there, the height stays.  Without it a car
+    // that slides down a slope a hair past the surface drops through
+    // the slope block and falls to the ground under it.
+    let old_z = physics.z;
+    let mut new_z = update.z;
+    if physics.surface != CarSurfaceType::Air && new_z < old_z {
+        let car = CarBox {
+            x,
+            y,
+            angle: physics.theta,
+            z: new_z,
+            half_w,
+            half_h,
+        };
+        let on_ground = is_z_on_ground(map, x, y, new_z);
+        if car_wall_face(map, &car, new_z, on_ground).is_some() {
+            new_z = old_z;
+        }
+    }
+    physics.z = new_z;
+    physics.z_vel = new_z - old_z;
     physics.air_z_vel = update.air_z_vel;
 }
 
@@ -1040,7 +1135,9 @@ impl MapRenderer {
             if i == index {
                 continue;
             }
-            if other.z > car.z + 1.0 || car.z > other.z + 1.0 {
+            // A car a full level apart (the road under an elevated
+            // railway) is not in the way of the door.
+            if other.z >= car.z + 1.0 || car.z >= other.z + 1.0 {
                 continue;
             }
             if (door_x - other.x).abs() < other.half_w + PED_HALF_SIZE
@@ -1284,7 +1381,7 @@ impl MapRenderer {
         };
 
         // What the car stands on (`ProcessGroundCollisionAndSurfaceType`).
-        process_ground_collision_and_surface_type(map, &self.sty_file, &mut physics);
+        process_ground_collision_and_surface_type(map, &self.sty_file, &mut physics, half_w, half_h);
 
         // The inputs of the driver, then the step of the simulation.
         let input = self.car_input;
@@ -1328,7 +1425,7 @@ impl MapRenderer {
         // the move.  The engine sweeps the movement: it moves the car in
         // small steps and tests every step, so a car that drives fast
         // does not drive through a thin obstacle.
-        update_z_after_move(map, &mut physics);
+        update_z_after_move(map, &mut physics, half_w, half_h);
         let mut crashes = Vec::new();
         move_and_collide(
             &mut self.parked_cars,

@@ -22,6 +22,25 @@ use crate::renderer::car_sweep::move_and_collide;
 /// How far a traffic car may be from the player before it is gone.
 pub(in crate::renderer) const TRAFFIC_DESPAWN_DISTANCE: f32 = 32.0;
 
+/// How many ticks a traffic car ignores crash damage after a crash
+/// damaged it.
+///
+/// **A rebuild fix**: a car that is wedged against a wall holds the gas
+/// and grinds itself to pieces - the collision speed is rebuilt every
+/// few ticks and every bounce passes the force threshold of the creep
+/// contact (`car_response::MIN_IMPULSE`), so the car takes the damage of
+/// every bounce.  The cooldown lets the car take the damage of one crash
+/// per cooldown instead of one per bounce, until the AI gives the stuck
+/// car up (`traffic/ai.rs`).
+const CRASH_DAMAGE_COOLDOWN_TICKS: u32 = 30;
+
+/// The speed above which a given-up car pulls its handbrake while it
+/// brakes to a stop (`CarAI::UpdateDriving_453470`, `kFpPoint05`): the
+/// engine brakes a car whose AI is halted (`Car::SetAIHalted`,
+/// `Car.hpp`) with the handbrake while it still moves and with the foot
+/// brake alone once it stands.
+const AI_HALTED_HANDBRAKE_SPEED: f32 = 0.05;
+
 /// How far the noise of a car of the traffic is heard (tiles).
 ///
 /// `sound_obj::HandleAICarEngineSound_418190` (reG2
@@ -177,6 +196,9 @@ impl MapRenderer {
             let Some(mut traffic) = parked_cars[index].traffic.take() else {
                 continue;
             };
+            // The crash damage cooldown of the car counts down with the
+            // tick (`CRASH_DAMAGE_COOLDOWN_TICKS`).
+            traffic.crash_cooldown = traffic.crash_cooldown.saturating_sub(1);
             let (half_w, half_h, z) = {
                 let car = &parked_cars[index];
                 (car.half_w, car.half_h, car.z)
@@ -219,26 +241,50 @@ impl MapRenderer {
             };
 
             // 1. The AI reads the map and writes the pedals and the
-            //    steering wheel (`CarAI::UpdateDrivingAI_452DF0`).
-            let mut input = traffic_inputs(
-                &mut traffic,
-                &mut physics,
-                z,
-                map,
-                route_graph,
-                &obstacles,
-                traffic_rng,
-                view,
-                half_w,
-                half_h,
-                index,
-            );
+            //    steering wheel (`CarAI::UpdateDrivingAI_452DF0`).  A car
+            //    that is given up (`Car::mAbandoned`) has no AI any more:
+            //    the engine halts it (`Car::SetAIHalted`,
+            //    `CarAI::UpdateDriving_453470`) and the halted car brakes
+            //    to a stop - it stands in the world until the despawn
+            //    rules take it out of the view of the player, it does not
+            //    vanish (check 2 below).
+            let mut input = if traffic.abandoned && traffic.pursuit.is_none() {
+                TrafficInputs {
+                    foot_brake: true,
+                    // The engine pulls the handbrake while the car still
+                    // moves and brakes with the foot brake alone once it
+                    // stands (`AI_HALTED_HANDBRAKE_SPEED`).
+                    hand_brake: physics.speed() > AI_HALTED_HANDBRAKE_SPEED,
+                    // The engine does not touch the steering wheel of a
+                    // halted car: it keeps the last steering.
+                    turn_direction: traffic.turn_direction,
+                    ..TrafficInputs::none()
+                }
+            } else {
+                traffic_inputs(
+                    &mut traffic,
+                    &mut physics,
+                    z,
+                    map,
+                    route_graph,
+                    &obstacles,
+                    traffic_rng,
+                    view,
+                    half_w,
+                    half_h,
+                    index,
+                )
+            };
 
             let halting = transport.car_index() == Some(index)
                 && transport.phase() != crate::renderer::transport::phase::DRIVING;
-            // 2. A car that looked for the road for too long is given up
-            //    (`Car::mAbandoned`).
-            if traffic.abandoned {
+            // 2. A given-up pursuing car leaves the world: the pursuit
+            //    service counts the pursuing cars (`traffic/police.rs`),
+            //    and a given-up car that stands with its task would keep
+            //    the count up and stall the pursuit.  A given-up traffic
+            //    car halts above and stands until the despawn rules take
+            //    it out (`Car::mAbandoned`).
+            if traffic.abandoned && traffic.pursuit.is_some() {
                 parked_cars[index].traffic = Some(traffic);
                 gone.push(index);
                 continue;
@@ -260,7 +306,7 @@ impl MapRenderer {
             apply_inputs(&mut physics, input);
 
             // What the car stands on (`ProcessGroundCollisionAndSurfaceType`).
-            process_ground_collision_and_surface_type(map, sty_file, &mut physics);
+            process_ground_collision_and_surface_type(map, sty_file, &mut physics, half_w, half_h);
 
             // `CarPhysics::ApplyArrowSteerAssist_5626F0`: on an arrowed
             // road a traffic car that is not steered finds its lane again
@@ -298,7 +344,7 @@ impl MapRenderer {
             //    updates the height before it tests the collision, so the
             //    walls are the walls of the level the car is in after the
             //    move.
-            update_z_after_move(map, &mut physics);
+            update_z_after_move(map, &mut physics, half_w, half_h);
 
             // 6. The collision with the map and with the other cars.
             //
@@ -333,12 +379,34 @@ impl MapRenderer {
                 // to the cars after all of them have moved, because a car
                 // that explodes leaves the world and the indices of the
                 // cars shift.
-                if impulse > 0.0 {
+                //
+                // A car in sustained contact - wedged against a wall with
+                // the gas on, or pinned between two cars - would damage
+                // itself on every bounce: the speed is rebuilt every few
+                // ticks and every bounce passes the force threshold of the
+                // creep contact.  The crash damage cooldown lets the car
+                // take the damage of the first crash of the contact and
+                // ignores the crashes that follow while it stays in it
+                // (`CRASH_DAMAGE_COOLDOWN_TICKS`).
+                if impulse > 0.0 && traffic.crash_cooldown == 0 {
                     crashes.push((index, impulse, area));
+                    traffic.crash_cooldown = CRASH_DAMAGE_COOLDOWN_TICKS;
                     // The other car of the crash takes the same damage
-                    // (`CarPhysics::HandleCarCollision_55FF20`).
+                    // (`CarPhysics::HandleCarCollision_55FF20`), under its
+                    // own cooldown.
                     if let crate::renderer::car::Blocked::Car(other) = crash.blocked {
-                        crashes.push((other, impulse, None));
+                        let cooled = parked_cars
+                            .get(other)
+                            .and_then(|car| car.traffic.as_ref())
+                            .is_none_or(|car_traffic| car_traffic.crash_cooldown == 0);
+                        if cooled {
+                            crashes.push((other, impulse, None));
+                            if let Some(other) =
+                                parked_cars.get_mut(other).and_then(|car| car.traffic.as_mut())
+                            {
+                                other.crash_cooldown = CRASH_DAMAGE_COOLDOWN_TICKS;
+                            }
+                        }
                     }
                 }
                 // The sound of the crash (`sound_obj::

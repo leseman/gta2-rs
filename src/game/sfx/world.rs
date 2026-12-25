@@ -184,6 +184,21 @@ pub(in crate::game) enum WorldSfx {
     Burp,
     /// The sound of a ped that farts (`SFX_FART`).
     Fart,
+    /// The sound of a mine bought in a car shop (`SFX_CAR_SHOP_MINE`).
+    ShopMine,
+    /// The sound of an oil stain bought in a car shop
+    /// (`SFX_CAR_SHOP_OIL`).
+    ShopOil,
+    /// The sound of a car machine gun bought in a car shop
+    /// (`SFX_CAR_SHOP_MACHINE_GUN`).
+    ShopMachineGun,
+    /// The sound of a car bomb bought in a car shop
+    /// (`SFX_CAR_SHOP_BOMB`).
+    ShopBomb,
+    /// The sound of clean plates in a car shop (`SFX_CAR_SHOP_PLATES`).
+    ShopPlates,
+    /// The sound of a respray in a car shop (`SFX_CAR_SHOP_RESPRAY`).
+    ShopRespray,
 }
 
 impl WorldSfx {
@@ -281,6 +296,12 @@ impl WorldSfx {
         WorldSfx::IceCreamVanTune,
         WorldSfx::Burp,
         WorldSfx::Fart,
+        WorldSfx::ShopMine,
+        WorldSfx::ShopOil,
+        WorldSfx::ShopMachineGun,
+        WorldSfx::ShopBomb,
+        WorldSfx::ShopPlates,
+        WorldSfx::ShopRespray,
     ];
 
     /// The number of the sound in the bank of the city.
@@ -299,6 +320,12 @@ impl WorldSfx {
             WorldSfx::Tazer => 318,
             WorldSfx::ArmBomb => 319,
             WorldSfx::Electrocuted => 58,
+            WorldSfx::ShopMine => 62,
+            WorldSfx::ShopOil => 63,
+            WorldSfx::ShopMachineGun => 64,
+            WorldSfx::ShopBomb => 65,
+            WorldSfx::ShopPlates => 66,
+            WorldSfx::ShopRespray => 67,
             WorldSfx::RocketLaunchFail => 171,
             WorldSfx::SmallExplosion => 186,
             WorldSfx::MediumExplosion => 187,
@@ -403,11 +430,14 @@ pub(in crate::game) fn weapon_sound(kind: crate::weapons::WeaponType) -> Option<
         Weapon::Flamethrower => WorldSfx::FlameThrower,
         // The electro gun (shocker): `SFX_TAZER`.
         Weapon::ElectroGun => WorldSfx::Tazer,
+        // The car machine gun: the machine gun of the ped.
+        Weapon::CarSmg => WorldSfx::MachineGun,
+        // Arming the car bomb (`Weapon::car_bomb_5E...`).
+        Weapon::CarBomb => WorldSfx::ArmBomb,
         // The thrown weapons make no sound when they are thrown; a
         // thrown grenade's explosion and a thrown molotov landing are
-        // `WeaponSound::Explosion`, not `weapon_sound`.  `ArmBomb`,
-        // `RocketLaunchFail`, `WaterCannon` exist in the bank but no
-        // event plays them.
+        // `WeaponSound::Explosion`, not `weapon_sound`.  `RocketLaunchFail`,
+        // `WaterCannon` exist in the bank but no event plays them.
         _ => return None,
     })
 }

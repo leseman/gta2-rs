@@ -107,7 +107,7 @@ impl MapRenderer {
             physics.trailer = self.trailer_load(index);
 
             // What the car stands on (`ProcessGroundCollisionAndSurfaceType`).
-            process_ground_collision_and_surface_type(map, &self.sty_file, &mut physics);
+            process_ground_collision_and_surface_type(map, &self.sty_file, &mut physics, half_w, half_h);
 
             // The engine moves the car after the forces are integrated, in
             // `CarPhysics::ProcessCollisionAndClampVelocity_55F280`, so
@@ -116,7 +116,7 @@ impl MapRenderer {
             physics.apply_movement_step();
 
             // The height of the car follows the slopes of the map.
-            update_z_after_move(map, &mut physics);
+            update_z_after_move(map, &mut physics, half_w, half_h);
 
             // The collision with the map and with the other cars.  A car
             // that stands still does not move into anything, so the sweep

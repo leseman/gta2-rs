@@ -695,6 +695,12 @@ mod tests {
             (WorldSfx::Electrocuted, "SFX_ELECTROCUTED"),
             (WorldSfx::Tazer, "SFX_TAZER"),
             (WorldSfx::ArmBomb, "SFX_ARM_BOMB"),
+            (WorldSfx::ShopMine, "SFX_CAR_SHOP_MINE"),
+            (WorldSfx::ShopOil, "SFX_CAR_SHOP_OIL"),
+            (WorldSfx::ShopMachineGun, "SFX_CAR_SHOP_MACHINE_GUN"),
+            (WorldSfx::ShopBomb, "SFX_CAR_SHOP_BOMB"),
+            (WorldSfx::ShopPlates, "SFX_CAR_SHOP_PLATES"),
+            (WorldSfx::ShopRespray, "SFX_CAR_SHOP_RESPRAY"),
             (WorldSfx::RocketLaunchFail, "SFX_ROCKET_LAUNCH_FAIL"),
             (WorldSfx::SmallExplosion, "SFX_SML_EXPLOSION"),
             (WorldSfx::MediumExplosion, "SFX_MED_EXPLOSION"),
@@ -1028,6 +1034,11 @@ mod tests {
         assert_eq!(weapon_sound(Weapon::ElectroGun), Some(WorldSfx::Tazer));
         assert_eq!(weapon_sound(Weapon::Grenade), None, "no sound mapped");
         assert_eq!(weapon_sound(Weapon::Molotov), None, "no sound mapped");
-        assert_eq!(weapon_sound(Weapon::CarBomb), None, "not a ped weapon");
+        assert_eq!(weapon_sound(Weapon::CarBomb), Some(WorldSfx::ArmBomb));
+        assert_eq!(
+            weapon_sound(Weapon::CarSmg),
+            Some(WorldSfx::MachineGun),
+            "the car machine gun sounds like the machine gun"
+        );
     }
 }

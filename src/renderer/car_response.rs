@@ -34,7 +34,7 @@ const CAR_RESTITUTION: f32 = 0.5;
 const INFINITE_MASS: f32 = -1.0;
 
 /// The smallest impulse that moves a car (`kFpPoint01_6FE37C`).
-const MIN_IMPULSE: f32 = 0.01;
+pub(in crate::renderer) const MIN_IMPULSE: f32 = 0.01;
 
 /// One tenth (`kFpPoint1_6FDFD0`: `Fix16(0x666, 0)`).
 const ONE_TENTH: f32 = 0x666 as f32 / 16384.0;

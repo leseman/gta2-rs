@@ -155,6 +155,23 @@ pub(in crate::renderer) const AI_SEEK_BACK: u8 = 3;
 /// (`CarAI::UpdateDrivingAI_452DF0`, `mOffRoadTimer`).
 pub(in crate::renderer) const AI_OFF_ROAD_TICKS: u32 = 200;
 
+/// The distance a car may stay from the place its stuck timer measures
+/// from before the timer counts it as making progress.
+///
+/// A car that is wedged against a wall holds the gas and bounces in
+/// place: the wall is not an obstacle of the scan, so the car never
+/// brakes, and its speed spikes above the stuck speed on the bounce
+/// ticks - a check of the speed alone never counts the ticks of the
+/// wedge (the pursuit of `traffic/police.rs` checks the speed; its car
+/// drives straight at its target and bounces cleanly).  The rebuild
+/// measures the progress of the car instead: the distance from
+/// `TrafficState::stuck_from`.  A quarter of a tile is more than the
+/// bounce of a wedge and less than the step of a car that drives on, so
+/// the ticks of the wedge count and the ticks of the drive do not; the
+/// car that stays within this distance for `AI_OFF_ROAD_TICKS` ticks is
+/// given up.
+pub(in crate::renderer) const AI_STUCK_PROGRESS: f32 = 0.25;
+
 /// The inputs the traffic AI writes into the physics of the car.
 ///
 /// The fields are the ones of `CarPhysics` that the engine's traffic AI
@@ -1180,7 +1197,13 @@ fn scan_ahead_for_obstacles(
                 // The engine does not react to a pedestrian while it turns.
                 return false;
             }
-            if z < obstacle.z - 1.0 || z >= obstacle.z + 1.0 {
+            // The probe sprite sits at the car's own height: an obstacle
+            // whose height differs by a whole level or more cannot touch
+            // it - the cars on the road under an elevated railway do not
+            // brake for the train above them.  (Delta exactly 1.0 in
+            // either direction is a different level: the sprite boxes of
+            // the engine only meet within a level.)
+            if (z - obstacle.z).abs() >= 1.0 {
                 return false;
             }
             let other = CarBox {
@@ -1557,6 +1580,34 @@ pub(in crate::renderer) fn traffic_inputs(
     //    uses the flags of the last tick.
     let blocked = scan_ahead_for_obstacles(state, physics, z, half_w, half_h, obstacles, index);
     let speed = physics.speed();
+    // A car that is wedged against a wall makes no progress: the wall is
+    // not an obstacle of the scan, so the car holds the gas and grinds
+    // against the wall for ever.  The rebuild gives such a car up like
+    // the pursuing car above (the same `off_road_timer` and the same
+    // limit): a car that waits for an obstacle in its way is not stuck -
+    // it drives on when the way is free again - but a car that holds the
+    // gas and stays in the same place has lost its way.  The progress of
+    // the car is the distance from `stuck_from`: a car that drives on
+    // leaves the radius behind and the timer starts again; a car that
+    // bounces against the wall stays within it and the timer counts
+    // (`AI_STUCK_PROGRESS`).  The car that looks for the road counts its
+    // own ticks above.
+    if !state.seeking_road {
+        let progress = state
+            .stuck_from
+            .map_or(f32::MAX, |(from_x, from_y)| {
+                ((physics.x - from_x).powi(2) + (physics.y - from_y).powi(2)).sqrt()
+            });
+        if !blocked && progress < AI_STUCK_PROGRESS {
+            state.off_road_timer += 1;
+            if state.off_road_timer > AI_OFF_ROAD_TICKS {
+                state.abandoned = true;
+            }
+        } else {
+            state.off_road_timer = 0;
+            state.stuck_from = Some((physics.x, physics.y));
+        }
+    }
     let mut input = if reversing {
         // The engine stops the speed control for a car that reverses
         // (`sCurrCarAIDoSpeedControl = 0`, `CarAI.cpp:4514`) and calls
@@ -1683,6 +1734,184 @@ mod tests {
         );
         assert!(input.foot_brake, "the car brakes");
         assert!(!input.forward_gas, "the car does not accelerate");
+    }
+
+    /// An obstacle a whole level above or below the car is no obstacle:
+    /// the cars on the road under the elevated railway of `ste` drive
+    /// on while the train passes over them.
+    #[test]
+    fn the_ai_ignores_an_obstacle_a_level_apart() {
+        let map = map();
+        for obstacle_z in [3.0f32, 1.0] {
+            let mut state = state();
+            let mut physics = physics();
+            // The same obstacle as above, one level above (the train on
+            // the elevated track) and one level below (the road under
+            // the overpass).
+            let obstacle = Obstacle {
+                x: 5.5,
+                y: 7.0,
+                z: obstacle_z,
+                half_w: 0.25,
+                half_h: 0.5,
+                is_car: true,
+                car_index: None,
+                angle: 0.0,
+            };
+            let input = traffic_inputs(
+                &mut state,
+                &mut physics,
+                2.0,
+                &map,
+                &RouteGraph::default(),
+                &[obstacle],
+                &mut PedRng(1),
+                (0.0, 0.0, 32.0, 32.0),
+                0.25,
+                0.5,
+                0,
+            );
+            assert!(
+                !input.foot_brake,
+                "the car does not brake for the obstacle at z {obstacle_z}"
+            );
+            assert!(
+                input.forward_gas,
+                "the car drives on past the obstacle at z {obstacle_z}"
+            );
+        }
+    }
+
+    /// A car that is wedged against a wall holds the gas and makes no
+    /// progress: the wall is not an obstacle of the scan, so the car
+    /// never brakes.  The rebuild gives such a car up like a pursuing
+    /// car that is stuck (`Car::mAbandoned`).
+    #[test]
+    fn the_ai_gives_up_a_car_that_is_wedged_against_a_wall() {
+        let map = map();
+        let mut state = state();
+        let mut physics = physics();
+        // The car stands against the wall: it makes no progress and no
+        // obstacle is in its way.  The car stands on the level 0 road of
+        // the test map, so its height is 1.0 - at 2.0 it looks for the
+        // road instead of driving.
+        for tick in 1..=AI_OFF_ROAD_TICKS + 1 {
+            let input = traffic_inputs(
+                &mut state,
+                &mut physics,
+                1.0,
+                &map,
+                &RouteGraph::default(),
+                &[],
+                &mut PedRng(1),
+                (0.0, 0.0, 32.0, 32.0),
+                0.25,
+                0.5,
+                0,
+            );
+            assert!(input.forward_gas, "the car holds the gas at tick {tick}");
+            assert!(!state.abandoned, "the car is not given up at tick {tick}");
+        }
+        // The tick past the limit: the car is given up.  The first tick
+        // only measures the place of the car; the ticks of the wedge
+        // count from the second one on.
+        traffic_inputs(
+            &mut state,
+            &mut physics,
+            1.0,
+            &map,
+            &RouteGraph::default(),
+            &[],
+            &mut PedRng(1),
+            (0.0, 0.0, 32.0, 32.0),
+            0.25,
+            0.5,
+            0,
+        );
+        assert!(
+            state.abandoned,
+            "the car is given up after {AI_OFF_ROAD_TICKS} ticks without progress"
+        );
+    }
+
+    /// A car that waits for an obstacle in its way is not stuck: it
+    /// drives on when the way is free again, so the rebuild does not
+    /// give it up.
+    #[test]
+    fn the_ai_does_not_give_up_a_car_that_waits_for_an_obstacle() {
+        let map = map();
+        let mut state = state();
+        let mut physics = physics();
+        // The car has almost been given up already: only the obstacle in
+        // its way keeps it from being given up.
+        state.off_road_timer = AI_OFF_ROAD_TICKS;
+        // The car stands on the level 0 road of the test map (z = 1.0)
+        // and the obstacle stands with it.
+        let obstacle = Obstacle {
+            x: 5.5,
+            y: 7.0,
+            z: 1.0,
+            half_w: 0.25,
+            half_h: 0.5,
+            is_car: true,
+            car_index: None,
+            angle: 0.0,
+        };
+        for tick in 1..=2 * AI_OFF_ROAD_TICKS {
+            let input = traffic_inputs(
+                &mut state,
+                &mut physics,
+                1.0,
+                &map,
+                &RouteGraph::default(),
+                &[obstacle],
+                &mut PedRng(1),
+                (0.0, 0.0, 32.0, 32.0),
+                0.25,
+                0.5,
+                0,
+            );
+            assert!(
+                input.foot_brake,
+                "the car brakes for the obstacle at tick {tick}"
+            );
+            assert!(!state.abandoned, "the car is not given up at tick {tick}");
+            assert_eq!(state.off_road_timer, 0, "the wait resets the timer");
+        }
+    }
+
+    /// A car that drives on is not given up: its progress resets the
+    /// timer of the stuck cars, even when it was close to the limit.
+    #[test]
+    fn the_ai_does_not_give_up_a_car_that_makes_progress() {
+        let map = map();
+        let mut state = state();
+        let mut physics = physics();
+        // The car has almost been given up already, and it has driven on:
+        // it has left the place of the stuck timer a whole tile behind.
+        // The car stands on the level 0 road of the test map (z = 1.0).
+        state.off_road_timer = AI_OFF_ROAD_TICKS;
+        state.stuck_from = Some((physics.x, physics.y - 1.0));
+        traffic_inputs(
+            &mut state,
+            &mut physics,
+            1.0,
+            &map,
+            &RouteGraph::default(),
+            &[],
+            &mut PedRng(1),
+            (0.0, 0.0, 32.0, 32.0),
+            0.25,
+            0.5,
+            0,
+        );
+        assert!(!state.abandoned, "the car that drives on is not given up");
+        assert_eq!(state.off_road_timer, 0, "the progress resets the timer");
+        assert_eq!(
+            state.stuck_from,
+            Some((physics.x, physics.y)),
+            "the timer measures from the place of the car now"
+        );
     }
 
     /// The cardinal direction of a heading (`Ang16::GetAngleFace`).

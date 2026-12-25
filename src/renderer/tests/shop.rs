@@ -1,0 +1,378 @@
+//! The tests of the car shops and the car weapons.
+
+use super::common::*;
+use crate::renderer::*;
+
+/// A renderer whose player sits in a car on a shop of the given type,
+/// with the given money.  The real style file: the shops need the
+/// sprites and the remaps of the city.
+fn shop_renderer(shop_type: u8, score: u32) -> Option<MapRenderer> {
+    std::fs::read(crate::test_data::data_file("wil.sty")).ok()?;
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_model_physics(vec![handling_of(13)]);
+    let mut car = test_car(128.5, 128.5, 0.25, 0.5);
+    car.z = 2.0;
+    renderer.parked_cars.push(car);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("the player")
+        .set_in_car(true, Some(0));
+    renderer.player_mut().expect("the player").set_score(score);
+    // The shop of the type sits under the car.
+    let mut shop = test_script_object(130, 128.5, 128.5);
+    shop.z = 2.0;
+    shop.param = shop_type;
+    renderer.script_objects.push(shop);
+    Some(renderer)
+}
+
+/// Move the car of the player (and its physics) to a place.
+fn move_car(renderer: &mut MapRenderer, x: f32, y: f32) {
+    let car = &mut renderer.parked_cars[0];
+    car.x = x;
+    car.y = y;
+    if let Some(physics) = car.physics.as_mut() {
+        physics.place(x, y, car.rotation);
+    }
+    if let Some(player) = renderer.player.as_mut() {
+        player.x = x;
+        player.y = y;
+    }
+}
+
+/// The car weapon of a kind on the car of the player.
+fn car_weapon(
+    renderer: &MapRenderer,
+    kind: crate::weapons::WeaponType,
+) -> Option<crate::weapons::Weapon> {
+    let slot = kind.index() as usize - crate::weapons::WeaponType::CarBomb.index() as usize;
+    renderer.parked_cars[0].car_weapons[slot]
+}
+
+/// Buying a car weapon charges its price and fills ten clips
+/// (`Car::BuyCarWeapon_4438C0`).
+#[test]
+fn a_car_shop_sells_car_weapons() {
+    let map = walkable_flat_map();
+    // The machine gun shop (250) for 25000.
+    let Some(mut renderer) = shop_renderer(250, 30_000) else {
+        return; // The game data is not there.
+    };
+    renderer.tick_world(&map, 0.05, true);
+    let weapon = car_weapon(&renderer, crate::weapons::WeaponType::CarSmg)
+        .expect("the machine gun was bought");
+    assert_eq!(weapon.ammo(), 100, "ten clips of a hundred rounds");
+    assert_eq!(
+        renderer.player().expect("the player").score(),
+        5_000,
+        "the price was charged"
+    );
+    assert_eq!(
+        renderer.take_shop_sounds(),
+        vec![64],
+        "the shop sound plays"
+    );
+
+    // The bomb shop (254) for 5000: one bomb.
+    let Some(mut renderer) = shop_renderer(254, 5_000) else {
+        return;
+    };
+    renderer.tick_world(&map, 0.05, true);
+    let weapon = car_weapon(&renderer, crate::weapons::WeaponType::CarBomb)
+        .expect("the bomb was bought");
+    assert_eq!(weapon.ammo(), 10, "one clip of one bomb");
+    assert_eq!(renderer.player().expect("the player").score(), 0);
+}
+
+/// A weapon that cannot be afforded is not sold
+/// (`Car::BuyCarWeapon_4438C0`, the "nspraya" brief).
+#[test]
+fn a_car_shop_sells_nothing_the_player_cannot_afford() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(252, 100) else {
+        return;
+    };
+    renderer.tick_world(&map, 0.05, true);
+    assert!(
+        car_weapon(&renderer, crate::weapons::WeaponType::CarMines).is_none(),
+        "no mines were bought"
+    );
+    assert_eq!(
+        renderer.player().expect("the player").score(),
+        100,
+        "the money stayed"
+    );
+    assert!(
+        renderer.take_shop_sounds().is_empty(),
+        "no shop sound plays"
+    );
+}
+
+/// A respray repaints the car, repairs it and clears the wanted level
+/// (`Car::ResprayOrChangePlates_443AE0`).
+#[test]
+fn a_respray_repaints_repairs_and_clears_the_wanted_level() {
+    let map = walkable_flat_map();
+    // The respray shop with the remap 10; the car (model 13) has remaps.
+    let Some(mut renderer) = shop_renderer(10, 10_000) else {
+        return;
+    };
+    let car = &renderer.parked_cars[0];
+    assert_eq!(car.remap, 255, "the car has its own palette");
+    renderer.set_wanted_level(2);
+    renderer.damage_car(0, 5_000);
+    assert!(
+        renderer.parked_cars[0].damage.damage > 0,
+        "the car is damaged"
+    );
+
+    renderer.tick_world(&map, 0.05, true);
+
+    let car = &renderer.parked_cars[0];
+    assert_eq!(car.remap, 10, "the car wears the shop colour");
+    assert_eq!(car.damage.damage, 0, "the damage is repaired");
+    assert_eq!(
+        renderer.player().expect("the player").score(),
+        5_000,
+        "the respray was charged"
+    );
+    assert_eq!(renderer.wanted_level, 0, "the wanted level is gone");
+    assert_eq!(renderer.wanted_points, 0, "the wanted points are gone");
+    assert_eq!(
+        renderer.take_shop_sounds(),
+        vec![67],
+        "the spray sound plays"
+    );
+}
+
+/// The plates shop (253) and a respray shop of the car's own colour
+/// only clean the plates: no repaint, but the wanted level goes and
+/// the damage is repaired (`Car::ResprayOrCleanPlates_443BD0`).
+#[test]
+fn clean_plates_spray_does_not_repaint() {
+    let map = walkable_flat_map();
+    for shop_type in [253u8, 255] {
+        let Some(mut renderer) = shop_renderer(shop_type, 10_000) else {
+            return;
+        };
+        renderer.set_wanted_level(1);
+        renderer.tick_world(&map, 0.05, true);
+        assert_eq!(
+            renderer.parked_cars[0].remap, 255,
+            "shop {shop_type} does not repaint"
+        );
+        assert_eq!(
+            renderer.wanted_level, 0,
+            "shop {shop_type} clears the wanted level"
+        );
+        assert_eq!(
+            renderer.take_shop_sounds(),
+            vec![66],
+            "shop {shop_type} plays the plates sound"
+        );
+    }
+}
+
+/// The car machine gun fires from the front corners of the car while
+/// the attack button is held (`Weapon::car_smg_5E2940`).
+#[test]
+fn the_car_machine_gun_fires_from_the_car() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(250, 30_000) else {
+        return;
+    };
+    renderer.tick_world(&map, 0.05, true);
+    // Select the machine gun and hold the attack button.
+    renderer.cycle_car_weapon(true);
+    assert_eq!(
+        renderer.selected_car_weapon,
+        Some(crate::weapons::WeaponType::CarSmg),
+        "the machine gun is selected"
+    );
+    renderer.player_mut().expect("the player").attacking = true;
+    renderer.tick_world(&map, 0.05, true);
+    assert!(
+        renderer.bullets.len() >= 2,
+        "two bullets leave the front corners: {} in flight",
+        renderer.bullets.len()
+    );
+    let weapon =
+        car_weapon(&renderer, crate::weapons::WeaponType::CarSmg).expect("the machine gun");
+    assert_eq!(weapon.ammo(), 99, "one round for the volley");
+}
+
+/// A mine dropped behind the car goes off under the next car or ped
+/// that touches it (`Weapon::car_mine_5E2550`).
+#[test]
+fn a_dropped_mine_explodes_under_the_next_car() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(252, 60_000) else {
+        return;
+    };
+    renderer.tick_world(&map, 0.05, true);
+    renderer.cycle_car_weapon(true);
+    renderer.player_mut().expect("the player").attacking = true;
+    renderer.tick_world(&map, 0.05, true);
+    assert_eq!(renderer.dropped.len(), 1, "the mine was dropped");
+    let mine = &renderer.dropped[0];
+    assert_eq!(
+        mine.kind,
+        crate::renderer::combat::DroppedKind::Mine,
+        "it is a mine"
+    );
+    let (mx, my, mz) = (mine.x, mine.y, mine.z);
+
+    // The car drives away; a ped walks over the mine.
+    move_car(&mut renderer, 138.5, 128.5);
+    renderer
+        .peds
+        .push(test_ped(mx, my, mz, 0.0));
+    renderer.tick_world(&map, 0.05, true);
+
+    assert!(renderer.dropped.is_empty(), "the mine went off");
+    assert_eq!(renderer.peds[0].health, 0, "the ped on the mine died");
+}
+
+/// An oil slick dropped behind the car spins out the car that drives
+/// over it (`CarPhysics::SpinOutOnOil_559C30`).
+#[test]
+fn a_dropped_oil_slick_spins_the_car_out() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(251, 20_000) else {
+        return;
+    };
+    renderer.tick_world(&map, 0.05, true);
+    renderer.cycle_car_weapon(true);
+    renderer.player_mut().expect("the player").attacking = true;
+    renderer.tick_world(&map, 0.05, true);
+    assert_eq!(renderer.dropped.len(), 1, "the oil was dropped");
+    assert_eq!(
+        renderer.dropped[0].kind,
+        crate::renderer::combat::DroppedKind::Oil,
+        "it is an oil slick"
+    );
+    let (ox, oy) = (renderer.dropped[0].x, renderer.dropped[0].y);
+
+    // Drive back over the slick.
+    renderer.player_mut().expect("the player").attacking = false;
+    move_car(&mut renderer, ox, oy);
+    renderer.tick_world(&map, 0.05, true);
+
+    assert!(
+        renderer.parked_cars[0]
+            .physics
+            .as_ref()
+            .is_some_and(|p| p.oil_spin_timer > 0 && p.oil_spin_dir != 0),
+        "the car spins on the oil"
+    );
+}
+
+/// The car bomb is a **timed** bomb (`Weapon::car_bomb_5E...`,
+/// `Car::FireCarBomb_441...`): one press attaches it and starts its
+/// fuse, and it sets the car off when the fuse runs out - there is no
+/// manual detonation in the engine
+/// (`Object::TriggerCarExplosionIfApplicable`).
+#[test]
+fn the_car_bomb_is_a_timed_bomb() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(254, 10_000) else {
+        return;
+    };
+    renderer.tick_world(&map, 0.05, true);
+    renderer.cycle_car_weapon(true);
+    assert_eq!(
+        renderer.selected_car_weapon,
+        Some(crate::weapons::WeaponType::CarBomb)
+    );
+    // Arm it: one press attaches the bomb and starts the fuse.
+    renderer.player_mut().expect("the player").attacking = true;
+    renderer.tick_world(&map, 0.05, true);
+    assert!(renderer.parked_cars[0].bomb_armed, "the bomb is armed");
+    assert!(
+        (1..=120).contains(&renderer.parked_cars[0].bomb_timer),
+        "the fuse is burning: {}",
+        renderer.parked_cars[0].bomb_timer
+    );
+    assert!(
+        !renderer.parked_cars[0].damage.is_destroyed(),
+        "the car is whole while the fuse burns"
+    );
+    // The bomb goes off on its own when the fuse runs out.
+    renderer.player_mut().expect("the player").attacking = false;
+    for _ in 0..200 {
+        renderer.tick_world(&map, 0.05, true);
+        if renderer.parked_cars[0].damage.is_destroyed() {
+            break;
+        }
+    }
+    assert!(!renderer.parked_cars[0].bomb_armed, "the bomb is spent");
+    assert!(
+        renderer.parked_cars[0].damage.is_destroyed(),
+        "the car exploded when the fuse ran out"
+    );
+}
+
+/// The bomb keeps ticking when the driver steps out: the engine
+/// services the fuse in `Car::Update` of every car
+/// (`Source/Car.cpp:6575`), not only of the car of the player - a
+/// bombed car explodes on its own.
+#[test]
+fn the_car_bomb_keeps_ticking_after_the_driver_steps_out() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(254, 10_000) else {
+        return;
+    };
+    renderer.tick_world(&map, 0.05, true);
+    renderer.cycle_car_weapon(true);
+    // Arm the bomb from the driver seat.
+    renderer.player_mut().expect("the player").attacking = true;
+    renderer.tick_world(&map, 0.05, true);
+    assert!(renderer.parked_cars[0].bomb_armed, "the bomb is armed");
+    // Step out of the car.
+    renderer
+        .player_mut()
+        .expect("the player")
+        .set_in_car(false, None);
+    renderer.player_mut().expect("the player").attacking = false;
+    // The fuse keeps burning on its own.
+    for _ in 0..200 {
+        renderer.tick_world(&map, 0.05, true);
+        if renderer.parked_cars[0].damage.is_destroyed() {
+            break;
+        }
+    }
+    assert!(
+        renderer.parked_cars[0].damage.is_destroyed(),
+        "the car explodes even without a driver"
+    );
+}
+
+/// Cycling in a car goes through the car weapons of the car only, and
+/// wraps into the empty hands.
+#[test]
+fn cycling_in_a_car_goes_through_its_car_weapons() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(250, 30_000) else {
+        return;
+    };
+    renderer.tick_world(&map, 0.05, true);
+    // Only the machine gun was bought: cycle wraps through it and the
+    // empty hands.
+    renderer.cycle_car_weapon(true);
+    assert_eq!(
+        renderer.selected_car_weapon,
+        Some(crate::weapons::WeaponType::CarSmg)
+    );
+    renderer.cycle_car_weapon(true);
+    assert_eq!(
+        renderer.selected_car_weapon, None,
+        "back to the empty hands"
+    );
+    renderer.cycle_car_weapon(false);
+    assert_eq!(
+        renderer.selected_car_weapon,
+        Some(crate::weapons::WeaponType::CarSmg),
+        "and back through the machine gun"
+    );
+}

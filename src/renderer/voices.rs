@@ -13,6 +13,9 @@
 //! * **announcer vocals**: `root_sound::PlayVoice` stores one pending
 //!   `voice_line`; the tick maps it to a streamed WAV of
 //!   `data/audio/vocals/` ("BUSTED!", "WASTED!", ...).
+//! * **pickup vocals**: `sound_obj::PlayPickupVoice` streams the WAV of
+//!   the pickup the player just collected ("PISTOL!", "ARMOUR!", ...)
+//!   into a separate one-slot queue the game drains with the announcer.
 //!
 //! The rebuild keeps the same shapes: a per-ped single-slot event, a
 //! per-tick service that resolves events to bank entries with the
@@ -353,6 +356,61 @@ impl MapRenderer {
         let roll = self.ped_rng.int(13) as usize;
         vocal_name(line, roll)
     }
+
+    /// Play the vocal of a collected pickup (`sound_obj::
+    /// PlayPickupVoice_412D90`, reG2 `Source/sound_obj.cpp:702`): the
+    /// model maps to an index of `gVocNames_5FEA5C` and the WAV is
+    /// streamed on the vocal channel.  One slot, like the announcer
+    /// line: a later pickup overwrites an unplayed vocal.
+    pub(in crate::renderer) fn play_pickup_voice(&mut self, model: u16) {
+        if let Some(index) = pickup_vocal_index(model) {
+            self.pending_pickup_vocal = VOC_NAMES.get(index).copied();
+        }
+    }
+
+    /// The pending pickup vocal as the WAV file to play, consumed once.
+    pub fn take_pickup_vocal(&mut self) -> Option<&'static str> {
+        self.pending_pickup_vocal.take()
+    }
+}
+
+/// The vocal index of a collected pickup model (`sound_obj::
+/// PlayPickupVoice_412D90`): the `gVocNames_5FEA5C` index of the WAV
+/// the engine streams when a ped or a car touches the pickup.  The
+/// models the engine does not list (the electro baton 207, the unnamed
+/// weapons 211-214 and 219-227 except 223, and 241-244) play nothing.
+fn pickup_vocal_index(model: u16) -> Option<usize> {
+    Some(match model {
+        200 => 34, // pistolp.wav
+        201 => 27, // macgun.wav
+        202 => 35, // rocketl.wav
+        203 => 29, // electro.wav
+        204 => 32, // molotovs.wav
+        205 => 31, // grenades.wav
+        206 => 36, // shotgun.wav
+        208 => 30, // flamet.wav
+        209 => 37, // silentmg.wav
+        210 => 28, // dualpist.wav
+        215 => 39, // vehbomb2.wav
+        216 => 33, // oilslick.wav
+        217 => 41, // vehmines.wav
+        218 => 40, // vehmacgun.wav
+        223 => 38, // vehbomb.wav
+        228 => 53, // multiplyer.wav
+        229 => 52, // life.wav
+        230 => 48, // health.wav
+        231 => 42, // armour.wav
+        232 => 47, // getoutjail.wav
+        233 => 43, // copbribe.wav
+        234 => 51, // invulnerability.wav
+        235 => 44, // doubledamage.wav
+        236 => 46, // fastreload.wav
+        237 => 45, // electrofingers.wav
+        238 => 54, // respect.wav
+        239 => 50, // invisibility.wav
+        240 => 49, // instantgang.wav
+        _ => return None,
+    })
 }
 
 /// The sample of the landing voice (26) at a place, by the ground

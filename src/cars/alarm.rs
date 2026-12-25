@@ -37,6 +37,11 @@ pub struct CarAlarm {
     pub flash_count: u8,
     /// The ticks of the phase of the flashing (`mFlashPhaseCounter`).
     pub flash_phase: u8,
+    /// The alarm already rang because the car was stolen.  The alarm
+    /// only sounds on the first theft of the car: stepping out and
+    /// back in again does not set it off a second time.  (Damage and
+    /// collisions still trigger the alarm through [`Self::trigger`].)
+    pub stolen_rung: bool,
 }
 
 impl CarAlarm {
@@ -46,6 +51,7 @@ impl CarAlarm {
             flashing: false,
             flash_count: 0,
             flash_phase: 0,
+            stolen_rung: false,
         }
     }
 
@@ -83,6 +89,29 @@ impl CarAlarm {
             return;
         }
         self.start_flashing();
+    }
+
+    /// [`Self::trigger`] for a stolen car (`Ped::
+    /// EnterCarStateMachine_46BDC0`): the alarm only sounds on the first
+    /// theft of the car.  Getting out and back in again does not set it
+    /// off a second time, even after the alarm has run its course; a
+    /// later bullet or collision still can (`Self::trigger`).
+    pub fn trigger_when_stolen(
+        &mut self,
+        armed: bool,
+        has_driver: bool,
+        destroyed: bool,
+        emergency_lights: bool,
+    ) {
+        if self.stolen_rung {
+            return;
+        }
+        self.trigger(armed, has_driver, destroyed, emergency_lights);
+        if self.flashing {
+            // The alarm is ringing as the car is stolen (or already was,
+            // from a bullet): the theft has sounded it.
+            self.stolen_rung = true;
+        }
     }
 
     /// `Car::StartLightFlashing_43CAC0` (reG2 `Source/Car.cpp:2352`): the
@@ -172,6 +201,29 @@ mod tests {
         // The emergency lights are on.
         alarm.trigger(true, false, false, true);
         assert!(!alarm.is_ringing(), "the lights of the car do not flash");
+    }
+
+    /// The alarm only sounds on the first theft of the car: when the
+    /// player steps out and back in again after the alarm has run its
+    /// course, it stays quiet.  A bullet or a collision can still set
+    /// it off afterwards.
+    #[test]
+    fn the_alarm_rings_only_the_first_time_the_car_is_stolen() {
+        let mut alarm = CarAlarm::new();
+        // The first theft sounds the alarm.
+        alarm.trigger_when_stolen(true, false, false, false);
+        assert!(alarm.is_ringing(), "the alarm rings on the first theft");
+        // It rings for twenty seconds; the theft stays latched.
+        for _ in 0..(50 * 12) {
+            alarm.update();
+        }
+        assert!(!alarm.is_ringing(), "the alarm is over");
+        // Getting back in does not sound it again.
+        alarm.trigger_when_stolen(true, false, false, false);
+        assert!(!alarm.is_ringing(), "the second theft stays quiet");
+        // But damage still can.
+        alarm.trigger(true, false, false, false);
+        assert!(alarm.is_ringing(), "a collision still sets the alarm off");
     }
 
     /// The alarm rings for twenty seconds (`mFlashCount` counts down every

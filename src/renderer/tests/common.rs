@@ -586,6 +586,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         hud_figures: Vec::new(),
         bullets: Vec::new(),
         thrown: Vec::new(),
+        dropped: Vec::new(),
         explosions: Vec::new(),
         electro_arcs: Vec::new(),
         flame_stream: Vec::new(),
@@ -599,6 +600,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         ped_sprites: HashMap::new(),
         ped_spawn_side: 0,
         ped_spawn_index: 0,
+        peds_seeded: false,
         ped_rng: PedRng(0x2545_F491),
         dummy_look: None,
         traffic_counter: 0,
@@ -608,6 +610,10 @@ pub(super) fn bare_renderer() -> MapRenderer {
         ped_voices: Vec::new(),
         threats: Vec::new(),
         pending_vocal: None,
+        pending_pickup_vocal: None,
+        pending_pickup_text: None,
+        pickup_text: String::new(),
+        pickup_text_timer: 0,
         voice_cooldown_global: 0,
         voice_cooldown_1: 0,
         voice_cooldown_17: 0,
@@ -647,6 +653,9 @@ pub(super) fn bare_renderer() -> MapRenderer {
         radio_station_name: None,
         footsteps: Vec::new(),
         weapon_sounds: Vec::new(),
+        shop_sounds: Vec::new(),
+        shop_touch: None,
+        selected_car_weapon: None,
         engine_sound: None,
         horn_sound: None,
         siren_sound: None,
@@ -855,6 +864,9 @@ pub(super) fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSpr
         trailer_link: None,
         scale: 1.0,
         cargo: None,
+        car_weapons: [None; 4],
+        bomb_armed: false,
+        bomb_timer: 0,
         last_speed: 0.0,
     }
 }
@@ -1187,12 +1199,15 @@ pub(super) fn test_script_object(model: u16, x: f32, y: f32) -> ScriptObjectSpri
         z: 2.0,
         rotation: 0.0,
         param: 0,
-        sprite: StySprite {
+        sprites: vec![StySprite {
             width: 4,
             height: 4,
             pixels: vec![255; 4 * 4 * 4],
-        },
-        texture: None,
+        }],
+        textures: vec![None],
+        frame: 0,
+        frame_counter: 0,
+        frame_max: 0,
     }
 }
 

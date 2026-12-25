@@ -59,9 +59,9 @@ impl MapRenderer {
             }
             match object.model {
                 // `health_powerup_230`: the ped is healed.
-                230 => collected.push((index, Pickup::Health)),
+                230 => collected.push((index, object.model, Pickup::Health)),
                 // `armor_powerup_231`: the ped gets the armour.
-                231 => collected.push((index, Pickup::Armour)),
+                231 => collected.push((index, object.model, Pickup::Armour)),
                 // The weapon pickups: the models 200 to 227
                 // (`Ped::HandlePickupCollision_45DE80`).
                 200..=227 => {
@@ -72,6 +72,7 @@ impl MapRenderer {
                     };
                     collected.push((
                         index,
+                        object.model,
                         Pickup::Weapon {
                             kind,
                             clips: object.param,
@@ -85,7 +86,7 @@ impl MapRenderer {
                     let Some(powerup) = PowerUp::from_model(object.model) else {
                         continue;
                     };
-                    collected.push((index, Pickup::PowerUp(powerup)));
+                    collected.push((index, object.model, Pickup::PowerUp(powerup)));
                 }
             }
         }
@@ -96,7 +97,8 @@ impl MapRenderer {
             return;
         };
         let mut taken = Vec::new();
-        for (index, pickup) in &collected {
+        let mut taken_models = Vec::new();
+        for (index, model, pickup) in &collected {
             match pickup {
                 Pickup::Health => player.add_health(MAX_HEALTH),
                 Pickup::Armour => player.add_armour(MAX_HEALTH),
@@ -121,6 +123,19 @@ impl MapRenderer {
                 }
             }
             taken.push(*index);
+            taken_models.push(*model);
+        }
+        // The vocal of every pickup taken (`sound_obj::
+        // PlayPickupVoice_412D90`): the announcer streams the WAV that
+        // belongs to the pickup ("PISTOL!", "ARMOUR!", ...).  A weapon
+        // pickup that was not taken (above) stays silent.
+        for model in &taken_models {
+            self.play_pickup_voice(*model);
+        }
+        // And its name at the top centre of the screen
+        // (`Hud_PickupText::ShowPickupText`).
+        for model in &taken_models {
+            self.queue_pickup_text(*model);
         }
         // The engine frees the object (`pPickUp->Dealloc_5291B0`).
         for index in taken.iter().rev() {
@@ -275,8 +290,8 @@ impl MapRenderer {
             if ped.dead_timer > 0 {
                 continue;
             }
-            if (ped.x - px).abs() < PED_HALF_SIZE + 0.1
-                && (ped.y - py).abs() < PED_HALF_SIZE + 0.1
+            if (ped.x - px).abs() < PUNCH_REACH
+                && (ped.y - py).abs() < PUNCH_REACH
                 && ped.z >= pz - 0.5
                 && ped.z < pz + 1.5
             {
@@ -420,6 +435,10 @@ impl MapRenderer {
         //
         // The engine sets the flag before the ped is updated, so the punch
         // starts in the same tick.
+        let in_car = self
+            .player
+            .as_ref()
+            .is_some_and(|p| p.car_index().is_some());
         if let Some(player) = self.player.as_mut() {
             let attack = input.attack && !player.is_jumping() && !player.is_falling();
             // `Player::field_8D_attack_changed`: the rising edge of the
@@ -429,11 +448,17 @@ impl MapRenderer {
             player.attacking = attack;
             // `Player::SelectNextOrPrevWeapon_5649D0`: the weapon buttons
             // cycle through the weapons the player has ammo for.
-            if input.next_weapon {
+            if !in_car && input.next_weapon {
                 player.weapons.select_next();
-            } else if input.prev_weapon {
+            } else if !in_car && input.prev_weapon {
                 player.weapons.select_previous();
             }
+        }
+        // In a car the weapon buttons cycle the car weapons instead.
+        if in_car && input.next_weapon {
+            self.cycle_car_weapon(true);
+        } else if in_car && input.prev_weapon {
+            self.cycle_car_weapon(false);
         }
 
         // The game logic runs at 30 Hz (`Game::GetFrameDurationMs_4B8BB0`).

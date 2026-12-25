@@ -848,6 +848,11 @@ pub(super) const PED_BODY_TIME: u32 = 400; // ~13 seconds at 30 Hz
 /// other when their centres are less than 0.2 tiles apart.
 pub(super) const PED_HALF_SIZE: f32 = 0.1;
 
+/// The reach of a punch: the centres of the puncher and the ped must be
+/// closer than a quarter tile in both axes (`Ped::FindNearbyPed`:
+/// `MaxAbsDistance < kFpQuarter`, reG2 `Source/Ped.cpp:6763`).
+pub(super) const PUNCH_REACH: f32 = 0.25;
+
 /// How far a ped looks ahead of itself before it walks into a tile.
 ///
 /// `Char::UpdateWalking_54C7E0` moves the ped by a `radius` of three thirty
@@ -950,13 +955,21 @@ const MUG_STEAL: u32 = 10;
 /// (`mMugCount > 9`, `Ped.cpp:9575`).
 const MUG_PUNCHES: u32 = 10;
 
-/// Is the car a car thief may steal?  Not destroyed, not a train, not a
-/// police or service vehicle, not a bus - the filters of
-/// `Ped::CarThief_AI` on the nearest car it finds
-/// (reG2 `Source/Ped.cpp:3039`).
+/// Is the car a car thief may steal?  The engine validates the nearest
+/// car it finds (`Ped::CarThief_AI`, reG2 `Source/Ped.cpp:3039`): not
+/// the player's, not a train, not a police car, not a bus, no
+/// passengers - and a car of the dummy driver type
+/// (`ped_type::dummy_3`): the traffic cars and the gang cars that drive
+/// with an AI driver (`Car::SpawnDriverPed`).  A parked car of the level
+/// script is a different type (`ped_type::special_ped_4`,
+/// `ScriptThread::SCRCMD_PARKED_CAR_DECSET`): **the engine's thief
+/// never steals a parked car** - it jacks the cars that drive by.  In
+/// the rebuild a car that drives with an AI driver is a car with a
+/// [`crate::renderer::traffic::TrafficState`].
 fn is_thief_target(car: &ParkedCarSprite) -> bool {
     use crate::cars::models;
-    !car.damage.is_destroyed()
+    car.traffic.is_some()
+        && !car.damage.is_destroyed()
         && !models::is_train_model(car.model)
         && !models::is_police_or_service_vehicle(car.model)
         && car.model != models::BUS
@@ -968,10 +981,15 @@ fn car_speed(car: &ParkedCarSprite) -> f32 {
     car.physics.as_ref().map_or(0.0, |physics| physics.speed())
 }
 
-/// The index of the nearest car a thief may steal within `range` tiles
+/// The index of the nearest car a thief considers within `range` tiles
 /// (`CarManager::GetNearestEnterableCarFromCoord_444FA0`, the Manhattan
-/// distance of the engine), or `None`.  The car of the player is never a
-/// target.
+/// distance of the engine), or `None`.  The search keeps the filters of
+/// the engine's search: not the car of the player, not wrecked
+/// (`IsMaxDamage`), not too fast, in range.  Whether the thief may
+/// steal the car is **not** decided here: the engine looks at the
+/// nearest car and validates it afterwards (`Ped::CarThief_AI`,
+/// [`is_thief_target`]) - a car it may not steal makes the thief do
+/// nothing this tick, it does not step over it to a car behind it.
 fn nearest_thief_target(
     cars: &[ParkedCarSprite],
     player_car: Option<usize>,
@@ -981,7 +999,7 @@ fn nearest_thief_target(
 ) -> Option<usize> {
     let mut best: Option<(f32, usize)> = None;
     for (index, car) in cars.iter().enumerate() {
-        if player_car == Some(index) || !is_thief_target(car) {
+        if player_car == Some(index) || car.damage.is_destroyed() {
             continue;
         }
         if car_speed(car) >= THIEF_ENTER_SPEED {
@@ -1243,6 +1261,15 @@ pub(super) struct PedSpriteSet {
     pub(super) electrocuted: Vec<PlayerFrame>,
 }
 
+/// Upload the texture of every frame of a list.
+///
+/// Used by [`PedSpriteSet::prepare_textures`] at map load time.
+fn prepare_ped_frames(ctx: &egui::Context, frames: &mut [PlayerFrame]) {
+    for frame in frames.iter_mut() {
+        frame.prepare_texture(ctx, "ped_sprite");
+    }
+}
+
 impl PedSpriteSet {
     /// Load the walk, run, standing, body and knockdown frames of a ped
     /// graphic and remap.
@@ -1300,6 +1327,28 @@ impl PedSpriteSet {
             fall: frames(PED_FALL_PED, FALL_FRAMES),
             electrocuted: frames(PED_ELECTROCUTED_PED, ELECTROCUTED_FRAMES),
         }
+    }
+
+    /// Upload the texture of every frame of the sprite set.
+    ///
+    /// Called at map load time for the combinations the level can spawn (see
+    /// [`MapRenderer::prepare_ped_textures`]) so the render loop does not
+    /// have to upload a texture in the middle of a frame when a pedestrian
+    /// of that look first comes into view.
+    fn prepare_textures(&mut self, ctx: &egui::Context) {
+        prepare_ped_frames(ctx, &mut self.walk);
+        prepare_ped_frames(ctx, &mut self.run);
+        prepare_ped_frames(ctx, &mut self.standing);
+        prepare_ped_frames(ctx, &mut self.walk_weapon);
+        prepare_ped_frames(ctx, &mut self.run_weapon);
+        prepare_ped_frames(ctx, &mut self.standing_fire);
+        for frame in self.corpses.iter_mut().flatten() {
+            frame.prepare_texture(ctx, "ped_sprite");
+        }
+        prepare_ped_frames(ctx, &mut self.knockdown_front);
+        prepare_ped_frames(ctx, &mut self.knockdown_behind);
+        prepare_ped_frames(ctx, &mut self.fall);
+        prepare_ped_frames(ctx, &mut self.electrocuted);
     }
 
     /// The frames of the animation the ped is showing and the index of the
@@ -1506,6 +1555,21 @@ pub(super) fn ped_speed(state: u8) -> f32 {
         4 => 3.0 / 64.0,
         _ => 1.0 / 64.0,
     }
+}
+
+/// The feet height of a ped spawned on the pavement block at level
+/// `zpos` (from [`GmpMap::find_pavement_z`]).
+///
+/// For a flat block that is `zpos + 1`; for a gradient slope it is the
+/// slope surface at the spawn point, which can be almost a whole level
+/// lower.  Spawning at `zpos + 1` on a slope drops the fresh ped into
+/// the falling state on its first walk tick.
+fn pavement_spawn_z(map: &GmpMap, x: f32, y: f32, zpos: i32) -> f32 {
+    let xi = x.floor() as i32;
+    let yi = y.floor() as i32;
+    map.block_at(xi, yi, zpos)
+        .and_then(|block| walkable_top(block, zpos, x - xi as f32, y - yi as f32))
+        .unwrap_or(zpos as f32 + 1.0)
 }
 
 /// The height a ped can walk to at (x, y), or `None` when there is nothing
@@ -2067,10 +2131,13 @@ pub(super) fn tick_ped_elvis_follow(
 }
 
 /// One tick of the car thief (`Ped::CarThief_AI`, `Ped.cpp:2997`): it
-/// looks for the nearest car it may steal (not the player's, not a
-/// police car, train or bus, not wrecked, not moving), walks to it and
-/// jacks it (the jack is collected in `carjacks` for after the walk).
-/// Returns true while the thief is at it.
+/// looks for the nearest car (not the player's, not wrecked, not moving,
+/// in range) and validates it - not a police car, train or bus, and a
+/// car that drives with an AI driver, so never a parked car of the level
+/// script ([`is_thief_target`]) - walks to it and jacks it (the jack is
+/// collected in `carjacks` for after the walk).  A nearest car the thief
+/// may not steal makes it do nothing this tick.  Returns true while the
+/// thief is at it.
 pub(super) fn tick_ped_car_thief(
     ped_index: usize,
     ped: &mut Ped,
@@ -2121,8 +2188,13 @@ pub(super) fn tick_ped_car_thief(
             true
         }
         None => {
+            // The engine validates the nearest car only: a car the thief
+            // may not steal - the parked car of the level script, a
+            // police car - makes the thief do nothing this tick; it does
+            // not step over it to a car behind it.
             if let Some(index) =
                 nearest_thief_target(parked_cars, player_car, ped.x, ped.y, THIEF_SEEK_RANGE)
+                    .filter(|index| is_thief_target(&parked_cars[*index]))
             {
                 ped.steal_target = Some(index);
             }
@@ -2513,8 +2585,12 @@ fn nearest_pavement_angle(ped: &Ped, map: &GmpMap, radius: i32) -> Option<f32> {
 
 /// One tick of a crew ped on foot hunting the criminal
 /// (`objectives_enum::kill_char_on_foot_20`): he runs at the player,
-/// shoots at him (`Ped::ManageWeapon_46F390`, the line of sight) and
-/// busts him on the punch (`Ped.cpp:9652`); too far away on foot, or
+/// shoots at him when the law fires on him (`Ped::ManageWeapon_46F390`,
+/// the line of sight; the weapon choice of the police,
+/// `Ped::ChooseAttackWeapon_46F490`: an armed attacker, or a criminal
+/// in a moving car - a crew ped holds his fire on an unarmed criminal
+/// on foot like the walking cop, and busts him on the punch
+/// (`Ped.cpp:9652`); too far away on foot, or
 /// the criminal speeding away in a car, he goes back to his car
 /// (`enter_car_as_driver_35`), and a slow car close by loses its driver
 /// to him (`pull_driver_out_32`).  The boarding, the pull-out and the
@@ -2649,9 +2725,21 @@ pub(super) fn tick_ped_crew_hunt(
     // The shooting (`Ped::ManageWeapon_46F390`): the reload of the weapon
     // decides, the aim wanders a little (`Ped::ApplyAimJitter_46F1E0`),
     // and a wall between the two ends the shots (the line of sight).
+    // The police fire on an armed attacker, or on a criminal in a car
+    // that moves (`Ped::ChooseAttackWeapon_46F490`, the police case:
+    // the car faster than `kFpPoint01`); on an unarmed criminal on foot
+    // the crew ped holds his fire and busts him on the punch, like the
+    // walking cop (`tick_ped_chase_player`).
+    let crew_may_fire = match player.car_index() {
+        Some(car_index) => parked_cars
+            .get(car_index)
+            .and_then(|car| car.physics.as_ref())
+            .is_some_and(|physics| physics.speed() > 0.01),
+        None => player.attacking && player.weapons.current().is_some(),
+    };
     if ped.fire_timer > 0 {
         ped.fire_timer -= 1;
-    } else if let Some((tx, ty)) = shoot_at {
+    } else if let Some((tx, ty)) = shoot_at.filter(|_| crew_may_fire) {
         let distance = ((ped.x - tx).powi(2) + (ped.y - ty).powi(2)).sqrt();
         if distance <= 10.0
             && (ped.z - pz).abs() < 1.0
@@ -2900,10 +2988,15 @@ pub(super) fn tick_ped_mugger(
 /// the walls in its way ([`chase_path_angle`]), across roads and
 /// tracks - and punches him at arm's reach or shoots him (`Ped::
 /// ManageWeapon_46F390`) - a cop holding fire on an unarmed criminal.
-/// The shots and throws are collected for after the walk, and a cop
-/// engaging below the first star raises the wanted level to it
-/// (`Ped.cpp:6270`, collected in `cop_wanted_bump`).  Returns whether
-/// the ped is hunting (it does not wander).
+/// A cop that punches a criminal whose health is below 20 busts him
+/// instead of hurting him (`Ped::MeleeAttackStateMachine`,
+/// `Ped.cpp:9652`); the cop never beats the player to death with the
+/// fists.  The arrest is collected in `arrest_front` like the crew
+/// ped's arrest.  The shots and throws
+/// are collected for after the walk, and a cop engaging below the first
+/// star raises the wanted level to it (`Ped.cpp:6270`, collected in
+/// `cop_wanted_bump`).  Returns whether the ped is hunting (it does not
+/// wander).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn tick_ped_chase_player(
     ped: &mut Ped,
@@ -2918,6 +3011,7 @@ pub(super) fn tick_ped_chase_player(
     gang_shots: &mut Vec<(crate::weapons::Shot, f32, f32, f32)>,
     gang_throws: &mut Vec<(Throw, f32, f32, f32, f32)>,
     cop_wanted_bump: &mut bool,
+    arrest_front: &mut Option<bool>,
 ) -> bool {
     let sees_player = {
         let distance = ((ped.x - player.x).powi(2) + (ped.y - player.y).powi(2)).sqrt();
@@ -2999,8 +3093,8 @@ pub(super) fn tick_ped_chase_player(
     // (`Ped::Attack_54DD70`): 10 damage, and the player goes down like a
     // ped that was punched - when its health was already at 30 or below,
     // or one roll in twenty (`Ped.cpp:1662`, the rule of the punch).
-    let in_punch_range = (ped.x - px).abs() < PED_HALF_SIZE + 0.1
-        && (ped.y - py).abs() < PED_HALF_SIZE + 0.1
+    let in_punch_range = (ped.x - px).abs() < PUNCH_REACH
+        && (ped.y - py).abs() < PUNCH_REACH
         && pz >= ped.z - 0.5
         && pz < ped.z + 1.5;
     // A cop holds his fire on an unarmed criminal: he runs him down to
@@ -3019,12 +3113,23 @@ pub(super) fn tick_ped_chase_player(
             && player.car_index().is_none()
         {
             let front = angle_difference(direct, player.angle).abs() > 90.0;
-            let health_before = player.health();
-            // The pain shout of the player, rate limited (`Ped.cpp:9614`).
-            player.trigger_voice_event_rate_limited(logic_ticks);
-            player.take_damage(10, Some(front));
-            if !player.is_dead() && !player.is_down() && (health_before <= 30 || rng.int(20) < 2) {
-                player.knock_down(front, PLAYER_LYING_TIME);
+            // The arrest of the engine (`Ped::MeleeAttackStateMachine`,
+            // `Ped.cpp:9652`): a cop that punches a criminal whose health
+            // is below 20 knocks him down and busts him instead of hurting
+            // him - a cop never beats the player to death with the fists.
+            if ped.kind == PedKind::Cop && player.health() < 20 {
+                *arrest_front = Some(front);
+            } else {
+                let health_before = player.health();
+                // The pain shout of the player, rate limited (`Ped.cpp:9614`).
+                player.trigger_voice_event_rate_limited(logic_ticks);
+                player.take_damage(10, Some(front));
+                if !player.is_dead()
+                    && !player.is_down()
+                    && (health_before <= 30 || rng.int(20) < 2)
+                {
+                    player.knock_down(front, PLAYER_LYING_TIME);
+                }
             }
         }
         ped.fire_timer = GANG_PUNCH_DELAY;
@@ -3227,10 +3332,16 @@ pub(super) fn move_ped(
     // (the dummy's side of the collision): a moving player makes the
     // ped slow down to a crawl, a standing one makes it turn away from
     // him (`ped_type::dummy_3` against `player_2`, `char.cpp:2084`: the
-    // rotation is the angle from the player to the ped).
+    // rotation is the angle from the player to the ped).  The frame of
+    // the collision is the two half sizes: a ped hunting the player
+    // stops at arm's reach (the punch reaches `PUNCH_REACH`, further
+    // than the frame) instead of walking into his centre - the turn
+    // alone was not enough, because the step still happened below and
+    // the hunter re-aimed at the centre every tick, so the cop ended
+    // up standing inside the player.
     if let Some(player) = player {
-        if (nx - player.x).abs() < PED_HALF_SIZE
-            && (ny - player.y).abs() < PED_HALF_SIZE
+        if (nx - player.x).abs() < 2.0 * PED_HALF_SIZE
+            && (ny - player.y).abs() < 2.0 * PED_HALF_SIZE
             && player.z >= ped.z
             && player.z < ped.z + 1.0
         {
@@ -3250,8 +3361,18 @@ pub(super) fn move_ped(
             // The ped turns away from the player, so it walks out of
             // his frame again (issue #8: turning towards him paced the
             // ped back and forth inside the hitbox for ever, because
-            // every tick in the frame re-aimed it at the centre).
+            // every tick in the frame re-aimed it at the centre).  A
+            // step that takes the ped closer to the player is taken
+            // back instead: the frame is solid.  A step that takes it
+            // away - the escape above - still happens.
             ped.angle = angle_between((player.x, player.y), (ped.x, ped.y));
+            if !repelled {
+                let now = ((ped.x - player.x).powi(2) + (ped.y - player.y).powi(2)).sqrt();
+                let next = ((nx - player.x).powi(2) + (ny - player.y).powi(2)).sqrt();
+                if next < now {
+                    return;
+                }
+            }
         }
     }
     // Whether the ped may walk onto any surface instead of only the
@@ -4179,7 +4300,21 @@ impl MapRenderer {
             if repelled {
                 ped.repulsion -= 1;
             }
-            let waiting_target = ped_waiting_target(ped, &self.transport, &self.parked_cars);
+            // A ped that was bumped into is pushed even at its waiting
+            // post: the engine temporarily puts a standing ped with a
+            // repulsion timer into the walking state so it walks the
+            // repulsion off (`Char` update, reG2 `Source/char.cpp:5644`),
+            // and only then resumes standing.  Without this the timer
+            // would run out here while the ped stands still and the
+            // player walks straight through a customer waiting for the
+            // train (or a guard at its spot).  Once the push is over the
+            // waiting logic below holds the ped at its post again -
+            // walking back to it first if it went past the hold radius.
+            let waiting_target = if repelled {
+                None
+            } else {
+                ped_waiting_target(ped, &self.transport, &self.parked_cars)
+            };
             if let Some((stop_x, stop_y)) = waiting_target {
                 let distance = ((ped.x - stop_x).powi(2) + (ped.y - stop_y).powi(2)).sqrt();
                 if distance < 0.4 {
@@ -4270,6 +4405,7 @@ impl MapRenderer {
                 &mut gang_shots,
                 &mut gang_throws,
                 &mut cop_wanted_bump,
+                &mut arrest_front,
             );
             // The flee of a threat (or of the robbed car) until safe.
             tick_ped_flee(ped, map, &self.parked_cars);
@@ -4473,6 +4609,58 @@ impl MapRenderer {
         });
     }
 
+    /// Populate the visible area with pedestrians at the start of the
+    /// area, spread over the pavement inside the view.
+    ///
+    /// Only used when the camera is zoomed out past the classic
+    /// framing: there the edge spawner of [`Self::spawn_peds`] would
+    /// leave the wide view empty for many seconds while the whole pool
+    /// walks in from its far edge - every ped visibly converging on the
+    /// player at the start of the game.  At the classic framing the
+    /// edge is only a few tiles away and the engine's gradual fill is
+    /// not noticeable, so it is kept as is.
+    fn seed_peds_in_view(
+        &mut self,
+        map: &GmpMap,
+        view: (f32, f32, f32, f32),
+    ) {
+        let (left, top, right, bottom) = view;
+        // A bounded number of tries: pavement is only part of the view,
+        // and the density gate stops the seeding there anyway.
+        for _ in 0..240 {
+            if self.peds.len() >= MAX_DUMMY_CHARS {
+                return;
+            }
+            let fx = self.ped_rng.int(10_000) as f32 / 10_000.0;
+            let fy = self.ped_rng.int(10_000) as f32 / 10_000.0;
+            let x = left + fx * (right - left);
+            let y = top + fy * (bottom - top);
+            if !(x > 1.0 && x < 254.0 && y > 1.0 && y < 254.0) {
+                continue;
+            }
+            let xi = x.floor() as i32;
+            let yi = y.floor() as i32;
+            let zone = map.zone_info_at(xi, yi);
+            let on_screen = self
+                .peds
+                .iter()
+                .filter(|ped| self.point_on_screen(ped.x, ped.y, ped.z))
+                .count();
+            if on_screen >= (zone.ped_density.max(0) as usize) / 25 {
+                continue;
+            }
+            let Some(zpos) = map.find_pavement_z(xi, yi) else {
+                continue;
+            };
+            if map.slope_b4_to_d0_at(xi, yi, zpos + 1) {
+                continue;
+            }
+            let z = pavement_spawn_z(map, x, y, zpos);
+            let angle = self.ped_rng.int(360) as f32;
+            self.spawn_pedestrian(map, x, y, z, angle);
+        }
+    }
+
     /// `PedManager::SpawnDummies_46EB60`: spawn pedestrians along the edge of
     /// the view.
     pub(super) fn spawn_peds(&mut self, map: &GmpMap) {
@@ -4490,6 +4678,20 @@ impl MapRenderer {
         let (view_left, view_top, view_right, view_bottom) = self.view_bounds(player_z);
         if view_right <= view_left || view_bottom <= view_top {
             return;
+        }
+
+        // The first spawn opportunity of the area: at a wider-than-
+        // classic field of view, populate the visible area at once
+        // (see `seed_peds_in_view`) instead of letting the whole pool
+        // walk in from the far edge of the wide view.
+        if !self.peds_seeded {
+            self.peds_seeded = true;
+            if self.camera.zoom < super::camera::ENGINE_DEFAULT_ZOOM {
+                self.seed_peds_in_view(
+                    map,
+                    (view_left, view_top, view_right, view_bottom),
+                );
+            }
         }
 
         let tile_left = (view_left - 0.5).trunc() as i32;
@@ -4566,7 +4768,7 @@ impl MapRenderer {
             let Some(zpos) = map.find_pavement_z(xi, yi) else {
                 continue;
             };
-            let z = (zpos + 1) as f32;
+            let z = pavement_spawn_z(map, x, y, zpos);
             if self.point_on_screen(x, y, z) {
                 continue;
             }
@@ -4887,8 +5089,15 @@ impl MapRenderer {
     /// A car thief jacks its car (`Ped::CarThief_AI`, the objective
     /// `enter_car_as_driver_35`): the driver that stands in it is thrown
     /// out as a fleeing robbed driver (`PedManager::SpawnRunAwayGuy`),
-    /// and a parked car gets the AI of a traffic car, so it drives off
-    /// with the thief at the wheel.
+    /// and the car's AI keeps driving it with the thief at the wheel
+    /// (`InitCarAIControl` + `ResumeAIDriving`).
+    ///
+    /// The engine's thief jacks the cars that drive with a dummy driver
+    /// (`ped_type::dummy_3` - the traffic cars); it never steals a
+    /// parked car of the level script (`is_thief_target`), so the parked
+    /// car below is a fallback the targeting does not reach: a parked
+    /// car that is jacked anyway gets the AI of a traffic car and drives
+    /// off with the thief at the wheel.
     ///
     /// **Rebuild simplifications**: the thrown-out driver always flees
     /// (the engine rolls 87.5% flee, 7.5% reclaim the car and 2.5% shoot
@@ -5170,6 +5379,65 @@ impl MapRenderer {
         }
         let set = PedSpriteSet::load(&self.sty_file, &self.pal_data, graphic, remap);
         self.ped_sprites.insert((graphic, remap), set);
+    }
+
+    /// Upload the textures of the pedestrian sprite sets the level can spawn.
+    ///
+    /// A pedestrian's sprite set is decoded when the first ped of its
+    /// `(graphic, remap)` combination spawns, and its frame textures used to
+    /// be uploaded when that ped was first drawn - which made the frame time
+    /// spike and the ped pop in.  Uploading them here, for every combination
+    /// the level's gangs, the special peds and the random civilian remaps can
+    /// produce, keeps the render loop from doing it.
+    ///
+    /// The combination a ped gets is the one of `Ped::SpawnPedestrianAt_46E380`
+    /// (`spawn_pedestrian`): the gangs wear the remap of their gang with the
+    /// character art, the special peds and the emergency crews have fixed
+    /// combinations, and an ordinary civilian wears one of the dummy colours
+    /// `18..=21` or the dummy shirts `31..=51`.
+    pub(in crate::renderer) fn prepare_ped_textures(&mut self, ctx: &egui::Context) {
+        // The combinations of the gangs of the level; collected first so the
+        // borrow of `self.gangs` ends before the sprite sets are uploaded.
+        let mut combos: Vec<(u16, u8)> = self
+            .gangs
+            .all()
+            .iter()
+            .map(|gang| (PED_GRAPHIC_CHARACTER, gang.remap))
+            .collect();
+
+        // The special peds, the emergency crews and the cheat looks.
+        combos.push((PED_GRAPHIC_CIVILIAN, PED_REMAP_MUGGER));
+        combos.push((PED_GRAPHIC_CIVILIAN, PED_REMAP_CAR_THIEF));
+        combos.push((PED_GRAPHIC_CIVILIAN, PED_REMAP_FIREMAN));
+        combos.push((PED_GRAPHIC_CIVILIAN, PED_REMAP_MEDIC));
+        combos.push((PED_GRAPHIC_CHARACTER, PED_REMAP_ELVIS));
+        combos.push((PED_GRAPHIC_CHARACTER, PED_REMAP_ZAIBATSU));
+        combos.push((PED_GRAPHIC_CHARACTER, PED_REMAP_RED_HEAD_REDNECK));
+        combos.push((PED_GRAPHIC_CHARACTER, PED_REMAP_BLOND_HEAD_REDNECK));
+        combos.push((PED_GRAPHIC_COP, 0));
+        combos.push((PED_GRAPHIC_COP, PED_REMAP_ARMY));
+        for look in [DummyLook::Mugger, DummyLook::Naked, DummyLook::Elvis] {
+            combos.push(look.sprite());
+        }
+
+        // The random civilian remaps: the dummy colours of the run-aways and
+        // the dummy shirts (`SpawnPedestrianAt_46E380`).
+        for remap in PED_REMAP_RUNAWAY {
+            combos.push((PED_GRAPHIC_CIVILIAN, remap));
+        }
+        for remap in 31..=51u8 {
+            combos.push((PED_GRAPHIC_CIVILIAN, remap));
+        }
+
+        // Decode and upload every combination once.
+        combos.sort_unstable();
+        combos.dedup();
+        for (graphic, remap) in combos {
+            self.ensure_ped_sprites(graphic, remap);
+            if let Some(set) = self.ped_sprites.get_mut(&(graphic, remap)) {
+                set.prepare_textures(ctx);
+            }
+        }
     }
 
     /// The sprite the ped is shown with right now.

@@ -53,6 +53,16 @@ pub(super) const AMMO_HEIGHT: f32 = 25.0;
 pub(super) const MONEY_HEIGHT: f32 = 25.0;
 /// The height of a line of the name of the radio station, in screen pixels.
 pub(super) const RADIO_NAME_HEIGHT: f32 = 30.0;
+/// The height of a line of the pickup text, in screen pixels: the native
+/// line height of the HUD font, drawn unscaled like the engine's
+/// `DrawStringScaledPalette` of the pickup text (`Hud_PickupText::Draw`).
+pub(super) const PICKUP_TEXT_HEIGHT: f32 = 25.0;
+/// How far below the top of the screen the pickup text sits, in screen
+/// pixels (the engine draws it at y = 32 of its 640x480 frame).
+pub(super) const PICKUP_TEXT_TOP: f32 = 32.0;
+/// How many logic ticks the pickup text stays on the screen
+/// (`Hud_PickupText::ShowPickupText` sets the timer to 90).
+pub(super) const PICKUP_TEXT_TICKS: u8 = 90;
 
 /// The places of the parts of the HUD.
 ///
@@ -111,6 +121,36 @@ pub(super) fn hud_layout(screen: egui::Rect, icon_size: [usize; 2]) -> HudLayout
 }
 
 impl MapRenderer {
+    /// Queue the name of a collected pickup for the top centre of the
+    /// screen (`Hud_PickupText::ShowPickupText`, `Hud.cpp:2712`): the
+    /// engine looks the model up as the GXT key `c%02d` of the pickup
+    /// index (the model minus 200, through its `u8` parameter).  The
+    /// renderer has no GXT table, so it queues the key and the game
+    /// hands the resolved string back with [`Self::show_pickup_text`].
+    /// One slot, overwritten by a later pickup.
+    pub(in crate::renderer) fn queue_pickup_text(&mut self, model: u16) {
+        debug_assert!((200..=244).contains(&model), "pickup text of model {model}");
+        self.pending_pickup_text = Some(format!("c{:02}", model.wrapping_sub(200)));
+    }
+
+    /// The GXT key of the pickup collected this tick, consumed once.
+    pub fn take_pickup_text_key(&mut self) -> Option<String> {
+        self.pending_pickup_text.take()
+    }
+
+    /// Show the name of a collected pickup for [`PICKUP_TEXT_TICKS`]
+    /// logic ticks (`Hud_PickupText::ShowPickupText`).
+    pub fn show_pickup_text(&mut self, text: &str) {
+        self.pickup_text = text.to_string();
+        self.pickup_text_timer = PICKUP_TEXT_TICKS;
+    }
+
+    /// Count the pickup text down one logic tick
+    /// (`Hud_PickupText::DecrementTimer`).
+    pub(in crate::renderer) fn tick_pickup_text(&mut self) {
+        self.pickup_text_timer = self.pickup_text_timer.saturating_sub(1);
+    }
+
     /// The style of a piece of HUD text.
     ///
     /// The HUD is drawn with font 1 of the style file of the city.  The text
@@ -154,6 +194,20 @@ impl MapRenderer {
         // (`Hud_CopHead_C_Array::DrawWantedLevel`, `Hud.cpp:552`).
         self.draw_cop_heads(&painter, screen);
 
+        // The name of the pickup the player just collected, centred at
+        // the top of the screen under the cop heads
+        // (`Hud_PickupText::Draw`, `Hud.cpp:2703`: `(640 - width) / 2`, 32).
+        if self.pickup_text_timer > 0 && !self.pickup_text.is_empty() {
+            let style = self.hud_style(PICKUP_TEXT_HEIGHT, egui::Color32::WHITE);
+            self.hud_font.draw_text(
+                &painter,
+                egui::pos2(screen.center().x, screen.top() + PICKUP_TEXT_TOP),
+                egui::Align2::CENTER_TOP,
+                &self.pickup_text,
+                &style,
+            );
+        }
+
         // The radio station name: at the top left of the screen, under the
         // bars of the gangs, so it does not sit on top of the weapon in the
         // top right corner and does not cover the arrows of the gangs.
@@ -191,10 +245,25 @@ impl MapRenderer {
         //
         // The engine draws the icon of the weapon (`DrawAmmo_5D6060` uses the
         // user sprite `weapon + 85`) with the number of clips underneath it.
+        // In a car the selected car weapon is drawn instead of the
+        // weapon of the ped (`DrawAmmo_5D6060` on the car weapon).
         let weapon = self
             .player()
-            .and_then(|player| player.weapons.current())
-            .map(|weapon| (weapon.kind(), ammo_text(weapon)));
+            .and_then(|player| {
+                let car_weapon = player.car_index().and_then(|index| {
+                    self.selected_car_weapon.and_then(|kind| {
+                        let slot = kind.index() as usize
+                            - crate::weapons::WeaponType::CarBomb.index() as usize;
+                        self.parked_cars
+                            .get(index)
+                            .and_then(|car| car.car_weapons.get(slot))
+                            .and_then(|weapon| weapon.as_ref())
+                    })
+                });
+                car_weapon
+                    .or_else(|| player.weapons.current())
+                    .map(|weapon| (weapon.kind(), ammo_text(weapon)))
+            });
         let icon = weapon
             .as_ref()
             .and_then(|(kind, _)| self.weapon_icon(*kind, ui.ctx()));

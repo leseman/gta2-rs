@@ -17,17 +17,21 @@
 //!
 //! Each stored block occupies one world level [z, z+1].  Sides connect the
 //! bottom (z) projection to the top (z+1) projection and the lid is drawn on
-//! top.  All four sides (left/west, right/east, top/north, bottom/south) plus
-//! the lid are drawn, except that `flat` (fence) faces follow the engine's
+//! top.  A side is only drawn from the side it faces: the engine's `draw_*`
+//! functions cull a face whose projected top/bottom vertices invert, which
+//! for a vertical wall is exactly "the camera is behind this wall", and a
+//! wall facing away would otherwise paint over a nearer front-facing face
+//! (a diagonal cut face, another cell's lid) in the painter's order.
+//! `flat` (fence) faces additionally follow the engine's
 //! `RenderFlatBlock_4F66C0` rules: the opposite face is mirrored onto the
 //! flat face's edge and the normal face is suppressed, so a fence is one
 //! two-sided plane instead of two parallel walls.  The two copies are
 //! coplanar and face opposite ways, so only the copy facing the camera is
-//! emitted (the engine's `draw_*` functions cull by projected-vertex
-//! inversion); otherwise the away-facing copy bleeds through the transparent
+//! emitted; otherwise the away-facing copy bleeds through the transparent
 //! parts of the near one.  Painter's algorithm:
 //! layers ascending z, cells within a
-//! layer sorted far -> near (Chebyshev distance from the camera centre), and
+//! layer sorted far -> near (radial distance from the camera centre to the
+//! cell centre), and
 //! faces within a block in the engine's order (left, right, top, bottom, lid).
 //! Each z-layer is one mesh so sprites can be drawn between layer meshes in
 //! the engine's order, preserving painter order exactly.
@@ -58,6 +62,7 @@ mod mesh;
 mod peds;
 mod player;
 mod powerups;
+mod shop;
 mod skid;
 mod sounds;
 mod threats;
@@ -75,6 +80,7 @@ use self::mesh::{engine_angle, MapObjectSprite, ScriptObjectSprite, VOID_COLOR};
 pub use self::peds::DummyLook;
 use self::peds::{
     camera_view_bounds, cars_block_move_index, Ped, PedRng, PedSpriteSet, PED_HALF_SIZE,
+    PUNCH_REACH,
 };
 use self::player::{
     car_distance, fall_step, CarAnimState, CarTransition, FrameAnim, PlayerAnim,
@@ -339,6 +345,9 @@ pub struct MapRenderer {
     pub(in crate::renderer) bullets: Vec<Bullet>,
     /// The objects the player threw (the molotov, the grenade).
     pub(in crate::renderer) thrown: Vec<ThrownObject>,
+    /// The objects dropped from the car of the player (the mines and
+    /// the oil slicks of the car shops).
+    pub(in crate::renderer) dropped: Vec<crate::renderer::combat::DroppedObject>,
     /// The explosions.
     pub(in crate::renderer) explosions: Vec<Explosion>,
     /// The segments of the electric arcs of this tick
@@ -381,6 +390,11 @@ pub struct MapRenderer {
     pub(in crate::renderer) ped_spawn_side: i32,
     /// The position along the spawn side (`gSpawnIndex_6787C9`).
     pub(in crate::renderer) ped_spawn_index: i32,
+    /// Whether the view was populated with pedestrians at the start of
+    /// the area (only when zoomed out past the classic framing; at the
+    /// classic framing the edge spawner fills the small view quickly
+    /// enough on its own, exactly like the engine).
+    pub(in crate::renderer) peds_seeded: bool,
     /// The pedestrian RNG (`gRng_6F6784`).
     pub(in crate::renderer) ped_rng: PedRng,
     /// How the dummy peds are drawn because of a cheat code.
@@ -514,6 +528,18 @@ pub struct MapRenderer {
     pub(in crate::renderer) footsteps: Vec<Footstep>,
     /// The sounds of weapons and attacks since `take_weapon_sounds`.
     pub(in crate::renderer) weapon_sounds: Vec<WeaponSound>,
+    /// The sounds of the car shops since `take_shop_sounds`
+    /// (`sound_obj::PlayCarShopEventSound_413C50`): the bank samples
+    /// 62..67 of the purchases and resprays.
+    pub(in crate::renderer) shop_sounds: Vec<u8>,
+    /// The shop the car of the player is touching since the last tick
+    /// (its place and parameter), so a shop triggers once per entry
+    /// (`Car::HandleShops_443C40` on the touch of the shop object).
+    pub(in crate::renderer) shop_touch: Option<(f32, f32, u8)>,
+    /// The car weapon selected while the player drives
+    /// (`Player::mCurrWeaponIdx` on a car weapon): cycled with the
+    /// weapon keys, fired with the attack button.
+    pub(in crate::renderer) selected_car_weapon: Option<crate::weapons::WeaponType>,
     /// The sound of the engine of the car of the player.
     ///
     /// The sound of the engine is a loop: it plays while the engine of the
@@ -633,6 +659,19 @@ pub struct MapRenderer {
     /// one slot, overwritten by a later line; the game plays it as a
     /// vocal WAV and clears it.
     pub(in crate::renderer) pending_vocal: Option<u8>,
+    /// The pickup vocal of this tick (`sound_obj::PlayPickupVoice`): the
+    /// WAV name of the vocal of the pickup the player just collected, for
+    /// the game to play and clear.
+    pub(in crate::renderer) pending_pickup_vocal: Option<&'static str>,
+    /// The GXT key of the pickup text of this tick (`Hud_PickupText::
+    /// ShowPickupText`): the game resolves it in the GXT file and hands
+    /// the string back with [`MapRenderer::show_pickup_text`].
+    pub(in crate::renderer) pending_pickup_text: Option<String>,
+    /// The pickup text shown at the top centre of the screen
+    /// (`Hud_PickupText::mStr`), and how many logic ticks it stays
+    /// (`mTimer`, 90 ticks in the engine).
+    pub(in crate::renderer) pickup_text: String,
+    pub(in crate::renderer) pickup_text_timer: u8,
     /// The global cooldown of the ped voices 2 and 3
     /// (`sound_obj::Cooldown`).
     pub(in crate::renderer) voice_cooldown_global: u8,
@@ -723,6 +762,26 @@ pub(in crate::renderer) struct TrailerLink {
     pub(in crate::renderer) hitch_clamped: bool,
 }
 
+/// Upload one sprite as an egui texture, or `None` for an empty sprite.
+///
+/// The texture uses NEAREST sampling so the pixels of the original game stay
+/// crisp, exactly like the textures the render functions upload on the fly.
+/// This helper exists so the whole map can be uploaded once at load time
+/// (see [`MapRenderer::prepare_textures`]) instead of in the middle of a frame.
+pub(in crate::renderer) fn upload_sprite(
+    ctx: &egui::Context,
+    name: &str,
+    sprite: &StySprite,
+) -> Option<egui::TextureHandle> {
+    let width = sprite.width as usize;
+    let height = sprite.height as usize;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let image = egui::ColorImage::from_rgba_unmultiplied([width, height], &sprite.pixels);
+    Some(ctx.load_texture(name, image, egui::TextureOptions::NEAREST))
+}
+
 impl MapRenderer {
     pub fn new(
         sty_file: StyFile,
@@ -743,6 +802,10 @@ impl MapRenderer {
             ped_voices: Vec::new(),
             threats: Vec::new(),
             pending_vocal: None,
+            pending_pickup_vocal: None,
+            pending_pickup_text: None,
+            pickup_text: String::new(),
+            pickup_text_timer: 0,
             voice_cooldown_global: 0,
             voice_cooldown_1: 0,
             voice_cooldown_17: 0,
@@ -775,6 +838,7 @@ impl MapRenderer {
             hud_figures: Vec::new(),
             bullets: Vec::new(),
             thrown: Vec::new(),
+            dropped: Vec::new(),
             explosions: Vec::new(),
             electro_arcs: Vec::new(),
             flame_stream: Vec::new(),
@@ -788,6 +852,7 @@ impl MapRenderer {
             ped_sprites: HashMap::new(),
             ped_spawn_side: 0,
             ped_spawn_index: 0,
+            peds_seeded: false,
             ped_rng: PedRng(0x2545_F491),
             dummy_look: None,
             traffic_counter: 0,
@@ -820,6 +885,9 @@ impl MapRenderer {
             radio_station_name: None,
             footsteps: Vec::new(),
             weapon_sounds: Vec::new(),
+            shop_sounds: Vec::new(),
+            shop_touch: None,
+            selected_car_weapon: None,
             engine_sound: None,
             horn_sound: None,
             siren_sound: None,
@@ -1022,12 +1090,28 @@ impl MapRenderer {
             let Some(definition) = crate::objects::code_object(object.model) else {
                 continue;
             };
-            let index = code_object_base + definition.base_sprite as usize;
-            let Some(sprite) =
-                self.sty_file
-                    .parse_sprite(&self.pal_data, index, crate::sty::SpritePalette::Own)
-            else {
-                continue;
+            // The pickups (the weapon and power-up models 200..=244) are
+            // animated: they have eight frames each in the style file and
+            // the engine cycles through them (`Object::
+            // UpdateAnimation_5257D0`).  Every other script object keeps
+            // its first (and usually only) frame, as before.
+            let animated_pickup =
+                (200..=244).contains(&object.model) && definition.num_sprites > 1;
+            let sprites = if animated_pickup {
+                let sprites = self.code_object_sprites(object.model);
+                if sprites.is_empty() {
+                    continue;
+                }
+                sprites
+            } else {
+                let index = code_object_base + definition.base_sprite as usize;
+                let Some(sprite) =
+                    self.sty_file
+                        .parse_sprite(&self.pal_data, index, crate::sty::SpritePalette::Own)
+                else {
+                    continue;
+                };
+                vec![sprite]
             };
             let z = if object.z == 255.0 {
                 match gmp_map.ground_z(object.x, object.y) {
@@ -1037,6 +1121,7 @@ impl MapRenderer {
             } else {
                 object.z
             };
+            let textures = vec![None; sprites.len()];
             self.script_objects.push(ScriptObjectSprite {
                 model: object.model,
                 x: object.x,
@@ -1044,8 +1129,11 @@ impl MapRenderer {
                 z,
                 rotation: object.rotation_deg,
                 param: object.param,
-                sprite,
-                texture: None,
+                sprites,
+                textures,
+                frame: 0,
+                frame_counter: 0,
+                frame_max: definition.template.frame_max,
             });
         }
     }
@@ -1144,8 +1232,17 @@ impl MapRenderer {
         // its own palette whatever the script asks - the ambulance and
         // the tank have none.  The effective choice is stored in the car:
         // 255 for the own palette, the palette number otherwise.
+        //
+        // The remap 0 of the script is the own palette as well, not the
+        // shared remap palette 0: `Car::SetCarRemap` only calls
+        // `Sprite::SetRemap` when `IsNotCurrentRemap` holds, and a fresh
+        // sprite's remap is 0 (`Sprite::PoolAllocate`), so asking for
+        // remap 0 compares equal and leaves the sprite on its own
+        // palette.  The parked police cars of the level scripts ask for
+        // remap 0 and keep the white police palette; applying the
+        // shared palette 0 instead paints them dark blue.
         let has_remaps = car_info.as_ref().is_some_and(|info| info.num_remaps > 0);
-        let effective_remap = if car.remap == 255 || !has_remaps {
+        let effective_remap = if car.remap == 255 || car.remap == 0 || !has_remaps {
             255
         } else {
             car.remap
@@ -1216,6 +1313,9 @@ impl MapRenderer {
             trailer_link: None,
             scale: 1.0,
             cargo: None,
+            car_weapons: [None; 4],
+            bomb_armed: false,
+            bomb_timer: 0,
             // The car stands still: it has no speed yet.
             last_speed: 0.0,
         })
@@ -1347,6 +1447,9 @@ impl MapRenderer {
             trailer_link: None,
             scale: 1.0,
             cargo: None,
+            car_weapons: [None; 4],
+            bomb_armed: false,
+            bomb_timer: 0,
             last_speed: 0.0,
         });
     }
@@ -1578,8 +1681,9 @@ impl MapRenderer {
             // `Source/Ped.cpp:9847`): the alarm of the car rings when the
             // player gets into it - the car is stolen then.  The engine
             // sounds the alarm before the ped sits down, so the car has no
-            // driver yet.
-            self.trigger_car_alarm(car_index);
+            // driver yet.  Only the first theft sounds it: stepping out
+            // and back in again stays quiet.
+            self.trigger_car_alarm_when_stolen(car_index);
             if let Some(player) = self.player.as_mut() {
                 match usable_door {
                     // The ped walks to the door of the car and climbs into
@@ -1909,6 +2013,12 @@ impl MapRenderer {
         std::mem::take(&mut self.weapon_sounds)
     }
 
+    /// The shop sounds since this was called: the bank samples
+    /// 62..67 of `sound_obj::PlayCarShopEventSound_413C50`.
+    pub fn take_shop_sounds(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.shop_sounds)
+    }
+
     /// The sound of the engine of the car of the player.
     ///
     /// The sound of the engine is a loop: it plays while the engine of the
@@ -2202,6 +2312,14 @@ impl MapRenderer {
                     };
                     self.is_water(gmp_map, bx, by, bz)
                 };
+                // Driving with a car weapon selected: the attack button
+                // fires that weapon (`service_car_weapons`), not the
+                // weapon of the ped - the two must not fire at once.
+                let car_weapon_active = self
+                    .player
+                    .as_ref()
+                    .is_some_and(|player| player.car_index().is_some())
+                    && self.selected_car_weapon.is_some();
                 if let Some(player) = self.player.as_mut() {
                     let steps_before = player.steps_taken;
                     player.tick_anim(can_land);
@@ -2234,7 +2352,11 @@ impl MapRenderer {
                     // `Ped::ManageWeapon_46F390`: a ped that attacks with a
                     // weapon pulls the trigger every tick - the weapon's reload
                     // timer decides how often that really is a shot.
-                    if player.attacking && player.has_weapon() {
+                    // The ped's weapons stay dormant while a car weapon is
+                    // selected (`car_weapon_active`): the attack button drives
+                    // that weapon in `service_car_weapons`, not the one in the
+                    // ped's hand.
+                    if player.attacking && player.has_weapon() && !car_weapon_active {
                         if player.weapons.current_kind()
                             == Some(crate::weapons::WeaponType::ElectroGun)
                         {
@@ -2291,7 +2413,7 @@ impl MapRenderer {
                                 }
                             }
                         }
-                    } else if player.has_throwable() {
+                    } else if !car_weapon_active && player.has_throwable() {
                         // The button was released: the projectile leaves the
                         // hand (`Weapon::ChuckThrowable_5E34B0`) - the weapon puts
                         // its reload timer back after a throw, and Chuck lets the
@@ -2317,10 +2439,14 @@ impl MapRenderer {
                 self.service_player_car_transition(gmp_map);
             }
             // The punch of the player hits the peds around it
-            // (`Ped::HandleClosePedInteraction_46F720`).
+            // (`Ped::HandleClosePedInteraction_46F720`): checked on
+            // every tick of the contact window, landed once per punch.
             if let Some((px, py, pz)) = punch_at {
                 if self.apply_player_punch(px, py, pz) {
                     self.weapon_sounds.push(WeaponSound::PunchHit);
+                    if let Some(player) = self.player.as_mut() {
+                        player.punch_hit_done = true;
+                    }
                 }
             }
             // The electro gun jolts the peds and cars around the player
@@ -2369,6 +2495,12 @@ impl MapRenderer {
             self.update_thrown(gmp_map);
             self.update_explosions();
             self.update_car_fires();
+            // The pickups of the level script cycle through their frames
+            // (`Object::UpdateAnimation_5257D0`).
+            self.update_script_object_anims();
+            // The name of the collected pickup counts down
+            // (`Hud_PickupText::DecrementTimer`).
+            self.tick_pickup_text();
             // The cars that exploded count down to their wreck
             // (`Car::CountDownToWreck_441360`).
             self.count_down_wrecks();
@@ -2380,6 +2512,16 @@ impl MapRenderer {
             // The car of the player drives on the logic tick, like every
             // other car of the world (`Car::ServicePhysics_442190`).
             self.drive_player_car(gmp_map);
+            // The car shops and the car weapons of the car of the
+            // player (`Car::HandleShops_443C40`, the car weapons of
+            // `Weapon::pull_trigger_5E3670` on a car weapon).
+            self.service_shops();
+            self.service_car_weapons(gmp_map);
+            // The armed car bombs count their fuses down on every car
+            // of the world, driven or not (`Car::Update` services
+            // `mExploderTimer` of every car).
+            self.service_car_bombs();
+            self.service_dropped(gmp_map);
             // The truck of the player picks up a trailer that stands near
             // its hitch (`Car::TryHitchTrailer_442810`).
             self.try_hitch_trailers();
@@ -2513,6 +2655,67 @@ impl MapRenderer {
         self.camera.set_max_field_of_view(max);
     }
 
+    /// Upload the texture of every sprite the map was loaded with, once.
+    ///
+    /// The map load decodes the tile atlas, the map objects, the script
+    /// objects, the parked cars and the player.  Uploading their GPU
+    /// textures here - before the first frame is drawn - keeps the render
+    /// loop from calling `load_texture` in the middle of a frame, which is
+    /// what made new objects pop in and the frame time spike when they
+    /// first came into view.  The render functions keep their lazy upload
+    /// path only as a fallback for the sprites that appear at run time
+    /// (traffic, car fire, combat); for the sprites loaded with the map the
+    /// texture slot is already filled by the time they are drawn.
+    pub fn prepare_textures(&mut self, ctx: &egui::Context) {
+        // The tile atlas of the map: one texture for every tile graphic.
+        // The handle is kept in the cache; the render reads it from there.
+        let _ = self.texture_cache.atlas(ctx, &self.tiles);
+
+        // The map objects of the `MOBJ` chunk.
+        for object in &mut self.map_objects {
+            if object.texture.is_none() {
+                object.texture = upload_sprite(ctx, "map_object", &object.sprite);
+            }
+        }
+
+        // The objects the level script places (pickups, phones, tokens):
+        // every frame of an animated pickup, so the animation cycle does
+        // not upload a frame mid-game.
+        for object in &mut self.script_objects {
+            for (sprite, texture) in object.sprites.iter().zip(object.textures.iter_mut()) {
+                if texture.is_none() {
+                    *texture = upload_sprite(ctx, "script_object", sprite);
+                }
+            }
+        }
+
+        // The parked cars of the level script, their damaged picture and
+        // the cargo of a flatbed.
+        for car in &mut self.parked_cars {
+            if car.texture.is_none() {
+                car.texture = upload_sprite(ctx, "parked_car", &car.sprite);
+            }
+            if car.damage_texture.is_none() {
+                if let Some(sprite) = car.damage_sprite.as_ref() {
+                    car.damage_texture = upload_sprite(ctx, "parked_car_damage", sprite);
+                }
+            }
+            if let Some(cargo) = car.cargo.as_mut() {
+                if cargo.texture.is_none() {
+                    cargo.texture = upload_sprite(ctx, "car_cargo", &cargo.sprite);
+                }
+            }
+        }
+
+        // The sprite frames of the player.
+        if let Some(player) = self.player.as_mut() {
+            player.prepare_textures(ctx);
+        }
+
+        // The pedestrian sprite sets: the combinations the level can spawn.
+        self.prepare_ped_textures(ctx);
+    }
+
     pub fn render(&mut self, ui: &mut egui::Ui, gmp_map: &GmpMap) {
         let ctx = ui.ctx().clone();
         let screen = ui.available_rect_before_wrap();
@@ -2613,6 +2816,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         hud_figures: Vec::new(),
         bullets: Vec::new(),
         thrown: Vec::new(),
+        dropped: Vec::new(),
         explosions: Vec::new(),
         electro_arcs: Vec::new(),
         flame_stream: Vec::new(),
@@ -2626,6 +2830,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         ped_sprites: HashMap::new(),
         ped_spawn_side: 0,
         ped_spawn_index: 0,
+        peds_seeded: false,
         ped_rng: PedRng(0x2545_F491),
         dummy_look: None,
         traffic_counter: 0,
@@ -2659,6 +2864,9 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         radio_station_name: None,
         footsteps: Vec::new(),
         weapon_sounds: Vec::new(),
+        shop_sounds: Vec::new(),
+        shop_touch: None,
+        selected_car_weapon: None,
         engine_sound: None,
         horn_sound: None,
         siren_sound: None,
@@ -2683,6 +2891,10 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         ped_voices: Vec::new(),
         threats: Vec::new(),
         pending_vocal: None,
+        pending_pickup_vocal: None,
+        pending_pickup_text: None,
+        pickup_text: String::new(),
+        pickup_text_timer: 0,
         voice_cooldown_global: 0,
         voice_cooldown_1: 0,
         voice_cooldown_17: 0,

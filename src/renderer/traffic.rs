@@ -164,8 +164,21 @@ pub(super) struct TrafficState {
     pub(super) seek_road_turn: u8,
     /// `CarAI::mOffRoadTimer`: how long the car looks for the road.
     ///
-    /// The engine gives the car up after 200 ticks.
+    /// The engine gives the car up after 200 ticks.  The rebuild also
+    /// counts the ticks of a car that is wedged without progress
+    /// (`traffic/ai.rs`), with the same limit.
     pub(super) off_road_timer: u32,
+    /// The place the stuck timer measures the progress of the car from.
+    ///
+    /// **A rebuild fix**: a car that is wedged against a wall holds the
+    /// gas and bounces in place - its speed spikes above the stuck speed
+    /// on the bounce ticks, so a check of the speed alone never counts
+    /// the ticks of the wedge.  The rebuild measures the progress of the
+    /// car instead: the distance from this place; a car that stays
+    /// within `AI_STUCK_PROGRESS` of it for `AI_OFF_ROAD_TICKS` ticks is
+    /// given up (`traffic/ai.rs`).  It is the place of the last tick the
+    /// car made progress or waited for an obstacle.
+    pub(super) stuck_from: Option<(f32, f32)>,
     /// `CarPhysics::mTurnDirection`: the steering wheel of the car.
     ///
     /// -1 = clockwise, 0 = straight, 1 = anticlockwise.  The engine only
@@ -174,13 +187,36 @@ pub(super) struct TrafficState {
     pub(super) turn_direction: i32,
     /// `Car::mAbandoned`: the car is given up.
     ///
-    /// The engine abandons a car that looks for the road for 200 ticks; the
-    /// rebuild removes the car from the world.
+    /// The engine abandons a car that looks for the road for 200 ticks;
+    /// the rebuild gives up a car that is wedged without progress as
+    /// well (`traffic/ai.rs`).  The engine halts the AI of an abandoned
+    /// car (`Car::SetAIHalted`, `CarAI::UpdateDriving_453470`) - the car
+    /// brakes to a stop and stands in the world until the despawn rules
+    /// take it out of the view; the rebuild halts a given-up traffic car
+    /// the same way (`traffic/drive.rs`).  A given-up pursuing car is
+    /// the exception: it leaves the world, because the pursuit service
+    /// counts its crews and a car that stands with its task would keep
+    /// the count up.
     pub(super) abandoned: bool,
     /// `CarAI::mForcedStopTimer`: the ticks the car stands still after it
     /// hit a ped or the player (`Char::HandleCarImpact_5538A0` sets it to
     /// 100 for a dummy driver).
     pub(super) forced_stop: u32,
+    /// How many ticks the car ignores further crash damage.
+    ///
+    /// **A rebuild fix**: a car that is wedged against a wall holds the
+    /// gas - the collision speed is rebuilt every few ticks and every
+    /// bounce passes the force threshold of the creep contact
+    /// (`car_response::MIN_IMPULSE`), so the car grinds itself to
+    /// pieces.  The crash that damages the car starts the cooldown; the
+    /// crashes that follow while the car stays in contact do not damage
+    /// it until the cooldown runs down.  The engine has no such cooldown
+    /// because its AI does not wedge a car that holds the gas (a car that
+    /// looks for the road for 200 ticks is given up,
+    /// `CarAI::UpdateDrivingAI_452DF0`); the rebuild wedges its cars
+    /// too, so the damage of the sustained contact is throttled until
+    /// the stuck car is given up (`traffic/ai.rs`).
+    pub(super) crash_cooldown: u32,
     /// `Car::mBfA6.bTurnLeft`: the turn the car plans at the next
     /// junction.
     pub(super) turn_left: bool,
@@ -343,7 +379,9 @@ impl TrafficState {
             seeking_road: false,
             seek_road_turn: 0,
             off_road_timer: 0,
+            stuck_from: None,
             forced_stop: 0,
+            crash_cooldown: 0,
             turn_direction: 0,
             abandoned: false,
             turn_left: false,
@@ -570,6 +608,24 @@ pub(super) struct ParkedCarSprite {
     /// is not a trailer of its own: it has no physics and it does not
     /// follow the flatbed on its own.
     pub(super) cargo: Option<CargoSprite>,
+    /// The car weapons bought for this car (`WeaponManager::
+    /// add_car_weapon_4338E0`): the car bomb, the oil stain, the car
+    /// mines and the car machine gun, in that order (their weapon
+    /// numbers 15..18).  The weapons belong to the car: another car
+    /// does not have them.
+    pub(super) car_weapons: [Option<crate::weapons::Weapon>; 4],
+    /// Whether the car bomb is armed on this car
+    /// (`objects::car_bomb_132`, attached to the car by
+    /// `Car::FireCarBomb`): the bomb is a **timed** bomb - it counts
+    /// [`bomb_timer`] down and sets the car off when it runs out
+    /// (`Object::TriggerCarExplosionIfApplicable` when the animation of
+    /// the attached bomb finishes); there is no manual detonation.  A
+    /// car that explodes while armed goes off with it.
+    pub(super) bomb_armed: bool,
+    /// The ticks until the armed car bomb sets the car off
+    /// (`Object::mTimer` of the attached bomb, `mNextDefinitionTimer`
+    /// 120 of the `car_bomb_132` template).
+    pub(super) bomb_timer: u32,
     /// The speed of the car in the tick before (`SoundPosEntry::mLastSpeed`).
     ///
     /// The engine keeps the speed of every car of the world to know when a
@@ -649,6 +705,17 @@ impl MapRenderer {
     /// (`CarPhysics.cpp:2420`) and when an explosion hits it
     /// (`Explosion.cpp:546`).
     pub(super) fn trigger_car_alarm(&mut self, index: usize) {
+        self.trigger_car_alarm_inner(index, false);
+    }
+
+    /// `Car::TriggerCarAlarm_43A9F0` for a stolen car: the alarm only
+    /// sounds on the first theft, not when the player steps out and
+    /// back in again.
+    pub(super) fn trigger_car_alarm_when_stolen(&mut self, index: usize) {
+        self.trigger_car_alarm_inner(index, true);
+    }
+
+    fn trigger_car_alarm_inner(&mut self, index: usize, stolen: bool) {
         let Some(car) = self.parked_cars.get(index) else {
             return;
         };
@@ -658,7 +725,12 @@ impl MapRenderer {
         let destroyed = car.damage.is_destroyed();
         let emergency = car.emergency_lights;
         if let Some(car) = self.parked_cars.get_mut(index) {
-            car.alarm.trigger(armed, has_driver, destroyed, emergency);
+            if stolen {
+                car.alarm
+                    .trigger_when_stolen(armed, has_driver, destroyed, emergency);
+            } else {
+                car.alarm.trigger(armed, has_driver, destroyed, emergency);
+            }
         }
     }
 
@@ -1001,7 +1073,22 @@ impl MapRenderer {
             // damage from a crash.
             return 0;
         }
+        // A crash too weak to move the car does not damage it either:
+        // `CarPhysics::ApplyImpactForcesAndDamage_55FA60` only applies
+        // force (and its flat damage) above `kFpPoint01_6FE37C`.  Without
+        // this gate, two cars that stay in contact while one drives into
+        // the other damage each other on every tick - the closing speed
+        // of the creep contact is below the force threshold, so the cars
+        // never separate, and the damage accumulates until they explode.
         let model = car.model;
+        let mass = self
+            .model_physics
+            .physics_of(model as u8)
+            .map(|handling| handling.mass)
+            .unwrap_or(0.0);
+        if mass > 0.0 && impulse / mass <= super::car_response::MIN_IMPULSE {
+            return 0;
+        }
         let anti_strength = self.anti_strength_of(model);
         // The place of the car that was hit.
         if let Some(area) = area {
@@ -1121,6 +1208,9 @@ impl MapRenderer {
         self.parked_cars[index].traffic = None;
         self.parked_cars[index].driver = None;
         self.parked_cars[index].enterable = false;
+        // A car bomb armed on the car goes off with it (the explosion
+        // below); the bomb is spent either way.
+        self.parked_cars[index].bomb_armed = false;
         if let Some(physics) = self.parked_cars[index].physics.as_mut() {
             physics.linvel = (0.0, 0.0);
             physics.ang_vel = 0.0;
@@ -1257,7 +1347,7 @@ impl MapRenderer {
     ///
     /// The car is whole again: the damage, the fire and the damaged places
     /// are gone and the car has its own picture again.
-    fn repair_car(&mut self, index: usize) {
+    pub(super) fn repair_car(&mut self, index: usize) {
         let Some(car) = self.parked_cars.get(index) else {
             return;
         };

@@ -813,6 +813,38 @@ fn the_player_collects_the_powerups() {
         "the player has the double damage"
     );
     assert!(renderer.script_objects.is_empty(), "the power-up is gone");
+
+    // Collecting the pickup plays its vocal (`sound_obj::
+    // PlayPickupVoice_412D90`: the double damage is the vocal 44).
+    assert_eq!(
+        renderer.take_pickup_vocal(),
+        Some("doubledamage.wav"),
+        "the pickup vocal is queued for the game to play"
+    );
+    assert_eq!(renderer.take_pickup_vocal(), None, "the vocal is consumed once");
+
+    // And its name is queued for the top centre of the screen: the GXT
+    // key `c35` of the double damage (`Hud_PickupText::ShowPickupText`:
+    // the model minus 200, formatted `c%02d`).
+    assert_eq!(
+        renderer.take_pickup_text_key().as_deref(),
+        Some("c35"),
+        "the pickup text key is queued for the game to resolve"
+    );
+    assert_eq!(renderer.take_pickup_text_key(), None, "the key is consumed once");
+
+    // Shown, the name stays for 90 logic ticks and then counts down to
+    // nothing (`Hud_PickupText::DecrementTimer`).
+    renderer.show_pickup_text("Double Damage");
+    assert_eq!(renderer.pickup_text_timer, 90);
+    for _ in 0..89 {
+        renderer.tick_pickup_text();
+    }
+    assert_eq!(renderer.pickup_text_timer, 1);
+    renderer.tick_pickup_text();
+    assert_eq!(renderer.pickup_text_timer, 0);
+    renderer.tick_pickup_text();
+    assert_eq!(renderer.pickup_text_timer, 0, "the timer does not underflow");
 }
 
 /// A power-up wears off when its timer is over.

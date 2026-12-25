@@ -100,8 +100,8 @@ fn player_sprite_is_drawn_between_its_layer_and_the_layer_above() {
     output.textures_delta.clear();
 
     // Map meshes carry atlas UVs, so the pavement (tile 1) and roof
-    // (tile 2) can be told apart; the player quad is the only four-vertex
-    // mesh.
+    // (tile 2) can be told apart; the player quad's sprite UVs span the
+    // whole texture while atlas UVs span only one 64px tile slot.
     let in_tile = |mesh: &egui::Mesh, tile: u16| {
         let lo = atlas_uv(tile, 0.0, 0.0);
         let hi = atlas_uv(tile, 1.0, 1.0);
@@ -123,7 +123,15 @@ fn player_sprite_is_drawn_between_its_layer_and_the_layer_above() {
 
     let player = meshes
         .iter()
-        .position(|mesh| mesh.vertices.len() == 4)
+        .position(|mesh| {
+            let mut lo = f32::MAX;
+            let mut hi = f32::MIN;
+            for v in &mesh.vertices {
+                lo = lo.min(v.uv.x);
+                hi = hi.max(v.uv.x);
+            }
+            hi - lo > 0.5
+        })
         .expect("player quad should be drawn");
     let pavement = meshes
         .iter()
@@ -1123,12 +1131,13 @@ fn a_punch_that_hits_is_reported() {
     assert!(heard, "a punch that hits a ped makes a sound");
 }
 
-/// A held punch hits once per punch cycle, on the logic tick its
-/// animation enters the contact frame - not on every rendered frame while
-/// the contact frame shows.
+/// A held punch hits once per punch cycle on the logic tick - not on
+/// every tick of the contact window, and not per rendered frame.
 ///
-/// The ped is kept in range (cornered): with the old per-frame check a
-/// held punch killed it within a third of a second at a high frame rate.
+/// The ped is kept in range (cornered): with a check that lands on
+/// every tick a held punch would kill it within a third of a second.
+/// The punch cycle is eight frames of three ticks (24 ticks), so a held
+/// punch lands twice in the first second: once per cycle.
 #[test]
 fn a_held_punch_hits_once_per_cycle() {
     let map = walkable_flat_map();
@@ -1154,8 +1163,8 @@ fn a_held_punch_hits_once_per_cycle() {
     }
     let ped = &renderer.peds[0];
     assert_eq!(
-        ped.health, 80,
-        "one punch of 20 damage in the first second, not a death"
+        ped.health, 60,
+        "one punch of 20 damage per 24-tick cycle: two in the first second, not a death"
     );
     assert_eq!(ped.dead_timer, 0, "the ped is alive");
 }
@@ -1194,4 +1203,36 @@ fn holding_punch_punches_again() {
             .count();
     }
     assert!(hits >= 2, "more than the first punch: {hits}");
+}
+
+/// The punch checks for its hit on every tick of the contact window,
+/// not only on the entering tick of the contact frame: the engine runs
+/// the close-ped interaction every tick while punching
+/// (`Char::CheckCollisionsAndUpdateAnim_54DD70`).  The hit lands once
+/// per punch cycle, and a held attack button re-arms it when the
+/// animation wraps.
+#[test]
+fn a_punch_checks_through_its_contact_window_once_per_cycle() {
+    use crate::renderer::player::{FrameAnim, PlayerAnim};
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    let player = renderer.player_mut().expect("the player");
+
+    // Frame 2 of the punch: inside the window, and still true on the
+    // next tick while no hit has landed yet (the ped may walk in).
+    player.anim = PlayerAnim::Punching(FrameAnim { frame: 2, timer: 1 });
+    assert!(player.punch_contact_now(), "frame 2 checks for a hit");
+    assert!(player.punch_contact_now(), "frame 2 still checks on the next tick");
+
+    // Once the hit landed, the rest of the cycle does not hit again.
+    player.punch_hit_done = true;
+    assert!(!player.punch_contact_now(), "a landed hit is not repeated");
+    player.anim = PlayerAnim::Punching(FrameAnim { frame: 3, timer: 2 });
+    assert!(!player.punch_contact_now(), "the rest of the cycle stays quiet");
+
+    // The animation wraps (button held): the next cycle checks again.
+    player.anim = PlayerAnim::Punching(FrameAnim { frame: 7, timer: 0 });
+    assert!(!player.punch_contact_now(), "frame 7 is past the window");
+    player.anim = PlayerAnim::Punching(FrameAnim { frame: 0, timer: 0 });
+    assert!(player.punch_contact_now(), "the wrapped cycle checks again");
 }

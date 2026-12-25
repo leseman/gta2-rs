@@ -5,7 +5,7 @@ use crate::renderer::car::CarBox;
 use crate::renderer::peds::PedKind;
 use crate::renderer::player::{CarTransition, PlayerAnim, PlayerDraw, GAME_TICK};
 use crate::renderer::powerups::{PowerUp, POWERUP_DURATION};
-use crate::renderer::traffic::arrows::{ROAD_DOWN, ROAD_LEFT};
+use crate::renderer::traffic::arrows::{BLOCK_ARROW_DOWN, ROAD_DOWN, ROAD_LEFT};
 use crate::renderer::traffic::CarKind;
 use crate::renderer::*;
 
@@ -2896,7 +2896,14 @@ fn the_car_falls_in_the_air() {
 fn query_car_surface_reads_the_slope() {
     let map = slope_map(SlopeDirection::South); // rises to the south
                                                 // A car on the middle of the slope at z=1.5.
-    let query = crate::renderer::car::query_car_surface(&map, 128.5, 128.5, 1.5);
+    let query = crate::renderer::car::query_car_surface(
+        &map,
+        128.5,
+        128.5,
+        1.5,
+        &Default::default(),
+        &[(128.5, 128.5); 4],
+    );
     assert_eq!(query.kind, crate::cars::slope::CarSurfaceType::SlopeSouth);
     assert_eq!(query.gradient_size, 1);
     assert_eq!(query.gradient_level, 0);
@@ -3069,5 +3076,212 @@ fn a_car_a_full_level_above_does_not_collide_with_the_car_below() {
             Some(crate::renderer::car::Blocked::Car(1))
         ),
         "a car at the same level drives into the car below"
+    );
+}
+
+
+/// Two cars that stay in contact while one drives into the other do not
+/// grind each other apart: the creep contacts between the bounces are
+/// below the force threshold of the crash (`kFpPoint01_6FE37C`), so
+/// they apply neither force nor damage.  Once the pushing car stops,
+/// the damage stops with it instead of accumulating until the cars
+/// explode where they stand.
+#[test]
+fn a_sustained_push_stops_dealing_damage_when_released() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    renderer.parked_cars.push(test_car(128.5, 130.5, 0.25, 0.5));
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+
+    // Push the parked car ahead for ten seconds.
+    for _ in 0..300 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let pushed_damage = renderer.parked_cars[0].damage.damage;
+
+    // Let go: the cars coast to a stop in contact.  The damage of the
+    // release coast must not keep growing tick after tick.
+    renderer.set_car_input(crate::cars::CarInput::none());
+    for _ in 0..180 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let released_damage = renderer.parked_cars[0].damage.damage;
+    assert!(
+        released_damage - pushed_damage < 50,
+        "no grinding damage after release: {pushed_damage} -> {released_damage}"
+    );
+    for _ in 0..180 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    assert_eq!(
+        renderer.parked_cars[0].damage.damage, released_damage,
+        "standing in contact deals no damage"
+    );
+    assert!(
+        !renderer.parked_cars[0].damage.is_burning() && !renderer.parked_cars[1].damage.is_burning(),
+        "neither car catches fire from the push"
+    );
+}
+
+#[test]
+fn probe_wall_grind() {
+    let scenarios: [(&str, bool, bool); 3] = [
+        ("flat-forward", true, false),
+        ("flat-forward-right", true, true),
+        ("flat-forward-left", true, false),
+    ];
+    for (label, _fwd, right) in scenarios {
+        let mut map = walkable_flat_map();
+        map.columns[129 * 256 + 128] = Some(crate::map::Column {
+            height: 3,
+            offset: 1,
+            block_ids: vec![1, 2],
+        });
+        map.blocks.push(BlockInfo {
+            left: 0,
+            right: 0,
+            top: 0,
+            bottom: 0x0400,
+            lid: 0,
+            arrows: 0,
+            slope_type: 0x03,
+        });
+        let mut renderer = renderer_with_drivable_car();
+        renderer.set_car_input(crate::cars::CarInput {
+            forward_gas: true,
+            right,
+            ..Default::default()
+        });
+        let mut last = 0i32;
+        for tick in 1..=600 {
+            renderer.update_world(&map, 1.0 / 30.0);
+            if tick % 60 == 0 {
+                let car = &renderer.parked_cars[0];
+                eprintln!(
+                    "WALL {label} t={tick} dmg={} (+{}) vel={:?} pos=({:.2},{:.2}) rot={:.0}",
+                    car.damage.damage,
+                    car.damage.damage as i32 - last,
+                    car.physics.as_ref().map(|p| p.linvel),
+                    car.x,
+                    car.y,
+                    car.rotation
+                );
+                last = car.damage.damage as i32;
+            }
+        }
+    }
+}
+
+/// A traffic car that is wedged against a wall is given up before it
+/// grinds itself to pieces.
+///
+/// The probe of `probe_wall_grind` shows the grind of a car that holds
+/// the gas against a wall: the collision speed is rebuilt every few
+/// ticks and every bounce above the force threshold of the creep
+/// contact (`MIN_IMPULSE`) deals damage - about +12 damage per tick.
+/// Two fixes keep a traffic car that is wedged the same way from
+/// exploding where it stands: the crash damage cooldown
+/// (`CRASH_DAMAGE_COOLDOWN_TICKS`, `traffic/drive.rs`) lets the car
+/// take the damage of one crash per cooldown, and the AI gives up a car
+/// that is wedged without progress (`traffic/ai.rs`).
+///
+/// The test places a traffic car on the arrowed road that ends at the
+/// wall of the probe: the car drives into the wall, wedges against it -
+/// the wall is no obstacle of the scan, so the AI holds the gas - and
+/// the damage of the grind stays throttled until the AI gives the car
+/// up.  The given-up car does not vanish: the engine halts the AI of an
+/// abandoned car (`Car::SetAIHalted`) and the car brakes to a stop and
+/// stands in the world until the despawn rules take it out of the view.
+#[test]
+fn a_traffic_car_wedged_against_a_wall_is_given_up() {
+    let mut map = walkable_flat_map();
+    // The arrowed pavement the traffic AI drives the car on: the same
+    // pavement as everywhere else on the map, with the arrow to the
+    // south.
+    let arrow_pavement = map.blocks.len();
+    map.blocks.push(BlockInfo {
+        left: 1,
+        right: 2,
+        top: 3,
+        bottom: 4,
+        lid: 5,
+        arrows: BLOCK_ARROW_DOWN,
+        slope_type: 0x02,
+    });
+    // The wall of the probe: the same block as in `probe_wall_grind`.
+    let wall = map.blocks.len();
+    map.blocks.push(BlockInfo {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0x0400,
+        lid: 0,
+        arrows: 0,
+        slope_type: 0x03,
+    });
+    // The tile of the car: the arrowed pavement instead of the plain
+    // one, so the AI drives the car south into the wall.
+    map.columns[128 * 256 + 128] = Some(crate::map::Column {
+        height: 2,
+        offset: 1,
+        block_ids: vec![arrow_pavement as u16],
+    });
+    // The tile of the wall: the arrowed pavement at the ground - the
+    // probe of the AI falls back to it, because the wall block above is
+    // no gradient - and the wall itself.
+    map.columns[129 * 256 + 128] = Some(crate::map::Column {
+        height: 3,
+        offset: 1,
+        block_ids: vec![arrow_pavement as u16, wall as u16],
+    });
+    let mut renderer = test_renderer();
+    renderer.sty_file = std::sync::Arc::new(style_with_car_info(13, 32, 64, 20, -14));
+    renderer.set_model_physics(vec![handling_of(13)]);
+    renderer
+        .parked_cars
+        .push(traffic_car(128.5, 128.5, 0.25, 0.5, ROAD_DOWN));
+
+    let mut damage = 0;
+    let mut abandoned_at = None;
+    let mut final_speed = 0.0;
+    for tick in 1..=400 {
+        renderer.tick_traffic(&map);
+        assert!(
+            !renderer.parked_cars.is_empty(),
+            "the given-up car stands in the world; it does not vanish (tick {tick})"
+        );
+        let car = &renderer.parked_cars[0];
+        damage = car.damage.damage;
+        final_speed = car.physics.as_ref().map_or(0.0, |physics| physics.speed());
+        if abandoned_at.is_none()
+            && car
+                .traffic
+                .as_ref()
+                .is_some_and(|traffic| traffic.abandoned)
+        {
+            abandoned_at = Some(tick);
+        }
+    }
+    assert!(
+        abandoned_at.is_some(),
+        "the car that is wedged without progress is given up"
+    );
+    assert!(
+        final_speed < 0.01,
+        "the given-up car brakes to a stop: it stands at the speed {final_speed}"
+    );
+    assert!(
+        damage > 0,
+        "the car ground against the wall: it took the damage of its crashes"
+    );
+    // The grind is throttled: without the crash damage cooldown the car
+    // takes about +12 damage per tick of the grind - about 2600 by the
+    // tick it is given up (the probe of `probe_wall_grind`).
+    assert!(
+        damage < 1000,
+        "the crash damage cooldown throttles the grind: {damage} damage while wedged"
     );
 }

@@ -1037,11 +1037,40 @@ impl GmpMap {
 
     /// The height of the ground below (x, y, z).
     ///
+    /// The surface of the gradient slope in the block at the level of
+    /// `z`, when `z` is fractional and the surface is at or below `z`
+    /// (`GetGroundZBelowCoord_4E5030` first branch): a falling ped
+    /// inside the slope's own level finds the slope surface under it,
+    /// instead of searching strictly below its level and falling
+    /// through the ramp to whatever is under the slope-filled column.
+    fn gradient_surface_at(&self, x: f32, y: f32, z: f32) -> Option<f32> {
+        if z.fract() == 0.0 {
+            return None;
+        }
+        let xi = x.floor() as i32;
+        let yi = y.floor() as i32;
+        let level = z.floor() as i32;
+        let block = self.block_at(xi, yi, level)?;
+        if block.block_type() == BlockType::Air {
+            return None;
+        }
+        let slope = slope_gradient(block.slope_type)?;
+        let mut relative = slope.height(x - xi as f32, y - yi as f32);
+        if relative == 0.0 {
+            relative = 1.0 / 64.0;
+        }
+        let surface = level as f32 + relative;
+        (surface <= z).then_some(surface)
+    }
+
     /// `Map_0x370::FindGroundZBelowCoord_4E4D40`: the top of the highest
     /// non-air block at or below `z - 1`, with the slope adjustment.  When
     /// there is no block at all the engine returns 1.0 - a height above the
     /// ped, so that the fall goes on.
     pub fn ground_z_below(&self, x: f32, y: f32, z: f32) -> f32 {
+        if let Some(surface) = self.gradient_surface_at(x, y, z) {
+            return surface;
+        }
         let xi = x.floor() as i32;
         let yi = y.floor() as i32;
         let mut level = z.floor() as i32 - 1;
@@ -1071,6 +1100,9 @@ impl GmpMap {
     /// `Map_0x370::GetGroundZBelowCoord_4E5030`.  Like [`Self::ground_z_below`]
     /// but returns 0 when there is no block at all.
     pub fn ground_z_below_or_zero(&self, x: f32, y: f32, z: f32) -> f32 {
+        if let Some(surface) = self.gradient_surface_at(x, y, z) {
+            return surface;
+        }
         let xi = x.floor() as i32;
         let yi = y.floor() as i32;
         let mut level = z.floor() as i32 - 1;

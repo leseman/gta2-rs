@@ -595,6 +595,54 @@ fn the_player_sets_off_the_alarm_of_the_car_they_steal() {
     );
 }
 
+/// The alarm of a car only sounds on the first theft: when the player
+/// steps out and back in again after the alarm has run its course, it
+/// stays quiet.
+#[test]
+fn the_alarm_does_not_ring_again_when_the_player_reenters_the_car() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.parked_cars.push(test_car(128.5, 128.5, 0.25, 0.5));
+    renderer.parked_cars[0].model = 13;
+    renderer.parked_cars[0].flags |= crate::cars::damage::car_flag::CAR_ALARM;
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+
+    // The first entry sets the alarm off.
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+    renderer.update_world(&map, TICK);
+    assert!(
+        !renderer.car_alarm_sounds().is_empty(),
+        "the alarm rings on the first entry"
+    );
+
+    // The player finishes climbing in.
+    run_car_transition(&mut renderer, &map);
+    assert_eq!(
+        renderer.player().and_then(|p| p.car_index()),
+        Some(0),
+        "the player sits in the car"
+    );
+
+    // The alarm runs its twenty seconds while the player sits in the car.
+    for _ in 0..(50 * 12) {
+        renderer.update_world(&map, TICK);
+    }
+    assert!(
+        renderer.car_alarm_sounds().is_empty(),
+        "the alarm is over after twenty seconds"
+    );
+
+    // The player steps out and gets back in: no alarm this time.
+    assert_eq!(renderer.toggle_car(&map), Some(false));
+    run_car_transition(&mut renderer, &map);
+    assert_eq!(renderer.toggle_car(&map), Some(true));
+    renderer.update_world(&map, TICK);
+    assert!(
+        renderer.car_alarm_sounds().is_empty(),
+        "the alarm does not ring again when the player reenters the car"
+    );
+}
+
 /// The alarm of the cars of the script.
 ///
 /// The level script gives a car an alarm (`GIVE_CAR_ALARM`, reG2
@@ -624,5 +672,37 @@ fn the_script_can_give_a_car_an_alarm() {
         renderer.parked_cars[0].flags & crate::cars::damage::car_flag::CAR_ALARM,
         0,
         "the car of the script has the alarm"
+    );
+}
+
+/// The parked police cars of `ste` keep their own (white) palette.
+///
+/// The level script asks for remap 0 for them, but `Car::SetCarRemap(0)`
+/// is a no-op in the engine (`IsNotCurrentRemap` compares against the
+/// fresh sprite remap 0), so they keep `sprites_2` - the car's own
+/// palette (remap 255 in the rebuild).  Applying the shared remap
+/// palette 0 painted them dark blue.
+#[test]
+fn the_parked_police_cars_keep_their_own_palette() {
+    let Ok(scr_data) = std::fs::read(crate::test_data::data_file("ste.scr")) else {
+        return;
+    };
+    let Ok(gmp_data) = std::fs::read(crate::test_data::data_file("ste.gmp")) else {
+        return;
+    };
+    let scr = crate::scr::ScrFile::parse(&scr_data).expect("ste.scr parses");
+    let map = crate::map::parse_gmp(&gmp_data).expect("ste.gmp parses");
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_parked_cars(&scr.cars(), &map);
+
+    let copcars: Vec<_> = renderer
+        .parked_cars
+        .iter()
+        .filter(|car| car.model == crate::cars::models::COPCAR)
+        .collect();
+    assert!(copcars.len() >= 4, "the parked police cars of ste are placed");
+    assert!(
+        copcars.iter().all(|car| car.remap == 255),
+        "the police cars keep their own palette"
     );
 }

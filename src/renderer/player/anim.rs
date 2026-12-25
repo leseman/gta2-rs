@@ -51,13 +51,16 @@ pub(in crate::renderer) const PUNCH_FRAMES: u8 = 8;
 /// `Char_Anim_state::Punching_4` when `field_68_animation_frame` is 6.
 pub(in crate::renderer) const PUNCH_END_FRAME: u8 = 6;
 
-/// The frame a punch lands on.
+/// The last frame of the punch's contact window.
 ///
-/// A punch checks who is hit on the rising edge of the attack button;
-/// while the button is held, every punch of a repeated punching
-/// animation checks again.  Which frame the original contacts on has
-/// to be checked; the rebuild picks the middle of the animation.
-pub(in crate::renderer) const PUNCH_CONTACT_FRAME: u8 = 3;
+/// The engine runs the close-ped interaction on **every** tick while the
+/// ped punches (`Char::CheckCollisionsAndUpdateAnim_54DD70` calls
+/// `Ped::HandleClosePedInteraction` each tick in `Punching_4`): the
+/// damage lands while the animation frame is below 3, and from frame 3
+/// on the ped only reacts.  The rebuild checks on every tick up to and
+/// including this frame, but lands the damage only once per punch cycle
+/// (see [`Player::punch_contact_now`]).
+pub(in crate::renderer) const PUNCH_CONTACT_FRAME: u8 = 2;
 
 /// The frame the jump animation ends on (`field_68_animation_frame` = 8).
 ///
@@ -116,6 +119,35 @@ impl PlayerFrame {
             sprite,
             texture: None,
             grey_texture: None,
+        }
+    }
+
+    /// Upload the texture of the frame if it is not uploaded yet.
+    ///
+    /// Called at map load time so the render loop does not have to upload
+    /// the texture in the middle of a frame (see
+    /// [`crate::renderer::MapRenderer::prepare_textures`]).
+    pub(in crate::renderer) fn prepare_texture(&mut self, ctx: &egui::Context, name: &str) {
+        if self.texture.is_none() {
+            self.texture = crate::renderer::upload_sprite(ctx, name, &self.sprite);
+        }
+    }
+
+    /// Upload the grey texture of the frame (the invisible player).
+    ///
+    /// The invisible player is drawn grey (the notes §28.9), so the frame
+    /// carries a second texture next to the ordinary one.
+    pub(in crate::renderer) fn prepare_grey_texture(&mut self, ctx: &egui::Context) {
+        if self.grey_texture.is_none() {
+            let grey = grey_pixels(&self.sprite);
+            let width = self.sprite.width as usize;
+            let height = self.sprite.height as usize;
+            if width > 0 && height > 0 {
+                let image =
+                    egui::ColorImage::from_rgba_unmultiplied([width, height], &grey);
+                self.grey_texture =
+                    Some(ctx.load_texture("player_sprite_grey", image, egui::TextureOptions::NEAREST));
+            }
         }
     }
 }
@@ -654,18 +686,39 @@ impl Player {
         }
     }
 
-    /// Does the punch reach its contact frame on this tick?
+    /// Is a punch hit to be checked on this tick?
     ///
-    /// `Char::Attack_54DD70` hits once per punch cycle, on the tick the
-    /// animation enters the contact frame (`PUNCH_CONTACT_FRAME` with the
-    /// frame timer just reset by the advance).  The punch plays out after
-    /// the button is released, so the hit does not need the button held.
-    pub(in crate::renderer) fn punch_contact_now(&self) -> bool {
-        matches!(
-            self.anim,
-            PlayerAnim::Punching(anim)
-                if anim.frame == PUNCH_CONTACT_FRAME && anim.timer == 0
-        ) && !self.has_weapon()
+    /// The engine checks on every tick of the punch animation
+    /// (`Char::CheckCollisionsAndUpdateAnim_54DD70`:
+    /// `HandleClosePedInteraction` while punching), so a ped that walks
+    /// into the fist mid-punch is hit too.  The rebuild checks on every
+    /// tick up to [`PUNCH_CONTACT_FRAME`], but only until the cycle's
+    /// hit has landed (`punch_hit_done`, set by the caller when
+    /// `apply_player_punch` connects): one punch, one hit.  The punch
+    /// plays out after the button is released, and a held button cycles
+    /// the animation (the frame wraps), which re-arms the hit.
+    pub(in crate::renderer) fn punch_contact_now(&mut self) -> bool {
+        if self.has_weapon() {
+            self.punch_hit_done = false;
+            self.punch_anim_frame = 0;
+            return false;
+        }
+        match &self.anim {
+            PlayerAnim::Punching(anim) => {
+                // The animation wrapped into the next cycle (frame went
+                // 7 -> 0 while the button is held): re-arm the hit.
+                if anim.frame < self.punch_anim_frame {
+                    self.punch_hit_done = false;
+                }
+                self.punch_anim_frame = anim.frame;
+                anim.frame <= PUNCH_CONTACT_FRAME && !self.punch_hit_done
+            }
+            _ => {
+                self.punch_hit_done = false;
+                self.punch_anim_frame = 0;
+                false
+            }
+        }
     }
 
     /// The frame to draw and the scale the engine applies to it.

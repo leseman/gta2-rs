@@ -14,7 +14,7 @@ use crate::renderer::player::{
     FrameAnim, PlayerAnim, PlayerDraw, GAME_TICK, RUN_FRAMES, STANDING_FRAMES, WALK_FRAMES,
 };
 use crate::renderer::threats::car_scares_peds;
-use crate::renderer::traffic::arrows::ROAD_LEFT;
+use crate::renderer::traffic::arrows::{ROAD_DOWN, ROAD_LEFT};
 use crate::renderer::traffic::DriverPed;
 use crate::renderer::*;
 
@@ -870,6 +870,52 @@ fn the_repulsion_pushes_a_ped_away() {
         "the ped was pushed away from the player"
     );
     assert_eq!(renderer.peds[0].repulsion, 0, "the repulsion is over");
+}
+
+/// A ped waiting at its post is pushed too: the engine walks a standing
+/// ped with a repulsion timer off for a few ticks before it stands
+/// again (`Char` update, reG2 `Source/char.cpp:5644`).  Without this the
+/// waiting logic held the ped in place while the timer ran out and the
+/// player walked straight through a customer waiting for the train.
+#[test]
+fn a_waiting_ped_is_pushed_away() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+
+    // A ped standing at its waiting post (a guard spot stands for the
+    // customer of the train here: both go through the waiting logic).
+    renderer.peds.push(test_ped(130.5, 128.5, 2.0, 0.0));
+    renderer.peds[0].guard_spot = Some((130.5, 128.5));
+    renderer.peds[0].state = 7; // standing still
+
+    // The player bumps into it from the west: repulsion to the east.
+    let angle = angle_between((130.5, 128.5), (128.5, 128.5)) + 180.0;
+    set_ped_repulsion(&mut renderer.peds[0], angle.rem_euclid(360.0));
+
+    for _ in 0..PED_REPULSION_TIME {
+        renderer.tick_peds(&map);
+    }
+    let expected = 130.5 + PED_REPULSION_SPEED * PED_REPULSION_TIME as f32;
+    assert!(
+        (renderer.peds[0].x - expected).abs() < 1e-4,
+        "the waiting ped was pushed east: x = {}",
+        renderer.peds[0].x
+    );
+
+    // The push is over: the ped stands at its post again (a gentle push
+    // stays inside the hold radius, so it does not walk back).
+    let pushed_x = renderer.peds[0].x;
+    for _ in 0..4 {
+        renderer.tick_peds(&map);
+    }
+    assert!(
+        (renderer.peds[0].x - pushed_x).abs() < 1e-4,
+        "the ped stands still after the push: x = {}",
+        renderer.peds[0].x
+    );
+    assert_eq!(renderer.peds[0].state, 7, "the ped is standing at its post again");
 }
 
 /// A moving ped pushes another ped out of its way.
@@ -2587,7 +2633,10 @@ fn a_cop_crosses_the_tracks_after_a_wanted_player() {
 /// around it and jacks it instead of jittering against the wall.
 ///
 /// On `ste.gmp` at y=143: the thief east of the west building
-/// (x=111..112, walled faces), its car on the street west of it.
+/// (x=111..112, walled faces), its car on the street west of it.  The
+/// car is a traffic car: the engine's thief only jacks the cars that
+/// drive with a dummy driver, never a parked car of the level script
+/// (`is_thief_target`).
 #[test]
 fn a_car_thief_runs_around_a_building_to_its_car() {
     let Ok(data) = std::fs::read(crate::test_data::data_file("ste.gmp")) else {
@@ -2600,7 +2649,9 @@ fn a_car_thief_runs_around_a_building_to_its_car() {
     renderer.camera.center_x = 115.0;
     renderer.camera.center_y = 140.0;
     renderer.camera.zoom = 0.01;
-    let mut car = test_car(110.5, 143.5, 0.45, 0.45);
+    // The car stands still in this test: `tick_peds` does not run the
+    // traffic.
+    let mut car = traffic_car(110.5, 143.5, 0.45, 0.45, ROAD_DOWN);
     car.z = 2.0;
     renderer.parked_cars.push(car);
     let mut thief = test_ped(113.5, 143.5, 2.0, 0.0);
@@ -3099,6 +3150,176 @@ fn an_armed_cop_holds_fire_on_an_unarmed_player() {
     );
 }
 
+/// A cop that catches a nearly dead criminal busts him instead of beating
+/// him to death: the engine's cop knocks a criminal whose health is below
+/// 20 down and arrests him on the punch (`Ped::MeleeAttackStateMachine`,
+/// `Ped.cpp:9652` - `mBf21C.bBusted = true`), so the player gets the
+/// "busted" state, not the "wasted" one.
+#[test]
+fn a_cop_punching_a_nearly_dead_player_busts_him() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.set_wanted_level(1);
+    // The player is nearly dead: one more punch would finish him - the
+    // engine's cop arrests him instead.
+    renderer.player_mut().expect("player").take_damage(85, None);
+    assert_eq!(renderer.player().expect("player").health(), 15);
+    // A cop right at arm's reach (the punch reaches a quarter of a tile).
+    let mut cop = test_ped(128.5, 128.7, 2.0, 0.0);
+    cop.kind = PedKind::Cop;
+    renderer.peds.push(cop);
+
+    renderer.tick_peds(&map);
+
+    let player = renderer.player().expect("player");
+    assert!(player.is_busted(), "the cop arrests the nearly dead player");
+    assert!(!player.is_dead(), "the player is not beaten to death");
+    assert_eq!(player.health(), 15, "the arresting punch does not hurt him");
+    assert_eq!(renderer.wanted_level, 0, "the arrest clears the wanted level");
+}
+
+/// A cop that catches a healthy criminal hurts him with the fists - the
+/// arrest is the punch of a criminal whose health is below 20 only
+/// (`Ped::MeleeAttackStateMachine`, `Ped.cpp:9652`).  The punch does its
+/// 10 damage like before the arrest.
+#[test]
+fn a_cop_punching_a_healthy_player_hurts_him() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.set_wanted_level(1);
+    // A cop right at arm's reach and a player with full health.
+    let mut cop = test_ped(128.5, 128.7, 2.0, 0.0);
+    cop.kind = PedKind::Cop;
+    renderer.peds.push(cop);
+
+    renderer.tick_peds(&map);
+
+    let player = renderer.player().expect("player");
+    assert!(!player.is_busted(), "a healthy player is not arrested");
+    assert!(!player.is_dead(), "one punch does not kill");
+    assert!(
+        player.health() < 100,
+        "the punch hurts: the health is {}",
+        player.health()
+    );
+}
+
+/// A hunting cop stops at the frame of the player instead of walking
+/// into his centre: the ped collision turns the hunter away and takes
+/// no step into the player (`Char::HandlePedCollision_548BD0`), so the
+/// cop stands at arm's reach - close enough that the punch lands
+/// (`PUNCH_REACH`), far enough that the sprites only touch.
+#[test]
+fn a_hunting_cop_stops_at_the_player_instead_of_walking_into_him() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.set_wanted_level(1);
+    // A cop two tiles south of the player.
+    let mut cop = test_ped(128.5, 130.5, 2.0, 180.0);
+    cop.kind = PedKind::Cop;
+    renderer.peds.push(cop);
+
+    for _ in 0..120 {
+        renderer.tick_world(&map, 0.05, true);
+    }
+
+    let player = renderer.player().expect("player");
+    let cop = &renderer.peds[0];
+    let dist = ((cop.x - player.x).powi(2) + (cop.y - player.y).powi(2)).sqrt();
+    assert!(
+        dist >= 0.15,
+        "the cop stops at the frame of the player: the centres are {dist} apart"
+    );
+    assert!(
+        dist < 0.3,
+        "the cop closed in to arm's reach: the centres are {dist} apart"
+    );
+    assert!(
+        player.health() < 100,
+        "the punches land from arm's reach: the health is {}",
+        player.health()
+    );
+}
+
+/// A crew ped on foot holds his fire on an unarmed criminal: he runs
+/// him down to bust him on the punch, he does not shoot him from
+/// distance (`Ped::ChooseAttackWeapon_46F490`, the police case, and
+/// the walking cop's hold-fire of `tick_ped_chase_player`).  Shooting
+/// would beat the arrest punch to the kill when another cop is already
+/// punching the criminal down.
+#[test]
+fn a_crew_ped_holds_fire_on_an_unarmed_player() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.set_wanted_level(1);
+    // A crew ped on foot, five tiles south, with a pistol - in shooting
+    // range, at arm's reach well within the ticks of the test.
+    let mut crew = test_ped(128.5, 133.5, 2.0, 180.0);
+    crew.kind = PedKind::Crew(crate::renderer::traffic::CrewKind::Police);
+    crew.weapon = Some(crate::weapons::WeaponType::Pistol.index());
+    renderer.peds.push(crew);
+
+    for _ in 0..150 {
+        renderer.tick_world(&map, 0.05, true);
+    }
+
+    let player = renderer.player().expect("player");
+    assert_eq!(
+        player.health(),
+        100,
+        "the crew ped never fired on the unarmed player"
+    );
+}
+
+/// A crew ped fires on an armed attacker within his range
+/// (`Ped::ChooseAttackWeapon_46F490`, the police case): the player who
+/// attacks with a gun in his hands is shot at while the crew closes in.
+#[test]
+fn a_crew_ped_shoots_an_armed_player() {
+    let map = walkable_flat_map_quiet();
+    // With the style file: the shot needs its bullet sprite to spawn.
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.set_wanted_level(1);
+    // The player attacks with a pistol in his hands.
+    renderer
+        .player_mut()
+        .expect("player")
+        .weapons
+        .add_weapon_with_ammo(crate::weapons::WeaponType::Pistol, 50);
+    // A crew ped on foot, five tiles south, with a pistol.
+    let mut crew = test_ped(128.5, 133.5, 2.0, 180.0);
+    crew.kind = PedKind::Crew(crate::renderer::traffic::CrewKind::Police);
+    crew.weapon = Some(crate::weapons::WeaponType::Pistol.index());
+    renderer.peds.push(crew);
+
+    // The ped ticks only: the world tick would clear the attacking
+    // flag between the setting of it and the hunt, and the shots are
+    // collected as bullets of the renderer either way.
+    let mut shot = false;
+    for _ in 0..300 {
+        renderer.player_mut().expect("player").attacking = true;
+        renderer.tick_peds(&map);
+        if !renderer.bullets.is_empty() {
+            shot = true;
+            break;
+        }
+        if renderer.player().expect("player").is_busted() {
+            break;
+        }
+    }
+    assert!(shot, "the crew ped shot at the armed attacker");
+}
+
 /// A punch that kills is a crime (`Ped::ReportCrimeForPed`): the civilian
 /// is worth 100 wanted points - below the first star - but the recent crime
 /// timer starts, so the police can still be drawn.
@@ -3495,15 +3716,20 @@ fn the_fight_back_expires_when_unseen() {
     );
 }
 
-/// A car thief walks to a parked car, jacks it and drives off with it
-/// (`Ped::CarThief_AI`: the nearest enterable car, `enter_car_as_driver_35`).
+/// A car thief leaves the parked car of the level script alone.
+///
+/// The engine's thief jacks the cars that drive with a dummy driver
+/// (`ped_type::dummy_3` - the traffic cars); it validates the nearest
+/// car only and a parked car is not its type (`ped_type::special_ped_4`,
+/// `ScriptThread::SCRCMD_PARKED_CAR_DECSET`), so it never steals a
+/// parked car - it does not step over it to a car behind it either.
 #[test]
-fn a_car_thief_steals_a_parked_car() {
+fn a_car_thief_leaves_a_parked_car_alone() {
     let map = walkable_flat_map_quiet();
     let mut renderer = test_renderer();
     renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     renderer.screen_rect = ped_screen();
-    // A parked car beside the player.
+    // A parked car beside the player - the only car around.
     let mut car = test_car(130.5, 128.5, 0.45, 0.45);
     car.z = 2.0;
     renderer.parked_cars.push(car);
@@ -3514,15 +3740,20 @@ fn a_car_thief_steals_a_parked_car() {
 
     for _ in 0..100 {
         renderer.tick_peds(&map);
-        if renderer.peds.is_empty() {
-            break;
-        }
     }
 
-    assert!(renderer.peds.is_empty(), "the thief is in its car");
-    let car = &renderer.parked_cars[0];
-    assert!(car.traffic.is_some(), "the stolen car drives off");
-    assert!(car.driver.is_some(), "the thief drives it");
+    assert!(
+        renderer.parked_cars[0].traffic.is_none(),
+        "the parked car was not stolen"
+    );
+    assert!(
+        renderer.parked_cars[0].driver.is_none(),
+        "no thief drives it"
+    );
+    assert!(
+        renderer.peds.iter().any(|ped| ped.kind == PedKind::CarThief),
+        "the thief is still on foot"
+    );
 }
 
 /// The driver of a traffic car a thief jacks is thrown out and flees
@@ -3846,3 +4077,220 @@ fn the_mugger_stops_when_the_player_drives_off() {
     );
     assert_eq!(renderer.peds[0].mug_count, 0, "the punch count reset");
 }
+
+/// PROBE (temporary): flat (fence) faces around the ste stairs.
+#[test]
+fn probe_ste_fence_faces() {
+    let Ok(data) = std::fs::read(crate::test_data::data_file("ste.gmp")) else { return };
+    let map = crate::map::parse_gmp(&data).expect("ste parses");
+    let flat = |f: u16| f & 0x1000 != 0;
+    for y in 125..145 {
+        for x in 110..123 {
+            for lvl in 0..4 {
+                if let Some(b) = map.block_at(x, y, lvl) {
+                    let faces = [
+                        ("L", b.left), ("R", b.right), ("T", b.top), ("B", b.bottom),
+                    ];
+                    for (name, f) in faces {
+                        if f != 0 && flat(f) {
+                            eprintln!("FLAT {x},{y} L{lvl} face{name}={f} slope{} L{} R{} T{} B{}", b.slope_type, b.left, b.right, b.top, b.bottom);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(false, "probe placeholder");
+}
+
+
+/// The punch reaches a quarter tile (`Ped::FindNearbyPed`:
+/// `MaxAbsDistance < kFpQuarter`): a ped whose centre is 0.24 tiles away
+/// is hit, one at 0.26 tiles is not.
+#[test]
+fn the_punch_reach_is_a_quarter_tile() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5 + 0.24, 2.0, 0.0));
+
+    assert!(
+        renderer.apply_player_punch(128.5, 128.5, 2.0),
+        "a ped 0.24 tiles away is punched"
+    );
+    assert_eq!(renderer.peds[0].health, 80, "the ped took the punch");
+
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5 + 0.26, 2.0, 0.0));
+
+    assert!(
+        !renderer.apply_player_punch(128.5, 128.5, 2.0),
+        "a ped 0.26 tiles away is out of the punch reach"
+    );
+    assert_eq!(renderer.peds[0].health, 100, "the ped is untouched");
+}
+
+
+/// At a wider-than-classic field of view the visible area starts
+/// populated: the edge spawner alone would leave the wide view empty
+/// while the whole pool walks in from its far edge.  At the classic
+/// framing nothing is seeded (the engine behaviour there).
+#[test]
+fn a_wide_view_starts_populated() {
+    let Ok(data) = std::fs::read(crate::test_data::data_file("wil.gmp")) else {
+        return;
+    };
+    let map = crate::map::parse_gmp(&data).expect("wil parses");
+
+    // Wide zoom (past the classic framing): the first tick seeds peds
+    // across the view.
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect =
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1920.0, 1080.0));
+    renderer.camera.apply_auto_zoom(1920.0);
+    renderer.tick_peds(&map);
+    assert!(renderer.peds_seeded, "the wide view was seeded");
+    let on_screen = renderer
+        .peds
+        .iter()
+        .filter(|ped| renderer.point_on_screen(ped.x, ped.y, ped.z))
+        .count();
+    assert!(
+        on_screen >= 10,
+        "the wide view starts populated: {on_screen} peds on screen"
+    );
+
+    // Classic framing: no seeding, the edge spawner fills the small
+    // view off-screen first, as in the engine.
+    let mut classic = test_renderer_with_sty();
+    classic.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    classic.screen_rect =
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0));
+    classic.camera.apply_auto_zoom(640.0);
+    classic.tick_peds(&map);
+    assert!(classic.peds_seeded, "the seed attempt is spent");
+    let on_screen = classic
+        .peds
+        .iter()
+        .filter(|ped| classic.point_on_screen(ped.x, ped.y, ped.z))
+        .count();
+    assert_eq!(on_screen, 0, "no peds spawn on screen at the classic framing");
+}
+
+/// A ped falling onto a gradient slope lands on the slope surface:
+/// `ground_z_below` must consider the slope block at the ped's own
+/// level (`GetGroundZBelowCoord_4E5030` first branch), not only the
+/// blocks strictly below it.  Regression test for the ramp at bil
+/// (39,100), where peds spawned above the slope fell through it to
+/// z = 1 and froze under the ramp.
+#[test]
+fn a_falling_ped_lands_on_the_slope() {
+    let Ok(data) = std::fs::read(crate::test_data::data_file("bil.gmp")) else {
+        return;
+    };
+    let map = crate::map::parse_gmp(&data).expect("bil parses");
+
+    // The ramp column (39,100): gradient slope at level 2, surface
+    // around z 2.7 at its centre.  A ped falling from z = 3 (as freshly
+    // spawned above the slope) must land on that surface.
+    let surface = map.ground_z_below(39.5, 100.5, 2.9);
+    assert!(
+        surface > 2.5 && surface < 3.0,
+        "the slope surface under the falling ped: {surface}"
+    );
+
+    // Walking the ramp down and up never starts a fall and never
+    // leaves the surface.
+    for (x, y, angle) in [
+        (39.5f32, 97.5f32, 0.0f32),   // south down the pavement side
+        (37.5, 105.5, 180.0),         // north up the road side
+        (36.5, 100.5, 90.0),          // east across the ramp
+    ] {
+        let mut renderer = test_renderer();
+        renderer.set_player(38.5, 100.5, 3.0, 0.0, jumping_player_sprites(), None);
+        renderer.screen_rect =
+            egui::Rect::from_min_size(egui::pos2(-400.0, -300.0), egui::vec2(800.0, 600.0));
+        renderer.camera.center_x = 38.5;
+        renderer.camera.center_y = 100.5;
+        let start_z = ped_ground(&map, x, y, 3.5, true).expect("the ramp has ground");
+        renderer.peds.push(test_ped(x, y, start_z, angle));
+        renderer.peds[0].state = 1;
+        renderer.peds[0].timer = 100_000;
+
+        for _ in 0..900 {
+            renderer.tick_peds(&map);
+            let ped = renderer.peds.first().expect("the ped stays");
+            assert!(
+                ped.falling.is_none(),
+                "the ped must not fall on the ramp: {ped:?}"
+            );
+            let ground = ped_ground(&map, ped.x, ped.y, ped.z, true)
+                .expect("the ped keeps ground under its feet");
+            assert!(
+                (ped.z - ground).abs() < 1e-3,
+                "the ped stands on the ramp surface: z {} ground {ground}",
+                ped.z
+            );
+        }
+    }
+}
+
+/// A car thief gives up the jack when its car is blown up.
+///
+/// The engine's thief looks for the nearest car again when its objective
+/// fails, and the search skips wrecked cars (`IsMaxDamage` filter of
+/// `CarManager::DoGetNearestCarFromCoord`): a wreck is no car to steal.
+/// The rebuild cancels the jack as soon as the target car is destroyed
+/// (`is_thief_target`), and the thief wanders like any other ped until a
+/// car it may steal comes by - it does not hover at the wreck.
+#[test]
+fn a_car_thief_gives_up_the_jack_when_its_car_is_blown_up() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A traffic car beside the player - the target of the thief.
+    let mut car = traffic_car(130.5, 128.5, 0.45, 0.45, ROAD_LEFT);
+    car.z = 2.0;
+    car.driver = Some(DriverPed::dummy_driver());
+    renderer.parked_cars.push(car);
+    // A car thief next to it.
+    let mut thief = test_ped(129.5, 128.5, 2.0, 0.0);
+    thief.kind = PedKind::CarThief;
+    renderer.peds.push(thief);
+
+    // The thief picks its target...
+    renderer.tick_peds(&map);
+    assert_eq!(
+        renderer.peds[0].steal_target,
+        Some(0),
+        "the thief targets the traffic car"
+    );
+    // ...and the car is blown up before it reaches it.
+    renderer.explode_car(0);
+    for _ in 0..50 {
+        renderer.tick_peds(&map);
+    }
+
+    // The jack is cancelled: the thief does not target the wreck again
+    // and stays on foot.
+    assert_eq!(
+        renderer.peds[0].steal_target, None,
+        "the wreck is no target any more"
+    );
+    assert!(
+        renderer.parked_cars[0].traffic.is_none(),
+        "the wreck was not stolen"
+    );
+    assert!(
+        renderer.parked_cars[0].driver.is_none(),
+        "no thief drives the wreck"
+    );
+}
+
+
+
+

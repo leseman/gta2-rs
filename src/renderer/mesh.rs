@@ -587,10 +587,20 @@ pub(super) struct ScriptObjectSprite {
     /// The parameter of the object - the number of clips a weapon pickup
     /// gives.
     pub(super) param: u8,
-    /// The object's graphic.
-    pub(super) sprite: StySprite,
-    /// The uploaded texture.
-    pub(super) texture: Option<egui::TextureHandle>,
+    /// The object's graphics: one frame for a static object, every frame of
+    /// the animation for an animated pickup (the weapon and power-up
+    /// pickups of the models 200..=244 have eight frames each).
+    pub(super) sprites: Vec<StySprite>,
+    /// The uploaded textures, one per frame.
+    pub(super) textures: Vec<Option<egui::TextureHandle>>,
+    /// The frame shown now.
+    pub(super) frame: usize,
+    /// How many ticks the current frame has been shown
+    /// (`Object::mFrameCount`).
+    pub(super) frame_counter: u8,
+    /// The ticks a frame is shown (`field_3C_next_frame_max` of the code
+    /// object template).
+    pub(super) frame_max: u8,
 }
 
 impl MapRenderer {
@@ -802,6 +812,22 @@ impl MapRenderer {
         }
     }
 
+    /// Advance the animation of the script objects
+    /// (`Object::UpdateAnimation_5257D0`, called from the object tick):
+    /// the frame changes once the counter passes `frame_max`.
+    pub(super) fn update_script_object_anims(&mut self) {
+        for object in &mut self.script_objects {
+            if object.sprites.len() <= 1 || object.frame_max == 0 {
+                continue;
+            }
+            object.frame_counter += 1;
+            if object.frame_counter > object.frame_max {
+                object.frame_counter = 0;
+                object.frame = (object.frame + 1) % object.sprites.len();
+            }
+        }
+    }
+
     /// Draw the objects the level script places.
     pub(super) fn render_script_objects(
         &mut self,
@@ -819,39 +845,45 @@ impl MapRenderer {
             if sprite_layer(gmp_map, object.x, object.y, object.z) != layer {
                 continue;
             }
-            let width = object.sprite.width as usize;
-            let height = object.sprite.height as usize;
+            // The frame shown now; an animated pickup cycles through its
+            // frames (`update_script_object_anims`).
+            let frame = object.frame.min(object.sprites.len().saturating_sub(1));
+            let (width, height) = {
+                let sprite = &object.sprites[frame];
+                (sprite.width as usize, sprite.height as usize)
+            };
             if width == 0 || height == 0 {
                 continue;
             }
-            if object.texture.is_none() {
+            if object.textures[frame].is_none() {
                 let image = egui::ColorImage::from_rgba_unmultiplied(
                     [width, height],
-                    &object.sprite.pixels,
+                    &object.sprites[frame].pixels,
                 );
-                object.texture = Some(ui.ctx().load_texture(
+                object.textures[frame] = Some(ui.ctx().load_texture(
                     "script_object",
                     image,
                     egui::TextureOptions::NEAREST,
                 ));
             }
-            let Some(texture) = object.texture.as_ref().map(|t| t.id()) else {
+            let Some(texture) = object.textures[frame].as_ref().map(|t| t.id()) else {
                 continue;
             };
             // `RoundZToLayer_4B9C70`: (z + 1/128) truncated to 1/64-tile
             // steps.
             let z = (object.z * 64.0).round() / 64.0;
+            let (x, y, rotation) = (object.x, object.y, object.rotation);
             draw_flat_sprite(
                 ui,
                 screen,
                 &camera,
                 screen_scale,
                 texture,
-                &object.sprite,
-                object.x,
-                object.y,
+                &object.sprites[frame],
+                x,
+                y,
                 z,
-                object.rotation,
+                rotation,
                 1.0,
             );
         }
@@ -977,11 +1009,29 @@ impl MapRenderer {
             }
             // Far (outer) cells first -> near cells last, so nearer geometry
             // paints over farther geometry.
+            //
+            // The distance is the true radial distance from the camera centre
+            // to the cell's centre, not the Chebyshev (`max(|dx|,|dy|)`) one
+            // and not the distance to its corner: the projection scales a
+            // cell by `1 / (cam_z + 8 - z)` around the centre, so two cells
+            // that project to overlapping pixels are ordered by how far they
+            // are from the centre along the view.  Chebyshev ties cells that
+            // sit on the same diagonal ring but at different radii - e.g.
+            // (126,120) and (127,120) around a camera at (126,122) are both 2
+            // tiles away in Chebyshev terms but 2.0 and 2.24 in radius - and
+            // the corner ties whenever the camera sits at a half-tile x
+            // between two columns (164.5 is equidistant from the corners 164
+            // and 165 but not from the centres 164.5 and 165.5).  Either tie
+            // makes the stable sort paint a farther cell's wall over a nearer
+            // cell's lid, which is the "sides showing through the lids"
+            // artifact.
             cells.sort_by(|&(ax, ay, _), &(bx, by, _)| {
-                let da = ((ax as f32 - self.camera.center_x).abs())
-                    .max((ay as f32 - self.camera.center_y).abs());
-                let db = ((bx as f32 - self.camera.center_x).abs())
-                    .max((by as f32 - self.camera.center_y).abs());
+                let dax = ax as f32 + 0.5 - self.camera.center_x;
+                let day = ay as f32 + 0.5 - self.camera.center_y;
+                let dbx = bx as f32 + 0.5 - self.camera.center_x;
+                let dby = by as f32 + 0.5 - self.camera.center_y;
+                let da = dax * dax + day * day;
+                let db = dbx * dbx + dby * dby;
                 db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
             });
 
@@ -1181,10 +1231,18 @@ impl MapRenderer {
                     let full = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
                     let lid_shade = shading.lid[face_lighting(block.lid) as usize];
 
+                    // The ordinary walls of a diagonal block are culled exactly
+                    // like the normal pass below: a wall the camera is behind
+                    // (`xf + 1.0 < cam_x` fails for the east wall, and so on)
+                    // would otherwise paint over the cut face, which is drawn
+                    // before the walls for types 47/48 - the side showing
+                    // through the diagonal corner.
                     match slope_idx {
                         // Solid to the east and south, cut faces north-west.
                         45 => {
-                            add_right(&mut mesh, block.right, 1.0, 0.0, 1.0, 1.0, 1.0);
+                            if xf + 1.0 < cam_x {
+                                add_right(&mut mesh, block.right, 1.0, 0.0, 1.0, 1.0, 1.0);
+                            }
                             if block.left != 0 {
                                 let pts = [p(ne_b), p(ne_t), p(sw_t), p(sw_b)];
                                 let angle = engine_angle(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -1200,7 +1258,9 @@ impl MapRenderer {
                                     );
                                 }
                             }
-                            add_bottom(&mut mesh, block.bottom, 0.0, 1.0, 1.0, 1.0, 1.0);
+                            if yf + 1.0 < cam_y {
+                                add_bottom(&mut mesh, block.bottom, 0.0, 1.0, 1.0, 1.0, 1.0);
+                            }
                             let corners = [ne_t, se_t, sw_t, ne_t];
                             add_quad(
                                 &mut mesh,
@@ -1214,7 +1274,9 @@ impl MapRenderer {
                         }
                         // Solid to the west and south, cut faces north-east.
                         46 => {
-                            add_left(&mut mesh, block.left, 0.0, 0.0, 1.0, 1.0, 1.0);
+                            if xf >= cam_x {
+                                add_left(&mut mesh, block.left, 0.0, 0.0, 1.0, 1.0, 1.0);
+                            }
                             if block.right != 0 {
                                 let pts = [p(nw_t), p(nw_b), p(se_b), p(se_t)];
                                 let angle = engine_angle(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -1230,7 +1292,9 @@ impl MapRenderer {
                                     );
                                 }
                             }
-                            add_bottom(&mut mesh, block.bottom, 0.0, 1.0, 1.0, 1.0, 1.0);
+                            if yf + 1.0 < cam_y {
+                                add_bottom(&mut mesh, block.bottom, 0.0, 1.0, 1.0, 1.0, 1.0);
+                            }
                             let corners = [nw_t, se_t, se_t, sw_t];
                             add_quad(
                                 &mut mesh,
@@ -1259,8 +1323,12 @@ impl MapRenderer {
                                     );
                                 }
                             }
-                            add_right(&mut mesh, block.right, 1.0, 0.0, 1.0, 1.0, 1.0);
-                            add_top(&mut mesh, block.top, 0.0, 1.0, 0.0, 1.0, 1.0);
+                            if xf + 1.0 < cam_x {
+                                add_right(&mut mesh, block.right, 1.0, 0.0, 1.0, 1.0, 1.0);
+                            }
+                            if yf >= cam_y {
+                                add_top(&mut mesh, block.top, 0.0, 1.0, 0.0, 1.0, 1.0);
+                            }
                             let corners = [nw_t, ne_t, se_t, nw_t];
                             add_quad(
                                 &mut mesh,
@@ -1274,7 +1342,9 @@ impl MapRenderer {
                         }
                         // 48: solid to the west and north, cut faces south-east.
                         _ => {
-                            add_left(&mut mesh, block.left, 0.0, 0.0, 1.0, 1.0, 1.0);
+                            if xf >= cam_x {
+                                add_left(&mut mesh, block.left, 0.0, 0.0, 1.0, 1.0, 1.0);
+                            }
                             if block.right != 0 {
                                 let pts = [p(ne_t), p(ne_b), p(sw_b), p(sw_t)];
                                 let angle = engine_angle(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -1290,7 +1360,9 @@ impl MapRenderer {
                                     );
                                 }
                             }
-                            add_top(&mut mesh, block.top, 0.0, 1.0, 0.0, 1.0, 1.0);
+                            if yf >= cam_y {
+                                add_top(&mut mesh, block.top, 0.0, 1.0, 0.0, 1.0, 1.0);
+                            }
                             let corners = [sw_t, nw_t, ne_t, sw_t];
                             add_quad(
                                 &mut mesh,
@@ -1361,17 +1433,23 @@ impl MapRenderer {
                     let add_cut = |mesh: &mut egui::Mesh| {
                         add_tri(mesh, cut_face, tri_pts, tri_world, tri_uvs, shade);
                     };
+                    // The two ordinary walls are culled like every other wall:
+                    // only the side the camera is on draws.
                     let add_away_wall = |mesh: &mut egui::Mesh| {
                         if west_corner {
-                            add_right(mesh, block.right, 1.0, 0.0, 1.0, h[1], h[2]);
-                        } else {
+                            if xf + 1.0 < cam_x {
+                                add_right(mesh, block.right, 1.0, 0.0, 1.0, h[1], h[2]);
+                            }
+                        } else if xf >= cam_x {
                             add_left(mesh, block.left, 0.0, 0.0, 1.0, h[0], h[3]);
                         }
                     };
                     let add_other_wall = |mesh: &mut egui::Mesh| {
                         if special == 0 || special == 1 {
-                            add_bottom(mesh, block.bottom, 0.0, 1.0, 1.0, h[3], h[2]);
-                        } else {
+                            if yf + 1.0 < cam_y {
+                                add_bottom(mesh, block.bottom, 0.0, 1.0, 1.0, h[3], h[2]);
+                            }
+                        } else if yf >= cam_y {
                             add_top(mesh, block.top, 0.0, 1.0, 0.0, h[0], h[1]);
                         }
                     };
@@ -1526,11 +1604,22 @@ impl MapRenderer {
 
                 // Face order matches RenderFlatBlock_4F66C0:
                 // left, right, top, bottom, then lid.  A non-flat face whose
-                // opposite is flat is suppressed in the normal pass; a flat
-                // face always draws, but only from the side it faces.
+                // opposite is flat is suppressed in the normal pass.
+                //
+                // Every wall only draws from the side it faces, flat or not:
+                // the engine's `draw_*` functions cull a face whose projected
+                // top/bottom vertices invert, which for a vertical wall is
+                // exactly "the camera is behind this wall" (`edge_west` is the
+                // west wall's own x, and so on).  A wall facing away is never
+                // visible, but painting it anyway lets it land on top of a
+                // nearer front-facing face - a diagonal cut face, another
+                // cell's lid - because the painter's order is by cell and
+                // layer, not by face.  Culling it here keeps only the faces
+                // the camera can see; a wall at the cull boundary is edge-on
+                // and zero-width, so it comes and goes without popping.
                 if block.left != 0
                     && (block.right == 0 || !right_flat || left_flat)
-                    && (!left_flat || edge_west >= cam_x)
+                    && edge_west >= cam_x
                 {
                     add_left(
                         &mut mesh,
@@ -1544,7 +1633,7 @@ impl MapRenderer {
                 }
                 if block.right != 0
                     && (block.left == 0 || !left_flat || right_flat)
-                    && (!right_flat || edge_east < cam_x)
+                    && edge_east < cam_x
                 {
                     add_right(
                         &mut mesh,
@@ -1558,7 +1647,7 @@ impl MapRenderer {
                 }
                 if block.top != 0
                     && (block.bottom == 0 || !bottom_flat || top_flat)
-                    && (!top_flat || edge_north >= cam_y)
+                    && edge_north >= cam_y
                 {
                     add_top(
                         &mut mesh,
@@ -1572,7 +1661,7 @@ impl MapRenderer {
                 }
                 if block.bottom != 0
                     && (block.top == 0 || !top_flat || bottom_flat)
-                    && (!bottom_flat || edge_south < cam_y)
+                    && edge_south < cam_y
                 {
                     add_bottom(
                         &mut mesh,

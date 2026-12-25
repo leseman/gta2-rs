@@ -1015,6 +1015,9 @@ impl MapRenderer {
             trailer_link: None,
             scale: 1.0,
             cargo: None,
+            car_weapons: [None; 4],
+            bomb_armed: false,
+            bomb_timer: 0,
             last_speed: 0.0,
         });
     }
@@ -1569,6 +1572,9 @@ impl MapRenderer {
             trailer_link: None,
             scale: 1.0,
             cargo: None,
+            car_weapons: [None; 4],
+            bomb_armed: false,
+            bomb_timer: 0,
             last_speed: 0.0,
         });
         Some(self.parked_cars.len() - 1)
@@ -1589,6 +1595,7 @@ impl MapRenderer {
                 height: 32,
                 pixels: vec![255; 32 * 32 * 4],
             });
+        let textures = vec![None];
         self.script_objects
             .push(crate::renderer::mesh::ScriptObjectSprite {
                 model: ROADBLOCK_BARRIER_MODEL,
@@ -1597,8 +1604,11 @@ impl MapRenderer {
                 z,
                 rotation: angle,
                 param: 0,
-                sprite,
-                texture: None,
+                sprites: vec![sprite],
+                textures,
+                frame: 0,
+                frame_counter: 0,
+                frame_max: 0,
             });
         true
     }

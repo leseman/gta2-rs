@@ -304,6 +304,11 @@ pub struct CarPhysics {
     pub turn_direction: i32,
     /// `mHandBrakeForce`: how long the handbrake has been pulled.
     pub hand_brake_force: u8,
+    /// `mOilSpinTimer`: the ticks the car still spins on oil
+    /// (`CarPhysics::SpinOutOnOil_559C30` sets it to 30).
+    pub oil_spin_timer: u32,
+    /// `mOilSpinDir`: 0 = no spin, 1 = clockwise, 2 = anticlockwise.
+    pub oil_spin_dir: i32,
     /// `mFrontSkid`: how much the front wheels slip.
     pub front_skid: f32,
     /// `mRearSkid`: how much the rear wheels slip.
@@ -437,6 +442,8 @@ impl CarPhysics {
             coasting: false,
             turn_direction: 0,
             hand_brake_force: 0,
+            oil_spin_timer: 0,
+            oil_spin_dir: 0,
             front_skid: 0.0,
             rear_skid: 0.0,
             force_accum: (0.0, 0.0),
@@ -731,8 +738,25 @@ impl CarPhysics {
         rotate_vector((combined.0 - self.x, combined.1 - self.y), -self.theta)
     }
 
+    /// `CarPhysics::ApplyForcedSteering_559DD0`: while the car spins
+    /// on oil, the driver holds the accelerator down and steers the
+    /// fixed way of the spin.
+    fn apply_forced_steering(&mut self) {
+        if self.oil_spin_timer > 0 {
+            self.oil_spin_timer -= 1;
+            if self.oil_spin_timer == 0 {
+                self.oil_spin_dir = 0;
+            } else if self.has_driver {
+                self.coasting = false;
+                self.forward_gas = true;
+                self.turn_direction = if self.oil_spin_dir == 1 { -1 } else { 1 };
+            }
+        }
+    }
+
     /// `CarPhysics::ApplyInputsAndIntegratePhysics_562F30`.
     fn apply_inputs_and_integrate_physics(&mut self) {
+        self.apply_forced_steering();
         self.apply_throttle_input();
         self.apply_brake_physics();
         self.front_skid = self.calculate_front_wheel_force();
@@ -871,7 +895,14 @@ impl CarPhysics {
         };
         let wheel_point = (0.0, self.info.front_wheel_offset);
         let friction = (grip_scale, POINT_139 + self.brake_force() * 0.8);
-        let angle = self.theta + self.pointing_angle.to_degrees();
+        // The spin on oil turns the front wheels 30 degrees into the
+        // spin (`CarPhysics::CalculateFrontWheelForce_561E50`).
+        let oil_offset = match self.oil_spin_dir {
+            1 => 30.0,
+            2 => -30.0,
+            _ => 0.0,
+        };
+        let angle = self.theta + self.pointing_angle.to_degrees() + oil_offset;
         self.apply_drive_force(wheel_point, angle, friction, front_torque)
     }
 
@@ -905,7 +936,14 @@ impl CarPhysics {
         // The rear wheels point a little against the direction of the car,
         // and the more the car drives, the more they do.
         let slip = (0.6 - self.speed()) / (3.8 * 0.6);
-        let angle = self.theta - (self.pointing_angle * slip).to_degrees();
+        // The spin on oil turns the rear wheels 30 degrees against
+        // the spin (`CarPhysics::CalculateRearWheelForce_5620D0`).
+        let oil_offset = match self.oil_spin_dir {
+            1 => -30.0,
+            2 => 30.0,
+            _ => 0.0,
+        };
+        let angle = self.theta - (self.pointing_angle * slip).to_degrees() + oil_offset;
         self.apply_drive_force(wheel_point, angle, friction, engine_torque)
     }
 
@@ -1552,4 +1590,67 @@ mod tests {
         assert!(straight.backward_gas, "the reverse gear is on");
         assert_eq!(straight.turn_direction, 1, "the car steers");
     }
+
+    /// A car cannot drive up the steepest slope (a one-step gradient
+    /// slope) on engine power alone, but it can with the handbrake
+    /// held while it moves.
+    ///
+    /// `CarPhysics::HandleGravityOnSlope_55AA00` pulls the car downhill
+    /// with `kFpPoint04` on a slope of length 1 - unless a brake is on.
+    /// The pull beats the thrust of a moving car at low speed, so the
+    /// car stalls and slides back; with the handbrake held the pull is
+    /// off (`mIsHandBrakeOn` returns early) and the thrust climbs.
+    /// From a standstill the handbrake zeroes the engine torque
+    /// (`ComputeEngineTorque_561970`), so the trick needs motion.
+    #[test]
+    fn the_handbrake_lets_a_moving_car_climb_a_steep_slope() {
+        // The handling of model 13 of `nyc.gci`.
+        let m = ModelPhysics {
+            model: 13,
+            turbo: false,
+            value: 0,
+            mass: 15.950 * 1.0999756,
+            front_drive_bias: 0.0,
+            front_mass_bias: 0.5,
+            brake_friction: 0.5,
+            turn_in: 0.145,
+            turn_ratio: 0.45,
+            rear_end_stability: 1.0,
+            handbrake_slide_value: 0.5,
+            thrust: 0.140,
+            max_speed: 0.240,
+            anti_strength: 1.0,
+            sked_threshold: 0.085,
+            gear1_multiplier: 0.55,
+            gear2_multiplier: 0.68,
+            gear3_multiplier: 1.00,
+            gear2_speed: 0.120,
+            gear3_speed: 0.166,
+        };
+        let climb = |hand_brake: bool| {
+            let info = CarInfo::calculate(&m, 32, 64, 20, -14);
+            let mut physics = CarPhysics::new(&m, info, true);
+            physics.place(10.0, 10.0, 90.0); // east, up the slope
+            physics.linvel = (0.05, 0.0); // moving slowly east
+            physics.surface = CarSurfaceType::SlopeEast;
+            physics.slope_length = 1;
+            physics.handle_user_inputs(true, false, false, false, hand_brake);
+            for _ in 0..60 {
+                physics.step();
+            }
+            (physics.x, physics.linvel.0)
+        };
+
+        let (x_gas, vx_gas) = climb(false);
+        assert!(
+            vx_gas < 0.0 && x_gas < 10.0,
+            "on engine power alone the car stalls and slides back down              the steep slope: x={x_gas} vx={vx_gas}"
+        );
+        let (x_hand, vx_hand) = climb(true);
+        assert!(
+            vx_hand > 0.05 && x_hand > 12.0,
+            "with the handbrake held the moving car climbs the steep              slope: x={x_hand} vx={vx_hand}"
+        );
+    }
+
 }

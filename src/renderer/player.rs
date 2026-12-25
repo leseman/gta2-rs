@@ -309,6 +309,12 @@ pub struct Player {
     pub(super) attack_edge: bool,
     /// The attack button was held in the last frame.
     pub(super) attack_held: bool,
+    /// The current punch cycle already landed its hit, so the remaining
+    /// ticks of the contact window do not hit again.
+    pub(super) punch_hit_done: bool,
+    /// The punch frame seen at the previous contact check, to spot the
+    /// animation wrapping into the next cycle while the button is held.
+    pub(super) punch_anim_frame: u8,
     /// The state of the left and right buttons in the last frame, so the
     /// rising edge - the start of a step - can be found.
     pub(super) strafe_held: (bool, bool),
@@ -340,6 +346,16 @@ pub struct FallState {
     pub direction: (f32, f32),
 }
 
+/// Upload the texture (and the grey texture) of every frame of a list.
+///
+/// Used by [`Player::prepare_textures`] at map load time.
+fn prepare_player_frames(ctx: &egui::Context, frames: &mut [PlayerFrame]) {
+    for frame in frames.iter_mut() {
+        frame.prepare_texture(ctx, "player_sprite");
+        frame.prepare_grey_texture(ctx);
+    }
+}
+
 impl Player {
     /// Whether the ped is inside a car.
     pub fn in_car(&self) -> bool {
@@ -356,6 +372,34 @@ impl Player {
     /// The index of the parked car the ped is inside.
     pub fn car_index(&self) -> Option<usize> {
         self.car_index
+    }
+
+    /// Upload the texture of every sprite frame of the player.
+    ///
+    /// Called once at map load time (see
+    /// [`crate::renderer::MapRenderer::prepare_textures`]) so the render
+    /// loop does not have to upload a texture in the middle of a frame.
+    /// The grey texture of the invisible player is uploaded as well, so the
+    /// cheat and the invulnerability power-up do not pop in either.
+    pub(in crate::renderer) fn prepare_textures(&mut self, ctx: &egui::Context) {
+        prepare_player_frames(ctx, &mut self.standing);
+        prepare_player_frames(ctx, &mut self.walk);
+        prepare_player_frames(ctx, &mut self.run);
+        prepare_player_frames(ctx, &mut self.walk_weapon);
+        prepare_player_frames(ctx, &mut self.run_weapon);
+        prepare_player_frames(ctx, &mut self.fire);
+        prepare_player_frames(ctx, &mut self.punch);
+        prepare_player_frames(ctx, &mut self.punch_move);
+        prepare_player_frames(ctx, &mut self.jump);
+        prepare_player_frames(ctx, &mut self.fall_frames);
+        prepare_player_frames(ctx, &mut self.car_door);
+        prepare_player_frames(ctx, &mut self.knockdown_front);
+        prepare_player_frames(ctx, &mut self.knockdown_behind);
+        for frame in self.corpses.iter_mut().flatten() {
+            frame.prepare_texture(ctx, "player_sprite");
+            frame.prepare_grey_texture(ctx);
+        }
+        prepare_player_frames(ctx, &mut self.electrocuted_frames);
     }
 
     pub fn new(x: f32, y: f32, z: f32, angle: f32, sprites: PlayerSprites) -> Self {
@@ -434,6 +478,8 @@ impl Player {
             throw_charge: 0,
             attack_edge: false,
             attack_held: false,
+            punch_hit_done: false,
+            punch_anim_frame: 0,
             speed: 0.0,
             turn_speed: 0.0,
             fall: None,

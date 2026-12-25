@@ -587,6 +587,16 @@ impl GameApp {
                         if let Some(player) = renderer.player_mut() {
                             self.cheats.apply_to_player(player);
                         }
+                        // Upload the texture of every sprite the map was
+                        // loaded with - the tile atlas, the map and script
+                        // objects, the parked cars, the player and the ped
+                        // sprite sets - once, before the first frame is
+                        // drawn.  Without this the render loop uploads a
+                        // texture in the middle of a frame whenever a new
+                        // object comes into view, which is the stutter and
+                        // the texture pop-in.
+                        let ctx = ui.ctx();
+                        renderer.prepare_textures(&ctx);
                     }
                 }
                 Err(e) => eprintln!("{e}"),
@@ -653,6 +663,8 @@ impl GameApp {
         // The sounds of weapons and attacks: which weapon was fired, a
         // punch that hit.
         let mut weapon_sounds = Vec::new();
+        // The sounds of the car shops: the bank samples 62..67.
+        let mut shop_sounds: Vec<u8> = Vec::new();
         // The sound of the engine of the car of the player: it is a loop
         // that plays while the engine of the car runs.
         let mut engine_sound = None;
@@ -699,6 +711,10 @@ impl GameApp {
         // The voices of the peds and the announcer line of this tick.
         let mut ped_voices = Vec::new();
         let mut vocal: Option<&'static str> = None;
+        // The vocal of a pickup the player collected this tick.
+        let mut pickup_vocal: Option<&'static str> = None;
+        // The GXT key of the name of that pickup, for the top centre.
+        let mut pickup_text_key: Option<String> = None;
         // The sounds of the sound objects of the level script: every object
         // has its own loop.
         let mut script_sounds = Vec::new();
@@ -782,6 +798,7 @@ impl GameApp {
                 left_car = !in_car_now && was_in_car;
                 footsteps = renderer.take_footsteps();
                 weapon_sounds = renderer.take_weapon_sounds();
+                shop_sounds = renderer.take_shop_sounds();
                 engine_sound = renderer.engine_sound();
                 horn_sound = renderer.horn_sound();
                 siren_sound = renderer.siren_sound();
@@ -809,6 +826,8 @@ impl GameApp {
                 electrocutions = renderer.take_electrocutions();
                 ped_voices = renderer.take_ped_voices();
                 vocal = renderer.take_pending_vocal();
+                pickup_vocal = renderer.take_pickup_vocal();
+                pickup_text_key = renderer.take_pickup_text_key();
             }
         }
 
@@ -946,6 +965,22 @@ impl GameApp {
         if let Some(name) = vocal {
             self.play_vocal(name);
         }
+        // The vocal of the pickup the player collected
+        // (`sound_obj::PlayPickupVoice`): "PISTOL!", "ARMOUR!", ...
+        if let Some(name) = pickup_vocal {
+            self.play_vocal(name);
+        }
+        // The name of that pickup at the top centre of the screen
+        // (`Hud_PickupText::ShowPickupText`): the renderer queued its
+        // GXT key (`c00` for the pistol, `c31` for the armour, ...).
+        if let Some(key) = &pickup_text_key {
+            if let Some(text) = self.gxt.get(key) {
+                let text = text.to_string();
+                if let Some(renderer) = self.map_renderer.as_mut() {
+                    renderer.show_pickup_text(&text);
+                }
+            }
+        }
 
         // The crash of the cars makes the sound of the collision: the sound
         // follows the strength of the crash (`sound_obj::
@@ -983,6 +1018,21 @@ impl GameApp {
             if let Some(sound) = footstep_sound(step.surface, step.variant) {
                 self.play_world_sfx(sound);
             }
+        }
+
+        // The car shops make their sounds
+        // (`sound_obj::PlayCarShopEventSound_413C50`).
+        for sample in shop_sounds {
+            let sound = match sample {
+                62 => WorldSfx::ShopMine,
+                63 => WorldSfx::ShopOil,
+                64 => WorldSfx::ShopMachineGun,
+                65 => WorldSfx::ShopBomb,
+                66 => WorldSfx::ShopPlates,
+                67 => WorldSfx::ShopRespray,
+                _ => continue,
+            };
+            self.play_world_sfx(sound);
         }
 
         // The weapons and attacks of the player make their sounds.

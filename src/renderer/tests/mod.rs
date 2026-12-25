@@ -15,6 +15,8 @@
 //! * `peds.rs` - the peds of the streets.
 //! * `police.rs` - the pursuit of the police: the dispatch of the crews,
 //!   the chase and the cop heads.
+//! * `shop.rs` - the car shops: the purchases, the respray and the car
+//!   weapons.
 //! * `cars.rs` - the cars: the driving, the damage, the fire and the wreck.
 //! * `skid.rs` - the skid marks of the cars that slide.
 //! * `sounds.rs` - the sound objects of the level script.
@@ -44,6 +46,7 @@ mod mesh;
 mod peds;
 mod player;
 mod police;
+mod shop;
 mod skid;
 mod sounds;
 mod traffic;

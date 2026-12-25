@@ -915,6 +915,9 @@ impl MapRenderer {
             trailer_link: None,
             scale: 1.0,
             cargo: None,
+            car_weapons: [None; 4],
+            bomb_armed: false,
+            bomb_timer: 0,
             last_speed: 0.0,
         });
         index
@@ -1782,6 +1785,9 @@ impl MapRenderer {
             trailer_link: None,
             scale: 1.0,
             cargo: None,
+            car_weapons: [None; 4],
+            bomb_armed: false,
+            bomb_timer: 0,
             last_speed: 0.0,
         });
         self.transport.bus = Bus {

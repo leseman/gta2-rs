@@ -342,6 +342,10 @@ fn mesh_build_is_deterministic() {
 
 /// Faces must be emitted in the engine's per-block order
 /// (left, right, top, bottom, lid) so painter blending matches.
+///
+/// A wall the camera is behind is culled (`draw_*` drops it when its
+/// projected vertices invert), so no single viewpoint emits all five faces;
+/// the emitted faces keep the engine order at every viewpoint.
 #[test]
 fn mesh_keeps_engine_face_order() {
     let faces = [1u16, 2, 3, 4, 5];
@@ -354,22 +358,35 @@ fn mesh_keeps_engine_face_order() {
         arrows: 0,
         slope_type: 0,
     });
-    let renderer = test_renderer();
+    let mut renderer = test_renderer();
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+    let tiles_of = |mesh: &egui::Mesh| -> Vec<u16> {
+        (0..mesh.vertices.len() / 4)
+            .map(|quad| {
+                let uv = mesh.vertices[quad * 4].uv;
+                let col = (uv.x * ATLAS_WIDTH as f32).floor() as usize / TILE_PX;
+                let row = (uv.y * ATLAS_HEIGHT as f32).floor() as usize / TILE_PX;
+                (row * ATLAS_COLS + col) as u16
+            })
+            .collect()
+    };
+
+    // The default camera sits on the block's north-west corner: the west and
+    // north walls face it, the east and south walls are culled.
     let mesh = renderer.build_mesh(&map, rect, egui::TextureId::default());
-    assert_eq!(mesh.vertices.len(), faces.len() * 4);
-    for (quad, &face) in faces.iter().enumerate() {
-        let uv = mesh.vertices[quad * 4].uv;
-        let col = (uv.x * ATLAS_WIDTH as f32).floor() as usize / TILE_PX;
-        let row = (uv.y * ATLAS_HEIGHT as f32).floor() as usize / TILE_PX;
-        let tile_id = (row * ATLAS_COLS + col) as u16;
-        assert_eq!(
-            tile_id,
-            face_tile(face),
-            "quad {quad} should use face tile {}",
-            face_tile(face)
-        );
-    }
+    assert_eq!(tiles_of(&mesh), vec![face_tile(faces[0]), face_tile(faces[2]), face_tile(faces[4])]);
+
+    // From the north-east the east and north walls face the camera.
+    renderer.camera.center_x = 131.0;
+    renderer.camera.center_y = 126.0;
+    let mesh = renderer.build_mesh(&map, rect, egui::TextureId::default());
+    assert_eq!(tiles_of(&mesh), vec![face_tile(faces[1]), face_tile(faces[2]), face_tile(faces[4])]);
+
+    // From the south-west the west and south walls face the camera.
+    renderer.camera.center_x = 126.0;
+    renderer.camera.center_y = 131.0;
+    let mesh = renderer.build_mesh(&map, rect, egui::TextureId::default());
+    assert_eq!(tiles_of(&mesh), vec![face_tile(faces[0]), face_tile(faces[3]), face_tile(faces[4])]);
 }
 
 /// A fence block has two opposite faces and one of them is `flat`.
@@ -497,8 +514,10 @@ fn flat_pair_on_a_horizontal_plane_follows_the_camera_side() {
     assert_eq!(quad_tile(&mesh, 0), face_tile(bottom));
 }
 
-/// Without `flat`, both opposite faces are real walls and stay where they
-/// are (one on each edge).
+/// Without `flat`, both opposite faces are real walls on their own edges
+/// (not mirrored onto one edge like a fence).  From any one viewpoint only
+/// the facing wall draws - the away-facing one is culled - so each wall is
+/// checked from its own side.
 #[test]
 fn non_flat_opposite_faces_stay_on_both_edges() {
     let map = one_block_map(BlockInfo {
@@ -510,22 +529,26 @@ fn non_flat_opposite_faces_stay_on_both_edges() {
         arrows: 0,
         slope_type: 0,
     });
-    let renderer = test_renderer();
-    let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+    let mut renderer = test_renderer();
 
-    assert_eq!(mesh.vertices.len(), 2 * 4);
-    let min_x = mesh
-        .vertices
-        .iter()
-        .map(|v| v.pos.x)
-        .fold(f32::MAX, f32::min);
-    let max_x = mesh
-        .vertices
-        .iter()
-        .map(|v| v.pos.x)
-        .fold(f32::MIN, f32::max);
-    assert!(min_x < 410.0, "west wall missing: min_x={min_x}");
-    assert!(max_x > 450.0, "east wall missing: max_x={max_x}");
+    // Default camera on the west edge (x=128): the west wall faces it and
+    // every vertex sits on the centre line.
+    let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+    assert_eq!(mesh.vertices.len(), 4, "west side: one quad");
+    assert_eq!(quad_tile(&mesh, 0), 5);
+    for v in &mesh.vertices {
+        assert!((v.pos.x - 400.0).abs() < 1.0, "west wall must sit on x=128: {:?}", v.pos);
+    }
+
+    // From the east the east wall faces the camera, on its own edge x=129,
+    // which projects west of the centre line.
+    renderer.camera.center_x = 131.0;
+    let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+    assert_eq!(mesh.vertices.len(), 4, "east side: one quad");
+    assert_eq!(quad_tile(&mesh, 0), 6);
+    for v in &mesh.vertices {
+        assert!(v.pos.x < 350.0, "east wall must sit on x=129: {:?}", v.pos);
+    }
 }
 
 /// On a northwards gradient only the degenerate-free faces are mirrored:
@@ -692,18 +715,28 @@ fn diagonal_wall_up_left_uses_cut_face_and_triangular_lid() {
         arrows: 0,
         slope_type: 45 << 2,
     });
-    let renderer = test_renderer();
+    let mut renderer = test_renderer();
     let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
 
-    // Engine order: right, diagonal left, bottom, lid.
-    assert_eq!(mesh.vertices.len(), 4 * 4);
-    assert_eq!(quad_tile(&mesh, 0), 8);
-    assert_eq!(quad_tile(&mesh, 1), 7);
-    assert_eq!(quad_tile(&mesh, 2), 9);
-    assert_eq!(quad_tile(&mesh, 3), 10);
+    // Default camera on the north-west corner: the east and south walls face
+    // away and are culled, leaving the cut face and the lid.  The cut still
+    // comes first, as in the engine order (right, cut, bottom, lid).
+    assert_eq!(mesh.vertices.len(), 2 * 4);
+    assert_eq!(quad_tile(&mesh, 0), 7);
+    assert_eq!(quad_tile(&mesh, 1), 10);
+
+    // From the north-east the east wall faces the camera and precedes the cut:
+    // right, cut, lid (the south wall is culled from there).
+    renderer.camera.center_x = 130.0;
+    renderer.camera.center_y = 126.0;
+    let mesh_ne = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+    assert_eq!(mesh_ne.vertices.len(), 3 * 4);
+    assert_eq!(quad_tile(&mesh_ne, 0), 8);
+    assert_eq!(quad_tile(&mesh_ne, 1), 7);
+    assert_eq!(quad_tile(&mesh_ne, 2), 10);
 
     // The cut runs from the north-east corner to the south-west corner.
-    let cut = &mesh.vertices[4..8];
+    let cut = &mesh.vertices[0..4];
     assert!(
         cut.iter().any(|v| v.pos.x > 440.0 && v.pos.y < 310.0),
         "missing north-east end: {:?}",
@@ -730,17 +763,26 @@ fn triangular_diagonal_peak_has_two_walls_and_no_lid() {
         arrows: 0,
         slope_type: 49 << 2,
     });
-    let renderer = test_renderer();
+    let mut renderer = test_renderer();
     let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
 
-    // Two walls (east, south) and one triangle (west tile).  No lid.
-    assert_eq!(mesh.vertices.len(), 2 * 4 + 3);
-    assert_eq!(quad_tile(&mesh, 0), 8);
-    assert_eq!(quad_tile(&mesh, 1), 9);
-    assert_eq!(vertex_tile(&mesh, 8), 7);
+    // Default camera on the north-west corner: the east and south walls face
+    // away and are culled, leaving only the cut triangle (west tile).  No lid.
+    assert_eq!(mesh.vertices.len(), 3);
+    assert_eq!(vertex_tile(&mesh, 0), 7);
+
+    // From the south-east both walls face the camera and precede the cut:
+    // east, south, triangle.
+    renderer.camera.center_x = 131.0;
+    renderer.camera.center_y = 131.0;
+    let mesh_se = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+    assert_eq!(mesh_se.vertices.len(), 2 * 4 + 3);
+    assert_eq!(quad_tile(&mesh_se, 0), 8);
+    assert_eq!(quad_tile(&mesh_se, 1), 9);
+    assert_eq!(vertex_tile(&mesh_se, 8), 7);
 
     // Peak at the south-east corner, diagonal feet at SW and NE.
-    let tri = &mesh.vertices[8..11];
+    let tri = &mesh.vertices[0..3];
     assert!(tri.iter().any(|v| v.pos.x > 440.0 && v.pos.y > 340.0));
     assert!(tri.iter().any(|v| v.pos.x < 410.0 && v.pos.y > 340.0));
     assert!(tri.iter().any(|v| v.pos.x > 440.0 && v.pos.y < 310.0));
@@ -760,18 +802,30 @@ fn triangular_diagonal_chamfer_has_lid_triangle() {
         arrows: 0,
         slope_type: 51 << 2,
     });
-    let renderer = test_renderer();
+    let mut renderer = test_renderer();
     let mesh = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
 
-    // Engine order for 51: cut triangle, east wall, north wall, lid.
-    assert_eq!(mesh.vertices.len(), 3 * 4 + 3);
+    // Default camera on the north-west corner: the east wall faces away and
+    // is culled.  Engine order for 51 among the emitted faces: cut triangle,
+    // north wall, lid.
+    assert_eq!(mesh.vertices.len(), 2 * 4 + 3);
     assert_eq!(vertex_tile(&mesh, 0), 7);
-    assert_eq!(vertex_tile(&mesh, 3), 8);
-    assert_eq!(vertex_tile(&mesh, 7), 9);
-    assert_eq!(vertex_tile(&mesh, 11), 10);
+    assert_eq!(vertex_tile(&mesh, 3), 9);
+    assert_eq!(vertex_tile(&mesh, 7), 10);
+
+    // From the north-east both walls face the camera, in engine order:
+    // cut triangle, east wall, north wall, lid.
+    renderer.camera.center_x = 130.0;
+    renderer.camera.center_y = 126.0;
+    let mesh_ne = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
+    assert_eq!(mesh_ne.vertices.len(), 3 * 4 + 3);
+    assert_eq!(vertex_tile(&mesh_ne, 0), 7);
+    assert_eq!(vertex_tile(&mesh_ne, 3), 8);
+    assert_eq!(vertex_tile(&mesh_ne, 7), 9);
+    assert_eq!(vertex_tile(&mesh_ne, 11), 10);
 
     // Lid slots for 51 are NW, NE, SE, NW (the last is folded).
-    let lid = &mesh.vertices[11..15];
+    let lid = &mesh.vertices[7..11];
     assert!((lid[0].pos.x - 400.0).abs() < 1.0 && (lid[0].pos.y - 300.0).abs() < 1.0);
     assert!((lid[3].pos.x - lid[0].pos.x).abs() < 1e-3);
     assert!((lid[3].pos.y - lid[0].pos.y).abs() < 1e-3);
@@ -1035,8 +1089,10 @@ fn an_animated_tile_changes_the_mesh() {
     });
     let screen = screen_rect();
 
-    // The lid is the last quad of the block.
-    const LID: usize = 4 * 4;
+    // The lid is the last emitted quad of the block (the east and south
+    // walls are culled from the default camera on the north-west corner,
+    // leaving left, top, lid).
+    const LID: usize = 2 * 4;
     let before = renderer.build_mesh(&map, screen, egui::TextureId::default());
     let uv_before = before.vertices[LID].uv;
 
@@ -1069,8 +1125,10 @@ fn partial_block_faces_are_inset_and_cropped() {
 
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
     let mut renderer = bare_renderer();
-    renderer.camera.center_x = 128.5;
-    renderer.camera.center_y = 128.5;
+    // South-west of the block, so the west wall, the south wall and the lid
+    // face the camera; the east and north walls are culled.
+    renderer.camera.center_x = 126.5;
+    renderer.camera.center_y = 131.5;
 
     let partial = renderer.build_mesh(
         &single_block_map(block(0xDC | 3)), // partial top, field surface
@@ -1082,12 +1140,12 @@ fn partial_block_faces_are_inset_and_cropped() {
         screen,
         egui::TextureId::Managed(0),
     );
-    assert_eq!(partial.vertices.len(), 20, "five faces, four vertices each");
-    assert_eq!(full.vertices.len(), 20);
+    assert_eq!(partial.vertices.len(), 12, "left, bottom, lid: four vertices each");
+    assert_eq!(full.vertices.len(), 12);
 
-    // Quads are appended left, right, top, bottom, lid.
-    const BOTTOM: usize = 3 * 4;
-    const LID: usize = 4 * 4;
+    // Quads are appended left, bottom, lid from this viewpoint.
+    const BOTTOM: usize = 1 * 4;
+    const LID: usize = 2 * 4;
 
     // The partial block's south wall sits at y = 3/8 instead of y = 1, so
     // its base is 5/8 tile further north.  The tile size follows the
@@ -1184,4 +1242,61 @@ fn wil_diagonal_blocks_render() {
         // Must not panic while building the diagonal/triangular geometry.
         let _ = renderer.build_mesh(&map, screen_rect(), egui::TextureId::default());
     }
+}
+
+
+/// An animated pickup cycles through its frames: the frame changes only
+/// once the counter passes `frame_max` (`Object::UpdateAnimation_5257D0`),
+/// like the thrown objects of the combat code.
+#[test]
+fn animated_pickup_cycles_through_its_frames() {
+    let mut renderer = bare_renderer();
+    let mut object = test_script_object(200, 128.5, 128.5);
+    object.sprites = (0..3)
+        .map(|_| StySprite {
+            width: 4,
+            height: 4,
+            pixels: vec![255; 4 * 4 * 4],
+        })
+        .collect();
+    object.textures = vec![None, None, None];
+    object.frame_max = 4;
+    renderer.script_objects.push(object);
+
+    for _ in 0..4 {
+        renderer.update_script_object_anims();
+    }
+    assert_eq!(renderer.script_objects[0].frame, 0, "the first frame is still shown");
+
+    renderer.update_script_object_anims();
+    assert_eq!(renderer.script_objects[0].frame, 1, "the counter passed frame_max");
+
+    for _ in 0..10 {
+        renderer.update_script_object_anims();
+    }
+    assert_eq!(renderer.script_objects[0].frame, 0, "the cycle wraps");
+}
+
+/// The animated pickups of the style file decode to their eight frames:
+/// the machine gun (201) and the armour (231) spin through eight sprites,
+/// while the unnamed weapon 11 (211) has a single static sprite.
+#[test]
+fn wil_pickup_frames_decode() {
+    let renderer = test_renderer_with_sty();
+    let smg = renderer.code_object_sprites(201);
+    assert_eq!(smg.len(), 8, "the machine gun pickup has eight frames");
+    assert!(
+        smg.iter().all(|s| s.width > 0 && s.height > 0),
+        "every frame has a picture"
+    );
+    assert!(
+        smg.windows(2).any(|w| w[0].pixels != w[1].pixels),
+        "the frames differ: the pickup spins"
+    );
+
+    let armour = renderer.code_object_sprites(231);
+    assert_eq!(armour.len(), 8, "the armour pickup has eight frames");
+
+    let single = renderer.code_object_sprites(211);
+    assert_eq!(single.len(), 1, "weapon 11 has one static sprite");
 }
