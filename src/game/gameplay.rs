@@ -754,6 +754,9 @@ impl GameApp {
         let mut pickup_vocal: Option<&'static str> = None;
         // The GXT key of the name of that pickup, for the top centre.
         let mut pickup_text_key: Option<String> = None;
+        // The brief of this tick (a shop purchase and its kin), with its
+        // cost parameter, for the top centre.
+        let mut brief_text: Option<(String, i32)> = None;
         // The sounds of the sound objects of the level script: every object
         // has its own loop.
         let mut script_sounds = Vec::new();
@@ -867,6 +870,7 @@ impl GameApp {
                 vocal = renderer.take_pending_vocal();
                 pickup_vocal = renderer.take_pickup_vocal();
                 pickup_text_key = renderer.take_pickup_text_key();
+                brief_text = renderer.take_brief_text();
             }
         }
 
@@ -1015,6 +1019,21 @@ impl GameApp {
         if let Some(key) = &pickup_text_key {
             if let Some(text) = self.gxt.get(key) {
                 let text = text.to_string();
+                if let Some(renderer) = self.map_renderer.as_mut() {
+                    renderer.show_pickup_text(&text);
+                }
+            }
+        }
+        // The brief of the tick (`Hud_Brief::SetHudBriefWithCost`): its
+        // GXT text with the cost in its `%d`, shown at the top centre
+        // like the pickup names.
+        if let Some((key, cost)) = &brief_text {
+            if let Some(text) = self.gxt.get(key) {
+                let text = if *cost >= 0 {
+                    text.replace("%d", &cost.to_string())
+                } else {
+                    text.to_string()
+                };
                 if let Some(renderer) = self.map_renderer.as_mut() {
                     renderer.show_pickup_text(&text);
                 }

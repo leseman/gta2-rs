@@ -138,6 +138,22 @@ impl MapRenderer {
         self.pending_pickup_text.take()
     }
 
+    /// Queue a brief for the top centre of the screen (`Hud_Brief::
+    /// SetHudBriefWithCost_5D3F10`): the GXT key of the text and its cost
+    /// parameter (-1 for a brief without a cost).  The game resolves the
+    /// key, puts the cost in the `%d` of the text and shows it through
+    /// [`Self::show_pickup_text`] - the rebuild has no brief queue of its
+    /// own, so a brief overwrites a pickup name shown in the same tick
+    /// and is overwritten by the next one.
+    pub(in crate::renderer) fn queue_brief_text(&mut self, key: &str, cost: i32) {
+        self.pending_brief_text = Some((key.to_string(), cost));
+    }
+
+    /// The brief queued this tick, consumed once.
+    pub fn take_brief_text(&mut self) -> Option<(String, i32)> {
+        self.pending_brief_text.take()
+    }
+
     /// Show the name of a collected pickup for [`PICKUP_TEXT_TICKS`]
     /// logic ticks (`Hud_PickupText::ShowPickupText`).
     pub fn show_pickup_text(&mut self, text: &str) {

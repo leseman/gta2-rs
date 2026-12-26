@@ -50,6 +50,139 @@ fn car_weapon(
     renderer.parked_cars[0].car_weapons[slot]
 }
 
+/// The whole path through the player controls: buy the machine gun at
+/// the shop, cycle to it with the next-weapon button through
+/// `update_player`, and fire it with the attack button.  (Reported: the
+/// bought weapons never appeared and could not be used.)
+#[test]
+fn a_bought_car_weapon_can_be_selected_and_fired_with_the_controls() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(250, 30_000) else {
+        return; // The game data is not there.
+    };
+    renderer.screen_rect = ped_screen();
+    // Buy it by driving over the shop.
+    renderer.tick_world(&map, 0.05, true);
+    let weapon = car_weapon(&renderer, crate::weapons::WeaponType::CarSmg)
+        .expect("the machine gun was bought");
+    assert!(weapon.has_ammo(), "the bought weapon has ammo");
+    // Buying selects the weapon at once (`add_car_weapon` calls
+    // `SetWeapon`), and the brief of the purchase is queued.
+    assert_eq!(
+        renderer.selected_car_weapon,
+        Some(crate::weapons::WeaponType::CarSmg),
+        "the bought weapon is selected at once"
+    );
+    assert_eq!(
+        renderer.take_brief_text(),
+        Some(("bdone".to_string(), 25_000)),
+        "the brief of the purchase is queued"
+    );
+    // Cycling away and back through the controls works too.
+    renderer.update_player(
+        crate::renderer::PlayerInput {
+            next_weapon: true,
+            ..Default::default()
+        },
+        &map,
+        0.05,
+    );
+    assert_eq!(
+        renderer.selected_car_weapon, None,
+        "cycling on wraps to the empty hands"
+    );
+    renderer.update_player(
+        crate::renderer::PlayerInput {
+            prev_weapon: true,
+            ..Default::default()
+        },
+        &map,
+        0.05,
+    );
+    assert_eq!(
+        renderer.selected_car_weapon,
+        Some(crate::weapons::WeaponType::CarSmg),
+        "cycling back selects the car machine gun again"
+    );
+    // The attack button fires it: bullets leave the car and the ammo drops.
+    renderer.update_player(
+        crate::renderer::PlayerInput {
+            attack: true,
+            ..Default::default()
+        },
+        &map,
+        0.05,
+    );
+    for _ in 0..10 {
+        renderer.update_player(
+            crate::renderer::PlayerInput {
+                attack: true,
+                ..Default::default()
+            },
+            &map,
+            0.05,
+        );
+    }
+    assert!(
+        !renderer.bullets.is_empty(),
+        "the car machine gun fired bullets"
+    );
+    let weapon = car_weapon(&renderer, crate::weapons::WeaponType::CarSmg).expect("the weapon");
+    assert!(weapon.ammo() < 100, "firing spent ammo: {}", weapon.ammo());
+}
+
+/// A shop the player cannot afford answers with the brief "nspraya"
+/// and sells nothing (`Car::ShowCantAffordMessage_443AB0`).
+#[test]
+fn a_shop_answers_cant_afford_when_the_money_is_short() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(250, 1_000) else {
+        return; // The game data is not there.
+    };
+    renderer.tick_world(&map, 0.05, true);
+    assert!(
+        car_weapon(&renderer, crate::weapons::WeaponType::CarSmg).is_none(),
+        "nothing was bought"
+    );
+    assert_eq!(
+        renderer.take_brief_text(),
+        Some(("nspraya".to_string(), 25_000)),
+        "the cant-afford brief is queued with the cost"
+    );
+    assert_eq!(
+        renderer.player().expect("the player").score(),
+        1_000,
+        "the money was not taken"
+    );
+}
+
+/// A weapon that is full is not bought again: the brief "arig"
+/// (`Car::BuyCarWeapon_4438C0`).
+#[test]
+fn a_full_weapon_answers_already_rigged() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(250, 100_000) else {
+        return; // The game data is not there.
+    };
+    // Fill the machine gun to its capacity before the shop visit.
+    let slot = crate::weapons::WeaponType::CarSmg.index() as usize
+        - crate::weapons::WeaponType::CarBomb.index() as usize;
+    let mut weapon = crate::weapons::Weapon::new(crate::weapons::WeaponType::CarSmg);
+    weapon.add_ammo_capped(99);
+    renderer.parked_cars[0].car_weapons[slot] = Some(weapon);
+    renderer.tick_world(&map, 0.05, true);
+    assert_eq!(
+        renderer.take_brief_text(),
+        Some(("arig".to_string(), -1)),
+        "the already-rigged brief is queued"
+    );
+    assert_eq!(
+        renderer.player().expect("the player").score(),
+        100_000,
+        "the money was not taken"
+    );
+}
+
 /// Buying a car weapon charges its price and fills ten clips
 /// (`Car::BuyCarWeapon_4438C0`).
 #[test]
@@ -183,8 +316,7 @@ fn the_car_machine_gun_fires_from_the_car() {
         return;
     };
     renderer.tick_world(&map, 0.05, true);
-    // Select the machine gun and hold the attack button.
-    renderer.cycle_car_weapon(true);
+    // The bought machine gun is selected; hold the attack button.
     assert_eq!(
         renderer.selected_car_weapon,
         Some(crate::weapons::WeaponType::CarSmg),
@@ -211,7 +343,6 @@ fn a_dropped_mine_explodes_under_the_next_car() {
         return;
     };
     renderer.tick_world(&map, 0.05, true);
-    renderer.cycle_car_weapon(true);
     renderer.player_mut().expect("the player").attacking = true;
     renderer.tick_world(&map, 0.05, true);
     assert_eq!(renderer.dropped.len(), 1, "the mine was dropped");
@@ -243,7 +374,6 @@ fn a_dropped_oil_slick_spins_the_car_out() {
         return;
     };
     renderer.tick_world(&map, 0.05, true);
-    renderer.cycle_car_weapon(true);
     renderer.player_mut().expect("the player").attacking = true;
     renderer.tick_world(&map, 0.05, true);
     assert_eq!(renderer.dropped.len(), 1, "the oil was dropped");
@@ -280,7 +410,6 @@ fn the_car_bomb_is_a_timed_bomb() {
         return;
     };
     renderer.tick_world(&map, 0.05, true);
-    renderer.cycle_car_weapon(true);
     assert_eq!(
         renderer.selected_car_weapon,
         Some(crate::weapons::WeaponType::CarBomb)
@@ -324,8 +453,7 @@ fn the_car_bomb_keeps_ticking_after_the_driver_steps_out() {
         return;
     };
     renderer.tick_world(&map, 0.05, true);
-    renderer.cycle_car_weapon(true);
-    // Arm the bomb from the driver seat.
+    // Arm the bomb from the driver seat (it selected itself at the shop).
     renderer.player_mut().expect("the player").attacking = true;
     renderer.tick_world(&map, 0.05, true);
     assert!(renderer.parked_cars[0].bomb_armed, "the bomb is armed");
@@ -357,9 +485,8 @@ fn cycling_in_a_car_goes_through_its_car_weapons() {
         return;
     };
     renderer.tick_world(&map, 0.05, true);
-    // Only the machine gun was bought: cycle wraps through it and the
-    // empty hands.
-    renderer.cycle_car_weapon(true);
+    // Only the machine gun was bought (and selected at once): cycle
+    // wraps through it and the empty hands.
     assert_eq!(
         renderer.selected_car_weapon,
         Some(crate::weapons::WeaponType::CarSmg)

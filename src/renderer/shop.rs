@@ -13,16 +13,23 @@
 //! driver are cleared.
 //!
 //! The car weapons belong to the car (`WeaponManager::add_car_weapon`):
-//! they are fired from the car with the attack button while one of
-//! them is selected (`service_car_weapons`): the machine gun shoots
-//! from the front corners, the mines and the oil stain drop behind,
-//! the bomb is armed with one press and set off with the next.
+//! buying one selects it at once (`SetWeapon` in `add_car_weapon_5E3D50`),
+//! and the weapon buttons cycle the weapons the car carries
+//! (`Player::SelectNextOrPrevWeapon_5649D0`); the attack button fires the
+//! selected one (`service_car_weapons`): the machine gun shoots from the
+//! front corners, the mines and the oil stain drop behind, and the bomb
+//! is a timed bomb - one press attaches it and its fuse runs out.
 //!
-//! **Rebuild simplifications**: the brief texts of the engine
-//! ("sdone", "bdone", "nspraya"...) have no HUD system yet - the shop
-//! sounds of `sound_obj::PlayCarShopEventSound_413C50` (the samples
-//! 62..67) are the feedback; the crime of the machine gun fire does
-//! not add wanted points yet; the bomb beep while armed
+//! The shops answer with a brief at the top centre of the screen
+//! (`Hud_Brief::SetHudBriefWithCost`: "bdone" for a purchase, "sdone"
+//! and "cdone" for a respray and a plate change, "nspraya" when the
+//! money is short, "arig" when the weapon is full - shown through the
+//! pickup text channel of the rebuild) and with the shop sound of
+//! `sound_obj::PlayCarShopEventSound_413C50` (the samples 62..67).
+//!
+//! **Rebuild simplifications**: the briefs ride the pickup text channel
+//! (one slot, no priorities, no faces); the crime of the machine gun
+//! fire does not add wanted points yet; the bomb beep while armed
 //! (`sound_obj::HandleCarBombSound`) is not modelled; the free
 //! shopping of the engine after the kill frenzies
 //! (`CarManager::mDoFreeShopping`) does not exist.
@@ -164,11 +171,11 @@ impl MapRenderer {
     /// ten clips (the bomb: one), unless the weapon is already full.
     fn buy_car_weapon(&mut self, car_index: usize, kind: WeaponType) {
         let slot = car_weapon_slot(kind);
-        // A full weapon is not bought again (the brief "arig" of the
-        // engine; the rebuild has no briefs yet).
+        // A full weapon is not bought again (the brief "arig").
         if let Some(weapon) = self.parked_cars[car_index].car_weapons[slot] {
             if weapon.ammo() >= weapon.max_ammo_capacity() as u16 * crate::weapons::ROUNDS_PER_CLIP
             {
+                self.queue_brief_text("arig", -1);
                 return;
             }
         }
@@ -177,7 +184,8 @@ impl MapRenderer {
             return;
         };
         if !player.spend_score(cost) {
-            // Cannot afford it (the brief "nspraya" of the engine).
+            // Cannot afford it (the brief "nspraya" with the cost).
+            self.queue_brief_text("nspraya", cost as i32);
             return;
         }
         // `gWeapon_8->add_car_weapon(weapon_kind, ammo_capacity, car)`
@@ -186,6 +194,11 @@ impl MapRenderer {
         let entry = self.parked_cars[car_index].car_weapons[slot]
             .get_or_insert_with(|| Weapon::new(kind));
         entry.add_ammo_capped(clips);
+        // The brief of the purchase ("bdone" with the cost) and the
+        // weapon is selected at once (`add_car_weapon` calls
+        // `SetWeapon` on the driver player).
+        self.queue_brief_text("bdone", cost as i32);
+        self.selected_car_weapon = Some(kind);
         self.shop_sounds.push(shop_sound(kind));
     }
 
@@ -233,13 +246,18 @@ impl MapRenderer {
             return;
         };
         if !player.spend_score(COST_RESPRAY) {
-            // Cannot afford it (the brief "nspraya" of the engine).
+            // Cannot afford it (the brief "nspraya" with the cost).
+            self.queue_brief_text("nspraya", COST_RESPRAY as i32);
             return;
         }
+        // The brief of the service ("sdone" for the respray, "cdone"
+        // for the plates only, both with the cost).
         if remap != SHOP_PLATES {
+            self.queue_brief_text("sdone", COST_RESPRAY as i32);
             self.parked_cars[car_index].remap = remap;
             self.shop_sounds.push(67);
         } else {
+            self.queue_brief_text("cdone", COST_RESPRAY as i32);
             self.shop_sounds.push(66);
         }
         self.repair_car(car_index);

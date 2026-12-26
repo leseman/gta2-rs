@@ -698,6 +698,11 @@ pub struct MapRenderer {
     /// ShowPickupText`): the game resolves it in the GXT file and hands
     /// the string back with [`MapRenderer::show_pickup_text`].
     pub(in crate::renderer) pending_pickup_text: Option<String>,
+    /// The brief of this tick (`Hud_Brief::SetHudBriefWithCost`): its GXT
+    /// key and its cost parameter (-1 for a brief without a cost).  The
+    /// game resolves it in the GXT file, puts the cost in the text and
+    /// shows it through the pickup text channel of the rebuild.
+    pub(in crate::renderer) pending_brief_text: Option<(String, i32)>,
     /// The pickup text shown at the top centre of the screen
     /// (`Hud_PickupText::mStr`), and how many logic ticks it stays
     /// (`mTimer`, 90 ticks in the engine).
@@ -835,6 +840,7 @@ impl MapRenderer {
             pending_vocal: None,
             pending_pickup_vocal: None,
             pending_pickup_text: None,
+            pending_brief_text: None,
             pickup_text: String::new(),
             pickup_text_timer: 0,
             voice_cooldown_global: 0,
@@ -2954,6 +2960,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         pending_vocal: None,
         pending_pickup_vocal: None,
         pending_pickup_text: None,
+        pending_brief_text: None,
         pickup_text: String::new(),
         pickup_text_timer: 0,
         voice_cooldown_global: 0,

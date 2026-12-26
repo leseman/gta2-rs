@@ -612,6 +612,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         pending_vocal: None,
         pending_pickup_vocal: None,
         pending_pickup_text: None,
+        pending_brief_text: None,
         pickup_text: String::new(),
         pickup_text_timer: 0,
         voice_cooldown_global: 0,
