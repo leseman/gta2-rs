@@ -424,3 +424,74 @@ fn a_weaponless_gang_member_fights_with_his_fists() {
         "the weaponless member does not shoot"
     );
 }
+
+/// The cars of the traffic of a gang wear the icon of their gang
+/// (`Car::AttachGangIcon_440660` from
+/// `CarManager::SpawnCarOnRoadNetwork_444A70`): the picture of the object
+/// `arrow_colour + 286` attached to the centre of the car.
+#[test]
+fn the_cars_of_a_gang_wear_the_icon_of_their_gang() {
+    let mut map = road_map();
+    // The gang zone at the place of the player: the engine takes the gang
+    // of a traffic car at `mPlayer->get_gang_curr_location()`.
+    map.zones.push(crate::map::GmpZone {
+        zone_type: crate::map::GANG_ZONE_TYPE,
+        x: 96,
+        y: 112,
+        w: 16,
+        h: 16,
+        name: "yakuzagang".to_string(),
+    });
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(100.0, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.traffic_models.good = vec![13];
+    renderer.traffic_models.bad = vec![14];
+    renderer.traffic_models.average = vec![15];
+    let gang = yakuza();
+    let car_model = gang.car_model as u16;
+    let icon_model = gang.arrow_colour as u16 + 286;
+    renderer.set_gangs(Gangs::of_list(vec![gang]));
+    renderer.traffic_counter = 100;
+    // Every car of this zone is a car of the gang.
+    let zone = crate::map::ZoneInfo {
+        good_car_ratio: 0,
+        bad_car_ratio: 0,
+        police_car_ratio: 0,
+        gang_car_ratio: 1000,
+        ..Default::default()
+    };
+    assert!(renderer.spawn_traffic(&map, &zone));
+
+    let car = renderer.parked_cars.last().expect("the gang car");
+    assert_eq!(car.model, car_model);
+    let icon = car
+        .gang_icon
+        .as_ref()
+        .expect("the car of the gang wears its icon");
+    // The icon is the picture of the object `arrow_colour + 286` (the
+    // yakuza icon 288 for the arrow colour 2 of the yakuza).
+    let expected = renderer.code_object_sprites(icon_model);
+    assert!(!expected.is_empty(), "the icon object has sprites");
+    assert_eq!(icon.sprite.width, expected[0].width);
+    assert_eq!(icon.sprite.height, expected[0].height);
+    assert_eq!(icon.sprite.pixels, expected[0].pixels);
+}
+
+/// A car that is not of a gang wears no icon: the engine attaches the icon
+/// only to the car of the traffic of a gang.
+#[test]
+fn a_car_that_is_not_of_a_gang_wears_no_icon() {
+    let map = road_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(100.0, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.traffic_models.good = vec![13];
+    renderer.traffic_models.bad = vec![14];
+    renderer.traffic_models.average = vec![15];
+    renderer.traffic_counter = 100;
+    // No gang zone and no gang at the player: the car spawns without an icon.
+    assert!(renderer.spawn_traffic(&map, &crate::map::ZoneInfo::default()));
+    let car = renderer.parked_cars.last().expect("the traffic car");
+    assert!(car.gang_icon.is_none());
+}

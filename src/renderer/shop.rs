@@ -255,6 +255,9 @@ impl MapRenderer {
         if remap != SHOP_PLATES {
             self.queue_brief_text("sdone", COST_RESPRAY as i32);
             self.parked_cars[car_index].remap = remap;
+            // A respray takes the gang icon off the car
+            // (`Car::ResprayOrChangePlates_443AE0`: `ClearGangIconSprite`).
+            self.parked_cars[car_index].gang_icon = None;
             self.shop_sounds.push(67);
         } else {
             self.queue_brief_text("cdone", COST_RESPRAY as i32);

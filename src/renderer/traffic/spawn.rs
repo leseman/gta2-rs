@@ -841,6 +841,20 @@ impl MapRenderer {
             ),
         };
 
+        // The gang icon on the roof of the car of the gang
+        // (`Car::AttachGangIcon_440660`): the picture of the object
+        // `arrow_colour + 286` (`objects::kill_frenzy_icon_286` to
+        // `objects::russian_mafia_icon_293`), attached to the centre of the
+        // car and turned with it.
+        let gang_icon = gang_car
+            .map(|gang| gang.arrow_colour as u16 + 286)
+            .filter(|icon| (286..=293).contains(icon))
+            .and_then(|icon| self.code_object_sprites(icon).into_iter().next())
+            .map(|sprite| AttachedSprite {
+                sprite,
+                texture: None,
+            });
+
         // Decode the sprite of the car.
         let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
         let sprite_index = car_info
@@ -920,6 +934,7 @@ impl MapRenderer {
             bomb_armed: false,
             bomb_timer: 0,
             on_crane_hook: None,
+            gang_icon,
             // The car stands still when it appears: it has no speed yet.
             last_speed: 0.0,
         });

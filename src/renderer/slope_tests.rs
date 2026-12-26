@@ -83,6 +83,7 @@ fn ste_car(x: f32, y: f32, z: f32, rotation: f32) -> ParkedCarSprite {
         bomb_armed: false,
         bomb_timer: 0,
         on_crane_hook: None,
+        gang_icon: None,
         last_speed: 0.0,
     }
 }

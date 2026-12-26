@@ -607,7 +607,13 @@ pub(super) struct ParkedCarSprite {
     /// to the picture of the flatbed and turned by 180 degrees.  The cargo
     /// is not a trailer of its own: it has no physics and it does not
     /// follow the flatbed on its own.
-    pub(super) cargo: Option<CargoSprite>,
+    pub(super) cargo: Option<AttachedSprite>,
+    /// The gang icon on the roof of a gang car (`Car::AttachGangIcon_440660`):
+    /// the picture of the object `arrow_colour + 286` attached to the centre
+    /// of the car, turned with it.  A car of the traffic of a gang wears the
+    /// icon of its gang (`CarManager::SpawnCarOnRoadNetwork_444A70`); a
+    /// respray takes it off again (`Car::ResprayOrChangePlates` clears it).
+    pub(super) gang_icon: Option<AttachedSprite>,
     /// The car weapons bought for this car (`WeaponManager::
     /// add_car_weapon_4338E0`): the car bomb, the oil stain, the car
     /// mines and the car machine gun, in that order (their weapon
@@ -644,15 +650,13 @@ pub(super) struct ParkedCarSprite {
     pub(super) last_speed: f32,
 }
 
-/// The cargo that stands on a flatbed (`TRUKTRNS`).
-///
-/// The engine attaches the picture of the cargo to the picture of the
-/// flatbed (`Sprite::AttachSprite`, reG2 `Source/ScriptThread.cpp:540`),
-/// so the cargo is drawn at the place of the flatbed, turned by 180
-/// degrees.
+/// A picture the engine attaches to the picture of a car
+/// (`Sprite::AttachSprite`): the cargo that stands on a flatbed
+/// (`TRUKTRNS`, turned by 180 degrees) and the gang icon on the roof of a
+/// gang car (`Car::AttachGangIcon_440660`, at the centre of the car).
 #[derive(Clone)]
-pub(super) struct CargoSprite {
-    /// The picture of the cargo.
+pub(super) struct AttachedSprite {
+    /// The picture that is attached.
     pub(super) sprite: StySprite,
     /// The uploaded texture of the picture.
     pub(super) texture: Option<egui::TextureHandle>,

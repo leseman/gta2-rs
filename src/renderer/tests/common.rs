@@ -880,6 +880,7 @@ pub(super) fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSpr
         bomb_armed: false,
         bomb_timer: 0,
         on_crane_hook: None,
+        gang_icon: None,
         last_speed: 0.0,
     }
 }

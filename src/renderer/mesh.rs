@@ -734,6 +734,41 @@ impl MapRenderer {
                 rotation,
                 scale,
             );
+            // The gang icon on the roof of the car of a gang
+            // (`Car::AttachGangIcon_440660`): attached to the centre of the
+            // car and turned with it.
+            if let Some(icon) = car.gang_icon.as_mut() {
+                let width = icon.sprite.width as usize;
+                let height = icon.sprite.height as usize;
+                if width != 0 && height != 0 {
+                    if icon.texture.is_none() {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [width, height],
+                            &icon.sprite.pixels,
+                        );
+                        icon.texture = Some(ui.ctx().load_texture(
+                            "car_gang_icon",
+                            image,
+                            egui::TextureOptions::NEAREST,
+                        ));
+                    }
+                    if let Some(texture) = icon.texture.as_ref().map(|t| t.id()) {
+                        draw_flat_sprite(
+                            ui,
+                            screen,
+                            &camera,
+                            screen_scale,
+                            texture,
+                            &icon.sprite,
+                            x,
+                            y,
+                            z,
+                            rotation,
+                            1.0,
+                        );
+                    }
+                }
+            }
             // The cargo of a flatbed: its picture is attached to the
             // picture of the flatbed and turned by 180 degrees
             // (`ScriptThread::SCRCMD_CAR_DECSET_503BC0`).

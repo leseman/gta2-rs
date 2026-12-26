@@ -1019,6 +1019,7 @@ impl MapRenderer {
             bomb_armed: false,
             bomb_timer: 0,
             on_crane_hook: None,
+            gang_icon: None,
             last_speed: 0.0,
         });
     }
@@ -1577,6 +1578,7 @@ impl MapRenderer {
             bomb_armed: false,
             bomb_timer: 0,
             on_crane_hook: None,
+            gang_icon: None,
             last_speed: 0.0,
         });
         Some(self.parked_cars.len() - 1)

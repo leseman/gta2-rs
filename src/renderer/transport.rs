@@ -919,6 +919,7 @@ impl MapRenderer {
             bomb_armed: false,
             bomb_timer: 0,
             on_crane_hook: None,
+            gang_icon: None,
             last_speed: 0.0,
         });
         index
@@ -1790,6 +1791,7 @@ impl MapRenderer {
             bomb_armed: false,
             bomb_timer: 0,
             on_crane_hook: None,
+            gang_icon: None,
             last_speed: 0.0,
         });
         self.transport.bus = Bus {

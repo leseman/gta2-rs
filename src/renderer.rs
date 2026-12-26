@@ -1371,6 +1371,7 @@ impl MapRenderer {
             bomb_armed: false,
             bomb_timer: 0,
             on_crane_hook: None,
+            gang_icon: None,
             // The car stands still: it has no speed yet.
             last_speed: 0.0,
         })
@@ -1389,14 +1390,14 @@ impl MapRenderer {
     fn build_cargo(
         &self,
         car: &crate::scr::ScrCar,
-    ) -> Option<crate::renderer::traffic::CargoSprite> {
+    ) -> Option<crate::renderer::traffic::AttachedSprite> {
         let sprite_index = self.sty_file.car_sprite(car.trailer_id as u8)?;
         let sprite = self.sty_file.parse_sprite(
             &self.pal_data,
             sprite_index,
             crate::sty::SpritePalette::Own,
         )?;
-        Some(crate::renderer::traffic::CargoSprite {
+        Some(crate::renderer::traffic::AttachedSprite {
             sprite,
             texture: None,
         })
@@ -1506,6 +1507,7 @@ impl MapRenderer {
             bomb_armed: false,
             bomb_timer: 0,
             on_crane_hook: None,
+            gang_icon: None,
             last_speed: 0.0,
         });
     }
