@@ -918,6 +918,7 @@ impl MapRenderer {
             car_weapons: [None; 4],
             bomb_armed: false,
             bomb_timer: 0,
+            on_crane_hook: None,
             last_speed: 0.0,
         });
         index
@@ -1788,6 +1789,7 @@ impl MapRenderer {
             car_weapons: [None; 4],
             bomb_armed: false,
             bomb_timer: 0,
+            on_crane_hook: None,
             last_speed: 0.0,
         });
         self.transport.bus = Bus {

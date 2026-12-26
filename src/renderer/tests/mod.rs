@@ -25,6 +25,8 @@
 //! * `car_sounds.rs` - the other sounds of the cars: the starter motor, the
 //!   doors, the air brakes, the tyres and the noise of the traffic.
 //! * `combat.rs` - the weapons: the bullets and the power-ups.
+//! * `cranes.rs` - the cranes of the level scripts: the pick-up, the carry
+//!   and the drop of the cars, the conveyor belts and the power-ups.
 //! * `world.rs` - the world around the player: the water, the sea and the
 //!   ramps.
 //! * `traffic.rs` - the traffic: the spawner, the driving and the cap of
@@ -37,6 +39,7 @@ mod cars;
 mod combat;
 mod common;
 mod death;
+mod cranes;
 mod electric;
 mod gangs;
 mod horn;

@@ -626,6 +626,14 @@ pub(super) struct ParkedCarSprite {
     /// (`Object::mTimer` of the attached bomb, `mNextDefinitionTimer`
     /// 120 of the `car_bomb_132` template).
     pub(super) bomb_timer: u32,
+    /// The crane that carries this car (`Crane::mpSpriteOnHook`).
+    ///
+    /// A car on a hook is out of the world: the engine unlinks it from the
+    /// active list, deactivates it and frees its physics
+    /// (`Crane::HookPickupCar_47EF80`).  The rebuild keeps the car and flags
+    /// it: the car services skip it, and the crane places it at the hook
+    /// every tick (`Crane::UpdateCraneSprites`).
+    pub(super) on_crane_hook: Option<usize>,
     /// The speed of the car in the tick before (`SoundPosEntry::mLastSpeed`).
     ///
     /// The engine keeps the speed of every car of the world to know when a

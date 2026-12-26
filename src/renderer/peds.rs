@@ -1002,6 +1002,11 @@ fn nearest_thief_target(
         if player_car == Some(index) || car.damage.is_destroyed() {
             continue;
         }
+        // A car on a crane hook is out of the grid of the engine
+        // (`Crane::HookPickupCar_47EF80`): the thief does not see it.
+        if car.on_crane_hook.is_some() {
+            continue;
+        }
         if car_speed(car) >= THIEF_ENTER_SPEED {
             continue;
         }

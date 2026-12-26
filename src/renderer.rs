@@ -54,6 +54,7 @@ mod car_response;
 mod car_standing;
 mod car_sweep;
 mod combat;
+mod cranes;
 mod electric;
 mod gang_hud;
 mod hud;
@@ -540,6 +541,28 @@ pub struct MapRenderer {
     /// (`Player::mCurrWeaponIdx` on a car weapon): cycled with the
     /// weapon keys, fired with the attack button.
     pub(in crate::renderer) selected_car_weapon: Option<crate::weapons::WeaponType>,
+    /// The cranes of the level script (`CranePool`, reG2
+    /// `Source/Cranes.cpp`): they pick the cars up at their bases, swing them
+    /// to their targets and drop them - on the conveyor belts that stand
+    /// beside the targets.
+    pub(in crate::renderer) cranes: Vec<cranes::Crane>,
+    /// The conveyor belts of the level script (`objects::conveyor_139`):
+    /// they carry the cars along their direction.
+    pub(in crate::renderer) conveyors: Vec<cranes::Conveyor>,
+    /// The power-ups of the cranes (`SCR_DECLARE_CRANE_POWERUP`).
+    pub(in crate::renderer) crane_powerups: Vec<cranes::CranePowerupDef>,
+    /// The generators of the crane power-ups (`Generator`): dormant until a
+    /// car turns them on.
+    pub(in crate::renderer) crane_generators: Vec<cranes::CraneGenerator>,
+    /// The armed crane power-up triggers: a car that touches one turns its
+    /// generator on.
+    pub(in crate::renderer) crane_triggers: Vec<cranes::CraneTrigger>,
+    /// The car list of the crane power-ups (`DECLARE_CARLIST`): the nineteen
+    /// car models whose place in the list picks the power-up of the crane.
+    pub(in crate::renderer) car_list: Option<[u8; 19]>,
+    /// The logic tick of the cranes: the countdown of the car tags of the
+    /// cranes counts down on it.
+    pub(in crate::renderer) crane_tick: u32,
     /// The sound of the engine of the car of the player.
     ///
     /// The sound of the engine is a loop: it plays while the engine of the
@@ -888,6 +911,13 @@ impl MapRenderer {
             shop_sounds: Vec::new(),
             shop_touch: None,
             selected_car_weapon: None,
+            cranes: Vec::new(),
+            conveyors: Vec::new(),
+            crane_powerups: Vec::new(),
+            crane_generators: Vec::new(),
+            crane_triggers: Vec::new(),
+            car_list: None,
+            crane_tick: 0,
             engine_sound: None,
             horn_sound: None,
             siren_sound: None,
@@ -1316,6 +1346,7 @@ impl MapRenderer {
             car_weapons: [None; 4],
             bomb_armed: false,
             bomb_timer: 0,
+            on_crane_hook: None,
             // The car stands still: it has no speed yet.
             last_speed: 0.0,
         })
@@ -1450,6 +1481,7 @@ impl MapRenderer {
             car_weapons: [None; 4],
             bomb_armed: false,
             bomb_timer: 0,
+            on_crane_hook: None,
             last_speed: 0.0,
         });
     }
@@ -2521,6 +2553,11 @@ impl MapRenderer {
             // of the world, driven or not (`Car::Update` services
             // `mExploderTimer` of every car).
             self.service_car_bombs();
+            // The cranes of the level, their conveyor belts, the power-up
+            // triggers and the generators (`CranePool::CranesService` and
+            // `GeneratorPool::GeneratorsService`, serviced before the cars
+            // of the world).
+            self.service_cranes();
             self.service_dropped(gmp_map);
             // The truck of the player picks up a trailer that stands near
             // its hitch (`Car::TryHitchTrailer_442810`).
@@ -2867,6 +2904,13 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         shop_sounds: Vec::new(),
         shop_touch: None,
         selected_car_weapon: None,
+        cranes: Vec::new(),
+        conveyors: Vec::new(),
+        crane_powerups: Vec::new(),
+        crane_generators: Vec::new(),
+        crane_triggers: Vec::new(),
+        car_list: None,
+        crane_tick: 0,
         engine_sound: None,
         horn_sound: None,
         siren_sound: None,

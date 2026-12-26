@@ -656,6 +656,13 @@ pub(super) fn bare_renderer() -> MapRenderer {
         shop_sounds: Vec::new(),
         shop_touch: None,
         selected_car_weapon: None,
+        cranes: Vec::new(),
+        conveyors: Vec::new(),
+        crane_powerups: Vec::new(),
+        crane_generators: Vec::new(),
+        crane_triggers: Vec::new(),
+        car_list: None,
+        crane_tick: 0,
         engine_sound: None,
         horn_sound: None,
         siren_sound: None,
@@ -867,6 +874,7 @@ pub(super) fn test_car(x: f32, y: f32, half_w: f32, half_h: f32) -> ParkedCarSpr
         car_weapons: [None; 4],
         bomb_armed: false,
         bomb_timer: 0,
+        on_crane_hook: None,
         last_speed: 0.0,
     }
 }

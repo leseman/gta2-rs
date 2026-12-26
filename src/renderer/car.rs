@@ -1776,6 +1776,12 @@ pub(in crate::renderer) fn collision_at(
         if i == index {
             continue;
         }
+        // A car on a crane hook is out of the world: the engine unlinks it
+        // from the grid (`Crane::HookPickupCar_47EF80`), so it blocks
+        // nothing.
+        if other.on_crane_hook.is_some() {
+            continue;
+        }
         // Cars a full level apart are on different levels - the road of an
         // overpass above the railway below - and do not collide.  The
         // engine's collision boxes are 3D prisms: `Fix16_Rect` carries

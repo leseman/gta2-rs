@@ -52,6 +52,11 @@ impl MapRenderer {
                 // The AI of the traffic drives this car.
                 continue;
             }
+            if self.parked_cars[index].on_crane_hook.is_some() {
+                // The crane carries this car: its place is the place of the
+                // hook (`Crane::UpdateCraneSprites`), not the ground.
+                continue;
+            }
             if self.is_trailer_car(index) {
                 // The place of a trailer is the place of its cab
                 // (`Trailer::UpdateTrailerAlignment_407CE0`), so the

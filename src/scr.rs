@@ -107,6 +107,71 @@ pub const SCRCMD_SET_STATION: u16 = 285;
 /// `ScriptManager.hpp:323`: the opcode is 286.  The engine handles both
 /// opcodes with the one handler.
 pub const SCRCMD_SET_EMPTY_STATION: u16 = 286;
+/// `SCRCMD_CONVEYOR_DECSET1` / `SCRCMD_CONVEYOR_DECSET2` - a conveyor belt.
+///
+/// `ScriptManager.hpp:62` and `:63`: the opcodes are 26 and 27.  The two
+/// commands are the same command; `ScriptThread::
+/// SCRCMD_CONVEYOR_DECSET1_2_5043A0` turns the rectangle of the command into
+/// a touch point of the model `objects::conveyor_139` and gives it the
+/// speed of the belt.
+pub const SCRCMD_CONVEYOR_DECSET1: u16 = 26;
+pub const SCRCMD_CONVEYOR_DECSET2: u16 = 27;
+/// `SCRCMD_GENERATOR_DECSET1` to `SCRCMD_GENERATOR_DECSET4` - a generator.
+///
+/// `ScriptManager.hpp:65` to `:68`: the opcodes are 29 to 32.  The four
+/// commands are the same command; `ScriptThread::SCRCMD_GENERATOR_DECSET_
+/// 504420` creates the generator at the position of the command with the
+/// object model, the delay range and the ammo of it.
+pub const SCRCMD_GENERATOR_DECSET1: u16 = 29;
+pub const SCRCMD_GENERATOR_DECSET2: u16 = 30;
+pub const SCRCMD_GENERATOR_DECSET3: u16 = 31;
+pub const SCRCMD_GENERATOR_DECSET4: u16 = 32;
+/// `SCRCMD_CRANE_BASIC_DEC` - a crane with two targets.
+///
+/// `ScriptManager.hpp:73`: the opcode is 37.  `ScriptThread::
+/// SCRCMD_CRANE_5041C0` creates the crane at the position of the command and
+/// gives it the first target (`mTargetPos`, `mTargetRotation`) and the second
+/// target (`mSecondPos`, `mSecondRotation`).  No level script of the game
+/// uses it - the cranes of the levels are pairs of [`SCRCMD_CRANE_TARGET_DEC`]
+/// - but the engine handles it.
+pub const SCRCMD_CRANE_BASIC_DEC: u16 = 37;
+/// `SCRCMD_CRANE_TARGET_DEC` - a crane with one target.
+///
+/// `ScriptManager.hpp:74`: the opcode is 38.  `ScriptThread::
+/// SCRCMD_CRANE_5041C0` creates the crane at the position of the command;
+/// `mHomeCranetype` picks the target: 0 gives it as the first target (the
+/// crane picks up any car, `Crane::SetTarget1`), 1 as the second target (the
+/// crane picks up the cars with a crushed engine, `Crane::SetTarget2`).  The
+/// `mHomecrane` of the second declaration names the first one: the two cranes
+/// of a pair stand near each other and hand their cargo over
+/// (`Crane::SetHomeCrane`).
+pub const SCRCMD_CRANE_TARGET_DEC: u16 = 38;
+/// `SCRCMD_CRANE2TARGET_DEC` - a crane without a target.
+///
+/// `ScriptManager.hpp:75`: the opcode is 39.  `ScriptThread::
+/// SCRCMD_CRANE_5041C0` creates the crane but reads neither of its target
+/// fields - the two `if`s of the handler test the opcodes 38 and 37 only -
+/// so the crane stands still: it never picks a car up.  The level scripts
+/// place them as the scenery of a construction site; their target fields
+/// hold junk (the targets of `ste.scr` name positions off the map).
+pub const SCRCMD_CRANE2TARGET_DEC: u16 = 39;
+/// `SCRCMD_DECLARE_CARLIST` - the car list of the crane power-ups.
+///
+/// `ScriptManager.hpp:390`: the opcode is 353.  `ScriptThread::
+/// Handle_DECLARE_CARLIST_505750` points the car list of the script manager
+/// at the payload of the command: nineteen car models.  When a car touches an
+/// armed crane power-up trigger, the generator takes the type of the power-up
+/// from the place of the car model in this list
+/// (`ScriptManager::SetGeneratorTypeForCar_511A70`).
+pub const SCRCMD_DECLARE_CARLIST: u16 = 353;
+/// `SCRCMD_DO_CRANE_POWERUP` - the power-up of a crane.
+///
+/// `ScriptManager.hpp:477`: the opcode is 439.  `ScriptThread::
+/// Handle_DO_CRANE_POWERUP_5060D0` gives the crane the index of this command;
+/// when the crane releases a car it arms the trigger of the generator at the
+/// position of the command (`ScriptManager::AddCranePowerupTrigger_511B10`).
+/// The command runs in the level start chain, right before `LEVELSTART`.
+pub const SCRCMD_DO_CRANE_POWERUP: u16 = 439;
 
 /// The eight byte header every script command starts with
 /// (`SCR_CMD_HEADER`).
@@ -338,6 +403,138 @@ impl<'a> ScrCommand<'a> {
             wagon_count: (passenger + freight + boxcar).min(TRAIN_WAGON_SLOTS) as u8,
         })
     }
+
+    /// The crane this command declares (`SCR_CRANE_TARGET_DEC` and its
+    /// siblings).
+    ///
+    /// The layout is the one of `ScriptThread.hpp:283` (`SCR_CRANE_TARGET_DEC`
+    /// and `SCR_CRANE_BASIC_DEC` share it): the crane slot at 0x08 (the engine
+    /// fills it), the partner declaration at 0x0C, the position at 0x10, the
+    /// home rotation at 0x18, the target kind at 0x1A, the target at 0x1C and
+    /// 0x24; the basic declaration adds the second target at 0x26 and 0x28.
+    /// The `CRANE2TARGET_DEC` of the opcode 39 has the same layout, but the
+    /// engine never reads its target fields.
+    pub fn crane(&self) -> Option<ScrCrane> {
+        match self.kind() {
+            SCRCMD_CRANE_BASIC_DEC
+            | SCRCMD_CRANE_TARGET_DEC
+            | SCRCMD_CRANE2TARGET_DEC => {}
+            _ => return None,
+        }
+        let kind = self.kind();
+        // `mHomecrane` is the `u32` at 0x0C of the engine; the base pointer
+        // indices of the scripts fit in its low half.
+        let home_crane = self.u16_at(0x0C)?;
+        let target = if kind == SCRCMD_CRANE2TARGET_DEC {
+            // The handler of the engine reads the target fields of the
+            // opcode 39 not: the crane stays without a target.
+            None
+        } else {
+            Some(ScrCraneTarget {
+                x: self.fix16(0x1C)?,
+                y: self.fix16(0x20)?,
+                rotation_deg: self.u16_at(0x24)? as f32,
+                second: self.u16_at(0x1A)? == 1,
+            })
+        };
+        let second = if kind == SCRCMD_CRANE_BASIC_DEC {
+            Some(ScrCraneTarget {
+                x: self.fix16(0x28)?,
+                y: self.fix16(0x2C)?,
+                rotation_deg: self.u16_at(0x26)? as f32,
+                second: true,
+            })
+        } else {
+            None
+        };
+        Some(ScrCrane {
+            kind,
+            index: self.index,
+            x: self.fix16(0x10)?,
+            y: self.fix16(0x14)?,
+            home_rotation_deg: self.u16_at(0x18)? as f32,
+            // The engine walks the base pointers from 1 (`ExecOpCode_5061C0`),
+            // so the partner 0 names no declaration.
+            home_crane: (home_crane != 0).then_some(home_crane as usize),
+            target,
+            second,
+        })
+    }
+
+    /// The car list of the crane power-ups (`SCR_TWO_PARAMS` of the opcode
+    /// 353): the nineteen car models at 0x08.
+    pub fn car_list(&self) -> Option<[u8; 19]> {
+        if self.kind() != SCRCMD_DECLARE_CARLIST {
+            return None;
+        }
+        let mut models = [0u8; 19];
+        for (index, model) in models.iter_mut().enumerate() {
+            *model = *self.bytes.get(0x08 + index)?;
+        }
+        Some(models)
+    }
+
+    /// The power-up of a crane (`SCR_DECLARE_CRANE_POWERUP`): the crane by
+    /// its base pointer at 0x08, the generator by its base pointer at 0x0A
+    /// and the position of the trigger as three bytes at 0x0C.
+    pub fn crane_powerup(&self) -> Option<ScrCranePowerup> {
+        if self.kind() != SCRCMD_DO_CRANE_POWERUP {
+            return None;
+        }
+        Some(ScrCranePowerup {
+            crane: self.u16_at(0x08)? as usize,
+            generator: self.u16_at(0x0A)? as usize,
+            x: *self.bytes.get(0x0C)? as f32,
+            y: *self.bytes.get(0x0D)? as f32,
+            z: *self.bytes.get(0x0E)? as f32,
+        })
+    }
+
+    /// The conveyor belt this command places (`SCR_CONVEYOR`,
+    /// `ScriptThread.hpp:422`).
+    ///
+    /// The position of the rectangle sits at 0x0C, its size at 0x18 and the
+    /// speed of the belt as two signed bytes at 0x20 - the comment of the
+    /// engine that puts the speed at 0x18 contradicts the rectangle that
+    /// reaches to 0x20, and the level scripts put the speed bytes at 0x20.
+    pub fn conveyor(&self) -> Option<ScrConveyor> {
+        match self.kind() {
+            SCRCMD_CONVEYOR_DECSET1 | SCRCMD_CONVEYOR_DECSET2 => {}
+            _ => return None,
+        }
+        Some(ScrConveyor {
+            x: self.fix16(0x0C)?,
+            y: self.fix16(0x10)?,
+            z: self.fix16(0x14)?,
+            size_x: self.fix16(0x18)?,
+            size_y: self.fix16(0x1C)?,
+            speed_x: *self.bytes.get(0x20)? as i8,
+            speed_y: *self.bytes.get(0x21)? as i8,
+        })
+    }
+
+    /// The generator this command places (`SCR_GENERATOR`,
+    /// `ScriptThread.hpp:346`).
+    pub fn generator(&self) -> Option<ScrGenerator> {
+        match self.kind() {
+            SCRCMD_GENERATOR_DECSET1
+            | SCRCMD_GENERATOR_DECSET2
+            | SCRCMD_GENERATOR_DECSET3
+            | SCRCMD_GENERATOR_DECSET4 => {}
+            _ => return None,
+        }
+        Some(ScrGenerator {
+            index: self.index,
+            x: self.fix16(0x0C)?,
+            y: self.fix16(0x10)?,
+            z: self.fix16(0x14)?,
+            rotation_deg: self.u16_at(0x18)? as f32,
+            obj_id: self.u16_at(0x1A)?,
+            min_delay: self.u16_at(0x1C)?,
+            max_delay: self.u16_at(0x1E)?,
+            ammo: *self.bytes.get(0x20)?,
+        })
+    }
 }
 
 /// An object placed by a script command.
@@ -404,6 +601,115 @@ pub struct ScrSound {
     pub z: f32,
     /// `PLAY_INSTANT` instead of `PLAY_FOREVER`.
     pub instant: bool,
+}
+
+/// A crane the level script declares (`SCR_CRANE_TARGET_DEC` and its
+/// siblings).
+///
+/// `ScriptThread::SCRCMD_CRANE_5041C0` creates one crane per declaration, at
+/// the position of the command, with the home rotation of the command; the
+/// target fields depend on the opcode (see [`ScrCrane::target`]).  The
+/// `home_crane` of the command names the declaration of the partner crane of
+/// the pair: the engine links the two (`Crane::SetHomeCrane`) so that the two
+/// cranes do not swing at the same time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrCrane {
+    /// The opcode of the declaration (37, 38 or 39).
+    pub kind: u16,
+    /// The index of the base pointer the declaration sits at.
+    pub index: usize,
+    /// The position of the crane in tiles; the ground height comes from the
+    /// map.
+    pub x: f32,
+    pub y: f32,
+    /// The rotation the crane points at when it stands at home, in degrees
+    /// (`mHomeRotation`).
+    pub home_rotation_deg: f32,
+    /// The declaration of the partner crane of the pair, by its base pointer
+    /// index (`mHomecrane`); `None` for a crane without a partner.
+    pub home_crane: Option<usize>,
+    /// The target of the declaration: the first target of a
+    /// [`SCRCMD_CRANE_TARGET_DEC`] with `mHomeCranetype` 0, the second target
+    /// with `mHomeCranetype` 1, and the first target of a
+    /// [`SCRCMD_CRANE_BASIC_DEC`].
+    pub target: Option<ScrCraneTarget>,
+    /// The second target of a [`SCRCMD_CRANE_BASIC_DEC`] (`mSecondPos`,
+    /// `mSecondRotation`).
+    pub second: Option<ScrCraneTarget>,
+}
+
+/// The drop target of a crane (`Crane::SetTarget1` / `SetTarget2`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrCraneTarget {
+    /// The position the hook carries the car to, in tiles.
+    pub x: f32,
+    pub y: f32,
+    /// The rotation the hooked car keeps at the drop, in degrees.
+    pub rotation_deg: f32,
+    /// Whether this is the second target (`mHomeCranetype` 1).
+    pub second: bool,
+}
+
+/// The power-up of a crane (`SCR_DECLARE_CRANE_POWERUP`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrCranePowerup {
+    /// The base pointer index of the declaration of the crane.
+    pub crane: usize,
+    /// The base pointer index of the declaration of the generator.
+    pub generator: usize,
+    /// The position the trigger arms at, in tiles; the engine adds a half
+    /// tile to the x and the y when it arms the trigger
+    /// (`ScriptManager::AddCranePowerupTrigger_511B10`).
+    pub x: f32,
+    pub y: f32,
+    /// The height of the trigger in tiles.
+    pub z: f32,
+}
+
+/// A conveyor belt the level script places (`SCR_CONVEYOR`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrConveyor {
+    /// The centre of the belt in tiles; a height of 255.0 snaps to the
+    /// ground.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// The size of the belt in tiles.
+    pub size_x: f32,
+    pub size_y: f32,
+    /// The direction of the belt: one step per axis, -1, 0 or 1
+    /// (`mSpeed`, the `s8` the engine packs into the nibbles of the touch
+    /// point, `Object::SetConveyorSpeed_529030`).
+    pub speed_x: i8,
+    pub speed_y: i8,
+}
+
+/// A generator the level script places (`SCR_GENERATOR`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrGenerator {
+    /// The index of the base pointer the declaration sits at; the crane
+    /// power-ups name their generator by it.
+    pub index: usize,
+    /// The position the generator spawns at in tiles; a height of 255.0
+    /// snaps to the ground.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// The rotation of the spawned object in degrees.
+    pub rotation_deg: f32,
+    /// The model of the object the generator spawns (`mObjId`) - a car model
+    /// for the car generators, a pickup model for the weapon and power-up
+    /// generators.
+    pub obj_id: u16,
+    /// The delay range of the spawns in ticks (`mMindelay`, `mMaxdelay`);
+    /// the engine divides both by four when the script is loaded
+    /// (`GeneratorPool::FinalizeAfterScriptLoad_4C1CD0`) and rolls the cycle
+    /// from them (`Generator::next_cycle_4C1AB0`).
+    pub min_delay: u16,
+    pub max_delay: u16,
+    /// The ammo of the spawned pickup (`mAmmo`); 0 leaves the pickup at its
+    /// default ammo.
+    pub ammo: u8,
 }
 
 /// The number of values of a zone info (`SCR_MAP_ZONE_SET`).
@@ -716,6 +1022,53 @@ impl<'a> ScrFile<'a> {
             .iter()
             .filter(|command| command.kind() == SCRCMD_GIVE_CAR_ALARM)
             .filter_map(|command| command.u16_at(0x08).map(|index| index as usize))
+            .collect()
+    }
+
+    /// The cranes the script declares.
+    ///
+    /// `ScriptThread::ExecOpCode_5061C0` creates one crane per declaration
+    /// while it reads the base pointers, in the order of them - the crane of
+    /// the first declaration is the crane 0 of the pool of the engine
+    /// (`CranePool::NewCrane_480EC0`).  The base pointer 0 is skipped, like
+    /// the engine skips it (the loop of `ExecOpCode` starts at 1).
+    pub fn cranes(&self) -> Vec<ScrCrane> {
+        self.commands()
+            .iter()
+            .filter(|command| command.index != 0)
+            .filter_map(|command| command.crane())
+            .collect()
+    }
+
+    /// The car list of the crane power-ups (`DECLARE_CARLIST`), if the level
+    /// has one.
+    pub fn car_list(&self) -> Option<[u8; 19]> {
+        self.commands()
+            .iter()
+            .find_map(|command| command.car_list())
+    }
+
+    /// The power-ups of the cranes (`DO_CRANE_POWERUP`).
+    pub fn crane_powerups(&self) -> Vec<ScrCranePowerup> {
+        self.commands()
+            .iter()
+            .filter_map(|command| command.crane_powerup())
+            .collect()
+    }
+
+    /// The conveyor belts the script places.
+    pub fn conveyors(&self) -> Vec<ScrConveyor> {
+        self.commands()
+            .iter()
+            .filter_map(|command| command.conveyor())
+            .collect()
+    }
+
+    /// The generators the script places.
+    pub fn generators(&self) -> Vec<ScrGenerator> {
+        self.commands()
+            .iter()
+            .filter_map(|command| command.generator())
             .collect()
     }
 
@@ -1044,5 +1397,134 @@ mod tests {
             cars.len() > alarmed,
             "most of the cars of bil.scr have no alarm"
         );
+    }
+
+    /// The level scripts declare their cranes (`CRANE_TARGET_DEC` and
+    /// `CRANE2TARGET_DEC`).
+    #[test]
+    fn the_level_scripts_declare_their_cranes() {
+        // (script, target declarations, crane2target declarations)
+        let cases = [
+            ("wil", 4usize, 0usize),
+            ("ste", 7, 3),
+            ("bil", 7, 1),
+        ];
+        for (name, targets, inert) in cases {
+            let data = std::fs::read(base().join(format!("{name}.scr"))).unwrap();
+            let scr = ScrFile::parse(&data).unwrap();
+            let cranes = scr.cranes();
+            assert_eq!(
+                cranes.iter().filter(|c| c.kind == SCRCMD_CRANE_TARGET_DEC).count(),
+                targets,
+                "{name}: target declarations"
+            );
+            assert_eq!(
+                cranes
+                    .iter()
+                    .filter(|c| c.kind == SCRCMD_CRANE2TARGET_DEC)
+                    .count(),
+                inert,
+                "{name}: inert declarations"
+            );
+            for crane in &cranes {
+                assert!(
+                    (0.0..256.0).contains(&crane.x) && (0.0..256.0).contains(&crane.y),
+                    "{name}: the crane is off the map: {crane:?}"
+                );
+                assert!(
+                    crane.home_rotation_deg <= 360.0,
+                    "{name}: the home rotation is in degrees: {crane:?}"
+                );
+                if crane.kind == SCRCMD_CRANE2TARGET_DEC {
+                    // The engine reads the target fields of the inert
+                    // declaration not (the handler tests the opcodes 38 and
+                    // 37 only), so the rebuild drops them as well.
+                    assert!(crane.target.is_none(), "{name}: {crane:?}");
+                }
+            }
+        }
+    }
+
+    /// The cranes of a pair: the first declaration carries the first target,
+    /// the second one the second target and names its partner.
+    #[test]
+    fn the_cranes_of_a_level_pair_their_declarations() {
+        let data = std::fs::read(base().join("wil.scr")).unwrap();
+        let scr = ScrFile::parse(&data).unwrap();
+        let cranes = scr.cranes();
+        let first = cranes.iter().find(|c| c.index == 53).expect("wil bp[53]");
+        assert_eq!(first.x, 174.5);
+        assert_eq!(first.y, 11.5);
+        assert_eq!(first.home_rotation_deg, 270.0);
+        let target = first.target.expect("the first target");
+        assert!(!target.second);
+        assert_eq!((target.x, target.y), (176.5, 9.5));
+        assert_eq!(target.rotation_deg, 180.0);
+        assert_eq!(first.home_crane, None);
+
+        let second = cranes.iter().find(|c| c.index == 54).expect("wil bp[54]");
+        assert_eq!((second.x, second.y), (178.5, 7.5));
+        assert_eq!(second.home_crane, Some(53), "the partner is bp[53]");
+        let target = second.target.expect("the second target");
+        assert!(target.second);
+        assert_eq!((target.x, target.y), (181.5, 7.5));
+        assert_eq!(target.rotation_deg, 270.0);
+    }
+
+    /// The crane power-ups name their crane and their generator by the index
+    /// of their declarations, and the car list of the level holds the nineteen
+    /// car models of the power-up mapping.
+    #[test]
+    fn the_crane_powerups_and_the_car_list_parse() {
+        let data = std::fs::read(base().join("wil.scr")).unwrap();
+        let scr = ScrFile::parse(&data).unwrap();
+        let powerups = scr.crane_powerups();
+        assert_eq!(powerups.len(), 2, "wil: two crane power-ups");
+        let powerup = &powerups[0];
+        assert_eq!(powerup.crane, 54, "the power-up of the second crane");
+        assert_eq!(powerup.generator, 60);
+        assert_eq!((powerup.x, powerup.y, powerup.z), (181.0, 12.0, 3.0));
+
+        let list = scr.car_list().expect("wil: the car list");
+        assert_eq!(
+            list,
+            [8, 37, 37, 18, 18, 18, 18, 5, 70, 36, 0, 2, 12, 50, 56, 42, 13, 1, 29]
+        );
+
+        // The generator the power-up names is a declaration of the script.
+        let generators = scr.generators();
+        assert!(
+            generators.iter().any(|g| g.index == 60),
+            "the generator of the power-up is declared"
+        );
+        let generator = generators.iter().find(|g| g.index == 60).unwrap();
+        assert_eq!(generator.obj_id, 3);
+        assert_eq!((generator.min_delay, generator.max_delay), (40, 160));
+    }
+
+    /// The conveyor belts of the levels: the ste belt beside the crane of
+    /// bp[438] is one tile wide, thirteen tiles long and carries the cars to
+    /// the south.
+    #[test]
+    fn the_conveyor_belts_parse() {
+        let data = std::fs::read(base().join("ste.scr")).unwrap();
+        let scr = ScrFile::parse(&data).unwrap();
+        let conveyors = scr.conveyors();
+        assert_eq!(conveyors.len(), 6, "ste: six belts");
+        let belt = conveyors.iter().find(|c| c.x == 9.5 && c.y == 77.5).expect("the belt");
+        assert_eq!((belt.size_x, belt.size_y), (1.0, 13.0));
+        assert_eq!((belt.speed_x, belt.speed_y), (0, 1));
+        assert_eq!(belt.z, 3.0);
+        // Every belt of the level sits on the map and moves in one step.
+        for belt in &conveyors {
+            assert!(
+                (0.0..256.0).contains(&belt.x) && (0.0..256.0).contains(&belt.y),
+                "the belt is off the map: {belt:?}"
+            );
+            assert!(
+                belt.speed_x.abs() <= 1 && belt.speed_y.abs() <= 1,
+                "the belt moves in one step per axis: {belt:?}"
+            );
+        }
     }
 }

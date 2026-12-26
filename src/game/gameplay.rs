@@ -225,6 +225,24 @@ pub(super) fn load_map(
             )
         })
         .unwrap_or_default();
+    // The cranes of the level (`CRANE_TARGET_DEC` / `CRANE2TARGET_DEC`),
+    // their conveyor belts (`CONVEYOR_DECSET`), the generators
+    // (`GENERATOR_DECSET`), the power-ups of the cranes
+    // (`DO_CRANE_POWERUP`) and the car list of the power-ups
+    // (`DECLARE_CARLIST`).
+    let (crane_decls, car_list, crane_powerups, crane_generators, conveyor_decls) = scr_data
+        .as_deref()
+        .and_then(ScrFile::parse)
+        .map(|scr| {
+            (
+                scr.cranes(),
+                scr.car_list(),
+                scr.crane_powerups(),
+                scr.generators(),
+                scr.conveyors(),
+            )
+        })
+        .unwrap_or_default();
     let gangs = crate::gangs::Gangs::of_level(&gmp_map.zones, &gang_infos, &string_names);
     // The zones of the traffic lights and of the bus stops of the map.
     let light_zones: Vec<crate::map::GmpZone> = gmp_map
@@ -348,6 +366,17 @@ pub(super) fn load_map(
     // objects that sit on the ground (`SpawnMapObjects_4DFB90`).
     renderer.set_map_objects(&gmp_map.map_objects);
     renderer.set_script_objects(&script_objects, &gmp_map);
+    // The cranes of the level, their conveyor belts, the generators and the
+    // power-ups (`CranePool::NewCrane` and the generator declarations of
+    // `ScriptThread::ExecOpCode_5061C0`).
+    renderer.set_cranes(
+        &crane_decls,
+        car_list,
+        &crane_powerups,
+        &crane_generators,
+        &conveyor_decls,
+        &gmp_map,
+    );
     renderer.set_parked_cars(&parked_cars, &gmp_map);
     renderer.set_script_sounds(&script_sounds);
     renderer.set_gangs(gangs);
