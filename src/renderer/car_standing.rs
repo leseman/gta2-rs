@@ -33,6 +33,14 @@ use super::car::{
 use super::car_sweep::move_and_collide;
 use super::MapRenderer;
 
+/// The speed under which a car on the water drowns
+/// (`CarPhysics::IsDrowning`, reG2 `Source/CarPhysics.hpp:313`:
+/// `kDrowningMaxSpeed` is 0.05).
+const DROWNING_MAX_SPEED: f32 = 0.05;
+/// How far a drowning car sinks and shrinks per logic tick: a sixty-fourth
+/// of a tile, the step of the crane hook and the conveyor.
+const SINK_STEP: f32 = 1.0 / 64.0;
+
 impl MapRenderer {
     /// The cars that nobody drives are simulated (`Car::ServicePhysics_442190`).
     ///
@@ -74,6 +82,48 @@ impl MapRenderer {
                 // impact and `move_train` then snaps it (and any passenger)
                 // onto whatever track it has wandered onto.
                 continue;
+            }
+            // A car that stands in the water drowns (`Car::ManageDrowning`:
+            // `CarPhysics::IsDrowning` - on the water and barely moving -
+            // then `Car::DestroyWhileSinking`: the car stops, its picture
+            // shrinks away and it is gone).  The rebuild checks the centre
+            // of the car for the water and sinks it while it shrinks; a car
+            // under water neither collides nor is drawn.  The cars of the
+            // player and of the traffic are serviced elsewhere (the player
+            // car in `drive_player_car`, the traffic cars by their AI) and
+            // are not sunk here.
+            {
+                let (cx, cy, cz, speed, has_trailer) = {
+                    let car = &self.parked_cars[index];
+                    (
+                        car.x,
+                        car.y,
+                        car.z,
+                        car.physics.as_ref().map_or(0.0, |p| p.speed()),
+                        car.trailer_link.is_some(),
+                    )
+                };
+                // The water probe at the surface starts the sinking; while
+                // the car sinks below the surface the probe one level up
+                // keeps it identified as a car in the water.
+                if !has_trailer
+                    && speed <= DROWNING_MAX_SPEED
+                    && (self.is_water(map, cx, cy, cz) || self.is_water(map, cx, cy, cz + 1.0))
+                {
+                    let car = &mut self.parked_cars[index];
+                    car.z -= SINK_STEP;
+                    car.scale = (car.scale - SINK_STEP).max(0.0);
+                    if let Some(physics) = car.physics.as_mut() {
+                        physics.z = car.z;
+                    }
+                    if car.scale <= 0.0 {
+                        // Gone under: no physics, no picture, far below the
+                        // collision of every other car.
+                        car.z = -100.0;
+                        car.physics = None;
+                    }
+                    continue;
+                }
             }
             let Some(mut physics) = self.parked_cars[index].physics.take() else {
                 // The car has no physics: the game has no handling for its

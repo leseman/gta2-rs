@@ -56,8 +56,11 @@
 //! * The drop-position probe checks the cars only (the engine also checks
 //!   the movement region of the probe sprite).
 //! * The crane sound (`SoundObjectTypeEnum::Crane_15C_8`) is not played.
-//! * The `ENABLE_CRANE` (248) and `DISABLE_CRANE` (249) commands of the
-//!   mission logic are not wired; the cranes of the levels stay enabled.
+//! * The `ENABLE_CRANE` (248) and `DISABLE_CRANE` (249) commands throw only
+//!   in the level start block, which the rebuild reads: the cranes the
+//!   scripts disable there (the one at (197.5, 245.5) of `ste`) stay out of
+//!   the free play.  A switch inside a mission thread waits for the mission
+//!   logic of the rebuild.
 //! * The power-up models: the engine's table (`kDecidePowerupGenTypes`, the
 //!   same in the CD and the freeware executable) names the models 65..73 and
 //!   94..103, which have no object definition in the game data - spawning
@@ -383,6 +386,7 @@ impl MapRenderer {
     /// the base pointers, in the order of them; the power-ups name their
     /// crane and their generator by the index of their declarations, which
     /// resolves here to the places of the pools.
+    #[allow(clippy::too_many_arguments)]
     pub fn set_cranes(
         &mut self,
         cranes: &[ScrCrane],
@@ -390,6 +394,7 @@ impl MapRenderer {
         powerups: &[ScrCranePowerup],
         generators: &[ScrGenerator],
         conveyors: &[ScrConveyor],
+        switches: &[(usize, bool)],
         gmp_map: &GmpMap,
     ) {
         self.cranes.clear();
@@ -515,6 +520,16 @@ impl MapRenderer {
             });
         }
 
+        // The switches of the level start block (`ENABLE_CRANE` /
+        // `DISABLE_CRANE`, `ScriptThread::SCRCMD_ENABLE_DISABLE_CRANE_`):
+        // the last switch of a crane wins, like the thread of the engine
+        // throwing them in the order of the chain.
+        for &(bp, enabled) in switches {
+            if let Some((_, crane)) = crane_by_bp.iter().find(|(b, _)| *b == bp) {
+                self.cranes[*crane].disabled = !enabled;
+            }
+        }
+
         // The power-ups: the crane and the generator by their declaration.
         for powerup in powerups {
             let Some((_, crane)) = crane_by_bp.iter().find(|(bp, _)| *bp == powerup.crane) else {
@@ -602,6 +617,11 @@ impl MapRenderer {
         if !gated {
             self.update_crane_tick(index);
         }
+        // The car on the hook is placed even while the crane waits for its
+        // partner (`Crane::Service`: `UpdateOnCraneHook` runs outside the
+        // gate) - otherwise the car would hang frozen where the hook left
+        // it while the partner swings.
+        self.update_hooked_car(index);
     }
 
     /// The targets of the crane (`Crane::UpdateCraneTargets_47F4C0`).
@@ -662,6 +682,11 @@ impl MapRenderer {
             return false;
         };
         if car.damage.is_destroyed() || car.is_wreck {
+            return false;
+        }
+        // A car another crane carries is gone from the grid of the engine:
+        // it is not a target any more.
+        if car.on_crane_hook.is_some() {
             return false;
         }
         // The car stands still at the place and the rotation of the snapshot.
@@ -749,7 +774,18 @@ impl MapRenderer {
             return;
         };
         let car_index = pickup.car;
-        if self.parked_cars.get(car_index).is_none() {
+        let Some(car) = self.parked_cars.get(car_index) else {
+            return;
+        };
+        // One car on the hook at a time, owned by one crane: the cranes of
+        // a pair stand close enough that their bases overlap, and a car
+        // that flickers in and out of the pickup validity could otherwise
+        // be hooked twice - the second hook overwrites the first and the
+        // first car stays in the air with nobody placing it.  The engine
+        // unlinks the car from the grid at the first hook, so the second
+        // crane's touch never fires for it.
+        if self.cranes[index].hooked.is_some() || car.on_crane_hook.is_some() {
+            self.cranes[index].return_delay = RETURN_DELAY;
             return;
         }
         // The car leaves the world for the hook: the engine unlinks it from
@@ -807,9 +843,12 @@ impl MapRenderer {
         let job = self.cranes[index].hook_job;
         // The car goes back into the world: the engine re-binds its physics
         // (`SetupCarPhysicsAndSpriteBindingWithTrailer`) and resets its
-        // despawn status.
+        // despawn status.  Only this crane's claim is cleared: a drop must
+        // never unflag a car another crane carries.
         if let Some(car) = self.parked_cars.get_mut(car_index) {
-            car.on_crane_hook = None;
+            if car.on_crane_hook == Some(index) {
+                car.on_crane_hook = None;
+            }
             if let Some(physics) = car.physics.as_mut() {
                 physics.linvel = (0.0, 0.0);
                 physics.ang_vel = 0.0;
@@ -907,6 +946,13 @@ impl MapRenderer {
             self.cranes[index].hooked = None;
             return;
         };
+        // The car is flagged by this crane or it is not ours any more: a
+        // crane that lost its car stops placing it instead of fighting the
+        // crane that owns it (or stranding it where it last hung).
+        if car.on_crane_hook != Some(index) {
+            self.cranes[index].hooked = None;
+            return;
+        }
         car.x = hx + ox;
         car.y = hy + oy;
         car.z = self.cranes[index].ground_z - self.cranes[index].hook_depth;

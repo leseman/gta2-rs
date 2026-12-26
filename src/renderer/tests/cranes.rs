@@ -4,6 +4,123 @@ use super::common::*;
 use crate::renderer::*;
 use crate::scr::{ScrConveyor, ScrCrane, ScrCranePowerup, ScrCraneTarget, ScrGenerator};
 
+/// Two cranes of a pair whose bases overlap must never hook the same car
+/// at once: the engine unlinks the car from the grid when the first crane
+/// hooks it (`Crane::HookPickupCar_47EF80`), so the second crane's target
+/// goes invalid and it stays away.  (Reported from the ste pair at
+/// (191.5, 228.5) / (195.5, 224.5): the car stayed in the air while the
+/// crane carried another one.)
+#[test]
+fn two_cranes_of_a_pair_do_not_hook_the_same_car() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    // The ste geometry, scaled to the test map: the mode 1 crane at
+    // (128.5, 128.5), its crushed-car partner at (132.5, 124.5) naming it
+    // home.  The crushed car stands in the overlap of the two bases, nearer
+    // to the partner: both cranes target it, the partner hooks it first.
+    let mut first = crane_decl(0, 128.5, 128.5, 0.0, Some((130.5, 126.5, 90.0, false)));
+    let mut second = crane_decl(1, 132.5, 124.5, 270.0, Some((132.5, 121.5, 270.0, true)));
+    second.home_crane = Some(0);
+    first.index = 0;
+    renderer.set_cranes(&[first, second], None, &[], &[], &[], &[], &map);
+    let mut car = test_car(130.5, 125.5, 0.25, 0.5);
+    car.engine_status = crate::cars::engine::EngineStatus::Crushed;
+    renderer.parked_cars.push(car);
+    // A driving car passes the bases: a car with a driver is never hooked.
+    let mut driven = test_car(129.5, 130.5, 0.25, 0.5);
+    driven.traffic = Some(crate::renderer::traffic::TrafficState::new(
+        crate::renderer::traffic::arrows::ROAD_DOWN,
+        2.0,
+        0.0,
+    ));
+    driven.kind = CarKind::Recycled;
+    renderer.parked_cars.push(driven);
+
+    for _ in 0..TICKS {
+        renderer.tick_world(&map, 0.05, true);
+        for (index, crane) in renderer.cranes.iter().enumerate() {
+            if let Some(car_index) = crane.hooked {
+                assert_eq!(
+                    renderer.parked_cars[car_index].on_crane_hook,
+                    Some(index),
+                    "the car on the hook of crane {index} is flagged by it"
+                );
+            }
+        }
+        let hooked: Vec<usize> = renderer
+            .cranes
+            .iter()
+            .filter_map(|crane| crane.hooked)
+            .collect();
+        assert!(
+            hooked.len() == hooked.iter().collect::<std::collections::HashSet<_>>().len(),
+            "no car is hooked by two cranes at once: {hooked:?}"
+        );
+        assert_eq!(
+            renderer.parked_cars[1].on_crane_hook, None,
+            "the driven car is never hooked"
+        );
+    }
+    // The crushed car ends the carry at one of the targets, on the ground,
+    // with no crane still claiming it.
+    let car = &renderer.parked_cars[0];
+    assert_eq!(car.on_crane_hook, None, "no crane claims the car");
+    assert!(
+        renderer.cranes.iter().all(|crane| crane.hooked.is_none()),
+        "no crane carries a car at the end"
+    );
+    assert!(
+        (car.z - 2.0).abs() < 0.01,
+        "the car stands on the ground: z = {}",
+        car.z
+    );
+    let at_first = (car.x - 130.5).abs() < 0.05 && (car.y - 126.5).abs() < 0.05;
+    let at_second = (car.x - 132.5).abs() < 0.05 && (car.y - 121.5).abs() < 0.05;
+    assert!(
+        at_first || at_second,
+        "the car stands at a crane target: ({}, {})",
+        car.x,
+        car.y
+    );
+}
+
+/// A car that stands in the water and does not move sinks and goes under
+/// (`Car::ManageDrowning_43E560` -> `DestroyWhileSinking_43DD60`): the
+/// crane at (197.5, 245.5) of `ste` drops its car in the water in the
+/// original only under a mission; a car over the water never floats.
+#[test]
+fn a_car_in_the_water_sinks() {
+    // The water check reads the tile groups of the style file.
+    if std::fs::read(crate::test_data::data_file("wil.sty")).is_err() {
+        return;
+    }
+    let mut pool: Vec<(i32, i32)> = Vec::new();
+    for y in 126..132 {
+        for x in 126..132 {
+            pool.push((x, y));
+        }
+    }
+    let map = pool_map(&pool);
+    let mut renderer = test_renderer_with_sty();
+    // Only the water the map animates counts (`Sprite::IsOnWater`).
+    renderer.set_tile_animations(&water_animation());
+    let mut car = test_car(128.5, 128.5, 0.25, 0.5);
+    let mut physics = test_car_physics();
+    physics.place(128.5, 128.5, 0.0);
+    car.physics = Some(physics);
+    renderer.parked_cars.push(car);
+    for _ in 0..400 {
+        renderer.tick_world(&map, 0.05, true);
+    }
+    let car = &renderer.parked_cars[0];
+    assert!(
+        car.scale <= 0.01 || car.z < -50.0,
+        "the car went under: scale = {}, z = {}",
+        car.scale,
+        car.z
+    );
+}
+
 /// A crane declaration for the tests: the kind, the index of its base
 /// pointer, the place, the home rotation and the target
 /// (place, rotation, whether it is the second target).
@@ -67,7 +184,7 @@ fn crane_with_car() -> (MapRenderer, GmpMap) {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
     let decls = [crane_decl(0, 128.5, 128.5, 0.0, Some((131.5, 128.5, 90.0, false)))];
-    renderer.set_cranes(&decls, None, &[], &[], &[], &map);
+    renderer.set_cranes(&decls, None, &[], &[], &[], &[], &map);
     let car = test_car(128.5, 131.0, 0.25, 0.5);
     renderer.parked_cars.push(car);
     (renderer, map)
@@ -160,7 +277,7 @@ fn the_crushed_car_crane_picks_up_only_crushed_cars() {
     let mut renderer = test_renderer();
     // The second target of the declaration: the mode 3 crane.
     let decls = [crane_decl(0, 128.5, 128.5, 0.0, Some((131.5, 128.5, 90.0, true)))];
-    renderer.set_cranes(&decls, None, &[], &[], &[], &map);
+    renderer.set_cranes(&decls, None, &[], &[], &[], &[], &map);
     renderer.parked_cars.push(test_car(128.5, 131.0, 0.25, 0.5));
     assert_eq!(renderer.cranes[0].mode, 3, "the second target gives mode 3");
     assert_eq!(renderer.cranes[0].load_phase, 2);
@@ -205,7 +322,7 @@ fn an_inert_crane_stands_still() {
         target: None,
         second: None,
     }];
-    renderer.set_cranes(&decls, None, &[], &[], &[], &map);
+    renderer.set_cranes(&decls, None, &[], &[], &[], &[], &map);
     renderer.parked_cars.push(test_car(128.5, 131.0, 0.25, 0.5));
     assert_eq!(renderer.cranes[0].mode, 0, "the inert crane has no mode");
     for _ in 0..100 {
@@ -256,7 +373,7 @@ fn a_conveyor_carries_a_car() {
         speed_x: 0,
         speed_y: 1,
     };
-    renderer.set_cranes(&[], None, &[], &[], &[belt], &map);
+    renderer.set_cranes(&[], None, &[], &[], &[belt], &[], &map);
     let mut car = test_car(128.5, 128.5, 0.25, 0.5);
     let mut physics = test_car_physics();
     physics.place(128.5, 128.5, 0.0);
@@ -301,7 +418,7 @@ fn the_crane_powerup_spawns_its_pickups() {
         z: 3.0,
     }];
     let generators = [gen_decl(0, 132.5, 128.5, 2.0, 3)];
-    renderer.set_cranes(&decls, Some(car_list), &powerups, &generators, &[], &map);
+    renderer.set_cranes(&decls, Some(car_list), &powerups, &generators, &[], &[], &map);
     renderer.parked_cars.push(test_car(128.5, 131.0, 0.25, 0.5));
 
     // The crane drops the car on the trigger; the generator turns on.  The
@@ -371,7 +488,7 @@ fn the_powerup_places_spawn_once() {
         z: 3.0,
     }];
     let generators = [gen_decl(0, 132.5, 128.5, 2.0, 3)];
-    renderer.set_cranes(&decls, Some(car_list), &powerups, &generators, &[], &map);
+    renderer.set_cranes(&decls, Some(car_list), &powerups, &generators, &[], &[], &map);
     let mut car = test_car(128.5, 131.0, 0.25, 0.5);
     car.model = 44;
     renderer.parked_cars.push(car);
@@ -430,6 +547,7 @@ fn the_level_scripts_place_their_cranes() {
             &scr.crane_powerups(),
             &scr.generators(),
             &scr.conveyors(),
+            &scr.crane_switches(),
             &map,
         );
         assert_eq!(renderer.cranes.len(), cranes, "{name}: the cranes");
@@ -460,6 +578,21 @@ fn the_level_scripts_place_their_cranes() {
         assert_eq!(renderer.conveyors.len(), belts, "{name}: the belts");
         // The car list of the level has its nineteen models.
         assert!(scr.car_list().is_some(), "{name}: the car list");
+        // The switches of the level start block: the crane at (197.5, 245.5)
+        // of ste and the one at (135.5, 5.5) of bil stand disabled before
+        // the level starts (the missions use them; the level start chain of
+        // the scripts disables them, `DISABLE_CRANE`).
+        let disabled: Vec<(f32, f32)> = renderer
+            .cranes
+            .iter()
+            .filter(|crane| crane.disabled)
+            .map(|crane| (crane.x, crane.y))
+            .collect();
+        match name {
+            "ste" => assert_eq!(disabled, vec![(197.5, 245.5)], "ste: the disabled crane"),
+            "bil" => assert_eq!(disabled, vec![(135.5, 5.5)], "bil: the disabled crane"),
+            _ => assert!(disabled.is_empty(), "{name}: no disabled crane"),
+        }
         // Every crane of a pair names its partner, and the partner stands
         // before it in the pool (the declarations come in the order of the
         // base pointers).

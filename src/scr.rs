@@ -172,6 +172,21 @@ pub const SCRCMD_DECLARE_CARLIST: u16 = 353;
 /// position of the command (`ScriptManager::AddCranePowerupTrigger_511B10`).
 /// The command runs in the level start chain, right before `LEVELSTART`.
 pub const SCRCMD_DO_CRANE_POWERUP: u16 = 439;
+/// `SCRCMD_ENABLE_CRANE` - the crane of the command starts working.
+///
+/// `ScriptManager.hpp:285`: the opcode is 248.  `ScriptThread::
+/// SCRCMD_ENABLE_DISABLE_CRANE_50C230` clears the disabled flag of the crane
+/// the command names by the index of its declaration.  The level start chain
+/// of `bil.scr` enables the crane of the opcode 39 at (13.5, 211.5).
+pub const SCRCMD_ENABLE_CRANE: u16 = 248;
+/// `SCRCMD_DISABLE_CRANE` - the crane of the command stands still.
+///
+/// `ScriptManager.hpp:286`: the opcode is 249.  The handler is
+/// [`SCRCMD_ENABLE_CRANE`]'s with the other flag.  The level start chains of
+/// `ste.scr` (the crane at (197.5, 245.5), used by the missions only) and of
+/// `bil.scr` (the crane at (135.5, 5.5)) disable their crane before the
+/// level starts.
+pub const SCRCMD_DISABLE_CRANE: u16 = 249;
 
 /// The eight byte header every script command starts with
 /// (`SCR_CMD_HEADER`).
@@ -459,6 +474,18 @@ impl<'a> ScrCommand<'a> {
             target,
             second,
         })
+    }
+
+    /// The switch of a crane this command throws (`ENABLE_CRANE` /
+    /// `DISABLE_CRANE`): the index of the base pointer of the declaration of
+    /// the crane at 0x08 and whether the crane works.
+    pub fn crane_switch(&self) -> Option<(usize, bool)> {
+        let crane = self.u16_at(0x08)? as usize;
+        match self.kind() {
+            SCRCMD_ENABLE_CRANE => Some((crane, true)),
+            SCRCMD_DISABLE_CRANE => Some((crane, false)),
+            _ => None,
+        }
     }
 
     /// The car list of the crane power-ups (`SCR_TWO_PARAMS` of the opcode
@@ -1040,6 +1067,23 @@ impl<'a> ScrFile<'a> {
             .collect()
     }
 
+    /// The switches of the cranes the level start block throws
+    /// (`ENABLE_CRANE` / `DISABLE_CRANE`), in the order of the block.
+    ///
+    /// The engine runs the block when the level starts
+    /// (`ScriptThread::Handle_LEVELSTART_5069C0` is a thread that walks the
+    /// chain), so the switches of the block are the state of the cranes
+    /// before the player can reach them: the crane at (197.5, 245.5) of
+    /// `ste` stands disabled in the free play and only a mission thread
+    /// enables it.  A switch inside a mission thread is not part of the
+    /// level and the rebuild does not run the mission threads.
+    pub fn crane_switches(&self) -> Vec<(usize, bool)> {
+        self.level_start()
+            .iter()
+            .filter_map(|command| command.crane_switch())
+            .collect()
+    }
+
     /// The car list of the crane power-ups (`DECLARE_CARLIST`), if the level
     /// has one.
     pub fn car_list(&self) -> Option<[u8; 19]> {
@@ -1500,6 +1544,29 @@ mod tests {
         let generator = generators.iter().find(|g| g.index == 60).unwrap();
         assert_eq!(generator.obj_id, 3);
         assert_eq!((generator.min_delay, generator.max_delay), (40, 160));
+    }
+
+    /// The switches of the level start blocks throw the cranes on and off
+    /// before the level starts (`DISABLE_CRANE` / `ENABLE_CRANE`).
+    #[test]
+    fn the_level_start_switches_the_cranes() {
+        let data = std::fs::read(base().join("ste.scr")).unwrap();
+        let scr = ScrFile::parse(&data).unwrap();
+        assert_eq!(
+            scr.crane_switches(),
+            vec![(444, false)],
+            "ste disables the crane of (197.5, 245.5)"
+        );
+        let data = std::fs::read(base().join("bil.scr")).unwrap();
+        let scr = ScrFile::parse(&data).unwrap();
+        assert_eq!(
+            scr.crane_switches(),
+            vec![(275, false), (276, true)],
+            "bil disables its crane at (135.5, 5.5) and enables the inert one"
+        );
+        let data = std::fs::read(base().join("wil.scr")).unwrap();
+        let scr = ScrFile::parse(&data).unwrap();
+        assert!(scr.crane_switches().is_empty(), "wil throws no switch");
     }
 
     /// The conveyor belts of the levels: the ste belt beside the crane of

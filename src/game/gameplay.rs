@@ -230,19 +230,21 @@ pub(super) fn load_map(
     // (`GENERATOR_DECSET`), the power-ups of the cranes
     // (`DO_CRANE_POWERUP`) and the car list of the power-ups
     // (`DECLARE_CARLIST`).
-    let (crane_decls, car_list, crane_powerups, crane_generators, conveyor_decls) = scr_data
-        .as_deref()
-        .and_then(ScrFile::parse)
-        .map(|scr| {
-            (
-                scr.cranes(),
-                scr.car_list(),
-                scr.crane_powerups(),
-                scr.generators(),
-                scr.conveyors(),
-            )
-        })
-        .unwrap_or_default();
+    let (crane_decls, car_list, crane_powerups, crane_generators, conveyor_decls, crane_switches) =
+        scr_data
+            .as_deref()
+            .and_then(ScrFile::parse)
+            .map(|scr| {
+                (
+                    scr.cranes(),
+                    scr.car_list(),
+                    scr.crane_powerups(),
+                    scr.generators(),
+                    scr.conveyors(),
+                    scr.crane_switches(),
+                )
+            })
+            .unwrap_or_default();
     let gangs = crate::gangs::Gangs::of_level(&gmp_map.zones, &gang_infos, &string_names);
     // The zones of the traffic lights and of the bus stops of the map.
     let light_zones: Vec<crate::map::GmpZone> = gmp_map
@@ -375,6 +377,7 @@ pub(super) fn load_map(
         &crane_powerups,
         &crane_generators,
         &conveyor_decls,
+        &crane_switches,
         &gmp_map,
     );
     renderer.set_parked_cars(&parked_cars, &gmp_map);
