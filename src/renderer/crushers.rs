@@ -225,18 +225,32 @@ impl MapRenderer {
         }
     }
 
-    /// The destructors take the driverless cars that the belts carry to
-    /// them (`Car::OnObjectTouched`: `objects::destructor_141` despawns a
-    /// car without a driver).
+    /// The destructors take what the belts carry to them:
     ///
-    /// **A rebuild simplification**: the despawn is at once, where the
-    /// engine counts `DespawnSoon` down; the car leaves the world (no
-    /// picture, no collision, no physics) and stays in the pool, like the
-    /// wrecks of the rebuild.
+    /// * a car without a driver despawns (`Car::OnObjectTouched`:
+    ///   `objects::destructor_141` calls `DespawnSoon`),
+    /// * a char on foot dies (`Char::OnObjectTouched` of the destructor:
+    ///   `get_ped()->Kill()` - the player who rides a belt to its end
+    ///   dies there, like the peds of the yard),
+    /// * an object whose definition the destructor destroys is
+    ///   deallocated (`Object::HandleCollisionWithObject`: the pickups
+    ///   of the models 200..=244 carry the flag in their templates).
+    ///
+    /// **A rebuild simplification**: the car despawn is at once, where
+    /// the engine counts `DespawnSoon` down; the car leaves the world
+    /// (no picture, no collision, no physics) and stays in the pool,
+    /// like the wrecks of the rebuild.
     pub(super) fn service_destructors(&mut self) {
         if self.destructors.is_empty() {
             return;
         }
+        let in_rect = |destructors: &[Destructor], x: f32, y: f32, z: f32| {
+            destructors.iter().any(|destructor| {
+                (x - destructor.x).abs() <= destructor.size_x / 2.0 + 0.25
+                    && (y - destructor.y).abs() <= destructor.size_y / 2.0 + 0.25
+                    && (z - destructor.z).abs() < 1.5
+            })
+        };
         let player_car = self.player.as_ref().and_then(|player| player.car_index());
         for car_index in 0..self.parked_cars.len() {
             let Some(car) = self.parked_cars.get(car_index) else {
@@ -250,18 +264,38 @@ impl MapRenderer {
             {
                 continue;
             }
-            let taken = self.destructors.iter().any(|destructor| {
-                (car.x - destructor.x).abs() <= destructor.size_x / 2.0 + 0.25
-                    && (car.y - destructor.y).abs() <= destructor.size_y / 2.0 + 0.25
-                    && (car.z - destructor.z).abs() < 1.5
-            });
-            if taken {
+            if in_rect(&self.destructors, car.x, car.y, car.z) {
                 let car = &mut self.parked_cars[car_index];
                 car.scale = 0.0;
                 car.z = -100.0;
                 car.physics = None;
             }
         }
+        // The player on foot dies at the destructor (`Char::
+        // OnObjectTouched`); `kill` spares the invulnerable player.
+        if let Some(player) = self.player.as_mut() {
+            if player.car_index().is_none()
+                && !player.is_dead()
+                && in_rect(&self.destructors, player.x, player.y, player.z)
+            {
+                player.kill();
+            }
+        }
+        // The peds on foot die there too.
+        for ped in &mut self.peds {
+            if ped.health > 0
+                && ped.dead_timer == 0
+                && in_rect(&self.destructors, ped.x, ped.y, ped.z)
+            {
+                ped.die(super::peds::PedDeath::Killed, None, &mut self.ped_rng);
+            }
+        }
+        // The pickups the belts carry to the end are deallocated
+        // (`mDestroyedByDestructor` of their templates).
+        self.script_objects.retain(|object| {
+            !(200..=244).contains(&object.model)
+                || !in_rect(&self.destructors, object.x, object.y, object.z)
+        });
     }
 
     /// One crusher on the logic tick (`Crusher::Service_488350`, and the

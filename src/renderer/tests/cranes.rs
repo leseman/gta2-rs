@@ -298,6 +298,219 @@ fn a_destructor_takes_the_driverless_car() {
     );
 }
 
+/// The belt displaces a car by exactly its step per tick and never speeds
+/// it up: the engine adds the conveyor velocity for the movement of the
+/// tick only (`Field40Add`/`Field40Subtract`), so a car on the belt moves
+/// at a sixty-fourth of a tile per tick, however long it rides.
+#[test]
+fn a_conveyor_moves_a_car_at_its_step_not_faster() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    let belt = ScrConveyor {
+        x: 128.5,
+        y: 128.5,
+        z: 2.0,
+        size_x: 1.0,
+        size_y: 13.0,
+        speed_x: 0,
+        speed_y: 1,
+    };
+    renderer.set_cranes(&[], None, &[], &[], &[belt], &[], &map);
+    let mut car = test_car(128.5, 128.5, 0.25, 0.5);
+    let mut physics = test_car_physics();
+    physics.place(128.5, 128.5, 0.0);
+    car.physics = Some(physics);
+    renderer.parked_cars.push(car);
+    // Ride a while, then measure the displacement over a fixed run:
+    // 127 calls at a tick and a half are about 190 logic ticks, and the
+    // belt step is a sixty-fourth of a tile: just under three tiles.
+    for _ in 0..150 {
+        renderer.tick_world(&map, 0.05, true);
+    }
+    let y0 = renderer.parked_cars[0].y;
+    for _ in 0..127 {
+        renderer.tick_world(&map, 0.05, true);
+    }
+    let dy = renderer.parked_cars[0].y - y0;
+    assert!(
+        (2.2..=3.8).contains(&dy),
+        "the belt displaced the car by about three tiles in 190 ticks: {dy}"
+    );
+}
+
+/// The player on foot is carried by the belt (`Char::OnObjectTouched` of
+/// the conveyor: the displacement is added to his movement).
+#[test]
+fn a_conveyor_carries_the_player_on_foot() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    let belt = ScrConveyor {
+        x: 128.5,
+        y: 128.5,
+        z: 2.0,
+        size_x: 13.0,
+        size_y: 1.0,
+        speed_x: 1,
+        speed_y: 0,
+    };
+    renderer.set_cranes(&[], None, &[], &[], &[belt], &[], &map);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    for _ in 0..100 {
+        renderer.tick_world(&map, 0.05, true);
+    }
+    let player = renderer.player().expect("the player");
+    assert!(
+        player.x > 129.5 && player.x < 132.0,
+        "the belt carried the player east: x = {}",
+        player.x
+    );
+    assert!(!player.is_dead(), "the player is alive on the belt");
+}
+
+/// The peds on foot are carried by the belt like the player.
+#[test]
+fn a_conveyor_carries_a_ped_on_foot() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    let belt = ScrConveyor {
+        x: 128.5,
+        y: 128.5,
+        z: 2.0,
+        size_x: 1.0,
+        size_y: 13.0,
+        speed_x: 0,
+        speed_y: 1,
+    };
+    renderer.set_cranes(&[], None, &[], &[], &[belt], &[], &map);
+    let mut ped = test_ped(128.5, 128.5, 2.0, 0.0);
+    ped.state = 7; // standing still: only the belt moves him
+    ped.timer = 100_000;
+    renderer.peds.push(ped);
+    for _ in 0..100 {
+        renderer.tick_world(&map, 0.05, true);
+    }
+    let ped = renderer.peds.iter().find(|ped| ped.health > 0).expect("the ped");
+    assert!(
+        ped.y > 129.5 && ped.y < 132.0,
+        "the belt carried the ped south: y = {}",
+        ped.y
+    );
+}
+
+/// The pickups the generators spawn inside the yard ride the belt out
+/// (`Object::HandleCollisionWithObject` of the conveyor), and the
+/// destructor at the end of the belt deallocates them
+/// (`mDestroyedByDestructor` of their templates).
+#[test]
+fn a_pickup_rides_the_belt_and_the_destructor_takes_it() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    let belt = ScrConveyor {
+        x: 128.5,
+        y: 128.5,
+        z: 2.0,
+        size_x: 1.0,
+        size_y: 13.0,
+        speed_x: 0,
+        speed_y: 1,
+    };
+    renderer.set_cranes(&[], None, &[], &[], &[belt], &[], &map);
+    let destructors = [ScrDestructor {
+        x: 128.5,
+        y: 134.5,
+        z: 2.0,
+        size_x: 1.0,
+        size_y: 1.0,
+    }];
+    renderer.set_destructors(&destructors, &map);
+    // A grenade pickup (model 202) on the belt, as a generator spawns it.
+    let mut grenade = test_script_object(202, 128.5, 128.5);
+    grenade.z = 2.0;
+    renderer.script_objects.push(grenade);
+
+    for _ in 0..100 {
+        renderer.tick_world(&map, 0.05, true);
+    }
+    let pickup = renderer
+        .script_objects
+        .iter()
+        .find(|object| object.model == 202)
+        .expect("the pickup rides the belt");
+    assert!(
+        pickup.y > 129.5,
+        "the belt carried the pickup south: y = {}",
+        pickup.y
+    );
+    // Ride to the end: the destructor deallocates the pickup.
+    for _ in 0..2000 {
+        renderer.tick_world(&map, 0.05, true);
+        if !renderer.script_objects.iter().any(|object| object.model == 202) {
+            break;
+        }
+    }
+    assert!(
+        !renderer.script_objects.iter().any(|object| object.model == 202),
+        "the destructor took the pickup at the end of the belt"
+    );
+}
+
+/// A char on foot at a destructor dies (`Char::OnObjectTouched`:
+/// `get_ped()->Kill()`): the player who rides a belt to its end, and the
+/// peds of the yard.
+#[test]
+fn a_destructor_kills_the_player_and_the_peds_on_foot() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    let destructors = [ScrDestructor {
+        x: 128.5,
+        y: 128.5,
+        z: 2.0,
+        size_x: 2.0,
+        size_y: 2.0,
+    }];
+    renderer.set_destructors(&destructors, &map);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    let mut ped = test_ped(129.0, 128.5, 2.0, 0.0);
+    ped.state = 7;
+    ped.timer = 100_000;
+    renderer.peds.push(ped);
+    for _ in 0..10 {
+        renderer.tick_world(&map, 0.05, true);
+    }
+    assert!(
+        renderer.player().expect("the player").is_dead(),
+        "the player died at the destructor"
+    );
+    assert!(
+        renderer.peds.iter().any(|ped| ped.dead_timer > 0),
+        "the ped died at the destructor"
+    );
+}
+
+/// Walking into an idle crusher does not kill the player: the pistons
+/// only move for a car on the spot, and there is no car.  (What kills in
+/// the yard is the destructor at the end of a belt, and the explosion
+/// when a car goes off under the pistons with somebody inside.)
+#[test]
+fn walking_into_an_idle_crusher_does_not_kill() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_crushers(&[ScrCrusher { x: 128.5, y: 128.5 }], &map);
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    for _ in 0..100 {
+        renderer.tick_world(&map, 0.05, true);
+    }
+    assert!(
+        !renderer.player().expect("the player").is_dead(),
+        "the player stands in the idle crusher unharmed"
+    );
+    assert_eq!(
+        renderer.crushers[0].state,
+        crate::renderer::crushers::CrusherState::Idle,
+        "the crusher never woke without a car"
+    );
+}
+
 /// A crane declaration for the tests: the kind, the index of its base
 /// pointer, the place, the home rotation and the target
 /// (place, rotation, whether it is the second target).

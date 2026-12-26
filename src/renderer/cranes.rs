@@ -1158,56 +1158,96 @@ impl MapRenderer {
         }
     }
 
-    /// The conveyor belts carry the cars (`CarPhysics::ApplyConveyorPush`).
+    /// The conveyor belts carry everything that stands on them a
+    /// sixty-fourth of a tile per tick (`CarPhysics::ApplyConveyorPush`
+    /// for the cars: the global conveyor velocity is added to the linear
+    /// velocity for the movement of the tick and taken away again -
+    /// `Field40Add`/`Field40Subtract` - so the belt displaces the car by
+    /// exactly the push and never speeds it up; `Char::OnObjectTouched`
+    /// for the chars (`mConveyorDx/Dy`, added to the movement and reset;
+    /// `Object::HandleCollisionWithObject` for the objects - the pickups
+    /// the generators spawn inside the yard ride the belt out).
+    ///
+    /// # Rebuild simplifications
+    ///
+    /// * The damaged picture of a car on a belt (`AddDamage(15)` marks it
+    ///   for fifteen ticks) is left alone.
+    /// * Only the pickups of the models 200..=244 are carried among the
+    ///   script objects; no other script object stands on a belt in the
+    ///   levels.
     fn service_conveyors(&mut self) {
         for belt in 0..self.conveyors.len() {
             let conveyor = self.conveyors[belt];
             if conveyor.speed_x == 0 && conveyor.speed_y == 0 {
                 continue;
             }
+            let dx = conveyor.speed_x as f32 * CONVEYOR_PUSH;
+            let dy = conveyor.speed_y as f32 * CONVEYOR_PUSH;
+            let on_belt = |x: f32, y: f32, z: f32| {
+                (z - conveyor.z).abs() < 1.5
+                    && (x - conveyor.x).abs() <= conveyor.size_x / 2.0 + 0.25
+                    && (y - conveyor.y).abs() <= conveyor.size_y / 2.0 + 0.25
+            };
+            // The cars: displaced by the push, the physics with them.
             for car_index in 0..self.parked_cars.len() {
                 let Some(car) = self.parked_cars.get(car_index) else {
                     continue;
                 };
                 // The car on a hook is out of the world: the engine removes
                 // it from the grid, so the belt does not touch it.
-                if car.on_crane_hook.is_some() {
-                    continue;
-                }
-                if (car.z - conveyor.z).abs() > 1.5 {
-                    continue;
-                }
-                let on_belt = (car.x - conveyor.x).abs() <= conveyor.size_x / 2.0 + 0.25
-                    && (car.y - conveyor.y).abs() <= conveyor.size_y / 2.0 + 0.25;
-                if !on_belt {
+                if car.on_crane_hook.is_some() || !on_belt(car.x, car.y, car.z) {
                     continue;
                 }
                 // A car that stands still loses its physics in the rebuild
                 // (`move_standing_cars` drops it after twenty idle ticks),
                 // and the crushed cars the cranes drop on the belts have
                 // often none: the belt gives the car a body again, at its
-                // place, so the push has something to push
-                // (`Car::SetupCarPhysicsAndSpriteBindingWithTrailer`).
-                if self.parked_cars[car_index].physics.is_none() {
-                    let Some(mut physics) = super::car::standing_physics(
+                // place (`Car::SetupCarPhysicsAndSpriteBindingWithTrailer`).
+                if car.physics.is_none() {
+                    if let Some(mut physics) = super::car::standing_physics(
                         &self.sty_file,
                         &self.model_physics,
                         car.model,
                         car.trailer_link.is_some(),
-                    ) else {
-                        continue;
-                    };
-                    physics.place(car.x, car.y, car.rotation);
-                    physics.z = car.z;
-                    self.parked_cars[car_index].physics = Some(physics);
+                    ) {
+                        physics.place(car.x, car.y, car.rotation);
+                        physics.z = car.z;
+                        self.parked_cars[car_index].physics = Some(physics);
+                    }
                 }
-                if let Some(physics) = self.parked_cars[car_index].physics.as_mut() {
-                    physics.linvel.0 += conveyor.speed_x as f32 * CONVEYOR_PUSH;
-                    physics.linvel.1 += conveyor.speed_y as f32 * CONVEYOR_PUSH;
-                    // The engine marks the damaged picture of the car for
-                    // fifteen ticks (`AddDamage(15)` sets
-                    // `mDamagedUntilCycle`); the rebuild leaves the picture
-                    // alone (the module documentation).
+                let car = &mut self.parked_cars[car_index];
+                car.x += dx;
+                car.y += dy;
+                if let Some(physics) = car.physics.as_mut() {
+                    physics.x += dx;
+                    physics.y += dy;
+                }
+            }
+            // The player on foot is carried with the belt
+            // (`Char::OnObjectTouched` of the conveyor).
+            if let Some(player) = self.player.as_mut() {
+                if player.car_index().is_none()
+                    && !player.is_jumping()
+                    && !player.is_falling()
+                    && on_belt(player.x, player.y, player.z)
+                {
+                    player.x += dx;
+                    player.y += dy;
+                }
+            }
+            // The peds on foot likewise.
+            for ped in &mut self.peds {
+                if ped.health > 0 && ped.dead_timer == 0 && on_belt(ped.x, ped.y, ped.z) {
+                    ped.x += dx;
+                    ped.y += dy;
+                }
+            }
+            // The pickups the generators spawn inside the yard ride the
+            // belt out (`Object::HandleCollisionWithObject`).
+            for object in &mut self.script_objects {
+                if (200..=244).contains(&object.model) && on_belt(object.x, object.y, object.z) {
+                    object.x += dx;
+                    object.y += dy;
                 }
             }
         }
