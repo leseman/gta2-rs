@@ -664,6 +664,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         car_list: None,
         crane_tick: 0,
         crushers: Vec::new(),
+        destructors: Vec::new(),
         engine_sound: None,
         horn_sound: None,
         siren_sound: None,

@@ -163,6 +163,16 @@ pub const SCRCMD_CRANE2TARGET_DEC: u16 = 39;
 /// (`objects::crusher_central_spot_143`, its param the index of the crusher)
 /// touches a car to crush it, under the first target of the crane beside it.
 pub const SCRCMD_CRUSHER_BASIC: u16 = 40;
+/// `SCRCMD_DESTRUCTOR_DECSET1` / `SCRCMD_DESTRUCTOR_DECSET2` - a destructor.
+///
+/// `ScriptManager.hpp:70` and `:71`: the opcodes are 34 and 35.  The two
+/// commands are the same command; `ScriptThread::
+/// SCRCMD_DESTRUCTOR_DECSET_504530` turns the rectangle of the command into
+/// a touch point of the model `objects::destructor_141` at the ends of the
+/// conveyor belts: a car without a driver that touches it despawns
+/// (`Car::OnObjectTouched`, reG2 `Source/Car.cpp:3985`: `DespawnSoon`).
+pub const SCRCMD_DESTRUCTOR_DECSET1: u16 = 34;
+pub const SCRCMD_DESTRUCTOR_DECSET2: u16 = 35;
 /// `SCRCMD_DECLARE_CARLIST` - the car list of the crane power-ups.
 ///
 /// `ScriptManager.hpp:390`: the opcode is 353.  `ScriptThread::
@@ -560,6 +570,22 @@ impl<'a> ScrCommand<'a> {
         })
     }
 
+    /// The destructor this command places (`SCR_DESTRUCTOR`,
+    /// `ScriptThread.hpp:432`): the rectangle at 0x0C, its size at 0x18.
+    pub fn destructor(&self) -> Option<ScrDestructor> {
+        match self.kind() {
+            SCRCMD_DESTRUCTOR_DECSET1 | SCRCMD_DESTRUCTOR_DECSET2 => {}
+            _ => return None,
+        }
+        Some(ScrDestructor {
+            x: self.fix16(0x0C)?,
+            y: self.fix16(0x10)?,
+            z: self.fix16(0x14)?,
+            size_x: self.fix16(0x18)?,
+            size_y: self.fix16(0x1C)?,
+        })
+    }
+
     /// The generator this command places (`SCR_GENERATOR`,
     /// `ScriptThread.hpp:346`).
     pub fn generator(&self) -> Option<ScrGenerator> {
@@ -704,6 +730,19 @@ pub struct ScrCrusher {
     /// the map.
     pub x: f32,
     pub y: f32,
+}
+
+/// A destructor the level script places (`SCR_DESTRUCTOR`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrDestructor {
+    /// The centre of the rectangle in tiles; a height of 255.0 snaps to the
+    /// ground.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// The size of the rectangle in tiles.
+    pub size_x: f32,
+    pub size_y: f32,
 }
 
 /// The power-up of a crane (`SCR_DECLARE_CRANE_POWERUP`).
@@ -1142,6 +1181,14 @@ impl<'a> ScrFile<'a> {
         self.commands()
             .iter()
             .filter_map(|command| command.conveyor())
+            .collect()
+    }
+
+    /// The destructors the script places.
+    pub fn destructors(&self) -> Vec<ScrDestructor> {
+        self.commands()
+            .iter()
+            .filter_map(|command| command.destructor())
             .collect()
     }
 
@@ -1621,6 +1668,24 @@ mod tests {
         let data = std::fs::read(base().join("wil.scr")).unwrap();
         let scr = ScrFile::parse(&data).unwrap();
         assert_eq!(scr.crushers().len(), 2, "wil: two crushers");
+    }
+
+    /// The destructors of the levels stand at the ends of the conveyor
+    /// belts of the yards.
+    #[test]
+    fn the_level_scripts_place_their_destructors() {
+        let data = std::fs::read(base().join("ste.scr")).unwrap();
+        let scr = ScrFile::parse(&data).unwrap();
+        let destructors = scr.destructors();
+        assert_eq!(destructors.len(), 8, "ste: eight destructors");
+        assert!(
+            destructors.iter().any(|d| (d.x, d.y) == (199.5, 221.5)),
+            "ste: the destructor at the end of the belt of the third yard"
+        );
+        assert!(
+            destructors.iter().any(|d| (d.x, d.y) == (200.5, 228.5)),
+            "ste: the destructor at the end of the sideways belt"
+        );
     }
 
     /// The conveyor belts of the levels: the ste belt beside the crane of

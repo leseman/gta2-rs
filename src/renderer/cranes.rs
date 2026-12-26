@@ -1160,25 +1160,48 @@ impl MapRenderer {
 
     /// The conveyor belts carry the cars (`CarPhysics::ApplyConveyorPush`).
     fn service_conveyors(&mut self) {
-        for conveyor in &self.conveyors {
+        for belt in 0..self.conveyors.len() {
+            let conveyor = self.conveyors[belt];
             if conveyor.speed_x == 0 && conveyor.speed_y == 0 {
                 continue;
             }
-            for car in &mut self.parked_cars {
+            for car_index in 0..self.parked_cars.len() {
+                let Some(car) = self.parked_cars.get(car_index) else {
+                    continue;
+                };
                 // The car on a hook is out of the world: the engine removes
                 // it from the grid, so the belt does not touch it.
                 if car.on_crane_hook.is_some() {
                     continue;
                 }
-                let Some(physics) = car.physics.as_mut() else {
-                    continue;
-                };
                 if (car.z - conveyor.z).abs() > 1.5 {
                     continue;
                 }
                 let on_belt = (car.x - conveyor.x).abs() <= conveyor.size_x / 2.0 + 0.25
                     && (car.y - conveyor.y).abs() <= conveyor.size_y / 2.0 + 0.25;
-                if on_belt {
+                if !on_belt {
+                    continue;
+                }
+                // A car that stands still loses its physics in the rebuild
+                // (`move_standing_cars` drops it after twenty idle ticks),
+                // and the crushed cars the cranes drop on the belts have
+                // often none: the belt gives the car a body again, at its
+                // place, so the push has something to push
+                // (`Car::SetupCarPhysicsAndSpriteBindingWithTrailer`).
+                if self.parked_cars[car_index].physics.is_none() {
+                    let Some(mut physics) = super::car::standing_physics(
+                        &self.sty_file,
+                        &self.model_physics,
+                        car.model,
+                        car.trailer_link.is_some(),
+                    ) else {
+                        continue;
+                    };
+                    physics.place(car.x, car.y, car.rotation);
+                    physics.z = car.z;
+                    self.parked_cars[car_index].physics = Some(physics);
+                }
+                if let Some(physics) = self.parked_cars[car_index].physics.as_mut() {
                     physics.linvel.0 += conveyor.speed_x as f32 * CONVEYOR_PUSH;
                     physics.linvel.1 += conveyor.speed_y as f32 * CONVEYOR_PUSH;
                     // The engine marks the damaged picture of the car for

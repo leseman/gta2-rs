@@ -8,18 +8,25 @@
 //! a car that touches it is sent to the crusher, `Car::OnObjectTouched`),
 //! four pistons (`objects::crusher_piston_142`) that close in from the sides
 //! and from top and bottom, and their four static bases
-//! (`objects::crusher_piston_base_150`) three tiles out
+//! (`objects::crusher_piston_base_150`) just over a tile out
 //! (`Crusher::InitCrusher_4885A0`).
 //!
 //! `Crusher::CrushCar_488310` takes the car when the crusher stands idle:
-//! the side pistons close (the width `mW` from 3.75 to 2.25 tiles at a
+//! the side pistons close (the width `mW` from 0.9375 to 0.5625 tiles at a
 //! sixty-fourth of a tile per tick) and set the car off when they meet
 //! (`HandleCarExplosion` of the type `item_19`), the pistons open again, the
 //! top and bottom pistons close (the height `mH` the same way) and mark the
 //! engine of the car crushed (`car_engine_status::crushed_7` - the state the
 //! second crane of the pair picks up, `Crane::IsEngineCrushed`), and the
-//! pistons open to idle.  While a piston is within the car it shrinks the
-//! picture of the car (`Car::CarShrinkSprite`).
+//! pistons open to idle, leaving a compact package of a car.  While a piston
+//! is within the car it shrinks the picture of the car
+//! (`Car::CarShrinkSprite`).
+//!
+//! The conveyor belts of the yard end at destructors
+//! (`SCR_DESTRUCTOR`, `objects::destructor_141`): the crushed car the
+//! second crane drops on the belt is carried to the end of the belt and
+//! despawns there (`Car::OnObjectTouched`: `DespawnSoon` on a car without
+//! a driver).
 //!
 //! # Rebuild simplifications
 //!
@@ -33,7 +40,7 @@
 //!   cars around the centre every tick like the crane bases.
 
 use crate::map::GmpMap;
-use crate::scr::ScrCrusher;
+use crate::scr::{ScrCrusher, ScrDestructor};
 
 use super::mesh::{draw_flat_sprite, sprite_layer};
 use super::MapRenderer;
@@ -43,14 +50,15 @@ const CRUSHER_PISTON_MODEL: u16 = 142;
 const CRUSHER_PISTON_BASE_MODEL: u16 = 150;
 
 /// The distances of the pistons (`Crusher::kCrusherOpenDist` 0x3C00 and
-/// `kCrusherClosedDist` 0x2400, in tiles).
-const OPEN_DIST: f32 = 3.75;
-const CLOSED_DIST: f32 = 2.25;
+/// `kCrusherClosedDist` 0x2400, raw Fix16 units of 1/16384: 0.9375 and
+/// 0.5625 tiles).
+const OPEN_DIST: f32 = 0.9375;
+const CLOSED_DIST: f32 = 0.5625;
 /// The distance of the piston bases from the centre (`kCrusherPistonBaseDist`
 /// 0x4800).
-const BASE_DIST: f32 = 3.0;
+const BASE_DIST: f32 = 1.125;
 /// The depth of a piston (`kCrusherPistonHalfDepth` 0x1C00).
-const PISTON_HALF_DEPTH: f32 = 1.75;
+const PISTON_HALF_DEPTH: f32 = 0.4375;
 /// The speed of the pistons per logic tick (`kCrusherSpeed` 0x100: a
 /// sixty-fourth of a tile).
 const CRUSHER_SPEED: f32 = 1.0 / 64.0;
@@ -142,6 +150,22 @@ impl Crusher {
     }
 }
 
+/// A destructor of the level script (`SCR_DESTRUCTOR`, the touch point of
+/// the model `objects::destructor_141`): at the end of a conveyor belt a
+/// driverless car that touches it despawns (`Car::OnObjectTouched`:
+/// `DespawnSoon`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Destructor {
+    /// The centre of the rectangle in tiles.
+    pub(super) x: f32,
+    pub(super) y: f32,
+    /// The height of the rectangle in tiles.
+    pub(super) z: f32,
+    /// The size of the rectangle in tiles.
+    pub(super) size_x: f32,
+    pub(super) size_y: f32,
+}
+
 impl MapRenderer {
     /// Place the crushers of the level script.
     ///
@@ -167,11 +191,76 @@ impl MapRenderer {
         }
     }
 
+    /// Place the destructors of the level script.
+    ///
+    /// `ScriptThread::SCRCMD_DESTRUCTOR_DECSET_504530` turns the rectangle
+    /// of the command into the touch point; a height of 255.0 snaps to the
+    /// ground.
+    pub fn set_destructors(&mut self, destructors: &[ScrDestructor], gmp_map: &GmpMap) {
+        self.destructors.clear();
+        for declaration in destructors {
+            let z = if declaration.z == 255.0 {
+                match gmp_map.ground_z(declaration.x, declaration.y) {
+                    Some(z) => z,
+                    None => continue,
+                }
+            } else {
+                declaration.z
+            };
+            self.destructors.push(Destructor {
+                x: declaration.x,
+                y: declaration.y,
+                z,
+                size_x: declaration.size_x,
+                size_y: declaration.size_y,
+            });
+        }
+    }
+
     /// Service the crushers on the logic tick (`CrusherPool::
     /// CrushersService_4887F0`, serviced after the cranes).
     pub(super) fn service_crushers(&mut self) {
         for index in 0..self.crushers.len() {
             self.service_crusher(index);
+        }
+    }
+
+    /// The destructors take the driverless cars that the belts carry to
+    /// them (`Car::OnObjectTouched`: `objects::destructor_141` despawns a
+    /// car without a driver).
+    ///
+    /// **A rebuild simplification**: the despawn is at once, where the
+    /// engine counts `DespawnSoon` down; the car leaves the world (no
+    /// picture, no collision, no physics) and stays in the pool, like the
+    /// wrecks of the rebuild.
+    pub(super) fn service_destructors(&mut self) {
+        if self.destructors.is_empty() {
+            return;
+        }
+        let player_car = self.player.as_ref().and_then(|player| player.car_index());
+        for car_index in 0..self.parked_cars.len() {
+            let Some(car) = self.parked_cars.get(car_index) else {
+                continue;
+            };
+            if car.traffic.is_some()
+                || car.driver.is_some()
+                || Some(car_index) == player_car
+                || car.on_crane_hook.is_some()
+                || self.crushers.iter().any(|crusher| crusher.car == Some(car_index))
+            {
+                continue;
+            }
+            let taken = self.destructors.iter().any(|destructor| {
+                (car.x - destructor.x).abs() <= destructor.size_x / 2.0 + 0.25
+                    && (car.y - destructor.y).abs() <= destructor.size_y / 2.0 + 0.25
+                    && (car.z - destructor.z).abs() < 1.5
+            });
+            if taken {
+                let car = &mut self.parked_cars[car_index];
+                car.scale = 0.0;
+                car.z = -100.0;
+                car.physics = None;
+            }
         }
     }
 

@@ -568,6 +568,9 @@ pub struct MapRenderer {
     /// `Source/Crushers.cpp`): they stand under the first target of the
     /// crane pairs and mark the engine of the car they crush.
     pub(in crate::renderer) crushers: Vec<crushers::Crusher>,
+    /// The destructors of the level script (`objects::destructor_141`): at
+    /// the ends of the conveyor belts a driverless car despawns.
+    pub(in crate::renderer) destructors: Vec<crushers::Destructor>,
     /// The sound of the engine of the car of the player.
     ///
     /// The sound of the engine is a loop: it plays while the engine of the
@@ -924,6 +927,7 @@ impl MapRenderer {
             car_list: None,
             crane_tick: 0,
             crushers: Vec::new(),
+            destructors: Vec::new(),
             engine_sound: None,
             horn_sound: None,
             siren_sound: None,
@@ -2565,8 +2569,10 @@ impl MapRenderer {
             // of the world).
             self.service_cranes();
             // The crushers of the level (`CrusherPool::CrushersService`,
-            // serviced with the cranes).
+            // serviced with the cranes), and the destructors at the ends
+            // of the belts.
             self.service_crushers();
+            self.service_destructors();
             self.service_dropped(gmp_map);
             // The truck of the player picks up a trailer that stands near
             // its hitch (`Car::TryHitchTrailer_442810`).
@@ -2921,6 +2927,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         car_list: None,
         crane_tick: 0,
         crushers: Vec::new(),
+        destructors: Vec::new(),
         engine_sound: None,
         horn_sound: None,
         siren_sound: None,

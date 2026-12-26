@@ -3,7 +3,8 @@
 use super::common::*;
 use crate::renderer::*;
 use crate::scr::{
-    ScrConveyor, ScrCrane, ScrCranePowerup, ScrCraneTarget, ScrCrusher, ScrGenerator,
+    ScrConveyor, ScrCrane, ScrCranePowerup, ScrCraneTarget, ScrCrusher, ScrDestructor,
+    ScrGenerator,
 };
 
 /// Two cranes of a pair whose bases overlap must never hook the same car
@@ -212,6 +213,89 @@ fn the_yard_crushes_and_clears_a_car() {
     assert_eq!(car.on_crane_hook, None, "no crane carries the car");
     assert!((car.z - 2.0).abs() < 0.01, "the car stands on the ground");
     assert!(car.scale < 1.0, "the crusher shrunk the car: {}", car.scale);
+}
+
+/// A car without a physics body on a conveyor belt is carried away: the
+/// belt gives it a body (`Car::SetupCarPhysicsAndSpriteBindingWithTrailer`)
+/// and pushes it along (`CarPhysics::ApplyConveyorPush`).  The crushed
+/// cars the cranes drop on the belts stand still long enough to lose
+/// their physics (`move_standing_cars`) and were left sitting on the belt
+/// - and then offered to the crane again.
+#[test]
+fn a_conveyor_carries_a_car_without_physics() {
+    if std::fs::read(crate::test_data::data_file("wil.sty")).is_err() {
+        return;
+    }
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_model_physics(vec![handling_of(13)]);
+    let belt = ScrConveyor {
+        x: 128.5,
+        y: 128.5,
+        z: 2.0,
+        size_x: 1.0,
+        size_y: 13.0,
+        speed_x: 0,
+        speed_y: 1,
+    };
+    renderer.set_cranes(&[], None, &[], &[], &[belt], &[], &map);
+    // No physics: the car stands on the belt like a dropped crushed car.
+    let car = test_car(128.5, 128.5, 0.25, 0.5);
+    assert!(car.physics.is_none());
+    renderer.parked_cars.push(car);
+    tick_until(&mut renderer, &map, |renderer| {
+        renderer.parked_cars[0].y > 129.5
+    });
+    assert!(
+        renderer.parked_cars[0].y > 129.5,
+        "the belt carried the physicless car south: y = {}",
+        renderer.parked_cars[0].y
+    );
+}
+
+/// A driverless car at a destructor despawns (`Car::OnObjectTouched`:
+/// `DespawnSoon`); a driven car does not.
+#[test]
+fn a_destructor_takes_the_driverless_car() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    let destructors = [ScrDestructor {
+        x: 128.5,
+        y: 128.5,
+        z: 2.0,
+        size_x: 1.0,
+        size_y: 1.0,
+    }];
+    renderer.set_destructors(&destructors, &map);
+    // The driverless car on the spot.
+    renderer.parked_cars.push(test_car(128.5, 128.5, 0.25, 0.5));
+    // A driven car on the same spot.
+    let mut driven = test_car(128.5, 128.5, 0.25, 0.5);
+    driven.traffic = Some(crate::renderer::traffic::TrafficState::new(
+        crate::renderer::traffic::arrows::ROAD_DOWN,
+        2.0,
+        0.0,
+    ));
+    driven.kind = CarKind::Recycled;
+    renderer.parked_cars.push(driven);
+
+    for _ in 0..10 {
+        renderer.tick_world(&map, 0.05, true);
+    }
+    let car = &renderer.parked_cars[0];
+    assert!(
+        car.scale == 0.0 && car.z == -100.0,
+        "the driverless car despawned: scale {}, z {}",
+        car.scale,
+        car.z
+    );
+    let driven = &renderer.parked_cars[1];
+    assert!(
+        driven.scale == 1.0 && driven.z == 2.0,
+        "the driven car stays: scale {}, z {}",
+        driven.scale,
+        driven.z
+    );
 }
 
 /// A crane declaration for the tests: the kind, the index of its base
