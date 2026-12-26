@@ -755,7 +755,7 @@ impl GameApp {
         // The GXT key of the name of that pickup, for the top centre.
         let mut pickup_text_key: Option<String> = None;
         // The brief of this tick (a shop purchase and its kin), with its
-        // cost parameter, for the top centre.
+        // cost parameter, for the bottom of the screen.
         let mut brief_text: Option<(String, i32)> = None;
         // The sounds of the sound objects of the level script: every object
         // has its own loop.
@@ -807,8 +807,12 @@ impl GameApp {
 
                 // The world keeps running while the player sits in the car:
                 // the pedestrians walk, the bullets fly and the tile
-                // animations play.  Only the player's own controls are
-                // switched off.
+                // animations play.  Only the walking controls are switched
+                // off - the attack button fires the selected car weapon
+                // (`Player::HandleControls_5668D0` sets `attacking` in a
+                // car as well, `Ped::ManageWeapon_46F390` fires the car
+                // weapon with it) and the weapon buttons cycle the car
+                // weapons (`SelectNextOrPrevWeapon_5649D0`).
                 let in_car = renderer.player().is_some_and(|p| p.in_car());
                 if in_car {
                     // The keys of the player drive the car: the up key is
@@ -827,7 +831,23 @@ impl GameApp {
                         // vehicles (`Car::HandleSpecialInput_441800`).
                         special: player_input.special,
                     });
-                    renderer.update_world(gmp_map, dt);
+                    // The attack and the weapon buttons still belong to the
+                    // player: through `update_player` they set `attacking`
+                    // and cycle the car weapons (`update_world` alone would
+                    // leave both dead, and the attack button dead with
+                    // them).  The walking keys are zeroed, so the ped
+                    // update of `update_player` moves nothing: the car is
+                    // driven by the car input above.
+                    renderer.update_player(
+                        crate::renderer::PlayerInput {
+                            attack: player_input.attack,
+                            next_weapon: player_input.next_weapon,
+                            prev_weapon: player_input.prev_weapon,
+                            ..Default::default()
+                        },
+                        gmp_map,
+                        dt,
+                    );
                 } else {
                     renderer.update_player(player_input, gmp_map, dt);
                 }
@@ -1025,8 +1045,8 @@ impl GameApp {
             }
         }
         // The brief of the tick (`Hud_Brief::SetHudBriefWithCost`): its
-        // GXT text with the cost in its `%d`, shown at the top centre
-        // like the pickup names.
+        // GXT text with the cost in its `%d`, shown at the bottom of the
+        // screen (`Hud_Brief::DrawBrief`).
         if let Some((key, cost)) = &brief_text {
             if let Some(text) = self.gxt.get(key) {
                 let text = if *cost >= 0 {
@@ -1035,7 +1055,7 @@ impl GameApp {
                     text.to_string()
                 };
                 if let Some(renderer) = self.map_renderer.as_mut() {
-                    renderer.show_pickup_text(&text);
+                    renderer.show_brief_text(&text);
                 }
             }
         }

@@ -63,6 +63,10 @@ pub(super) const PICKUP_TEXT_TOP: f32 = 32.0;
 /// How many logic ticks the pickup text stays on the screen
 /// (`Hud_PickupText::ShowPickupText` sets the timer to 90).
 pub(super) const PICKUP_TEXT_TICKS: u8 = 90;
+/// How many logic ticks a brief stays on the screen.  The engine times a
+/// brief by its length (`mNumChars * mTextSpeed` in
+/// `Hud_Brief::StartCurrentBrief`); the rebuild keeps it simple.
+pub(super) const BRIEF_TEXT_TICKS: u8 = 150;
 
 /// The places of the parts of the HUD.
 ///
@@ -167,6 +171,21 @@ impl MapRenderer {
         self.pickup_text_timer = self.pickup_text_timer.saturating_sub(1);
     }
 
+    /// Show a brief at the bottom of the screen (`Hud_Brief::
+    /// SetHudBriefWithCost` resolved by the game, then
+    /// `Hud_Brief::DrawBrief`): the resolved text for
+    /// [`BRIEF_TEXT_TICKS`] logic ticks.  The face the engine draws at
+    /// the left of a brief is skipped.
+    pub fn show_brief_text(&mut self, text: &str) {
+        self.brief_text = text.to_string();
+        self.brief_timer = BRIEF_TEXT_TICKS;
+    }
+
+    /// Count the brief down one logic tick.
+    pub(in crate::renderer) fn tick_brief_text(&mut self) {
+        self.brief_timer = self.brief_timer.saturating_sub(1);
+    }
+
     /// The style of a piece of HUD text.
     ///
     /// The HUD is drawn with font 1 of the style file of the city.  The text
@@ -220,6 +239,24 @@ impl MapRenderer {
                 egui::pos2(screen.center().x, screen.top() + PICKUP_TEXT_TOP),
                 egui::Align2::CENTER_TOP,
                 &self.pickup_text,
+                &style,
+            );
+        }
+
+        // The brief at the bottom of the screen (`Hud_Brief::DrawBrief`,
+        // `Hud.cpp:2355`: the text at x = 64, its lines above the bottom
+        // edge of the 640x480 frame - `480 - line_spacing * num_lines`).
+        if self.brief_timer > 0 && !self.brief_text.is_empty() {
+            let style = self.hud_style(PICKUP_TEXT_HEIGHT, egui::Color32::WHITE);
+            let scale_x = screen.width() / 640.0;
+            let scale_y = screen.height() / 480.0;
+            let lines = self.brief_text.lines().count().max(1) as f32;
+            let top = screen.bottom() - scale_y * (37.0 + lines * PICKUP_TEXT_HEIGHT);
+            self.hud_font.draw_text(
+                &painter,
+                egui::pos2(screen.left() + 64.0 * scale_x, top),
+                egui::Align2::LEFT_TOP,
+                &self.brief_text,
                 &style,
             );
         }

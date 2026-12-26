@@ -461,6 +461,18 @@ impl MapRenderer {
             self.cycle_car_weapon(false);
         }
 
+        // A player in a car does not walk, aim, jump or fall: the car is
+        // driven by the car input of the tick (`MapRenderer::set_car_input`
+        // stores it, `drive_player_car` steps the car with it).  The world
+        // ticks with the player services off - the path of the old
+        // `update_world` - so the attack button only feeds the car weapons
+        // (`service_car_weapons` reads `attacking` every tick) and the
+        // punch animation never starts under the driver.
+        if in_car {
+            self.tick_world(gmp_map, dt, false);
+            return;
+        }
+
         // The game logic runs at 30 Hz (`Game::GetFrameDurationMs_4B8BB0`).
         // The tile animations advance on that tick, like the engine's
         // `Game::UpdateGame_4B9410` does, and so does the jump animation.

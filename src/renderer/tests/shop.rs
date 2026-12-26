@@ -129,6 +129,39 @@ fn a_bought_car_weapon_can_be_selected_and_fired_with_the_controls() {
     );
     let weapon = car_weapon(&renderer, crate::weapons::WeaponType::CarSmg).expect("the weapon");
     assert!(weapon.ammo() < 100, "firing spent ammo: {}", weapon.ammo());
+
+    // The punch animation never starts under the driver: the attack
+    // button feeds the car weapons, not the fists.
+    let player = renderer.player().expect("the player");
+    assert!(
+        !matches!(
+            player.anim,
+            crate::renderer::player::PlayerAnim::Punching(_)
+        ),
+        "the driver does not punch with the car weapon selected"
+    );
+    // The movement keys do not walk the ped in the car: the car is
+    // driven by the car input, `update_player` only carries the attack
+    // and the weapon buttons.
+    let (x0, y0) = (player.x, player.y);
+    renderer.update_player(
+        crate::renderer::PlayerInput {
+            forward: true,
+            strafe_left: true,
+            ..Default::default()
+        },
+        &map,
+        0.05,
+    );
+    let player = renderer.player().expect("the player");
+    assert!(
+        (player.x - x0).abs() < 0.001 && (player.y - y0).abs() < 0.001,
+        "the ped does not walk in the car: ({}, {}) -> ({}, {})",
+        x0,
+        y0,
+        player.x,
+        player.y
+    );
 }
 
 /// A shop the player cannot afford answers with the brief "nspraya"

@@ -708,6 +708,12 @@ pub struct MapRenderer {
     /// (`mTimer`, 90 ticks in the engine).
     pub(in crate::renderer) pickup_text: String,
     pub(in crate::renderer) pickup_text_timer: u8,
+    /// The brief shown at the bottom of the screen (`Hud_Brief::DrawBrief`):
+    /// the resolved text and how many logic ticks it stays.  The engine
+    /// times a brief by its length (`mNumChars * mTextSpeed`); the rebuild
+    /// keeps every brief for [`BRIEF_TEXT_TICKS`] ticks.
+    pub(in crate::renderer) brief_text: String,
+    pub(in crate::renderer) brief_timer: u8,
     /// The global cooldown of the ped voices 2 and 3
     /// (`sound_obj::Cooldown`).
     pub(in crate::renderer) voice_cooldown_global: u8,
@@ -843,6 +849,8 @@ impl MapRenderer {
             pending_brief_text: None,
             pickup_text: String::new(),
             pickup_text_timer: 0,
+            brief_text: String::new(),
+            brief_timer: 0,
             voice_cooldown_global: 0,
             voice_cooldown_1: 0,
             voice_cooldown_17: 0,
@@ -2547,8 +2555,10 @@ impl MapRenderer {
             // (`Object::UpdateAnimation_5257D0`).
             self.update_script_object_anims();
             // The name of the collected pickup counts down
-            // (`Hud_PickupText::DecrementTimer`).
+            // (`Hud_PickupText::DecrementTimer`), and the brief at the
+            // bottom of the screen with it.
             self.tick_pickup_text();
+            self.tick_brief_text();
             // The cars that exploded count down to their wreck
             // (`Car::CountDownToWreck_441360`).
             self.count_down_wrecks();
@@ -2963,6 +2973,8 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         pending_brief_text: None,
         pickup_text: String::new(),
         pickup_text_timer: 0,
+        brief_text: String::new(),
+        brief_timer: 0,
         voice_cooldown_global: 0,
         voice_cooldown_1: 0,
         voice_cooldown_17: 0,
