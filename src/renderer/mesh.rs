@@ -644,6 +644,8 @@ impl MapRenderer {
         // The crane parts stand on the ground like the map objects, under
         // the peds and the cars.
         self.render_cranes(ui, screen, gmp_map, layer);
+        // The crusher pistons and bases stand on the ground with them.
+        self.render_crushers(ui, screen, gmp_map, layer);
         self.render_peds(ui, screen, gmp_map, layer);
         let player_layer = self
             .player

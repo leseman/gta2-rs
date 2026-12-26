@@ -230,7 +230,7 @@ pub(super) fn load_map(
     // (`GENERATOR_DECSET`), the power-ups of the cranes
     // (`DO_CRANE_POWERUP`) and the car list of the power-ups
     // (`DECLARE_CARLIST`).
-    let (crane_decls, car_list, crane_powerups, crane_generators, conveyor_decls, crane_switches) =
+    let (crane_decls, car_list, crane_powerups, crane_generators, conveyor_decls, crane_switches, crusher_decls) =
         scr_data
             .as_deref()
             .and_then(ScrFile::parse)
@@ -242,6 +242,7 @@ pub(super) fn load_map(
                     scr.generators(),
                     scr.conveyors(),
                     scr.crane_switches(),
+                    scr.crushers(),
                 )
             })
             .unwrap_or_default();
@@ -380,6 +381,9 @@ pub(super) fn load_map(
         &crane_switches,
         &gmp_map,
     );
+    // The crushers of the level (`CRUSHER_BASIC`): they stand under the
+    // first target of the crane pairs.
+    renderer.set_crushers(&crusher_decls, &gmp_map);
     renderer.set_parked_cars(&parked_cars, &gmp_map);
     renderer.set_script_sounds(&script_sounds);
     renderer.set_gangs(gangs);

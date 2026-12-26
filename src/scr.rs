@@ -155,6 +155,14 @@ pub const SCRCMD_CRANE_TARGET_DEC: u16 = 38;
 /// place them as the scenery of a construction site; their target fields
 /// hold junk (the targets of `ste.scr` name positions off the map).
 pub const SCRCMD_CRANE2TARGET_DEC: u16 = 39;
+/// `SCRCMD_CRUSHER_BASIC` - a crusher.
+///
+/// `ScriptManager.hpp:76`: the opcode is 40.  `ScriptThread::
+/// Handle_CRUSHER_BASIC_5045A0` creates the crusher at the position of the
+/// command (`CrusherPool::CreateCrusher_488820`): the invisible central spot
+/// (`objects::crusher_central_spot_143`, its param the index of the crusher)
+/// touches a car to crush it, under the first target of the crane beside it.
+pub const SCRCMD_CRUSHER_BASIC: u16 = 40;
 /// `SCRCMD_DECLARE_CARLIST` - the car list of the crane power-ups.
 ///
 /// `ScriptManager.hpp:390`: the opcode is 353.  `ScriptThread::
@@ -476,6 +484,18 @@ impl<'a> ScrCommand<'a> {
         })
     }
 
+    /// The crusher this command places (`SCR_CRUSHER_BASIC`,
+    /// `ScriptThread.hpp:438`): the position at 0x0C.
+    pub fn crusher(&self) -> Option<ScrCrusher> {
+        if self.kind() != SCRCMD_CRUSHER_BASIC {
+            return None;
+        }
+        Some(ScrCrusher {
+            x: self.fix16(0x0C)?,
+            y: self.fix16(0x10)?,
+        })
+    }
+
     /// The switch of a crane this command throws (`ENABLE_CRANE` /
     /// `DISABLE_CRANE`): the index of the base pointer of the declaration of
     /// the crane at 0x08 and whether the crane works.
@@ -675,6 +695,15 @@ pub struct ScrCraneTarget {
     pub rotation_deg: f32,
     /// Whether this is the second target (`mHomeCranetype` 1).
     pub second: bool,
+}
+
+/// A crusher the level script places (`SCR_CRUSHER_BASIC`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrCrusher {
+    /// The position of the crusher in tiles; the ground height comes from
+    /// the map.
+    pub x: f32,
+    pub y: f32,
 }
 
 /// The power-up of a crane (`SCR_DECLARE_CRANE_POWERUP`).
@@ -1081,6 +1110,14 @@ impl<'a> ScrFile<'a> {
         self.level_start()
             .iter()
             .filter_map(|command| command.crane_switch())
+            .collect()
+    }
+
+    /// The crushers the script places.
+    pub fn crushers(&self) -> Vec<ScrCrusher> {
+        self.commands()
+            .iter()
+            .filter_map(|command| command.crusher())
             .collect()
     }
 
@@ -1567,6 +1604,23 @@ mod tests {
         let data = std::fs::read(base().join("wil.scr")).unwrap();
         let scr = ScrFile::parse(&data).unwrap();
         assert!(scr.crane_switches().is_empty(), "wil throws no switch");
+    }
+
+    /// The crushers of the levels stand under the first target of the crane
+    /// pairs.
+    #[test]
+    fn the_level_scripts_place_their_crushers() {
+        let data = std::fs::read(base().join("ste.scr")).unwrap();
+        let scr = ScrFile::parse(&data).unwrap();
+        let crushers = scr.crushers();
+        assert_eq!(
+            crushers.iter().map(|c| (c.x, c.y)).collect::<Vec<_>>(),
+            vec![(5.5, 75.5), (240.5, 66.5), (193.5, 226.5)],
+            "ste: the crushers under the crane targets"
+        );
+        let data = std::fs::read(base().join("wil.scr")).unwrap();
+        let scr = ScrFile::parse(&data).unwrap();
+        assert_eq!(scr.crushers().len(), 2, "wil: two crushers");
     }
 
     /// The conveyor belts of the levels: the ste belt beside the crane of

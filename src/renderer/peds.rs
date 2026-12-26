@@ -3017,6 +3017,7 @@ pub(super) fn tick_ped_chase_player(
     gang_throws: &mut Vec<(Throw, f32, f32, f32, f32)>,
     cop_wanted_bump: &mut bool,
     arrest_front: &mut Option<bool>,
+    pull_out_from: &mut Option<usize>,
 ) -> bool {
     let sees_player = {
         let distance = ((ped.x - player.x).powi(2) + (ped.y - player.y).powi(2)).sqrt();
@@ -3083,6 +3084,26 @@ pub(super) fn tick_ped_chase_player(
             ped.fire_timer -= 1;
         }
         return false;
+    }
+    // A cop on foot pulls the driver out of a slow car beside him
+    // (`objectives_enum::pull_driver_out_32`, `Ped::
+    // PullDriverOutOfCarStateMachine_46A290`): at the car, on the level,
+    // with the car barely moving (the law's speed limit of the state
+    // machine, a tenth of a tile per tick).  Without it the cop runs at
+    // the centre of the car and jitters against its side - he can neither
+    // punch a driver nor (unarmed criminal) shoot.  Collected for after
+    // the walk, like the crew ped's pull-out.
+    if ped.kind == PedKind::Cop && ped.guard_spot.is_none() {
+        if let Some(car_index) = player.car_index() {
+            if let Some(car) = parked_cars.get(car_index) {
+                let speed = car.physics.as_ref().map_or(0.0, |physics| physics.speed());
+                let dist =
+                    ((ped.x - car.x).powi(2) + (ped.y - car.y).powi(2)).sqrt();
+                if speed <= 0.1 && dist <= 1.6 && (ped.z - car.z).abs() < 1.0 {
+                    *pull_out_from = Some(car_index);
+                }
+            }
+        }
     }
     // A cop that runs the criminal down raises the wanted level to the
     // first star (`Ped::IsPedAThreat_465D00`, `Ped.cpp:6270`).
@@ -4411,6 +4432,7 @@ impl MapRenderer {
                 &mut gang_throws,
                 &mut cop_wanted_bump,
                 &mut arrest_front,
+                &mut pull_out_from,
             );
             // The flee of a threat (or of the robbed car) until safe.
             tick_ped_flee(ped, map, &self.parked_cars);

@@ -2,7 +2,9 @@
 
 use super::common::*;
 use crate::renderer::*;
-use crate::scr::{ScrConveyor, ScrCrane, ScrCranePowerup, ScrCraneTarget, ScrGenerator};
+use crate::scr::{
+    ScrConveyor, ScrCrane, ScrCranePowerup, ScrCraneTarget, ScrCrusher, ScrGenerator,
+};
 
 /// Two cranes of a pair whose bases overlap must never hook the same car
 /// at once: the engine unlinks the car from the grid when the first crane
@@ -119,6 +121,97 @@ fn a_car_in_the_water_sinks() {
         car.scale,
         car.z
     );
+}
+
+/// A car on the spot of a crusher is crushed: the side pistons close and
+/// set the car off, the top and bottom pistons close and mark the engine
+/// crushed (`Crusher::Service_488350`).
+#[test]
+fn a_crusher_crushes_the_car_on_its_spot() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_crushers(&[ScrCrusher { x: 128.5, y: 128.5 }], &map);
+    let mut car = test_car(128.5, 128.5, 0.25, 0.5);
+    let mut physics = test_car_physics();
+    physics.place(128.5, 128.5, 0.0);
+    car.physics = Some(physics);
+    renderer.parked_cars.push(car);
+
+    // The crusher takes the car on the first tick.
+    renderer.tick_world(&map, 0.05, true);
+    assert!(
+        renderer.crushers[0].car == Some(0),
+        "the crusher took the car on its spot"
+    );
+    // Run until the cycle ends: crushed, and the crusher idle again.
+    for _ in 0..800 {
+        renderer.tick_world(&map, 0.05, true);
+        if renderer.crushers[0].car.is_none() {
+            break;
+        }
+    }
+    let car = &renderer.parked_cars[0];
+    assert_eq!(
+        car.engine_status,
+        crate::cars::engine::EngineStatus::Crushed,
+        "the engine of the car is crushed"
+    );
+    assert!(car.damage.is_destroyed(), "the car went off under the pistons");
+    assert!(car.scale < 1.0, "the pistons shrunk the picture: {}", car.scale);
+    assert!(renderer.crushers[0].car.is_none(), "the crusher is idle again");
+    assert_eq!(
+        renderer.crushers[0].state,
+        crate::renderer::crushers::CrusherState::Idle
+    );
+}
+
+/// The yard flow of the ste pair: the mode 1 crane drops the car on the
+/// crusher, the crusher crushes it, and the crushed-car crane takes it to
+/// the second target.
+#[test]
+fn the_yard_crushes_and_clears_a_car() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    // The ste geometry shifted by (-63.5, -100.5): crane bp441 at
+    // (128.0, 128.0), its target and the crusher at (130.0, 126.0); the
+    // partner bp442 at (132.0, 124.0) with the second target (132.0, 121.0).
+    let mut first = crane_decl(0, 128.0, 128.0, 200.0, Some((130.0, 126.0, 180.0, false)));
+    let mut second = crane_decl(1, 132.0, 124.0, 180.0, Some((132.0, 121.0, 270.0, true)));
+    second.home_crane = Some(0);
+    first.index = 0;
+    renderer.set_cranes(&[first, second], None, &[], &[], &[], &[], &map);
+    renderer.set_crushers(&[ScrCrusher { x: 130.0, y: 126.0 }], &map);
+    renderer.parked_cars.push(test_car(128.0, 130.5, 0.25, 0.5));
+
+    let mut crushed_at: Option<usize> = None;
+    for tick in 0..2500 {
+        renderer.tick_world(&map, 0.05, true);
+        let car = &renderer.parked_cars[0];
+        if car.engine_status == crate::cars::engine::EngineStatus::Crushed
+            && crushed_at.is_none()
+        {
+            crushed_at = Some(tick);
+        }
+        if car.engine_status == crate::cars::engine::EngineStatus::Crushed
+            && car.on_crane_hook.is_none()
+            && renderer.cranes.iter().all(|crane| crane.hooked.is_none())
+            && (car.x - 132.0).abs() < 0.05
+            && (car.y - 121.0).abs() < 0.05
+        {
+            break;
+        }
+    }
+    assert!(crushed_at.is_some(), "the crusher crushed the car");
+    let car = &renderer.parked_cars[0];
+    assert!(
+        (car.x - 132.0).abs() < 0.05 && (car.y - 121.0).abs() < 0.05,
+        "the crushed car stands at the second target: ({}, {})",
+        car.x,
+        car.y
+    );
+    assert_eq!(car.on_crane_hook, None, "no crane carries the car");
+    assert!((car.z - 2.0).abs() < 0.01, "the car stands on the ground");
+    assert!(car.scale < 1.0, "the crusher shrunk the car: {}", car.scale);
 }
 
 /// A crane declaration for the tests: the kind, the index of its base

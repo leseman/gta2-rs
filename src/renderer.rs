@@ -55,6 +55,7 @@ mod car_standing;
 mod car_sweep;
 mod combat;
 mod cranes;
+mod crushers;
 mod electric;
 mod gang_hud;
 mod hud;
@@ -563,6 +564,10 @@ pub struct MapRenderer {
     /// The logic tick of the cranes: the countdown of the car tags of the
     /// cranes counts down on it.
     pub(in crate::renderer) crane_tick: u32,
+    /// The crushers of the level script (`CrusherPool`, reG2
+    /// `Source/Crushers.cpp`): they stand under the first target of the
+    /// crane pairs and mark the engine of the car they crush.
+    pub(in crate::renderer) crushers: Vec<crushers::Crusher>,
     /// The sound of the engine of the car of the player.
     ///
     /// The sound of the engine is a loop: it plays while the engine of the
@@ -918,6 +923,7 @@ impl MapRenderer {
             crane_triggers: Vec::new(),
             car_list: None,
             crane_tick: 0,
+            crushers: Vec::new(),
             engine_sound: None,
             horn_sound: None,
             siren_sound: None,
@@ -2558,6 +2564,9 @@ impl MapRenderer {
             // `GeneratorPool::GeneratorsService`, serviced before the cars
             // of the world).
             self.service_cranes();
+            // The crushers of the level (`CrusherPool::CrushersService`,
+            // serviced with the cranes).
+            self.service_crushers();
             self.service_dropped(gmp_map);
             // The truck of the player picks up a trailer that stands near
             // its hitch (`Car::TryHitchTrailer_442810`).
@@ -2911,6 +2920,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         crane_triggers: Vec::new(),
         car_list: None,
         crane_tick: 0,
+        crushers: Vec::new(),
         engine_sound: None,
         horn_sound: None,
         siren_sound: None,

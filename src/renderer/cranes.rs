@@ -681,7 +681,8 @@ impl MapRenderer {
         let Some(car) = self.parked_cars.get(pickup.car) else {
             return false;
         };
-        if car.damage.is_destroyed() || car.is_wreck {
+        let crushed = car.engine_status == crate::cars::engine::EngineStatus::Crushed;
+        if (car.damage.is_destroyed() || car.is_wreck) && !crushed {
             return false;
         }
         // A car another crane carries is gone from the grid of the engine:
@@ -1008,10 +1009,16 @@ impl MapRenderer {
         let Some(car) = self.parked_cars.get(car_index) else {
             return;
         };
-        if car.damage.is_destroyed() || car.is_wreck {
+        let crushed = car.engine_status == crate::cars::engine::EngineStatus::Crushed;
+        // A burnt wreck is nobody's cargo - except the crushed car of the
+        // crusher, which the second crane of the pair exists to take
+        // (`Crane::IsPickupCarTargetValid` tests the despawn status, the
+        // doors and the driver, never the damage; the rebuild keeps its
+        // wrecks in the world, so a destroyed car is only offered when its
+        // engine is crushed).
+        if (car.damage.is_destroyed() || car.is_wreck) && !crushed {
             return;
         }
-        let crushed = car.engine_status == crate::cars::engine::EngineStatus::Crushed;
         let (mode, load_phase) = (self.cranes[index].mode, self.cranes[index].load_phase);
         // The cars the crane picks up depend on its mode
         // (`Crane::PickUpCar`: any car of the mode 1, the cars without a

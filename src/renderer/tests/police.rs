@@ -809,6 +809,59 @@ fn a_crew_ped_pulls_the_player_out_of_a_slow_car() {
     );
 }
 
+/// A walking cop beside a stopped car pulls the driver out
+/// (`objectives_enum::pull_driver_out_32`) instead of jittering against
+/// the car: he can neither punch a driver nor shoot an unarmed one, so
+/// the pull-out is his way to the arrest.
+#[test]
+fn a_walking_cop_pulls_the_player_out_of_a_stopped_car() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.set_wanted_level(1);
+
+    // The car of the player, stopped; the player sits in it.
+    let mut player_car = test_car(110.5, 121.5, 0.45, 0.45);
+    player_car.z = 2.0;
+    renderer.parked_cars.push(player_car);
+    renderer.set_player(110.5, 121.5, 2.0, 270.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("the player")
+        .set_in_car(true, Some(0));
+    // A walking cop a few tiles away.
+    let mut cop = test_ped(108.5, 121.5, 2.0, 90.0);
+    cop.kind = PedKind::Cop;
+    cop.remap = 98;
+    renderer.peds.push(cop);
+
+    // The cop runs to the car and pulls the player out.
+    let mut pulled = false;
+    for _ in 0..300 {
+        renderer.tick_world(&map, 0.05, true);
+        if renderer
+            .player()
+            .is_some_and(|player| player.car_index().is_none())
+        {
+            pulled = true;
+            break;
+        }
+    }
+    assert!(pulled, "the walking cop pulled the player out of the car");
+    // And the arrest follows on foot: the cop punches the criminal down
+    // (10 damage a punch, `Ped::MeleeAttackStateMachine`).
+    let health = renderer.player().expect("the player").health();
+    for _ in 0..300 {
+        renderer.tick_world(&map, 0.05, true);
+        if renderer.player().expect("the player").health() < health {
+            break;
+        }
+    }
+    assert!(
+        renderer.player().expect("the player").health() < health,
+        "the cop punches the pulled-out criminal"
+    );
+}
+
 /// When the criminal escapes in a car, the crew goes back to its own
 /// car and the car drives again.
 ///
