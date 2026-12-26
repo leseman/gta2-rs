@@ -36,6 +36,65 @@ fn gxt_player_menu_keys() {
     assert_eq!(gxt.get("delch_i"), Some("DELETE LETTER"));
 }
 
+/// The shop briefs are recorded for the Briefs screen: they gather under
+/// one "Car shop" heading, in the order they came, and a message that is
+/// recorded already is not recorded twice.
+#[test]
+fn shop_briefs_are_recorded_under_one_heading() {
+    let mut app = test_app();
+    assert!(app.briefs.is_empty(), "no briefs to start with");
+
+    app.record_shop_brief("The vehicle's been rigged! That's $25000.");
+    app.record_shop_brief("You ain't got enough cash! You need $5000.");
+    // The same message again is not recorded twice.
+    app.record_shop_brief("The vehicle's been rigged! That's $25000.");
+    app.record_shop_brief("This vehicle's already rigged!");
+
+    assert_eq!(app.briefs.len(), 1, "one heading for the shop briefs");
+    assert_eq!(app.briefs[0].mission, "Car shop");
+    assert_eq!(
+        app.briefs[0].lines,
+        vec![
+            "The vehicle's been rigged! That's $25000.".to_string(),
+            "You ain't got enough cash! You need $5000.".to_string(),
+            "This vehicle's already rigged!".to_string(),
+        ],
+        "the distinct messages in the order they came"
+    );
+}
+
+/// The Briefs screen shows the recorded shop briefs: the heading and the
+/// lines are painted, so the screen carries more than the empty
+/// placeholder (title, "No briefs yet.", BACK).
+#[test]
+fn the_briefs_screen_shows_the_recorded_shop_briefs() {
+    fn painted_shapes(app: &mut GameApp) -> usize {
+        let (_ctx, output) = render_frontend(app, |app, ui| app.show_briefs(ui));
+        output.shapes.len()
+    }
+
+    let mut empty = test_app();
+    let empty_shapes = painted_shapes(&mut empty);
+
+    let mut filled = test_app();
+    filled.record_shop_brief("The vehicle's been rigged! That's $25000.");
+    filled.record_shop_brief("This vehicle's already rigged!");
+    let filled_shapes = painted_shapes(&mut filled);
+
+    assert!(
+        filled_shapes > empty_shapes,
+        "the recorded briefs add to the screen: {empty_shapes} -> {filled_shapes}"
+    );
+    let bounds = {
+        let (_ctx, output) = render_frontend(&mut filled, |app, ui| app.show_briefs(ui));
+        painted_bounds(&output).expect("the briefs screen painted something")
+    };
+    assert!(
+        bounds.height() > 20.0,
+        "the recorded briefs are on the screen: {bounds:?}"
+    );
+}
+
 #[test]
 fn gxt_bob_e_frontend_keys() {
     let gxt = Gxt::load(data_dir().join("bob_e.gxt").as_path()).expect("bob_e.gxt loads");

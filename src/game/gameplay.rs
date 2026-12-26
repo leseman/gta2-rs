@@ -586,6 +586,30 @@ impl GameApp {
         }
     }
 
+    /// Record the brief of a car shop for the Briefs screen
+    /// (`Screen::Briefs`): the shop message can be read back there under
+    /// one "Car shop" heading.  A message that is recorded already is not
+    /// recorded again, so a round of shops does not fill the list with the
+    /// same lines.
+    pub(super) fn record_shop_brief(&mut self, text: &str) {
+        const SHOP_HEADING: &str = "Car shop";
+        match self
+            .briefs
+            .iter_mut()
+            .find(|brief| brief.mission == SHOP_HEADING)
+        {
+            Some(brief) => {
+                if !brief.lines.iter().any(|line| line == text) {
+                    brief.lines.push(text.to_string());
+                }
+            }
+            None => self.briefs.push(Brief {
+                mission: SHOP_HEADING.to_string(),
+                lines: vec![text.to_string()],
+            }),
+        }
+    }
+
     /// Draw the in-game (playing) screen.
     pub(super) fn show_playing(&mut self, ui: &mut egui::Ui) {
         let selection = self.current_map;
@@ -1057,6 +1081,9 @@ impl GameApp {
                 if let Some(renderer) = self.map_renderer.as_mut() {
                     renderer.show_brief_text(&text);
                 }
+                // The message is kept for the Briefs screen, so the player
+                // can read the shops' answers back.
+                self.record_shop_brief(&text);
             }
         }
 

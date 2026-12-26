@@ -231,11 +231,12 @@ pub(super) enum Screen {
     FindGame,
 }
 
-/// One mission's briefing dialogue, shown on the Briefs screen.
+/// One briefing dialogue, shown on the Briefs screen: a heading (the
+/// mission, or "Car shop" for the shop briefs) and its lines.
 ///
-/// Missions are not implemented yet, so this list is empty; when mission
-/// dialogue exists it is pushed here and the screen renders it.
-#[allow(dead_code)]
+/// The car shop briefs are recorded here as the player meets them
+/// (`GameApp::record_shop_brief`); mission dialogue joins them when the
+/// missions exist.
 pub(super) struct Brief {
     pub(super) mission: String,
     pub(super) lines: Vec<String>,
