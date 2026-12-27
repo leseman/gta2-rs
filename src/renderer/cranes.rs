@@ -595,7 +595,9 @@ impl MapRenderer {
     fn service_crane(&mut self, index: usize) {
         // The tags of the dropped and the refused cars count down.
         let tick = self.crane_tick;
-        self.cranes[index].tagged.retain(|(_, expiry)| *expiry > tick);
+        self.cranes[index]
+            .tagged
+            .retain(|(_, expiry)| *expiry > tick);
         self.update_crane_targets(index);
         // The crane of a pair waits while its partner swings and it is away
         // from home (`Crane::Service`: the tick runs when there is no home
@@ -606,10 +608,7 @@ impl MapRenderer {
                 || match crane.home_crane {
                     Some(home) => {
                         !crane.is_at_home_angle()
-                            && !self
-                                .cranes
-                                .get(home)
-                                .is_some_and(Crane::is_at_home_angle)
+                            && !self.cranes.get(home).is_some_and(Crane::is_at_home_angle)
                     }
                     None => false,
                 }
@@ -627,8 +626,7 @@ impl MapRenderer {
     /// The targets of the crane (`Crane::UpdateCraneTargets_47F4C0`).
     fn update_crane_targets(&mut self, index: usize) {
         // The pickup target is valid while the car stands still at its place.
-        let pickup_invalid = self
-            .cranes[index]
+        let pickup_invalid = self.cranes[index]
             .pickup
             .is_some_and(|pickup| !self.pickup_target_valid(&pickup));
         if pickup_invalid {
@@ -649,8 +647,7 @@ impl MapRenderer {
         }
         // The targets of the hook, in the order of the engine: the drop jobs,
         // then the pickup of a car, then the way home.
-        let has_pickup_target =
-            self.cranes[index].pickup.is_some() && self.cranes[index].mode >= 1;
+        let has_pickup_target = self.cranes[index].pickup.is_some() && self.cranes[index].mode >= 1;
         if matches!(self.cranes[index].hook_job, 2..=4) {
             let drop = self.cranes[index].drop;
             self.cranes[index].hook_radius_target = drop.radius;
@@ -758,7 +755,11 @@ impl MapRenderer {
             && crate::cars::physics::angle_delta(crane.hook_axial, crane.hook_axial_target).abs()
                 < ANGLE_EPS;
         let lower_hook = at_targets && crane.is_busy;
-        let depth_target = if lower_hook { crane.hook_depth_target } else { 0.0 };
+        let depth_target = if lower_hook {
+            crane.hook_depth_target
+        } else {
+            0.0
+        };
         smooth_approach(
             depth_target,
             &mut crane.hook_depth_speed,
@@ -805,8 +806,8 @@ impl MapRenderer {
         self.cranes[index].hooked_offset = (cx - hook.0, cy - hook.1);
         // The drop target: the crushed cars of the mode 2 and 3 cranes go to
         // the second target, the other cars to the first one.
-        let crushed = self.parked_cars[car_index].engine_status
-            == crate::cars::engine::EngineStatus::Crushed;
+        let crushed =
+            self.parked_cars[car_index].engine_status == crate::cars::engine::EngineStatus::Crushed;
         let mode = self.cranes[index].mode;
         if (mode == 2 || mode == 3) && crushed {
             if let Some(target) = self.cranes[index].target2 {
@@ -921,8 +922,7 @@ impl MapRenderer {
         // The probe has the dimensions of the hooked car; the rebuild checks
         // the cars only (the module documentation).  The hooked car does not
         // block its own drop.
-        let (half_w, half_h) = self
-            .cranes[index]
+        let (half_w, half_h) = self.cranes[index]
             .hooked
             .and_then(|car| self.parked_cars.get(car))
             .map(|car| (car.half_w, car.half_h))
@@ -1122,7 +1122,9 @@ impl MapRenderer {
     /// Tag the car of a crane for a while (`mStrct4.TagSpriteWithRng`).
     fn tag_car(&mut self, index: usize, car_index: usize) {
         let expiry = self.crane_tick + TAG_TICKS;
-        self.cranes[index].tagged.retain(|(car, _)| *car != car_index);
+        self.cranes[index]
+            .tagged
+            .retain(|(car, _)| *car != car_index);
         self.cranes[index].tagged.push((car_index, expiry));
     }
 
@@ -1442,12 +1444,7 @@ impl MapRenderer {
                     PartDist::Behind(d) => (x - d * sin, y - d * cos, ground_z, angle),
                     PartDist::Along(d) => (x + d * sin, y + d * cos, ground_z, angle),
                     PartDist::Trolley => (x + radius * sin, y + radius * cos, ground_z, angle),
-                    PartDist::Hook => (
-                        x + radius * sin,
-                        y + radius * cos,
-                        ground_z - depth,
-                        axial,
-                    ),
+                    PartDist::Hook => (x + radius * sin, y + radius * cos, ground_z - depth, axial),
                 };
                 if sprite_layer(gmp_map, px, py, pz) != layer {
                     continue;

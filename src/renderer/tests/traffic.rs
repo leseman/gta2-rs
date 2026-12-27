@@ -1266,11 +1266,7 @@ fn a_traffic_car_steers_around_the_car_it_hit() {
         }];
         let mut input = crate::renderer::traffic::ai::TrafficInputs::none();
         crate::renderer::traffic::ai::manage_collisions(
-            &mut state,
-            &physics,
-            &obstacles,
-            None,
-            &mut input,
+            &mut state, &physics, &obstacles, None, &mut input,
         );
         input
     };
@@ -1290,7 +1286,10 @@ fn a_traffic_car_steers_around_the_car_it_hit() {
     );
     assert!(!input.forward_gas);
     let input = run(20);
-    assert_eq!(input.turn_direction, 0, "at twenty ticks it stands and waits");
+    assert_eq!(
+        input.turn_direction, 0,
+        "at twenty ticks it stands and waits"
+    );
     assert!(!input.forward_gas);
 }
 

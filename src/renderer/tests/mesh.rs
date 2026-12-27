@@ -374,19 +374,40 @@ fn mesh_keeps_engine_face_order() {
     // The default camera sits on the block's north-west corner: the west and
     // north walls face it, the east and south walls are culled.
     let mesh = renderer.build_mesh(&map, rect, egui::TextureId::default());
-    assert_eq!(tiles_of(&mesh), vec![face_tile(faces[0]), face_tile(faces[2]), face_tile(faces[4])]);
+    assert_eq!(
+        tiles_of(&mesh),
+        vec![
+            face_tile(faces[0]),
+            face_tile(faces[2]),
+            face_tile(faces[4])
+        ]
+    );
 
     // From the north-east the east and north walls face the camera.
     renderer.camera.center_x = 131.0;
     renderer.camera.center_y = 126.0;
     let mesh = renderer.build_mesh(&map, rect, egui::TextureId::default());
-    assert_eq!(tiles_of(&mesh), vec![face_tile(faces[1]), face_tile(faces[2]), face_tile(faces[4])]);
+    assert_eq!(
+        tiles_of(&mesh),
+        vec![
+            face_tile(faces[1]),
+            face_tile(faces[2]),
+            face_tile(faces[4])
+        ]
+    );
 
     // From the south-west the west and south walls face the camera.
     renderer.camera.center_x = 126.0;
     renderer.camera.center_y = 131.0;
     let mesh = renderer.build_mesh(&map, rect, egui::TextureId::default());
-    assert_eq!(tiles_of(&mesh), vec![face_tile(faces[0]), face_tile(faces[3]), face_tile(faces[4])]);
+    assert_eq!(
+        tiles_of(&mesh),
+        vec![
+            face_tile(faces[0]),
+            face_tile(faces[3]),
+            face_tile(faces[4])
+        ]
+    );
 }
 
 /// A fence block has two opposite faces and one of them is `flat`.
@@ -537,7 +558,11 @@ fn non_flat_opposite_faces_stay_on_both_edges() {
     assert_eq!(mesh.vertices.len(), 4, "west side: one quad");
     assert_eq!(quad_tile(&mesh, 0), 5);
     for v in &mesh.vertices {
-        assert!((v.pos.x - 400.0).abs() < 1.0, "west wall must sit on x=128: {:?}", v.pos);
+        assert!(
+            (v.pos.x - 400.0).abs() < 1.0,
+            "west wall must sit on x=128: {:?}",
+            v.pos
+        );
     }
 
     // From the east the east wall faces the camera, on its own edge x=129,
@@ -1140,7 +1165,11 @@ fn partial_block_faces_are_inset_and_cropped() {
         screen,
         egui::TextureId::Managed(0),
     );
-    assert_eq!(partial.vertices.len(), 12, "left, bottom, lid: four vertices each");
+    assert_eq!(
+        partial.vertices.len(),
+        12,
+        "left, bottom, lid: four vertices each"
+    );
     assert_eq!(full.vertices.len(), 12);
 
     // Quads are appended left, bottom, lid from this viewpoint.
@@ -1244,7 +1273,6 @@ fn wil_diagonal_blocks_render() {
     }
 }
 
-
 /// An animated pickup cycles through its frames: the frame changes only
 /// once the counter passes `frame_max` (`Object::UpdateAnimation_5257D0`),
 /// like the thrown objects of the combat code.
@@ -1266,10 +1294,16 @@ fn animated_pickup_cycles_through_its_frames() {
     for _ in 0..4 {
         renderer.update_script_object_anims();
     }
-    assert_eq!(renderer.script_objects[0].frame, 0, "the first frame is still shown");
+    assert_eq!(
+        renderer.script_objects[0].frame, 0,
+        "the first frame is still shown"
+    );
 
     renderer.update_script_object_anims();
-    assert_eq!(renderer.script_objects[0].frame, 1, "the counter passed frame_max");
+    assert_eq!(
+        renderer.script_objects[0].frame, 1,
+        "the counter passed frame_max"
+    );
 
     for _ in 0..10 {
         renderer.update_script_object_anims();

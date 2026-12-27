@@ -1159,7 +1159,9 @@ fn two_overlapping_cars_crash_and_drive_apart() {
     // hundredths of a tile - the overlap a conveyor belt leaves between
     // two cars it pushed together: centres 0.97 tiles apart where
     // touching is 1.0.
-    renderer.parked_cars.push(test_car(128.5, 129.47, 0.25, 0.5));
+    renderer
+        .parked_cars
+        .push(test_car(128.5, 129.47, 0.25, 0.5));
     // The car of the player comes at the parked car with speed.
     let mut physics = test_car_physics();
     physics.place(128.5, 128.5, 0.0);
@@ -1232,7 +1234,9 @@ fn creeping_into_a_parked_car_does_not_grind_it_to_pieces() {
     let map = walkable_flat_map();
     let mut renderer = renderer_with_drivable_car();
     // The parked car a bumper's width ahead of the player's car.
-    renderer.parked_cars.push(test_car(128.5, 129.52, 0.25, 0.5));
+    renderer
+        .parked_cars
+        .push(test_car(128.5, 129.52, 0.25, 0.5));
     renderer.set_car_input(crate::cars::CarInput {
         forward_gas: true,
         ..Default::default()
@@ -3404,7 +3408,6 @@ fn a_car_a_full_level_above_does_not_collide_with_the_car_below() {
     );
 }
 
-
 /// Two cars that stay in contact while one drives into the other do not
 /// grind each other apart: the creep contacts between the bounces are
 /// below the force threshold of the crash (`kFpPoint01_6FE37C`), so
@@ -3446,7 +3449,8 @@ fn a_sustained_push_stops_dealing_damage_when_released() {
         "standing in contact deals no damage"
     );
     assert!(
-        !renderer.parked_cars[0].damage.is_burning() && !renderer.parked_cars[1].damage.is_burning(),
+        !renderer.parked_cars[0].damage.is_burning()
+            && !renderer.parked_cars[1].damage.is_burning(),
         "neither car catches fire from the push"
     );
 }

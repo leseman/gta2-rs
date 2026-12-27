@@ -314,7 +314,8 @@ fn dispatch(
                 half_h: other_half_h,
             };
             let other_physics = cars[other].physics.as_ref();
-            let mut crash = car_response::car_crash(other, physics, other_physics, &at_hit, &other_box);
+            let mut crash =
+                car_response::car_crash(other, physics, other_physics, &at_hit, &other_box);
 
             // `CarPhysics::HandleCarCollision_55FF20`: a car that falls at
             // another car - in the air, at a different height - bounces off
@@ -342,9 +343,8 @@ fn dispatch(
                 && (mover_model == crate::cars::models::TANK
                     || physics.player_driven
                     || !physics.has_driver);
-            let great_collision = heavy_crusher
-                && crash.intensity() > 0.2
-                && physics.speed() > 0.01;
+            let great_collision =
+                heavy_crusher && crash.intensity() > 0.2 && physics.speed() > 0.01;
             if falling {
                 // The bounce of the landing (`kFpPoint7`), zeroed below a
                 // thirty-second: the bounces decay until the car rests on

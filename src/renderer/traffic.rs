@@ -1220,15 +1220,15 @@ impl MapRenderer {
         let popup_headlights = info
             .as_ref()
             .is_some_and(|info| info.has_popup_headlights());
-        let top_roof_lights = info
-            .as_ref()
-            .is_some_and(|info| info.has_top_roof_lights());
+        let top_roof_lights = info.as_ref().is_some_and(|info| info.has_top_roof_lights());
         let mut marked = false;
         for area_index in 0..4 {
             if let Some(area) = crate::cars::damage::DamageArea::from_index(area_index) {
-                self.parked_cars[victim]
-                    .damage
-                    .damage_area(area, popup_headlights, top_roof_lights);
+                self.parked_cars[victim].damage.damage_area(
+                    area,
+                    popup_headlights,
+                    top_roof_lights,
+                );
                 marked = true;
             }
         }

@@ -367,10 +367,9 @@ pub(in crate::renderer) fn update_z_after_move(
         cp3_for_query = K_MAX_Z;
     }
     let ground_z_below_current = map.ground_z_below(x, y, cp3_for_query);
-    let ground_z_below_current =
-        roof_z.map_or(ground_z_below_current, |roof| {
-            ground_z_below_current.max(roof)
-        });
+    let ground_z_below_current = roof_z.map_or(ground_z_below_current, |roof| {
+        ground_z_below_current.max(roof)
+    });
     let find_ground_z_below = |arg: f32| map.ground_z_below(x, y, arg);
     let get_ground_z_below = |arg: f32| map.ground_z_below_or_zero(x, y, arg);
     let query = ZQuery {
@@ -1459,7 +1458,13 @@ impl MapRenderer {
         };
 
         // What the car stands on (`ProcessGroundCollisionAndSurfaceType`).
-        process_ground_collision_and_surface_type(map, &self.sty_file, &mut physics, half_w, half_h);
+        process_ground_collision_and_surface_type(
+            map,
+            &self.sty_file,
+            &mut physics,
+            half_w,
+            half_h,
+        );
 
         // The inputs of the driver, then the step of the simulation.
         let input = self.car_input;
@@ -1538,7 +1543,8 @@ impl MapRenderer {
             // damage of the crash to both cars), under its own cooldown.
             // A crush damages every place of the other car as well.
             if let Blocked::Car(other) = crash.blocked {
-                if self.parked_cars
+                if self
+                    .parked_cars
                     .get(other)
                     .is_some_and(|car| car.crash_cooldown == 0)
                 {

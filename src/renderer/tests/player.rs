@@ -1222,13 +1222,19 @@ fn a_punch_checks_through_its_contact_window_once_per_cycle() {
     // next tick while no hit has landed yet (the ped may walk in).
     player.anim = PlayerAnim::Punching(FrameAnim { frame: 2, timer: 1 });
     assert!(player.punch_contact_now(), "frame 2 checks for a hit");
-    assert!(player.punch_contact_now(), "frame 2 still checks on the next tick");
+    assert!(
+        player.punch_contact_now(),
+        "frame 2 still checks on the next tick"
+    );
 
     // Once the hit landed, the rest of the cycle does not hit again.
     player.punch_hit_done = true;
     assert!(!player.punch_contact_now(), "a landed hit is not repeated");
     player.anim = PlayerAnim::Punching(FrameAnim { frame: 3, timer: 2 });
-    assert!(!player.punch_contact_now(), "the rest of the cycle stays quiet");
+    assert!(
+        !player.punch_contact_now(),
+        "the rest of the cycle stays quiet"
+    );
 
     // The animation wraps (button held): the next cycle checks again.
     player.anim = PlayerAnim::Punching(FrameAnim { frame: 7, timer: 0 });

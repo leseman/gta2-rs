@@ -245,8 +245,8 @@ fn a_car_shop_sells_car_weapons() {
         return;
     };
     renderer.tick_world(&map, 0.05, true);
-    let weapon = car_weapon(&renderer, crate::weapons::WeaponType::CarBomb)
-        .expect("the bomb was bought");
+    let weapon =
+        car_weapon(&renderer, crate::weapons::WeaponType::CarBomb).expect("the bomb was bought");
     assert_eq!(weapon.ammo(), 10, "one clip of one bomb");
     assert_eq!(renderer.player().expect("the player").score(), 0);
 }
@@ -389,9 +389,7 @@ fn a_dropped_mine_explodes_under_the_next_car() {
 
     // The car drives away; a ped walks over the mine.
     move_car(&mut renderer, 138.5, 128.5);
-    renderer
-        .peds
-        .push(test_ped(mx, my, mz, 0.0));
+    renderer.peds.push(test_ped(mx, my, mz, 0.0));
     renderer.tick_world(&map, 0.05, true);
 
     assert!(renderer.dropped.is_empty(), "the mine went off");

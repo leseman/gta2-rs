@@ -554,7 +554,6 @@ fn the_slope_at_179_243_rises_to_the_east() {
     assert_eq!(slope.direction, crate::map::SlopeDirection::East);
 }
 
-
 /// The car does not fall through the stairs at (116..117, 134) while
 /// creeping up them.
 ///
@@ -662,5 +661,3 @@ fn the_handbrake_lets_a_car_climb_the_steep_slope_at_29_4() {
         car.y
     );
 }
-
-

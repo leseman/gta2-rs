@@ -915,7 +915,10 @@ fn a_waiting_ped_is_pushed_away() {
         "the ped stands still after the push: x = {}",
         renderer.peds[0].x
     );
-    assert_eq!(renderer.peds[0].state, 7, "the ped is standing at its post again");
+    assert_eq!(
+        renderer.peds[0].state, 7,
+        "the ped is standing at its post again"
+    );
 }
 
 /// A moving ped pushes another ped out of its way.
@@ -3179,7 +3182,10 @@ fn a_cop_punching_a_nearly_dead_player_busts_him() {
     assert!(player.is_busted(), "the cop arrests the nearly dead player");
     assert!(!player.is_dead(), "the player is not beaten to death");
     assert_eq!(player.health(), 15, "the arresting punch does not hurt him");
-    assert_eq!(renderer.wanted_level, 0, "the arrest clears the wanted level");
+    assert_eq!(
+        renderer.wanted_level, 0,
+        "the arrest clears the wanted level"
+    );
 }
 
 /// A cop that catches a healthy criminal hurts him with the fists - the
@@ -3753,7 +3759,10 @@ fn a_car_thief_leaves_a_parked_car_alone() {
         "no thief drives it"
     );
     assert!(
-        renderer.peds.iter().any(|ped| ped.kind == PedKind::CarThief),
+        renderer
+            .peds
+            .iter()
+            .any(|ped| ped.kind == PedKind::CarThief),
         "the thief is still on foot"
     );
 }
@@ -4083,19 +4092,22 @@ fn the_mugger_stops_when_the_player_drives_off() {
 /// PROBE (temporary): flat (fence) faces around the ste stairs.
 #[test]
 fn probe_ste_fence_faces() {
-    let Ok(data) = std::fs::read(crate::test_data::data_file("ste.gmp")) else { return };
+    let Ok(data) = std::fs::read(crate::test_data::data_file("ste.gmp")) else {
+        return;
+    };
     let map = crate::map::parse_gmp(&data).expect("ste parses");
     let flat = |f: u16| f & 0x1000 != 0;
     for y in 125..145 {
         for x in 110..123 {
             for lvl in 0..4 {
                 if let Some(b) = map.block_at(x, y, lvl) {
-                    let faces = [
-                        ("L", b.left), ("R", b.right), ("T", b.top), ("B", b.bottom),
-                    ];
+                    let faces = [("L", b.left), ("R", b.right), ("T", b.top), ("B", b.bottom)];
                     for (name, f) in faces {
                         if f != 0 && flat(f) {
-                            eprintln!("FLAT {x},{y} L{lvl} face{name}={f} slope{} L{} R{} T{} B{}", b.slope_type, b.left, b.right, b.top, b.bottom);
+                            eprintln!(
+                                "FLAT {x},{y} L{lvl} face{name}={f} slope{} L{} R{} T{} B{}",
+                                b.slope_type, b.left, b.right, b.top, b.bottom
+                            );
                         }
                     }
                 }
@@ -4104,7 +4116,6 @@ fn probe_ste_fence_faces() {
     }
     assert!(false, "probe placeholder");
 }
-
 
 /// The punch reaches a quarter tile (`Ped::FindNearbyPed`:
 /// `MaxAbsDistance < kFpQuarter`): a ped whose centre is 0.24 tiles away
@@ -4133,7 +4144,6 @@ fn the_punch_reach_is_a_quarter_tile() {
     );
     assert_eq!(renderer.peds[0].health, 100, "the ped is untouched");
 }
-
 
 /// At a wider-than-classic field of view the visible area starts
 /// populated: the edge spawner alone would leave the wide view empty
@@ -4169,8 +4179,7 @@ fn a_wide_view_starts_populated() {
     // view off-screen first, as in the engine.
     let mut classic = test_renderer_with_sty();
     classic.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
-    classic.screen_rect =
-        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0));
+    classic.screen_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0));
     classic.camera.apply_auto_zoom(640.0);
     classic.tick_peds(&map);
     assert!(classic.peds_seeded, "the seed attempt is spent");
@@ -4179,7 +4188,10 @@ fn a_wide_view_starts_populated() {
         .iter()
         .filter(|ped| classic.point_on_screen(ped.x, ped.y, ped.z))
         .count();
-    assert_eq!(on_screen, 0, "no peds spawn on screen at the classic framing");
+    assert_eq!(
+        on_screen, 0,
+        "no peds spawn on screen at the classic framing"
+    );
 }
 
 /// A ped falling onto a gradient slope lands on the slope surface:
@@ -4207,9 +4219,9 @@ fn a_falling_ped_lands_on_the_slope() {
     // Walking the ramp down and up never starts a fall and never
     // leaves the surface.
     for (x, y, angle) in [
-        (39.5f32, 97.5f32, 0.0f32),   // south down the pavement side
-        (37.5, 105.5, 180.0),         // north up the road side
-        (36.5, 100.5, 90.0),          // east across the ramp
+        (39.5f32, 97.5f32, 0.0f32), // south down the pavement side
+        (37.5, 105.5, 180.0),       // north up the road side
+        (36.5, 100.5, 90.0),        // east across the ramp
     ] {
         let mut renderer = test_renderer();
         renderer.set_player(38.5, 100.5, 3.0, 0.0, jumping_player_sprites(), None);
@@ -4292,7 +4304,3 @@ fn a_car_thief_gives_up_the_jack_when_its_car_is_blown_up() {
         "no thief drives the wreck"
     );
 }
-
-
-
-

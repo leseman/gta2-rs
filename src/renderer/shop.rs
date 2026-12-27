@@ -191,8 +191,8 @@ impl MapRenderer {
         // `gWeapon_8->add_car_weapon(weapon_kind, ammo_capacity, car)`
         // with the capacity capped at ten clips.
         let clips = (crate::weapons::MAX_AMMO_CAPACITY[kind.index() as usize]).min(10);
-        let entry = self.parked_cars[car_index].car_weapons[slot]
-            .get_or_insert_with(|| Weapon::new(kind));
+        let entry =
+            self.parked_cars[car_index].car_weapons[slot].get_or_insert_with(|| Weapon::new(kind));
         entry.add_ammo_capped(clips);
         // The brief of the purchase ("bdone" with the cost) and the
         // weapon is selected at once (`add_car_weapon` calls
@@ -301,7 +301,11 @@ impl MapRenderer {
         let mut pos = position(current);
         loop {
             pos = if next {
-                if pos >= 3 { -1 } else { pos + 1 }
+                if pos >= 3 {
+                    -1
+                } else {
+                    pos + 1
+                }
             } else if pos <= -1 {
                 3
             } else {
@@ -358,9 +362,7 @@ impl MapRenderer {
         let Some((kind, slot)) = self.selected_car_weapon_of(car_index) else {
             return;
         };
-        if self.parked_cars[car_index].car_weapons[slot]
-            .is_some_and(|w| w.reload_timer() > 0)
-        {
+        if self.parked_cars[car_index].car_weapons[slot].is_some_and(|w| w.reload_timer() > 0) {
             return;
         }
         match kind {
@@ -399,14 +401,8 @@ impl MapRenderer {
     /// ammo for the volley.
     fn fire_car_smg(&mut self, car_index: usize, slot: usize) {
         let car = &self.parked_cars[car_index];
-        let (x, y, z, angle, half_w, half_h) = (
-            car.x,
-            car.y,
-            car.z,
-            car.rotation,
-            car.half_w,
-            car.half_h,
-        );
+        let (x, y, z, angle, half_w, half_h) =
+            (car.x, car.y, car.z, car.rotation, car.half_w, car.half_h);
         let (sin, cos) = angle.to_radians().sin_cos();
         // The gun offsets of the engine: a little inside the front
         // corners (`kFpMinusThreeSixtyFourths + width / 2`,
@@ -576,9 +572,10 @@ impl MapRenderer {
                     && (car.x - object.x).abs() < car.half_w + 0.15
                     && (car.y - object.y).abs() < car.half_h + 0.15
             }) || self.peds.iter().any(|ped| {
-                (ped.z - object.z).abs() < 1.0 && ped.health > 0 && ped.dead_timer == 0
-                    && (ped.x - object.x).powi(2) + (ped.y - object.y).powi(2)
-                        < 0.45f32.powi(2)
+                (ped.z - object.z).abs() < 1.0
+                    && ped.health > 0
+                    && ped.dead_timer == 0
+                    && (ped.x - object.x).powi(2) + (ped.y - object.y).powi(2) < 0.45f32.powi(2)
             });
             if touched {
                 detonations.push((object.x, object.y, object.z));

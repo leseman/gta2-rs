@@ -300,23 +300,21 @@ impl MapRenderer {
         // user sprite `weapon + 85`) with the number of clips underneath it.
         // In a car the selected car weapon is drawn instead of the
         // weapon of the ped (`DrawAmmo_5D6060` on the car weapon).
-        let weapon = self
-            .player()
-            .and_then(|player| {
-                let car_weapon = player.car_index().and_then(|index| {
-                    self.selected_car_weapon.and_then(|kind| {
-                        let slot = kind.index() as usize
-                            - crate::weapons::WeaponType::CarBomb.index() as usize;
-                        self.parked_cars
-                            .get(index)
-                            .and_then(|car| car.car_weapons.get(slot))
-                            .and_then(|weapon| weapon.as_ref())
-                    })
-                });
-                car_weapon
-                    .or_else(|| player.weapons.current())
-                    .map(|weapon| (weapon.kind(), ammo_text(weapon)))
+        let weapon = self.player().and_then(|player| {
+            let car_weapon = player.car_index().and_then(|index| {
+                self.selected_car_weapon.and_then(|kind| {
+                    let slot = kind.index() as usize
+                        - crate::weapons::WeaponType::CarBomb.index() as usize;
+                    self.parked_cars
+                        .get(index)
+                        .and_then(|car| car.car_weapons.get(slot))
+                        .and_then(|weapon| weapon.as_ref())
+                })
             });
+            car_weapon
+                .or_else(|| player.weapons.current())
+                .map(|weapon| (weapon.kind(), ammo_text(weapon)))
+        });
         let icon = weapon
             .as_ref()
             .and_then(|(kind, _)| self.weapon_icon(*kind, ui.ctx()));

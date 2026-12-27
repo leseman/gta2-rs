@@ -172,7 +172,13 @@ impl MapRenderer {
             physics.trailer = self.trailer_load(index);
 
             // What the car stands on (`ProcessGroundCollisionAndSurfaceType`).
-            process_ground_collision_and_surface_type(map, &self.sty_file, &mut physics, half_w, half_h);
+            process_ground_collision_and_surface_type(
+                map,
+                &self.sty_file,
+                &mut physics,
+                half_w,
+                half_h,
+            );
 
             // The engine moves the car after the forces are integrated, in
             // `CarPhysics::ProcessCollisionAndClampVelocity_55F280`, so
@@ -223,8 +229,7 @@ impl MapRenderer {
                     if let Blocked::Car(other) = crash.blocked {
                         if self.parked_cars[other].crash_cooldown == 0 {
                             crashes.push((other, impulse, None));
-                            self.parked_cars[other].crash_cooldown =
-                                CRASH_DAMAGE_COOLDOWN_TICKS;
+                            self.parked_cars[other].crash_cooldown = CRASH_DAMAGE_COOLDOWN_TICKS;
                             if crash.crush {
                                 crushes.push(other);
                             }

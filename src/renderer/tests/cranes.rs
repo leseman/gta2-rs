@@ -3,8 +3,7 @@
 use super::common::*;
 use crate::renderer::*;
 use crate::scr::{
-    ScrConveyor, ScrCrane, ScrCranePowerup, ScrCraneTarget, ScrCrusher, ScrDestructor,
-    ScrGenerator,
+    ScrConveyor, ScrCrane, ScrCranePowerup, ScrCraneTarget, ScrCrusher, ScrDestructor, ScrGenerator,
 };
 
 /// Two cranes of a pair whose bases overlap must never hook the same car
@@ -56,7 +55,11 @@ fn two_cranes_of_a_pair_do_not_hook_the_same_car() {
             .filter_map(|crane| crane.hooked)
             .collect();
         assert!(
-            hooked.len() == hooked.iter().collect::<std::collections::HashSet<_>>().len(),
+            hooked.len()
+                == hooked
+                    .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len(),
             "no car is hooked by two cranes at once: {hooked:?}"
         );
         assert_eq!(
@@ -157,9 +160,19 @@ fn a_crusher_crushes_the_car_on_its_spot() {
         crate::cars::engine::EngineStatus::Crushed,
         "the engine of the car is crushed"
     );
-    assert!(car.damage.is_destroyed(), "the car went off under the pistons");
-    assert!(car.scale < 1.0, "the pistons shrunk the picture: {}", car.scale);
-    assert!(renderer.crushers[0].car.is_none(), "the crusher is idle again");
+    assert!(
+        car.damage.is_destroyed(),
+        "the car went off under the pistons"
+    );
+    assert!(
+        car.scale < 1.0,
+        "the pistons shrunk the picture: {}",
+        car.scale
+    );
+    assert!(
+        renderer.crushers[0].car.is_none(),
+        "the crusher is idle again"
+    );
     assert_eq!(
         renderer.crushers[0].state,
         crate::renderer::crushers::CrusherState::Idle
@@ -188,9 +201,7 @@ fn the_yard_crushes_and_clears_a_car() {
     for tick in 0..2500 {
         renderer.tick_world(&map, 0.05, true);
         let car = &renderer.parked_cars[0];
-        if car.engine_status == crate::cars::engine::EngineStatus::Crushed
-            && crushed_at.is_none()
-        {
+        if car.engine_status == crate::cars::engine::EngineStatus::Crushed && crushed_at.is_none() {
             crushed_at = Some(tick);
         }
         if car.engine_status == crate::cars::engine::EngineStatus::Crushed
@@ -389,7 +400,11 @@ fn a_conveyor_carries_a_ped_on_foot() {
     for _ in 0..100 {
         renderer.tick_world(&map, 0.05, true);
     }
-    let ped = renderer.peds.iter().find(|ped| ped.health > 0).expect("the ped");
+    let ped = renderer
+        .peds
+        .iter()
+        .find(|ped| ped.health > 0)
+        .expect("the ped");
     assert!(
         ped.y > 129.5 && ped.y < 132.0,
         "the belt carried the ped south: y = {}",
@@ -444,12 +459,19 @@ fn a_pickup_rides_the_belt_and_the_destructor_takes_it() {
     // Ride to the end: the destructor deallocates the pickup.
     for _ in 0..2000 {
         renderer.tick_world(&map, 0.05, true);
-        if !renderer.script_objects.iter().any(|object| object.model == 202) {
+        if !renderer
+            .script_objects
+            .iter()
+            .any(|object| object.model == 202)
+        {
             break;
         }
     }
     assert!(
-        !renderer.script_objects.iter().any(|object| object.model == 202),
+        !renderer
+            .script_objects
+            .iter()
+            .any(|object| object.model == 202),
         "the destructor took the pickup at the end of the belt"
     );
 }
@@ -573,7 +595,13 @@ fn tick_until(renderer: &mut MapRenderer, map: &GmpMap, done: impl Fn(&MapRender
 fn crane_with_car() -> (MapRenderer, GmpMap) {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
-    let decls = [crane_decl(0, 128.5, 128.5, 0.0, Some((131.5, 128.5, 90.0, false)))];
+    let decls = [crane_decl(
+        0,
+        128.5,
+        128.5,
+        0.0,
+        Some((131.5, 128.5, 90.0, false)),
+    )];
     renderer.set_cranes(&decls, None, &[], &[], &[], &[], &map);
     let car = test_car(128.5, 131.0, 0.25, 0.5);
     renderer.parked_cars.push(car);
@@ -666,7 +694,13 @@ fn the_crushed_car_crane_picks_up_only_crushed_cars() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
     // The second target of the declaration: the mode 3 crane.
-    let decls = [crane_decl(0, 128.5, 128.5, 0.0, Some((131.5, 128.5, 90.0, true)))];
+    let decls = [crane_decl(
+        0,
+        128.5,
+        128.5,
+        0.0,
+        Some((131.5, 128.5, 90.0, true)),
+    )];
     renderer.set_cranes(&decls, None, &[], &[], &[], &[], &map);
     renderer.parked_cars.push(test_car(128.5, 131.0, 0.25, 0.5));
     assert_eq!(renderer.cranes[0].mode, 3, "the second target gives mode 3");
@@ -795,7 +829,13 @@ fn the_crane_powerup_spawns_its_pickups() {
     let mut renderer = test_renderer_with_sty();
     // The crane of the first target; its power-up trigger stands where the
     // car lands.
-    let decls = [crane_decl(0, 128.5, 128.5, 0.0, Some((131.5, 128.5, 90.0, false)))];
+    let decls = [crane_decl(
+        0,
+        128.5,
+        128.5,
+        0.0,
+        Some((131.5, 128.5, 90.0, false)),
+    )];
     // The car model 13 stands at the first place of the car list: the
     // generator becomes the weapon pickup 200 with three spawns.
     let mut car_list = [0u8; 19];
@@ -808,7 +848,15 @@ fn the_crane_powerup_spawns_its_pickups() {
         z: 3.0,
     }];
     let generators = [gen_decl(0, 132.5, 128.5, 2.0, 3)];
-    renderer.set_cranes(&decls, Some(car_list), &powerups, &generators, &[], &[], &map);
+    renderer.set_cranes(
+        &decls,
+        Some(car_list),
+        &powerups,
+        &generators,
+        &[],
+        &[],
+        &map,
+    );
     renderer.parked_cars.push(test_car(128.5, 131.0, 0.25, 0.5));
 
     // The crane drops the car on the trigger; the generator turns on.  The
@@ -865,7 +913,13 @@ fn the_powerup_places_spawn_once() {
     }
     let map = walkable_flat_map();
     let mut renderer = test_renderer_with_sty();
-    let decls = [crane_decl(0, 128.5, 128.5, 0.0, Some((131.5, 128.5, 90.0, false)))];
+    let decls = [crane_decl(
+        0,
+        128.5,
+        128.5,
+        0.0,
+        Some((131.5, 128.5, 90.0, false)),
+    )];
     // The car model 44 stands at the tenth place of the car list: the
     // generator becomes the power-up 230 with one spawn.
     let mut car_list = [0u8; 19];
@@ -878,7 +932,15 @@ fn the_powerup_places_spawn_once() {
         z: 3.0,
     }];
     let generators = [gen_decl(0, 132.5, 128.5, 2.0, 3)];
-    renderer.set_cranes(&decls, Some(car_list), &powerups, &generators, &[], &[], &map);
+    renderer.set_cranes(
+        &decls,
+        Some(car_list),
+        &powerups,
+        &generators,
+        &[],
+        &[],
+        &map,
+    );
     let mut car = test_car(128.5, 131.0, 0.25, 0.5);
     car.model = 44;
     renderer.parked_cars.push(car);
@@ -960,11 +1022,19 @@ fn the_level_scripts_place_their_cranes() {
             "{name}: the cranes of the crushed cars"
         );
         assert_eq!(
-            renderer.cranes.iter().filter(|crane| crane.mode == 0).count(),
+            renderer
+                .cranes
+                .iter()
+                .filter(|crane| crane.mode == 0)
+                .count(),
             cranes - mode1 - mode3,
             "{name}: the inert cranes"
         );
-        assert_eq!(renderer.crane_powerups.len(), powerups, "{name}: the power-ups");
+        assert_eq!(
+            renderer.crane_powerups.len(),
+            powerups,
+            "{name}: the power-ups"
+        );
         assert_eq!(renderer.conveyors.len(), belts, "{name}: the belts");
         // The car list of the level has its nineteen models.
         assert!(scr.car_list().is_some(), "{name}: the car list");

@@ -474,9 +474,7 @@ impl<'a> ScrCommand<'a> {
     /// engine never reads its target fields.
     pub fn crane(&self) -> Option<ScrCrane> {
         match self.kind() {
-            SCRCMD_CRANE_BASIC_DEC
-            | SCRCMD_CRANE_TARGET_DEC
-            | SCRCMD_CRANE2TARGET_DEC => {}
+            SCRCMD_CRANE_BASIC_DEC | SCRCMD_CRANE_TARGET_DEC | SCRCMD_CRANE2TARGET_DEC => {}
             _ => return None,
         }
         let kind = self.kind();
@@ -1584,17 +1582,16 @@ mod tests {
     #[test]
     fn the_level_scripts_declare_their_cranes() {
         // (script, target declarations, crane2target declarations)
-        let cases = [
-            ("wil", 4usize, 0usize),
-            ("ste", 7, 3),
-            ("bil", 7, 1),
-        ];
+        let cases = [("wil", 4usize, 0usize), ("ste", 7, 3), ("bil", 7, 1)];
         for (name, targets, inert) in cases {
             let data = std::fs::read(base().join(format!("{name}.scr"))).unwrap();
             let scr = ScrFile::parse(&data).unwrap();
             let cranes = scr.cranes();
             assert_eq!(
-                cranes.iter().filter(|c| c.kind == SCRCMD_CRANE_TARGET_DEC).count(),
+                cranes
+                    .iter()
+                    .filter(|c| c.kind == SCRCMD_CRANE_TARGET_DEC)
+                    .count(),
                 targets,
                 "{name}: target declarations"
             );
@@ -1749,7 +1746,10 @@ mod tests {
         let scr = ScrFile::parse(&data).unwrap();
         let conveyors = scr.conveyors();
         assert_eq!(conveyors.len(), 6, "ste: six belts");
-        let belt = conveyors.iter().find(|c| c.x == 9.5 && c.y == 77.5).expect("the belt");
+        let belt = conveyors
+            .iter()
+            .find(|c| c.x == 9.5 && c.y == 77.5)
+            .expect("the belt");
         assert_eq!((belt.size_x, belt.size_y), (1.0, 13.0));
         assert_eq!((belt.speed_x, belt.speed_y), (0, 1));
         assert_eq!(belt.z, 3.0);

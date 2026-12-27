@@ -143,10 +143,12 @@ impl PlayerFrame {
             let width = self.sprite.width as usize;
             let height = self.sprite.height as usize;
             if width > 0 && height > 0 {
-                let image =
-                    egui::ColorImage::from_rgba_unmultiplied([width, height], &grey);
-                self.grey_texture =
-                    Some(ctx.load_texture("player_sprite_grey", image, egui::TextureOptions::NEAREST));
+                let image = egui::ColorImage::from_rgba_unmultiplied([width, height], &grey);
+                self.grey_texture = Some(ctx.load_texture(
+                    "player_sprite_grey",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
             }
         }
     }

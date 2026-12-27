@@ -1665,5 +1665,4 @@ mod tests {
             "with the handbrake held the moving car climbs the steep              slope: x={x_hand} vx={vx_hand}"
         );
     }
-
 }

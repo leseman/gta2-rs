@@ -260,7 +260,10 @@ impl MapRenderer {
                 || car.driver.is_some()
                 || Some(car_index) == player_car
                 || car.on_crane_hook.is_some()
-                || self.crushers.iter().any(|crusher| crusher.car == Some(car_index))
+                || self
+                    .crushers
+                    .iter()
+                    .any(|crusher| crusher.car == Some(car_index))
             {
                 continue;
             }
@@ -380,7 +383,10 @@ impl MapRenderer {
             // crusher takes is taken already.
             if car.on_crane_hook.is_some()
                 || car.engine_status == crate::cars::engine::EngineStatus::Crushed
-                || self.crushers.iter().any(|crusher| crusher.car == Some(car_index))
+                || self
+                    .crushers
+                    .iter()
+                    .any(|crusher| crusher.car == Some(car_index))
             {
                 continue;
             }

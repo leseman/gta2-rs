@@ -3097,8 +3097,7 @@ pub(super) fn tick_ped_chase_player(
         if let Some(car_index) = player.car_index() {
             if let Some(car) = parked_cars.get(car_index) {
                 let speed = car.physics.as_ref().map_or(0.0, |physics| physics.speed());
-                let dist =
-                    ((ped.x - car.x).powi(2) + (ped.y - car.y).powi(2)).sqrt();
+                let dist = ((ped.x - car.x).powi(2) + (ped.y - car.y).powi(2)).sqrt();
                 if speed <= 0.1 && dist <= 1.6 && (ped.z - car.z).abs() < 1.0 {
                     *pull_out_from = Some(car_index);
                 }
@@ -4646,11 +4645,7 @@ impl MapRenderer {
     /// player at the start of the game.  At the classic framing the
     /// edge is only a few tiles away and the engine's gradual fill is
     /// not noticeable, so it is kept as is.
-    fn seed_peds_in_view(
-        &mut self,
-        map: &GmpMap,
-        view: (f32, f32, f32, f32),
-    ) {
+    fn seed_peds_in_view(&mut self, map: &GmpMap, view: (f32, f32, f32, f32)) {
         let (left, top, right, bottom) = view;
         // A bounded number of tries: pavement is only part of the view,
         // and the density gate stops the seeding there anyway.
@@ -4714,10 +4709,7 @@ impl MapRenderer {
         if !self.peds_seeded {
             self.peds_seeded = true;
             if self.camera.zoom < super::camera::ENGINE_DEFAULT_ZOOM {
-                self.seed_peds_in_view(
-                    map,
-                    (view_left, view_top, view_right, view_bottom),
-                );
+                self.seed_peds_in_view(map, (view_left, view_top, view_right, view_bottom));
             }
         }
 
@@ -5067,13 +5059,7 @@ impl MapRenderer {
         let (kind, graphic, remap, ped_gang, weapon) = match occupant {
             Some(occupant) => {
                 let (graphic, remap) = occupant.sprite();
-                (
-                    PedKind::Emergency(occupant),
-                    graphic,
-                    remap,
-                    None,
-                    None,
-                )
+                (PedKind::Emergency(occupant), graphic, remap, None, None)
             }
             None => match &gang {
                 Some(name) => {

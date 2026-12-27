@@ -1677,11 +1677,9 @@ pub(in crate::renderer) fn traffic_inputs(
     // (`AI_STUCK_PROGRESS`).  The car that looks for the road counts its
     // own ticks above.
     if !state.seeking_road {
-        let progress = state
-            .stuck_from
-            .map_or(f32::MAX, |(from_x, from_y)| {
-                ((physics.x - from_x).powi(2) + (physics.y - from_y).powi(2)).sqrt()
-            });
+        let progress = state.stuck_from.map_or(f32::MAX, |(from_x, from_y)| {
+            ((physics.x - from_x).powi(2) + (physics.y - from_y).powi(2)).sqrt()
+        });
         if !blocked && progress < AI_STUCK_PROGRESS {
             state.off_road_timer += 1;
             if state.off_road_timer > AI_OFF_ROAD_TICKS {

@@ -1149,8 +1149,7 @@ impl MapRenderer {
             // the engine cycles through them (`Object::
             // UpdateAnimation_5257D0`).  Every other script object keeps
             // its first (and usually only) frame, as before.
-            let animated_pickup =
-                (200..=244).contains(&object.model) && definition.num_sprites > 1;
+            let animated_pickup = (200..=244).contains(&object.model) && definition.num_sprites > 1;
             let sprites = if animated_pickup {
                 let sprites = self.code_object_sprites(object.model);
                 if sprites.is_empty() {
@@ -1159,10 +1158,11 @@ impl MapRenderer {
                 sprites
             } else {
                 let index = code_object_base + definition.base_sprite as usize;
-                let Some(sprite) =
-                    self.sty_file
-                        .parse_sprite(&self.pal_data, index, crate::sty::SpritePalette::Own)
-                else {
+                let Some(sprite) = self.sty_file.parse_sprite(
+                    &self.pal_data,
+                    index,
+                    crate::sty::SpritePalette::Own,
+                ) else {
                     continue;
                 };
                 vec![sprite]

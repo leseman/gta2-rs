@@ -700,7 +700,10 @@ fn the_parked_police_cars_keep_their_own_palette() {
         .iter()
         .filter(|car| car.model == crate::cars::models::COPCAR)
         .collect();
-    assert!(copcars.len() >= 4, "the parked police cars of ste are placed");
+    assert!(
+        copcars.len() >= 4,
+        "the parked police cars of ste are placed"
+    );
     assert!(
         copcars.iter().all(|car| car.remap == 255),
         "the police cars keep their own palette"

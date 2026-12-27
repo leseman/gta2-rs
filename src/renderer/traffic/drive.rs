@@ -200,8 +200,7 @@ impl MapRenderer {
             };
             // The crash damage cooldown of the car counts down with the
             // tick (`CRASH_DAMAGE_COOLDOWN_TICKS`).
-            parked_cars[index].crash_cooldown =
-                parked_cars[index].crash_cooldown.saturating_sub(1);
+            parked_cars[index].crash_cooldown = parked_cars[index].crash_cooldown.saturating_sub(1);
             let (half_w, half_h, z) = {
                 let car = &parked_cars[index];
                 (car.half_w, car.half_h, car.z)
