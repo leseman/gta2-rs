@@ -26,7 +26,7 @@
 //! mission scripts, which the rebuild does not run).
 
 use crate::map::{GmpMap, GmpZone, GANG_ZONE_TYPE};
-use crate::scr::ScrGangInfo;
+use crate::scr::{ScrGangInfo, ScrGangKillReaction};
 
 /// One gang of the level (`Gang`, reG2 `Source/Gang.hpp`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +48,16 @@ pub struct Gang {
     /// (`CarManager::SpawnCarOnRoadNetwork_444A70`: `if (!pGang ||
     /// !pGang->HasKillRespectChange()) return false`).
     pub kill_respect: i8,
+    /// Whether a kill of a member of the gang moves the respect of the
+    /// gangs (`Gang::mKillAffectsRespect`).
+    ///
+    /// The flag stands false from the constructor of the engine
+    /// (`Gang::Gang`): a `SET_GANG_RESPECT` command sets it on both gangs
+    /// it names, and `Ped::ApplyGangRespectForKill_46F680` answers a kill
+    /// only for a gang whose flag stands.  A gang the script never names
+    /// in a reaction therefore neither loses respect for its killed
+    /// members nor gains any for the kills of the others.
+    pub kill_affects_respect: bool,
     /// The car of the gang (`Gang::mGangCarModel`).
     pub car_model: u16,
     /// The remap of the cars of the gang (`Gang::mGangCarRemap`); 255 gives
@@ -64,13 +74,13 @@ pub struct Gang {
     /// (`Gang::mGangKillReaction`, indexed by the gang of the pool):
     /// every other gang gains `amount * reaction` of respect for the
     /// player when a member of this gang is killed (`Gang::
-    /// ApplyKillRespectChange_4BEF70`), the script setting the values
-    /// (`SCRCMD_SET_GANG_KILL_REACTION`).
+    /// ApplyKillRespectChange_4BEF70`).
     ///
-    /// **A rebuild simplification**: the mission scripts that set the
-    /// reactions are not run, so the values stay zero (no gang gains
-    /// respect for a kill) until the script layer lands; the mechanism
-    /// is in place.
+    /// The level script sets the values when it declares the gangs
+    /// (`SET_GANG_RESPECT`): in the shipped levels a cycle of three
+    /// gangs, each gaining respect for a kill of the next - killing the
+    /// members of one gang raises the respect of another, besides
+    /// lowering the respect of the gang of the victim.
     pub kill_reactions: [i8; 10],
 }
 
@@ -129,7 +139,12 @@ impl Gangs {
     /// names.  The name of the command is the index of a string of the
     /// script, so `names` is the table of the strings
     /// ([`crate::scr::ScrFile::strings`]).
-    pub fn of_level(zones: &[GmpZone], infos: &[ScrGangInfo], names: &[(i16, String)]) -> Gangs {
+    pub fn of_level(
+        zones: &[GmpZone],
+        infos: &[ScrGangInfo],
+        reactions: &[ScrGangKillReaction],
+        names: &[(i16, String)],
+    ) -> Gangs {
         let mut gangs: Vec<Gang> = Vec::new();
         // The gangs of the map zones, in the order of the map.
         for zone in zones.iter().filter(|zone| zone.zone_type == GANG_ZONE_TYPE) {
@@ -144,6 +159,7 @@ impl Gangs {
                 weapons: [0; 3],
                 arrow_colour: 0,
                 kill_respect: 0,
+                kill_affects_respect: false,
                 car_model: 0,
                 car_remap: 0,
                 respect: 0,
@@ -165,6 +181,35 @@ impl Gangs {
             gang.kill_respect = info.kill_respect;
             gang.car_model = info.car_model;
             gang.car_remap = info.car_remap;
+        }
+        // The kill reactions of the script (`SET_GANG_RESPECT`): each
+        // command stores its value in the reactions of the gang it names
+        // (the victim-to-be of the reactions), indexed by the pool index
+        // of the other gang (the gainer), and marks both gangs as
+        // affected by kills (`SetKillAffectsRespect`).
+        let name_of = |id: u16| {
+            names
+                .iter()
+                .find(|(index, _)| *index as u16 == id)
+                .map(|(_, name)| name.clone())
+        };
+        for reaction in reactions {
+            let (Some(victim_name), Some(gainer_name)) =
+                (name_of(reaction.victim), name_of(reaction.gainer))
+            else {
+                continue;
+            };
+            let (Some(victim_idx), Some(gainer_idx)) = (
+                gangs.iter().position(|gang| gang.name == victim_name),
+                gangs.iter().position(|gang| gang.name == gainer_name),
+            ) else {
+                continue;
+            };
+            if gainer_idx < gangs[victim_idx].kill_reactions.len() {
+                gangs[victim_idx].kill_reactions[gainer_idx] = reaction.value;
+            }
+            gangs[victim_idx].kill_affects_respect = true;
+            gangs[gainer_idx].kill_affects_respect = true;
         }
         Gangs(gangs)
     }
@@ -201,9 +246,20 @@ impl Gangs {
     /// member of the named gang (`Gang::SetGangKillReaction_4BEF50`, set by
     /// the mission script command `SET_GANG_KILL_REACTION`).
     pub fn set_kill_reaction(&mut self, gang_name: &str, gang_idx: usize, value: i8) {
-        if let Some(gang) = self.by_name_mut(gang_name) {
-            if gang_idx < gang.kill_reactions.len() {
-                gang.kill_reactions[gang_idx] = value;
+        // The command marks both gangs as affected by kills
+        // (`SetKillAffectsRespect` on both gangs of the command).
+        let Some(idx) = self
+            .0
+            .iter()
+            .position(|gang| gang.name.eq_ignore_ascii_case(gang_name))
+        else {
+            return;
+        };
+        self.0[idx].kill_affects_respect = true;
+        if gang_idx < self.0.len() {
+            self.0[gang_idx].kill_affects_respect = true;
+            if gang_idx < self.0[idx].kill_reactions.len() {
+                self.0[idx].kill_reactions[gang_idx] = value;
             }
         }
     }
@@ -215,17 +271,17 @@ impl Gangs {
     /// was shot down and one for a member that was run over by a car; the
     /// respect of the gang goes down by `kills * mKillRespectChange` and
     /// every other gang goes up by `kills * mGangKillReaction` of the
-    /// victim gang - the reactions come from the mission scripts, which
-    /// the rebuild does not run, so they stay zero for now (see
-    /// [`Gang::kill_reactions`]).  A gang whose `mKillRespectChange` is
-    /// zero (the police and the almas of `ste`) is never angry about the
-    /// player for a kill, and its kills move no respect at all
-    /// (`Ped::ApplyGangRespectForKill` gates on it).
+    /// victim gang (`Gang::kill_reactions`, set by the level script at
+    /// load).  The engine answers a kill only for a gang whose
+    /// `mKillAffectsRespect` stands (`Ped::ApplyGangRespectForKill` gates
+    /// on `DoesKillAffectRespect`): a gang the script never names in a
+    /// `SET_GANG_RESPECT` command neither loses respect for its killed
+    /// members nor moves the respect of the others.
     pub fn apply_kill(&mut self, gang_name: &str, kills: i8) {
         let Some(victim_idx) = self.0.iter().position(|gang| gang.name == gang_name) else {
             return;
         };
-        if self.0[victim_idx].kill_respect == 0 {
+        if !self.0[victim_idx].kill_affects_respect {
             return;
         }
         let kill_respect = self.0[victim_idx].kill_respect;
@@ -332,7 +388,12 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{level}.gmp: {e}"));
             let scr = crate::scr::ScrFile::parse(&data).unwrap();
             let map = crate::map::parse_gmp(&map_data).unwrap();
-            let gangs = Gangs::of_level(&map.zones, &scr.gangs(), &scr.strings());
+            let gangs = Gangs::of_level(
+                &map.zones,
+                &scr.gangs(),
+                &scr.gang_kill_reactions(),
+                &scr.strings(),
+            );
             let found: Vec<&str> = gangs.all().iter().map(|gang| gang.name.as_str()).collect();
             // The gangs come in the order of their zones in the map: the
             // engine moves the gangs the script configures to the front in
@@ -383,6 +444,7 @@ mod tests {
             weapons: [0, 1, 4],
             arrow_colour: 4,
             kill_respect: 1,
+            kill_affects_respect: true,
             car_model: 41,
             car_remap: 3,
             respect: 0,
@@ -407,6 +469,7 @@ mod tests {
             weapons: [28, 28, 28],
             arrow_colour: 3,
             kill_respect: 0,
+            kill_affects_respect: true,
             car_model: 70,
             car_remap: 0,
             respect: 0,
@@ -426,6 +489,7 @@ mod tests {
                 weapons: [0; 3],
                 arrow_colour: 2,
                 kill_respect: 1,
+                kill_affects_respect: true,
                 car_model: 37,
                 car_remap: 15,
                 respect: 0,
@@ -438,6 +502,7 @@ mod tests {
                 weapons: [0; 3],
                 arrow_colour: 3,
                 kill_respect: 0,
+                kill_affects_respect: true,
                 car_model: 70,
                 car_remap: 0,
                 respect: 0,
@@ -484,6 +549,7 @@ mod tests {
                 weapons: [0; 3],
                 arrow_colour: 2,
                 kill_respect: 1,
+                kill_affects_respect: true,
                 car_model: 37,
                 car_remap: 15,
                 respect: 0,
@@ -495,6 +561,7 @@ mod tests {
                 weapons: [0, 1, 4],
                 arrow_colour: 4,
                 kill_respect: 1,
+                kill_affects_respect: true,
                 car_model: 41,
                 car_remap: 3,
                 respect: 95,
@@ -510,6 +577,95 @@ mod tests {
             gangs.by_name("redngang").unwrap().respect,
             100,
             "95 + 2*5 clamps at 100"
+        );
+    }
+
+    /// A gang the script never names in a `SET_GANG_RESPECT` command is
+    /// not affected by kills (`Gang::mKillAffectsRespect` stands false
+    /// from the constructor; `Ped::ApplyGangRespectForKill_46F680` gates
+    /// on it): its killed members move no respect at all, neither its own
+    /// nor the other gangs', however the reactions stand.
+    #[test]
+    fn a_gang_unnamed_by_the_script_is_not_affected_by_kills() {
+        let mut victim = Gang {
+            name: "yakuzagang".to_string(),
+            remap: 13,
+            weapons: [0; 3],
+            arrow_colour: 2,
+            kill_respect: 1,
+            kill_affects_respect: false,
+            car_model: 37,
+            car_remap: 15,
+            respect: 10,
+            kill_reactions: [0; 10],
+        };
+        victim.kill_reactions[1] = 2;
+        let mut gangs = Gangs::of_list(vec![
+            victim,
+            Gang {
+                name: "redngang".to_string(),
+                remap: 5,
+                weapons: [0, 1, 4],
+                arrow_colour: 4,
+                kill_respect: 1,
+                kill_affects_respect: true,
+                car_model: 41,
+                car_remap: 3,
+                respect: 20,
+                kill_reactions: [0; 10],
+            },
+        ]);
+        gangs.apply_kill("yakuzagang", KILL_RESPECT_SHOT);
+        assert_eq!(
+            gangs.by_name("yakuzagang").unwrap().respect,
+            10,
+            "the unnamed gang loses nothing"
+        );
+        assert_eq!(
+            gangs.by_name("redngang").unwrap().respect,
+            20,
+            "and no other gang gains anything either"
+        );
+    }
+
+    /// The kill reactions of the level script are loaded with the gangs
+    /// (`SET_GANG_RESPECT`): killing the members of one gang of the cycle
+    /// raises the respect of the next (`Gang::ApplyKillRespectChange`).
+    #[test]
+    fn the_kill_reactions_of_the_script_are_loaded() {
+        let data = std::fs::read(crate::test_data::data_dir().join("wil.scr")).unwrap();
+        let map_data = std::fs::read(crate::test_data::data_dir().join("wil.gmp")).unwrap();
+        let scr = crate::scr::ScrFile::parse(&data).unwrap();
+        let map = crate::map::parse_gmp(&map_data).unwrap();
+        let mut gangs = Gangs::of_level(
+            &map.zones,
+            &scr.gangs(),
+            &scr.gang_kill_reactions(),
+            &scr.strings(),
+        );
+        // The cycle of `wil`: a kill of a loonie raises the zaibatsu, of a
+        // yakuza the loonies, of a zaibatsu the yakuza - and every gang of
+        // the cycle is marked as affected by kills.
+        for name in ["looniegang", "yakuzagang", "zaibatsugang"] {
+            let gang = gangs.by_name(name).unwrap_or_else(|| panic!("{name}"));
+            assert!(gang.kill_affects_respect, "{name} is affected by kills");
+        }
+        let loonie_kill_respect = gangs.by_name("looniegang").unwrap().kill_respect;
+        gangs.apply_kill("looniegang", KILL_RESPECT_SHOT);
+        assert_eq!(
+            gangs.by_name("looniegang").unwrap().respect,
+            -KILL_RESPECT_SHOT * loonie_kill_respect,
+            "the loonies lose their respect for the kill"
+        );
+        assert_eq!(
+            gangs.by_name("zaibatsugang").unwrap().respect,
+            KILL_RESPECT_SHOT,
+            "the zaibatsu gain one per kill unit"
+        );
+        assert_eq!(
+            gangs.by_name("yakuzagang").unwrap().respect,
+            0,
+            "the yakuza gain nothing for a kill of a loonie"
         );
     }
 }

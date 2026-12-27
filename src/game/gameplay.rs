@@ -211,15 +211,17 @@ pub(super) fn load_map(
         })
         .unwrap_or_default();
     // The zones of the map whose info the script sets (`MAP_ZONE_SET`), the
-    // gangs of the level (`SET_GANG_INFO`) and the wagons of the trains of
-    // the stations (`SET_STATION`).
-    let (zone_sets, gang_infos, station_configs, string_names) = scr_data
+    // gangs of the level (`SET_GANG_INFO`) with their kill reactions
+    // (`SET_GANG_RESPECT`) and the wagons of the trains of the stations
+    // (`SET_STATION`).
+    let (zone_sets, gang_infos, gang_reactions, station_configs, string_names) = scr_data
         .as_deref()
         .and_then(ScrFile::parse)
         .map(|scr| {
             (
                 scr.zone_sets(),
                 scr.gangs(),
+                scr.gang_kill_reactions(),
                 scr.train_stations(),
                 scr.strings(),
             )
@@ -247,7 +249,12 @@ pub(super) fn load_map(
                 )
             })
             .unwrap_or_default();
-    let gangs = crate::gangs::Gangs::of_level(&gmp_map.zones, &gang_infos, &string_names);
+    let gangs = crate::gangs::Gangs::of_level(
+        &gmp_map.zones,
+        &gang_infos,
+        &gang_reactions,
+        &string_names,
+    );
     // The zones of the traffic lights and of the bus stops of the map.
     let light_zones: Vec<crate::map::GmpZone> = gmp_map
         .zones

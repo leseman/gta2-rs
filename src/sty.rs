@@ -672,6 +672,21 @@ impl StyFile {
     /// So an entry with a non-zero byte starts a new sprite, while an entry
     /// with a zero byte reuses the number of the entry before it.  The
     /// resulting number is the sprite's index inside the car sprite range.
+    /// The car models that may appear in the traffic of this style
+    /// (`gtx_0x106C::load_car_recycling_info_5AB3C0`, the `RECY` chunk):
+    /// the sorted model ids the level recycles its traffic cars from,
+    /// closed by the sentinel 255.
+    ///
+    /// `None` when the style has no `RECY` chunk, in which case every
+    /// model may appear (`gtx_0x106C::IsCarModelInRecycleList_5AB380`
+    /// answers true for every car then).  The gang cars are not on the
+    /// list: the Zaibatsu Z-type (model 70) is recycled only as the car
+    /// of its gang, never as a civilian.
+    pub fn car_recycling_info(&self) -> Option<Vec<u8>> {
+        let recy = self.get_section(b"RECY")?;
+        Some(recy.data.clone())
+    }
+
     pub fn car_info(&self) -> Option<Vec<StyCarInfo>> {
         let section = self.get_section(b"CARI")?;
         let mut info = Vec::new();

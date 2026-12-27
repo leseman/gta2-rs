@@ -16,6 +16,7 @@ fn yakuza() -> Gang {
         weapons: [0; 3],
         arrow_colour: 2,
         kill_respect: 1,
+        kill_affects_respect: true,
         car_model: 37,
         car_remap: 15,
         respect: 0,
@@ -57,6 +58,7 @@ fn a_member_of_a_gang_carries_the_weapon_of_its_respect() {
         weapons: [0, 1, 4],
         arrow_colour: 4,
         kill_respect: 1,
+        kill_affects_respect: true,
         car_model: 41,
         car_remap: 3,
         respect: -60,
@@ -198,6 +200,7 @@ fn the_bars_of_respect_are_drawn_on_the_top_left() {
             weapons: [0; 3],
             arrow_colour: 3,
             kill_respect: 0,
+            kill_affects_respect: true,
             car_model: 70,
             car_remap: 0,
             respect: 0,
@@ -494,4 +497,97 @@ fn a_car_that_is_not_of_a_gang_wears_no_icon() {
     assert!(renderer.spawn_traffic(&map, &crate::map::ZoneInfo::default()));
     let car = renderer.parked_cars.last().expect("the traffic car");
     assert!(car.gang_icon.is_none());
+}
+
+/// The driver of the car of a gang is a member of that gang
+/// (`Car::AddGangDriver_4304A0` -> `PedManager::SpawnGangDriver_50AF90`:
+/// the occupation `gang_driver_42`); the car of an ordinary car has the
+/// civilian dummy driver.
+#[test]
+fn the_driver_of_a_gang_car_is_a_member_of_the_gang() {
+    let mut map = road_map();
+    map.zones.push(crate::map::GmpZone {
+        zone_type: crate::map::GANG_ZONE_TYPE,
+        x: 96,
+        y: 112,
+        w: 16,
+        h: 16,
+        name: "yakuzagang".to_string(),
+    });
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(100.0, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.traffic_models.good = vec![13];
+    renderer.traffic_models.bad = vec![14];
+    renderer.traffic_models.average = vec![15];
+    let gang = yakuza();
+    renderer.set_gangs(Gangs::of_list(vec![gang]));
+    renderer.traffic_counter = 100;
+    let zone = crate::map::ZoneInfo {
+        good_car_ratio: 0,
+        bad_car_ratio: 0,
+        police_car_ratio: 0,
+        gang_car_ratio: 1000,
+        ..Default::default()
+    };
+    assert!(renderer.spawn_traffic(&map, &zone));
+    let car = renderer.parked_cars.last().expect("the gang car");
+    let driver = car.driver.as_ref().expect("the driver");
+    assert_eq!(driver.gang.as_deref(), Some("yakuzagang"));
+    assert_eq!(driver.occupation, 42, "the occupation of a gang driver");
+
+    // The car of an ordinary car has the civilian dummy driver.  The first
+    // car stands on the one road position the spawner can reach on the
+    // test map (the walk covers the edges of the view, and the left edge
+    // walks the road against its arrow), so it is taken away for the
+    // second spawn.
+    renderer.parked_cars.clear();
+    renderer.traffic_counter = 100;
+    assert!(renderer.spawn_traffic(&map, &crate::map::ZoneInfo::default()));
+    let car = renderer.parked_cars.last().expect("the traffic car");
+    assert_eq!(car.driver.as_ref().expect("the driver").gang, None);
+}
+
+/// The player who takes the car of a gang takes it away from a member of
+/// the gang (`Car::AddGangDriver_4304A0`): the stepped-out driver wears
+/// the remap and the weapon of his gang and flees as the robber driver.
+#[test]
+fn hijacking_a_gang_car_steps_out_a_member_of_the_gang() {
+    let mut map = road_map();
+    map.zones.push(crate::map::GmpZone {
+        zone_type: crate::map::GANG_ZONE_TYPE,
+        x: 96,
+        y: 112,
+        w: 16,
+        h: 16,
+        name: "yakuzagang".to_string(),
+    });
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(100.0, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.traffic_models.good = vec![13];
+    renderer.traffic_models.bad = vec![14];
+    renderer.traffic_models.average = vec![15];
+    let gang = yakuza();
+    let expected_remap = gang.remap;
+    let expected_weapon = gang.current_weapon();
+    renderer.set_gangs(Gangs::of_list(vec![gang]));
+    renderer.traffic_counter = 100;
+    let zone = crate::map::ZoneInfo {
+        good_car_ratio: 0,
+        bad_car_ratio: 0,
+        police_car_ratio: 0,
+        gang_car_ratio: 1000,
+        ..Default::default()
+    };
+    assert!(renderer.spawn_traffic(&map, &zone));
+    let index = renderer.parked_cars.len() - 1;
+    let peds_before = renderer.peds.len();
+    assert!(renderer.hijack_car(index, &map));
+    let ped = renderer.peds.last().expect("the stepped-out driver");
+    assert_eq!(renderer.peds.len(), peds_before + 1);
+    assert_eq!(ped.gang.as_deref(), Some("yakuzagang"));
+    assert_eq!(ped.remap, expected_remap, "the remap of the gang");
+    assert_eq!(ped.weapon, expected_weapon, "the weapon of the gang");
+    assert_eq!(ped.kind, PedKind::RobbedDriver, "the driver flees");
 }

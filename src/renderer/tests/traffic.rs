@@ -685,6 +685,7 @@ fn traffic_model_selection_includes_police_and_gang_ratios() {
         weapons: [0; 3],
         arrow_colour: 0,
         kill_respect: 1,
+        kill_affects_respect: true,
         car_model: 70,
         car_remap: 2,
         respect: 0,
@@ -822,12 +823,13 @@ fn a_traffic_car_spawns_its_driver_and_ai_state() {
     assert!(traffic.ai_control);
     assert!(traffic.engine_started);
     assert!(car.is_driven_ai_car());
-    let driver = car.driver.expect("a dummy driver");
+    let driver = car.driver.clone().expect("a dummy driver");
     assert_eq!(driver.occupation, 4); // dummy_driver_4
     assert!(driver.in_car);
     assert!(driver.driving);
     assert_eq!(driver.target_car_door, 0);
     assert_eq!(driver.health, 100);
+    assert_eq!(driver.gang, None, "a civilian driver has no gang");
 }
 
 /// The spawn rectangle is rejected when it overlaps a car, a pedestrian,
@@ -1381,4 +1383,32 @@ fn a_traffic_car_reacts_to_the_car_it_drives_into() {
         None,
         "the reaction is consumed on the next tick"
     );
+}
+
+/// The cars of the traffic come from the recycle list of the style
+/// (`CarManager::DistributeCarsByRating` over
+/// `gtx_0x106C::IsCarModelInRecycleList_5AB380`): the Zaibatsu Z-type
+/// (model 70) is not on the list of `ste`, so it never appears as a
+/// civilian car with a random remap - only as the black car of its gang
+/// (its `mGangCarRemap`).
+#[test]
+fn the_gang_cars_are_not_in_the_recycle_list_of_the_traffic() {
+    let data = std::fs::read(crate::test_data::data_file("ste.sty")).unwrap();
+    let sty = crate::sty::StyFile::parse(&data).unwrap();
+    let recycle = sty.car_recycling_info().expect("the RECY chunk of ste");
+    let models = crate::renderer::traffic::TrafficModels::new(&sty);
+    assert!(
+        !recycle.contains(&70),
+        "the Z-type is not recycled in ste: {recycle:?}"
+    );
+    for list in [&models.good, &models.average, &models.bad] {
+        assert!(
+            !list.contains(&70),
+            "no civilian Z-type in the traffic lists: {list:?}"
+        );
+        assert!(
+            list.iter().all(|model| recycle.contains(model)),
+            "only recycled models are listed: {list:?}"
+        );
+    }
 }

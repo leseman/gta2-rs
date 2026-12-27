@@ -916,8 +916,10 @@ impl MapRenderer {
         // The driver gets out of the car and runs away from the thief
         // (`char.cpp:1051`: `PedManager::SpawnRunAwayGuy`).  The engine
         // pulls the driver out through a door of the car
-        // (`Ped::PullDriverOutOfCarStateMachine_46B2F0`).
-        let (x, y, z, angle, half_w, half_h, car_model) = (
+        // (`Ped::PullDriverOutOfCarStateMachine_46B2F0`).  The driver of
+        // the car of a gang is a member of the gang
+        // (`Car::AddGangDriver_4304A0`); he steps out as one.
+        let (x, y, z, angle, half_w, half_h, car_model, driver_gang) = (
             car.x,
             car.y,
             car.z,
@@ -925,6 +927,7 @@ impl MapRenderer {
             car.half_w,
             car.half_h,
             car.model,
+            car.driver.as_ref().and_then(|driver| driver.gang.clone()),
         );
         // The door nearest to the player (the crew of a pursuit car
         // steps out on his side; an ordinary driver is pulled out the
@@ -1006,6 +1009,7 @@ impl MapRenderer {
                     (x, y),
                     occupant,
                     stolen_car,
+                    driver_gang,
                 );
             }
         }

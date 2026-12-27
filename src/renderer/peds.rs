@@ -5033,6 +5033,12 @@ impl MapRenderer {
     /// car the thief drove off with, so being run over by it scores the
     /// stolen-car kill.  A scared driver (shot out of his car) keeps
     /// `None`.
+    ///
+    /// `gang` is the gang of the driver, when the car is the car of a gang
+    /// (`Ped::mpGang`): the stepped-out driver is the member of the gang,
+    /// not an ordinary civilian - the remap and the weapon of his gang and
+    /// the art of the characters (`PedManager::SpawnGangDriver_50AF90`).
+    /// Killing him moves the respect of his gang.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn spawn_robbed_driver(
         &mut self,
@@ -5043,6 +5049,7 @@ impl MapRenderer {
         car: (f32, f32),
         occupant: Option<EmergencyOccupant>,
         stolen_car: Option<usize>,
+        gang: Option<String>,
     ) {
         // `PedManager::SpawnRunAwayGuy` (`robbed_driver_10`); the driver of
         // an emergency vehicle is the crew of that vehicle: the police
@@ -5051,16 +5058,59 @@ impl MapRenderer {
         // service (`paramedic_23`, `ped_remap_medic`, `civilian_0`), the
         // army (`ped_remap_army`, `cop_2`) and the FBI (`fbi`,
         // `ped_remap_zaibatsu`, `character_1`).
-        let (kind, graphic, remap) = match occupant {
+        //
+        // The driver of the car of a gang is a member of the gang
+        // (`PedManager::SpawnGangDriver_50AF90`): the art of the characters
+        // (`ped_graphic_type::character_1`), the remap of the gang (the
+        // rednecks are half of them the blond head variant) and the weapon
+        // of the gang at that moment, or a pistol.
+        let (kind, graphic, remap, ped_gang, weapon) = match occupant {
             Some(occupant) => {
                 let (graphic, remap) = occupant.sprite();
-                (PedKind::Emergency(occupant), graphic, remap)
+                (
+                    PedKind::Emergency(occupant),
+                    graphic,
+                    remap,
+                    None,
+                    None,
+                )
             }
-            None => (
-                PedKind::RobbedDriver,
-                PED_GRAPHIC_CIVILIAN,
-                PED_REMAP_RUNAWAY[self.ped_rng.int(4) as usize],
-            ),
+            None => match &gang {
+                Some(name) => {
+                    let mut remap = self
+                        .gangs
+                        .by_name(name)
+                        .map(|gang| gang.remap)
+                        .unwrap_or(PED_REMAP_RED_HEAD_REDNECK);
+                    if remap == PED_REMAP_RED_HEAD_REDNECK && self.ped_rng.int(2) == 0 {
+                        remap = PED_REMAP_BLOND_HEAD_REDNECK;
+                    }
+                    // `ForceWeapon(pGang->GetCurrentWeapon())` and
+                    // `GiveWeapon(weapon_type::pistol)`: the gang member
+                    // carries the weapon of his gang, or a pistol when the
+                    // gang has no weapon of the game.
+                    let weapon = Some(
+                        self.gangs
+                            .by_name(name)
+                            .and_then(|gang| gang.current_weapon())
+                            .unwrap_or(crate::weapons::WeaponType::Pistol as u8),
+                    );
+                    (
+                        PedKind::RobbedDriver,
+                        PED_GRAPHIC_CHARACTER,
+                        remap,
+                        Some(name.clone()),
+                        weapon,
+                    )
+                }
+                None => (
+                    PedKind::RobbedDriver,
+                    PED_GRAPHIC_CIVILIAN,
+                    PED_REMAP_RUNAWAY[self.ped_rng.int(4) as usize],
+                    None,
+                    None,
+                ),
+            },
         };
         self.ensure_ped_sprites(graphic, remap);
         self.peds.push(Ped {
@@ -5107,8 +5157,10 @@ impl MapRenderer {
             fight_back_unseen: 0,
             voice_event: 0,
             voice_stamp: 0,
-            gang: None,
-            weapon: None,
+            // The member of the gang the driver belongs to; an ordinary
+            // driver is a civilian without a gang.
+            gang: ped_gang,
+            weapon,
             fire_timer: 0,
         });
     }
@@ -5136,7 +5188,7 @@ impl MapRenderer {
         let Some(car) = self.parked_cars.get(car_index) else {
             return;
         };
-        let (car_x, car_y, car_z, car_rotation, model, has_driver, was_parked) = (
+        let (car_x, car_y, car_z, car_rotation, model, has_driver, was_parked, driver_gang) = (
             car.x,
             car.y,
             car.z,
@@ -5144,6 +5196,9 @@ impl MapRenderer {
             car.model,
             car.driver.is_some(),
             car.traffic.is_none(),
+            // The driver of the car of a gang is a member of the gang
+            // (`Car::AddGangDriver_4304A0`); he is thrown out as one.
+            car.driver.as_ref().and_then(|driver| driver.gang.clone()),
         );
         // The driver is thrown out at the door of the car and runs away.
         if has_driver {
@@ -5166,6 +5221,7 @@ impl MapRenderer {
                 (car_x, car_y),
                 None,
                 Some(car_index),
+                driver_gang,
             );
         }
         // A parked car drives off with the thief at the wheel; the
@@ -5194,7 +5250,7 @@ impl MapRenderer {
         car_index: usize,
         shooter: (f32, f32),
     ) {
-        let (car_x, car_y, car_z, angle, half_w, half_h) = {
+        let (car_x, car_y, car_z, angle, half_w, half_h, driver_gang) = {
             let Some(car) = self.parked_cars.get(car_index) else {
                 return;
             };
@@ -5211,7 +5267,17 @@ impl MapRenderer {
             if !stopped || crate::cars::models::is_train_model(car.model) {
                 return;
             }
-            (car.x, car.y, car.z, car.rotation, car.half_w, car.half_h)
+            (
+                car.x,
+                car.y,
+                car.z,
+                car.rotation,
+                car.half_w,
+                car.half_h,
+                // The driver of the car of a gang is a member of the gang
+                // (`Car::AddGangDriver_4304A0`); he runs out as one.
+                car.driver.as_ref().and_then(|driver| driver.gang.clone()),
+            )
         };
         // The car is left behind: its driver is gone.
         if let Some(car) = self.parked_cars.get_mut(car_index) {
@@ -5231,6 +5297,7 @@ impl MapRenderer {
             (car_x, car_y),
             None,
             None,
+            driver_gang,
         );
         // The scared driver runs from the shooter, not from the car.
         if let Some(ped) = self.peds.last_mut() {

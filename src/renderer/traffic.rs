@@ -48,13 +48,26 @@ pub(super) struct TrafficModels {
 }
 
 impl TrafficModels {
-    /// Build the lists from the style file's `CARI` section.
+    /// Build the lists from the style file's `CARI` section
+    /// (`CarManager::DistributeCarsByRating_446790`): the models of the
+    /// recycle list of the style (`RECY`), by the tens of their rating,
+    /// every model as many times as the unit of its rating.
     pub(super) fn new(sty_file: &StyFile) -> Self {
         let mut lists = Self::default();
         let Some(infos) = sty_file.car_info() else {
             return lists;
         };
+        // The recycle list of the style: a model that is not on it never
+        // appears as a civilian car - the gang cars (the Zaibatsu
+        // Z-type, model 70) are recycled only as cars of their gangs.
+        // No `RECY` chunk: every model may appear.
+        let recycle = sty_file.car_recycling_info();
         for info in infos {
+            if let Some(recycle) = &recycle {
+                if !recycle.contains(&info.model) {
+                    continue;
+                }
+            }
             let list = match info.rating {
                 0..=9 => &mut lists.bad,
                 10..=19 => &mut lists.average,
@@ -412,7 +425,7 @@ pub(super) const RUN_AWAY_3: u8 = 3;
 /// `ped_state_2::ped2_driving_10`, with occupation `dummy_driver_4`, health
 /// 100 and a target door 0.  The rebuild keeps the driver state with the
 /// car; it does not render or schedule this ped separately.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DriverPed {
     /// `ped_ocupation_enum::dummy_driver_4`.
     pub(super) occupation: u8,
@@ -428,6 +441,12 @@ pub(super) struct DriverPed {
     /// normal, run away.  `react_as_emergency_1` keeps the player out
     /// (`Car::CanBeEnteredByPed`, `Car::IsDoorLockedForPed`).
     pub(super) threat_reaction: u8,
+    /// The gang of the driver (`Ped::mpGang`): the car of the traffic of a
+    /// gang is driven by a member of that gang
+    /// (`Car::AddGangDriver_4304A0` -> `PedManager::SpawnGangDriver_50AF90`:
+    /// occupation `gang_driver_42`, the remap and the weapon of the gang,
+    /// `ped_class::gang_member_1`).  `None` for an ordinary civilian driver.
+    pub(super) gang: Option<String>,
 }
 
 impl DriverPed {
@@ -440,6 +459,28 @@ impl DriverPed {
             target_car_door: 0,
             health: 100,
             threat_reaction: RUN_AWAY_3,
+            gang: None,
+        }
+    }
+
+    /// `PedManager::SpawnGangDriver_50AF90`: the driver of the car of the
+    /// traffic of a gang is a member of that gang (`Car::AddGangDriver_4304A0`).
+    ///
+    /// The engine gives him the occupation `gang_driver_42`, the remap and
+    /// the weapon of the gang (`ForceWeapon(pGang->GetCurrentWeapon())`)
+    /// and the class `gang_member_1`; the remap of the rednecks is half of
+    /// them the blond head variant.  The stepped-out driver of a gang car
+    /// is the member of the gang, not an ordinary civilian
+    /// (`spawn_robbed_driver` wears his identity).
+    pub(super) fn gang_driver(gang: String) -> Self {
+        Self {
+            occupation: 42,
+            in_car: true,
+            driving: true,
+            target_car_door: 0,
+            health: 100,
+            threat_reaction: RUN_AWAY_3,
+            gang: Some(gang),
         }
     }
 }

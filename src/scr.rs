@@ -94,6 +94,15 @@ pub const SCRCMD_MAP_ZONE_SET: u16 = 102;
 pub const SCRCMD_SET_GANG_INFO1: u16 = 223;
 /// `SCRCMD_SET_GANG_INFO2` - the same command as [`SCRCMD_SET_GANG_INFO1`].
 pub const SCRCMD_SET_GANG_INFO2: u16 = 322;
+/// `SCRCMD_SET_GANG_RESPECT` - how the gangs gain respect for a kill of a
+/// member of another gang.
+///
+/// `ScriptManager.hpp:261`: the opcode is 224.  The handler
+/// (`ScriptThread::SCRCMD_SET_GANG_KILL_REACTION_50AC20`) stores the value
+/// in the kill reactions of one gang, indexed by the other
+/// (`Gang::SetGangKillReaction_4BEF50`), and marks both gangs as affected
+/// by kills (`Gang::SetKillAffectsRespect`).
+pub const SCRCMD_SET_GANG_RESPECT: u16 = 224;
 /// `SCRCMD_SET_STATION` - the wagons of the train of a station.
 ///
 /// `ScriptManager.hpp:322`: the opcode is 285.  `ScriptThread::
@@ -392,6 +401,22 @@ impl<'a> ScrCommand<'a> {
             // remap (255 is the car's own palette).
             car_model: self.u16_at(0x1C)?,
             car_remap: self.i16_at(0x1E)?,
+        })
+    }
+
+    /// The kill reaction this command sets (`SET_GANG_RESPECT`).
+    pub fn gang_kill_reaction(&self) -> Option<ScrGangKillReaction> {
+        match self.kind() {
+            SCRCMD_SET_GANG_RESPECT => {}
+            _ => return None,
+        }
+        Some(ScrGangKillReaction {
+            // `mIndex`: the gang whose kill reactions are set.
+            victim: self.u16_at(0x08)?,
+            // `mUnsigned2`: the respect gained per kill.
+            value: self.i8_at(0x0A)?,
+            // `mUnsigned3`: the gang that gains the respect.
+            gainer: self.u16_at(0x0C)?,
         })
     }
 
@@ -852,6 +877,25 @@ pub struct ScrGangInfo {
     pub car_remap: i16,
 }
 
+/// How the gang named by a `SET_GANG_RESPECT` command reacts to a kill of
+/// a member of the other gang named by it
+/// (`ScriptThread::SCRCMD_SET_GANG_KILL_REACTION_50AC20`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrGangKillReaction {
+    /// The index of the string with the name of the gang whose kill
+    /// reactions the command sets (the `mIndex` of the command): when a
+    /// member of this gang is killed by the player, the other gang gains
+    /// respect.
+    pub victim: u16,
+    /// The index of the string with the name of the gang that gains the
+    /// respect (`mUnsigned3` of the command): its pool index is the index
+    /// into the kill reactions of the victim gang.
+    pub gainer: u16,
+    /// The respect the gainer gang gains per kill, times the kills of the
+    /// victim gang (`mUnsigned2`, `Gang::mGangKillReaction`).
+    pub value: i8,
+}
+
 /// How many wagons a train station holds (`TrainStation::mTrainWagons`).
 pub const TRAIN_WAGON_SLOTS: usize = 10;
 
@@ -1054,6 +1098,14 @@ impl<'a> ScrFile<'a> {
         self.commands()
             .iter()
             .filter_map(|command| command.gang_info())
+            .collect()
+    }
+
+    /// The kill reactions the script sets (`SET_GANG_RESPECT`).
+    pub fn gang_kill_reactions(&self) -> Vec<ScrGangKillReaction> {
+        self.commands()
+            .iter()
+            .filter_map(|command| command.gang_kill_reaction())
             .collect()
     }
 

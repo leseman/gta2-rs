@@ -841,6 +841,16 @@ impl MapRenderer {
             ),
         };
 
+        // The driver of the car of a gang is a member of the gang
+        // (`Car::AddGangDriver_4304A0` -> `PedManager::
+        // SpawnGangDriver_50AF90`): not an ordinary civilian.  When the
+        // player takes the car (or the driver is shot out of it), the
+        // member of the gang steps out, wearing the remap and the weapon
+        // of his gang (`spawn_robbed_driver`).
+        let driver = gang_car
+            .map(|gang| DriverPed::gang_driver(gang.name.clone()))
+            .unwrap_or_else(DriverPed::dummy_driver);
+
         // The gang icon on the roof of the car of the gang
         // (`Car::AttachGangIcon_440660`): the picture of the object
         // `arrow_colour + 286` (`objects::kill_frenzy_icon_286` to
@@ -909,7 +919,7 @@ impl MapRenderer {
             // The traffic car is a recycled car (`car_kind::recycled_1`).
             kind: CarKind::Recycled,
             // `SpawnDriverPed` + `InitCarAIControl` + `StartEngine`.
-            driver: Some(DriverPed::dummy_driver()),
+            driver: Some(driver),
             damage: crate::cars::CarDamage::new(),
             flags: 0,
             // A car of the traffic has no alarm: the level script gives the
