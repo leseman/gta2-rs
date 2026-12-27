@@ -27,6 +27,13 @@ const SCRIPT_DATA_OFFSET: usize = BASE_POINTERS * 2;
 const SCRIPT_DATA_LEN: usize = 65536;
 /// The length of the string table.
 const STRING_TABLE_LEN: usize = 5118;
+/// The number of base pointers a mission script carries after its header
+/// (`ScriptManager::LoadMissionScript_512E90`: the `0xC00` byte block of
+/// pointers behind the eight byte header).
+pub const MISSION_POINTERS: usize = 1536;
+/// The length of the header of a mission script file: `u16 base_ptr_idx`,
+/// `u16 start_cmd`, `u32 data_len`, then the [`MISSION_POINTERS`] pointers.
+pub const MISSION_HEADER_LEN: usize = 8 + MISSION_POINTERS * 2;
 
 /// `SCRCMD_PLAYER_PED` - the player's spawn.
 pub const SCRCMD_PLAYER_PED: u16 = 5;
@@ -249,28 +256,40 @@ impl<'a> ScrCommand<'a> {
     }
 
     /// Read a `Fix16` (16.14 fixed point) at `offset` in the command.
-    fn fix16(&self, offset: usize) -> Option<f32> {
+    ///
+    /// The operand readers of the command are the primitives the script
+    /// VM reads its operands with (`SCR_POINTER`: the counters, the
+    /// entity handles and the positions the opcodes take); the offset of
+    /// each operand of each opcode is the one of the command layouts of
+    /// `ScriptThread.hpp`.
+    pub fn fix16(&self, offset: usize) -> Option<f32> {
         let b = self.bytes.get(offset..offset + 4)?;
         let raw = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
         Some(raw as f32 / 16384.0)
     }
 
     /// Read a `u16` at `offset` in the command.
-    fn u16_at(&self, offset: usize) -> Option<u16> {
+    pub fn u16_at(&self, offset: usize) -> Option<u16> {
         let b = self.bytes.get(offset..offset + 2)?;
         Some(u16::from_le_bytes([b[0], b[1]]))
     }
 
     /// Read an `i16` at `offset` in the command.
-    fn i16_at(&self, offset: usize) -> Option<i16> {
+    pub fn i16_at(&self, offset: usize) -> Option<i16> {
         let b = self.bytes.get(offset..offset + 2)?;
         Some(i16::from_le_bytes([b[0], b[1]]))
     }
 
     /// Read an `i8` at `offset` in the command.
-    fn i8_at(&self, offset: usize) -> Option<i8> {
+    pub fn i8_at(&self, offset: usize) -> Option<i8> {
         let b = self.bytes.get(offset)?;
         Some(*b as i8)
+    }
+
+    /// Read a `u32` at `offset` in the command.
+    pub fn u32_at(&self, offset: usize) -> Option<u32> {
+        let b = self.bytes.get(offset..offset + 4)?;
+        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
     /// The object this command places (`SCR_OBJ_DATA`).
@@ -949,10 +968,27 @@ impl<'a> ScrFile<'a> {
     /// zone the name belongs to at 2, the type at 4, the length at 8) and
     /// the name behind it, padded with zeros to an even record.
     pub fn strings(&self) -> Vec<(i16, String)> {
+        self.string_entries()
+            .into_iter()
+            .map(|entry| (entry.str_id, entry.name))
+            .collect()
+    }
+
+    /// The entries of the string table of the script, with their type.
+    ///
+    /// The type of an entry (`str_table_entry::mType`,
+    /// `ScriptManager.hpp:12-32`) tells what the name is: 17 is the name of
+    /// a gang (`SET_GANG_INFO`), 21 is the name of a mission script
+    /// (`LAUNCH_MISSION` loads `data/<level>/<name>.scr`), 10 the other
+    /// names (the zones, the trains, the markers).  The mission names of
+    /// the level are the type-21 entries.
+    pub fn string_entries(&self) -> Vec<ScrStringEntry> {
         let mut strings = Vec::new();
         let mut offset = 0usize;
         while offset + 9 <= self.strings.len() {
             let index = i16::from_le_bytes([self.strings[offset], self.strings[offset + 1]]);
+            let zone = i16::from_le_bytes([self.strings[offset + 2], self.strings[offset + 3]]);
+            let kind = i16::from_le_bytes([self.strings[offset + 4], self.strings[offset + 5]]);
             let length = self.strings[offset + 8] as usize;
             let end = offset + 9 + length;
             if end > self.strings.len() {
@@ -965,10 +1001,43 @@ impl<'a> ScrFile<'a> {
                 .copied()
                 .take_while(|byte| *byte != 0)
                 .collect();
-            strings.push((index, String::from_utf8_lossy(&name).into_owned()));
+            strings.push(ScrStringEntry {
+                str_id: index,
+                zone_idx: zone,
+                kind,
+                name: String::from_utf8_lossy(&name).into_owned(),
+            });
             offset = end;
         }
         strings
+    }
+
+    /// The raw script data of the program image (`mScriptData`).
+    ///
+    /// The commands live in it at the offsets of the base pointers; the
+    /// script VM walks them from here (Phase 1).
+    pub fn script_data(&self) -> &'a [u8] {
+        self.script
+    }
+
+    /// The base pointer at `index` (the offset of the command in the
+    /// script data), or `None` when the entry is empty.
+    pub fn base_pointer(&self, index: usize) -> Option<u16> {
+        let bytes = self.base_pointers.get(index * 2..index * 2 + 2)?;
+        let value = u16::from_le_bytes([bytes[0], bytes[1]]);
+        (value != 0).then_some(value)
+    }
+
+    /// The whole base-pointer table of the script (6000 entries).
+    pub fn base_pointers(&self) -> Vec<u16> {
+        (0..self.base_pointers.len() / 2)
+            .map(|i| {
+                u16::from_le_bytes([
+                    self.base_pointers[i * 2],
+                    self.base_pointers[i * 2 + 1],
+                ])
+            })
+            .collect()
     }
 
     /// The commands at the base pointers.
@@ -1326,6 +1395,674 @@ pub struct ScrLighting {
     pub ambient: f32,
     /// The face shading level.
     pub shading_level: u8,
+}
+
+/// One entry of the string table of a script (`str_table_entry`,
+/// `ScriptManager.hpp:12-32`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScrStringEntry {
+    /// The index of the string (`mStrId`).
+    pub str_id: i16,
+    /// The index of the zone the name belongs to (`mZoneIdx`).
+    pub zone_idx: i16,
+    /// The type of the name (`mType`): 17 is a gang name
+    /// (`SET_GANG_INFO`), 21 a mission script name (`LAUNCH_MISSION`),
+    /// 10 the other names (zones, trains, markers).
+    pub kind: i16,
+    /// The name.
+    pub name: String,
+}
+
+/// The type of a string-table entry that names a mission script
+/// (`str_table_entry::mType == 21`, `ScriptManager::LoadSubScripts_512B30`).
+pub const STRING_KIND_MISSION: i16 = 21;
+/// The type of a string-table entry that names a gang (17).
+pub const STRING_KIND_GANG: i16 = 17;
+
+/// The name of an opcode (`SCRCMD`, `ScriptManager.hpp:34-485`), as the
+/// SCR viewer names it.  Unknown opcodes are `"UNKNOWN"`; the engine
+/// skips them in its dispatch (`ScriptThread.cpp:7663`).  Ported from the
+/// SCR viewer's `opcodes.rs` (MIT, Jim Leseman), which matches the reG2
+/// enum.
+pub fn opcode_name(op: u16) -> &'static str {
+    match op {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "PLAYER_PED",
+        6 => "CHAR_DEC",
+        7 => "CHAR_DECSET_2D",
+        8 => "CHAR_DECSET_3D",
+        9 => "CAR_DEC",
+        10 => "CAR_DECSET_2D",
+        11 => "CAR_DECSET_3D",
+        12 => "CAR_DECSET_2D_STR",
+        13 => "CAR_DECSET_3D_STR",
+        14 => "OBJ_DEC",
+        15 => "OBJ_DECSET_2D",
+        16 => "OBJ_DECSET_3D",
+        17 => "OBJ_DECSET_2D_INT",
+        18 => "OBJ_DECSET_3D_INT",
+        19 => "OBJ_DECSET_2D_STR",
+        20 => "OBJ_DECSET_3D_STR",
+        21 => "COUNTER",
+        22 => "COUNTER_SET",
+        23 => "ARROW_DEC",
+        24 => "THREAD_ID",
+        25 => "CONVEYOR_DEC",
+        26 => "CONVEYOR_DECSET1",
+        27 => "CONVEYOR_DECSET2",
+        28 => "GENERATOR_DEC",
+        29 => "GENERATOR_DECSET1",
+        30 => "GENERATOR_DECSET2",
+        31 => "GENERATOR_DECSET3",
+        32 => "GENERATOR_DECSET4",
+        33 => "DESTRUCTOR_DEC",
+        34 => "DESTRUCTOR_DECSET1",
+        35 => "DESTRUCTOR_DECSET2",
+        36 => "CRANE_DEC",
+        37 => "CRANE_BASIC_DEC",
+        38 => "CRANE_TARGET_DEC",
+        39 => "CRANE2TARGET_DEC",
+        40 => "CRUSHER_BASIC",
+        41 => "CREATE_CHAR_2D",
+        42 => "CREATE_CHAR_3D",
+        43 => "CREATE_CAR_2D",
+        44 => "CREATE_CAR_3D",
+        45 => "CREATE_CAR_2D_STR",
+        46 => "CREATE_CAR_3D_STR",
+        47 => "CREATE_OBJ_2D",
+        48 => "CREATE_OBJ_3D",
+        49 => "CREATE_OBJ_3D_INT",
+        50 => "CREATE_OBJ_2D_INT",
+        51 => "CREATE_OBJ_3D_STR",
+        52 => "CREATE_OBJ_2D_STR",
+        53 => "CREATE_CONVEYOR_2D",
+        54 => "CREATE_CONVEYOR_3D",
+        55 => "CREATE_GENERATOR_2D",
+        56 => "CREATE_GENERATOR_3D",
+        57 => "CREATE_DESTRUCTOR_2D",
+        58 => "CREATE_DESTRUCTOR_3D",
+        59 => "LEVELSTART",
+        60 => "LEVELEND",
+        61 => "CREATE_THREAD",
+        62 => "STOP_THREAD",
+        63 => "START_EXEC",
+        64 => "STOP_EXEC",
+        65 => "FOR_LOOP",
+        66 => "DO_WHILE",
+        67 => "FUNCTION",
+        68 => "RETURN",
+        69 => "WHILE",
+        70 => "WHILE_EXEC",
+        71 => "NOT",
+        72 => "AND",
+        73 => "OR",
+        74 => "IF",
+        75 => "THEN",
+        76 => "ELSE",
+        77 => "GOTO",
+        78 => "GOSUB",
+        79 => "S_PLUS_I",
+        80 => "I_PLUS_S",
+        81 => "S_PLUS_S",
+        82 => "S_MINUS_I",
+        83 => "I_MINUS_S",
+        84 => "S_MINUS_S",
+        85 => "SET",
+        86 => "S_LESS_I",
+        87 => "S_LESS_S",
+        88 => "S_LEQUAL_I",
+        89 => "S_LEQUAL_S",
+        90 => "S_GREATER_I",
+        91 => "S_GREATER_S",
+        92 => "S_GEQUAL_I",
+        93 => "S_GEQUAL_S",
+        94 => "S_EQUAL_I",
+        95 => "S_EQUAL_S",
+        96 => "INCREMENT",
+        97 => "DECREMENT",
+        98 => "IF_JUMP",
+        99 => "FORWARD_DECLARE",
+        100 => "MAKE_CAR_DUMMY",
+        101 => "MAP_ZONE1",
+        102 => "MAP_ZONE_SET",
+        103 => "SET_CAR_DENSITY",
+        104 => "SET_GOOD_CAR",
+        105 => "SET_BAD_CAR",
+        106 => "SET_POLICE_CAR",
+        107 => "SET_PED_DENSITY",
+        108 => "SET_MUGGER",
+        109 => "SET_CARTHIEF",
+        110 => "SET_ELVIS",
+        111 => "SET_GANG",
+        112 => "SET_POLICE_PED",
+        113 => "POINT_ARROW_AT",
+        114 => "POINT_ARROW_3D",
+        115 => "ARROW_COLOUR",
+        116 => "REMOVE_ARROW",
+        117 => "DISPLAY_MESSAGE",
+        118 => "DISPLAY_BRIEF",
+        119 => "DISPLAY_TIMER",
+        120 => "CLEAR_TIMERS",
+        121 => "IS_CHAR_IN_CAR",
+        122 => "IS_CHAR_IN_MODEL",
+        123 => "IS_CHAR_IN_ANY_CAR",
+        124 => "IS_CHAR_STOPPED",
+        125 => "IS_CHAR_STUNNED",
+        126 => "CHECK_HEALTH",
+        127 => "HAS_CHAR_DIED",
+        128 => "STORE_CAR_INFO",
+        129 => "CHECK_CAR_DAMAGE",
+        130 => "CHECK_CAR_DRIVER",
+        131 => "SET_CHAR_OBJ1",
+        132 => "SET_CHAR_OBJ2",
+        133 => "SET_CHAR_OBJ3",
+        134 => "IS_CHAR_OBJ_PASS",
+        135 => "IS_CHAR_OBJ_FAIL",
+        136 => "SEND_CHAR_FOOT",
+        137 => "SEND_CHAR_CAR",
+        138 => "GIVE_WEAPON1",
+        139 => "IS_CAR_IN_BLOCK",
+        140 => "DELETE_ITEM",
+        141 => "ADD_SCORE1",
+        142 => "EXPLODE",
+        143 => "EXPLODE_BUILDING",
+        144 => "EXPLODE_ITEM",
+        145 => "LOCATE_CHAR_ANY",
+        146 => "LOCATE_CHAR_ONFOOT",
+        147 => "LOCATE_CHAR_BY_CAR",
+        148 => "STOP_LOCATE_CHAR_ANY",
+        149 => "STOP_LOCATE_CHAR_FOOT",
+        150 => "STOP_LOCATE_CHAR_CAR",
+        151 => "SET_THREAT_SEARCH",
+        152 => "SET_THREAT_REACT",
+        153 => "ADD_GROUP",
+        154 => "IS_CAR_WRECKED",
+        155 => "CHANGE_CAR_REMAP",
+        156 => "CHANGE_CHAR_REMAP",
+        157 => "CHECK_CAR_MODEL",
+        158 => "CHECK_CAR_REMAP",
+        159 => "CHECK_CAR_BOTH",
+        160 => "IS_ITEM_ONSCREEN",
+        161 => "DELAY_HERE",
+        162 => "DELAY",
+        163 => "CLEAR_WANTED_LEVEL",
+        164 => "ALT_WANTED_LEVEL",
+        165 => "IS_CHAR_FIRE_ONSCREEN",
+        166 => "DRIVER_OUT_CAR",
+        167 => "CHAR_TO_DRIVE_CAR",
+        168 => "ANSWER_PHONE",
+        169 => "SEND_CAR_TO_BLOCK",
+        170 => "GIVE_DRIVER_BRAKE",
+        171 => "CHAR_TO_BACKDOOR",
+        172 => "PLAY_SOUND",
+        173 => "SET_NO_COLLIDE",
+        174 => "CLEAR_NO_COLLIDE",
+        175 => "CAR_DRIVE_AWAY",
+        176 => "IS_CHAR_FIRING_AREA",
+        177 => "OPEN_DOOR",
+        178 => "CLOSE_DOOR",
+        179 => "SET_DOOR_AUTO",
+        180 => "SET_DOOR_MANUAL",
+        181 => "ROAD_ON_OFF",
+        182 => "ADD_NEW_BLOCK",
+        183 => "REMOVE_BLOCK",
+        184 => "LOWER_LEVEL",
+        185 => "CHANGE_BLOCK_SIDE",
+        186 => "CHANGE_BLOCK_LID",
+        187 => "CHANGE_BLOCK_TYPE",
+        188 => "GET_CAR_FROM_CRANE",
+        189 => "CAR_WRECK_IN_LOCATION",
+        190 => "CAR_SUNK",
+        191 => "CAR_IN_AIR",
+        192 => "CHECK_NUM_LIVES",
+        193 => "GET_NUM_LIVES",
+        194 => "CHECK_SCORE",
+        195 => "GET_SCORE",
+        196 => "CHECK_MULT",
+        197 => "GET_MULT",
+        198 => "CHECK_RESPECT_GREATER",
+        199 => "CHECK_RESPECT_LESS",
+        200 => "CAR_DAMAGE_POS",
+        201 => "GET_PASSENGER_NUM",
+        202 => "CHAR_IN_AIR",
+        203 => "CHAR_SUNK",
+        204 => "LAST_WEAPON_HIT",
+        205 => "ADD_PATROL_POINT",
+        206 => "GET_CAR_SPEED",
+        207 => "GET_CHAR_CAR_SPEED",
+        208 => "CHECK_CAR_SPEED",
+        209 => "GET_MAX_SPEED",
+        210 => "THREAD_DECLARE1",
+        211 => "THREAD_DECLARE2",
+        212 => "THREAD_DECLARE3",
+        213 => "THREAD_DECLARE4",
+        214 => "THREAD_DECLARE5",
+        215 => "ENABLE_THREAD",
+        216 => "DISABLE_THREAD",
+        217 => "LIGHT_DEC",
+        218 => "LIGHT_DECSET1",
+        219 => "CREATE_LIGHT1",
+        220 => "CHANGE_INTENSITY",
+        221 => "CHANGE_COLOUR",
+        222 => "CHANGE_RADIUS",
+        223 => "SET_GANG_INFO1",
+        224 => "SET_GANG_RESPECT",
+        225 => "SET_CHAR_RESPECT",
+        226 => "SET_AMBIENT",
+        227 => "CHECK_PHONE",
+        228 => "CHECK_PHONETIMER",
+        229 => "STOP_PHONE_RING",
+        230 => "SET_DOOR_INFO",
+        231 => "CHECK_RESPECT_IS",
+        232 => "IS_CHAR_IN_GANG",
+        233 => "TIMER_DECLARE",
+        234 => "CHECK_NUM_ALIVE",
+        235 => "ADD_CHAR_TO_GROUP",
+        236 => "REMOVE_CHAR",
+        237 => "SET_MIN_ALIVE",
+        238 => "SET_CHAR_SHOOT",
+        239 => "SET_CHAR_BRAVERY",
+        240 => "DECLARE_MISSION",
+        241 => "HAS_CAR_WEAPON",
+        242 => "IS_CHAR_IN_ZONE",
+        243 => "IS_CHAR_HORN",
+        244 => "CHECK_MAX_PASS",
+        245 => "SET_PHONE_DEAD",
+        246 => "IS_TRAILER_ATT",
+        247 => "IS_CAR_ON_TRAIL",
+        248 => "ENABLE_CRANE",
+        249 => "DISABLE_CRANE",
+        250 => "CAR_GOT_DRIVER",
+        251 => "SPOTTED_PLAYER",
+        252 => "GET_LAST_PUNCHED",
+        253 => "KILL_ALL_PASSENG",
+        254 => "IS_GROUP_IN_CAR",
+        255 => "PUNCHED_SOMEONE",
+        256 => "REMOVE_WEAPON",
+        257 => "DO_NOWT",
+        258 => "ADD_CHAR_TO_GANG",
+        259 => "MAKE_LEADER",
+        260 => "PARK",
+        261 => "PARK_FINISHED",
+        262 => "CHANGE_RESPECT",
+        263 => "PHONE_TEMPLATE",
+        264 => "BEEN_PUNCHED_BY",
+        265 => "UPDATE_DOOR",
+        266 => "GIVE_WEAPON2",
+        267 => "IS_CAR_CRUSHED",
+        268 => "SWITCH_GENERATOR1",
+        269 => "SWITCH_GENERATOR2",
+        270 => "CAR_IN_AREA",
+        271 => "REMOTE_CONTROL",
+        272 => "MISSIONSTART",
+        273 => "MISSIONEND",
+        274 => "LAUNCH_MISSION",
+        275 => "COUNTER_SAVE",
+        276 => "COUNTER_SET_SAVE",
+        277 => "SAVE_GAME",
+        278 => "CHANGE_CAR_LOCK",
+        279 => "DISPLAY_BRIEF_NOW",
+        280 => "PARK_NO_RESPAWN",
+        281 => "ADD_LIVES",
+        282 => "ADD_MULTIPLIER",
+        283 => "SET_DIR_OF_TVVAN",
+        284 => "POINT_ONSCREEN",
+        285 => "SET_STATION",
+        286 => "SET_EMPTY_STATION",
+        287 => "RADIOSTATION_DEC",
+        288 => "START_BONUS1",
+        289 => "START_BONUS2",
+        290 => "START_BONUS3",
+        291 => "START_BONUS4",
+        292 => "CHECK_BONUS1",
+        293 => "CHECK_BONUS2",
+        294 => "CHECK_BONUS3",
+        295 => "SET_STATION_4",
+        296 => "SET_STATION_3",
+        297 => "SET_STATION_2",
+        298 => "SET_STATION_1",
+        299 => "SETUP_MODEL_CHECK",
+        300 => "MODEL_CHECK",
+        301 => "LIGHT_DECSET2",
+        302 => "CREATE_LIGHT2",
+        303 => "SET_CAR_GRAPHIC",
+        304 => "DECLARE_POLICE",
+        305 => "CARBOMB_ACTIVE",
+        306 => "CHAR_DRIVE_AGGR",
+        307 => "CHAR_DRIVE_SPEED",
+        308 => "S_IS_S_MINUS_S",
+        309 => "S_IS_S_PLUS_S",
+        310 => "GIVE_CAR_ALARM",
+        311 => "CAR_BULLETPROOF",
+        312 => "CAR_ROCKETPROOF",
+        313 => "CAR_FLAMEPROOF",
+        314 => "IS_ALARM_RINGING",
+        315 => "SET_CHAR_OBJ_FOLLOW",
+        316 => "PUT_CAR_ON_TRAILER",
+        317 => "CLEAR_BRIEFS",
+        318 => "CHECK_HEADS",
+        319 => "FINISH_LEVEL",
+        320 => "CHECK_WEAPONHIT",
+        321 => "DISPLAY_BRIEF_SOON",
+        322 => "SET_GANG_INFO2",
+        323 => "MAP_ZONE2",
+        324 => "IS_CHAR_ON_FIRE",
+        325 => "BRIEF_ONSCREEN",
+        326 => "SOUND",
+        327 => "SOUND_DECSET",
+        328 => "CREATE_SOUND",
+        329 => "DO_EASY_PHONE",
+        330 => "CHAR_INTO_CAR",
+        331 => "DEL_GROUP_IN_CAR",
+        332 => "S_IS_S_MINUS_I",
+        333 => "S_IS_S_PLUS_I",
+        334 => "S_IS_S_DIV_I",
+        335 => "S_IS_S_MULT_I",
+        336 => "S_IS_S_MOD_I",
+        337 => "S_IS_S_DIV_S",
+        338 => "S_IS_S_MULT_S",
+        339 => "S_IS_S_MOD_S",
+        340 => "SET_COUNTER_INT",
+        341 => "SET_COUNTER_VAR",
+        342 => "ADD_SCORE2",
+        343 => "FINISH_SCORE",
+        344 => "TOTAL_MISSIONS",
+        345 => "TOTAL_SECRETS",
+        346 => "PASSED_FLAG",
+        347 => "1_PASSED_FLAG",
+        348 => "2_PASSED_FLAG",
+        349 => "3_PASSED_FLAG",
+        350 => "SUPPRESS_MODEL",
+        351 => "SWITCH_GENERATOR3",
+        352 => "SWITCH_GENERATOR4",
+        353 => "DECLARE_CARLIST",
+        354 => "DECIDE_POWERUP",
+        355 => "CHAR_ARRESTED",
+        356 => "ONSCREEN_ACCURACY",
+        357 => "WARP_CHAR",
+        358 => "WEAP_HIT_CAR",
+        359 => "SET_GROUP_TYPE",
+        360 => "CHAR_DO_NOTHING",
+        361 => "EMERG_LIGHTS",
+        362 => "CHECK_OBJ_MODEL",
+        363 => "CHAR_INVINCIBLE",
+        364 => "PED_GRAPHIC",
+        365 => "MAKE_MUGGERS",
+        366 => "ANY_WEAPON_HIT_CAR",
+        367 => "LOC_SECOND_CHAR",
+        368 => "STOP_CAR_DRIVE",
+        369 => "IS_BUS_FULL",
+        370 => "NO_CHARS_OFF_BUS",
+        371 => "KILL_CHAR",
+        372 => "SET_GANGCARRATIO",
+        373 => "SET_SHADING_LEV",
+        374 => "SET_CAR_JAMMED",
+        375 => "DOOR_DECLARE_S1",
+        376 => "DOOR_DECLARE_S2",
+        377 => "DOOR_DECLARE_S3",
+        378 => "DOOR_DECLARE_D1",
+        379 => "DOOR_DECLARE_D2",
+        380 => "DOOR_DECLARE_D3",
+        381 => "LOC_SEC_CHAR_CAR",
+        382 => "LOC_SEC_CHAR_ANY",
+        383 => "SET_RUN_SPEED",
+        384 => "SET_STAY_IN_CAR",
+        385 => "SET_USE_CAR_WEAPON",
+        386 => "GANG_1_MISSION_TOTAL",
+        387 => "GANG_2_MISSION_TOTAL",
+        388 => "GANG_3_MISSION_TOTAL",
+        389 => "SECRETS_PASSED",
+        390 => "SECRETS_FAILED",
+        391 => "FINISH_MISSION",
+        392 => "ADDSCORE_NO_MULT",
+        393 => "CHANGE_GANG_RESP",
+        394 => "CREATE_GANG_CAR1",
+        395 => "CREATE_GANG_CAR2",
+        396 => "CREATE_GANG_CAR3",
+        397 => "CREATE_GANG_CAR4",
+        398 => "EXPLODE_LARGE1",
+        399 => "EXPLODE_LARGE2",
+        400 => "SET_ENTER_STATUS",
+        401 => "BONUS_DECLARE",
+        402 => "STORE_BONUS",
+        403 => "EXPLODE_SMALL1",
+        404 => "EXPLODE_SMALL2",
+        405 => "EXPLODE_NO_RING1",
+        406 => "EXPLODE_NO_RING2",
+        407 => "SET_ALL_CONTROLS",
+        408 => "SET_FAV_CAR",
+        409 => "GROUP_IN_AREA",
+        410 => "SET_CHAR_OCCUPATION",
+        411 => "SET_KF_WEAPON",
+        412 => "CLEAR_KF_WEAPON",
+        413 => "ONSCREEN_COUNTER_DEC",
+        414 => "ADD_ONSCREEN_COUNTER",
+        415 => "CLEAR_COUNTER",
+        416 => "CLEAR_CLOCK_ONLY",
+        417 => "EMERG_LIGHTS_ON",
+        418 => "CHANGE_POLICE",
+        419 => "DESTROY_GROUP",
+        420 => "CHECK_CURRENT_WEAPON",
+        421 => "ALTER_WANTED_LEVEL",
+        422 => "START_BASIC_KF",
+        423 => "DO_BASIC_KF",
+        424 => "SET_BONUS_RATING",
+        425 => "PARKED_CAR_DECSET_2D",
+        426 => "PARKED_CAR_DECSET_3D",
+        427 => "PARKED_CAR_DECSET_2D_STR",
+        428 => "PARKED_CAR_DECSET_3D_STR",
+        429 => "DEC_GANG_1_FLAG",
+        430 => "DEC_GANG_2_FLAG",
+        431 => "DEC_GANG_3_FLAG",
+        432 => "DEATH_ARR_STATE",
+        433 => "ADD_TIME",
+        434 => "CHAR_AREA_ANY_MEANS",
+        435 => "DEC_DEATH_BASE_1",
+        436 => "DEC_DEATH_BASE_2",
+        437 => "DEC_DEATH_BASE_3",
+        438 => "DO_SAVE_GAME",
+        439 => "DO_CRANE_POWERUP",
+        440 => "LEVEL_END_ARROW1",
+        441 => "LEVEL_END_ARROW2",
+        442 => "SET_MODEL_WANTED",
+        443 => "CHECK_DEATH_ARR",
+        444 => "FORCE_CLEANUP",
+        445 => "SAVE_RESPECT",
+        446 => "RESTORE_RESPECT",
+        448 => "SET_CHAR_MOM_FAT",
+        449 => "IS_CHAR_MOM_FAT",
+        _ => "UNKNOWN",
+    }
+}
+
+/// A mission script file (`data/<level>/<name>.scr`).
+///
+/// A mission is a script of its own that `LAUNCH_MISSION` (274) loads and
+/// GOSUBs into on the calling thread
+/// (`ScriptThread::launch_mission_516FA0`).  Its layout
+/// (`ScriptManager::LoadMissionScript_512E90`):
+///
+/// ```text
+/// u16 base_ptr_idx;   // the combined base-pointer index of its first command
+/// u16 start_cmd;      // the combined base-pointer index the mission starts at
+/// u32 data_len;       // the bytes of command data behind the pointers
+/// u16 pointers[1536]; // absolute offsets into the combined script data
+/// u8  script_data[data_len];
+/// ```
+///
+/// The addressing is **combined**: the pointers are absolute offsets into
+/// the script data with the base script first, and `cmd_this`/`cmd_next`
+/// are indices into the combined base-pointer table - the mission's
+/// pointers sit at `base_ptr_idx + i`.  [`CombinedScript::combine`] merges
+/// a mission with its base script into that combined image.  A mission
+/// file carries no string table of its own: in game the strings come from
+/// the base script ([`MissionScript::sibling_base_path`]).
+#[derive(Debug, Clone)]
+pub struct MissionScript {
+    /// The combined base-pointer index of the first command of the mission.
+    pub base_ptr_idx: u16,
+    /// The combined base-pointer index the mission starts at (`GOSUB` target).
+    pub start_cmd: u16,
+    /// The length of the command data (`data_len` of the header).
+    pub data_len: u32,
+    /// The 1536 base pointers of the mission (absolute combined offsets).
+    pub pointers: Vec<u16>,
+    /// The command data of the mission.
+    pub data: Vec<u8>,
+}
+
+impl MissionScript {
+    /// Parse a mission script file.
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        if data.len() <= MISSION_HEADER_LEN {
+            return None;
+        }
+        let base_ptr_idx = u16::from_le_bytes([data[0], data[1]]);
+        let start_cmd = u16::from_le_bytes([data[2], data[3]]);
+        let data_len =
+            u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
+        let mut pointers = Vec::with_capacity(MISSION_POINTERS);
+        for i in 0..MISSION_POINTERS {
+            let off = 8 + i * 2;
+            pointers.push(u16::from_le_bytes([data[off], data[off + 1]]));
+        }
+        let avail = data.len() - MISSION_HEADER_LEN;
+        let take = data_len.min(avail);
+        let data = data[MISSION_HEADER_LEN..MISSION_HEADER_LEN + take].to_vec();
+        Some(Self {
+            base_ptr_idx,
+            start_cmd,
+            data_len: data_len as u32,
+            pointers,
+            data,
+        })
+    }
+
+    /// The base script a mission file belongs to: `data/<level>/<mission>.scr`
+    /// -> `data/<level>.scr` (`ScrFile::sibling_base_path` of the SCR
+    /// viewer).  `None` when the sibling is not there.
+    pub fn sibling_base_path(mission_path: &std::path::Path) -> Option<std::path::PathBuf> {
+        let dir = mission_path.parent()?;
+        let level = dir.file_name()?.to_str()?;
+        let candidate = dir.parent()?.join(format!("{level}.scr"));
+        candidate.is_file().then_some(candidate)
+    }
+}
+
+/// A mission script merged with its base script into the combined program
+/// image the engine runs (`ScriptManager::LoadMissionScript` copies the
+/// mission into the live `mBasePointers`/`mScriptData`).
+///
+/// The combined script data is the base script's commands followed by the
+/// mission's data at the mission's first pointer; the combined
+/// base-pointer table holds the mission's pointers at `base_ptr_idx + i`.
+/// `cmd_this`/`cmd_next` are indices into this combined table, so the
+/// mission's commands and the base script's share one addressing.  The
+/// SCR viewer builds the same image (its `parse_mission` zeroes the base
+/// region because it shows the mission's commands only; this keeps the
+/// base script's real commands, which the mission references).
+#[derive(Debug, Clone)]
+pub struct CombinedScript {
+    base_pointers: Vec<u16>,
+    script_data: Vec<u8>,
+    /// The combined base-pointer index of the first command of the mission.
+    pub base_ptr_idx: u16,
+    /// The combined base-pointer index the mission starts at.
+    pub start_cmd: u16,
+}
+
+impl CombinedScript {
+    /// Merge a mission with its base script into the combined image.
+    pub fn combine(base: &ScrFile, mission: &MissionScript) -> Option<Self> {
+        // The first mission pointer is the combined offset the mission data
+        // sits at (the base script's commands end there).
+        let prefix = mission
+            .pointers
+            .iter()
+            .copied()
+            .filter(|&e| e != 0)
+            .min()
+            .map(|e| e as usize)?;
+        let prefix = prefix.min(base.script_data().len());
+        let mut script_data = base.script_data()[..prefix].to_vec();
+        script_data.extend_from_slice(&mission.data);
+
+        let mut base_pointers = vec![0u16; BASE_POINTERS];
+        for (i, &entry) in mission.pointers.iter().enumerate() {
+            let idx = mission.base_ptr_idx as usize + i;
+            if idx < BASE_POINTERS {
+                base_pointers[idx] = entry;
+            }
+        }
+        Some(Self {
+            base_pointers,
+            script_data,
+            base_ptr_idx: mission.base_ptr_idx,
+            start_cmd: mission.start_cmd,
+        })
+    }
+
+    /// The combined script data.
+    pub fn script_data(&self) -> &[u8] {
+        &self.script_data
+    }
+
+    /// The base pointer at `index`, or `None` when it is empty.
+    pub fn base_pointer(&self, index: usize) -> Option<u16> {
+        let value = *self.base_pointers.get(index)?;
+        (value != 0).then_some(value)
+    }
+
+    /// The number of commands of the combined image (the distinct commands
+    /// the base pointers reach) - the mission's commands.
+    pub fn command_count(&self) -> usize {
+        self.commands().len()
+    }
+
+    /// The commands the base pointers reach, by index; a command an index
+    /// reaches once (the SCR viewer collects the distinct offsets).
+    pub fn commands(&self) -> Vec<ScrCommand<'_>> {
+        let mut commands = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for index in 0..BASE_POINTERS {
+            let Some(offset) = self.base_pointer(index) else {
+                continue;
+            };
+            let offset = offset as usize;
+            if offset + 8 > self.script_data.len() || !seen.insert(offset) {
+                continue;
+            }
+            if let Some(command) = self.command_at(index) {
+                commands.push(command);
+            }
+        }
+        commands
+    }
+
+    /// The command that sits at the base pointer `index`, if there is one.
+    pub fn command_at(&self, index: usize) -> Option<ScrCommand<'_>> {
+        let offset = self.base_pointer(index)? as usize;
+        if offset + 8 > self.script_data.len() {
+            return None;
+        }
+        let bytes = &self.script_data[offset..];
+        let header = ScrHeader {
+            cmd_this: i16::from_le_bytes([bytes[0], bytes[1]]),
+            kind: u16::from_le_bytes([bytes[2], bytes[3]]),
+            cmd_next: i16::from_le_bytes([bytes[4], bytes[5]]),
+            return_value: i16::from_le_bytes([bytes[6], bytes[7]]),
+        };
+        Some(ScrCommand {
+            index,
+            offset,
+            header,
+            bytes,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1764,5 +2501,125 @@ mod tests {
                 "the belt moves in one step per axis: {belt:?}"
             );
         }
+    }
+
+    /// Phase 0 of the mission plan: the opcode table names the commands the
+    /// missions and the phones run (the reG2 `SCRCMD` enum).
+    #[test]
+    fn the_opcode_table_names_the_commands() {
+        assert_eq!(opcode_name(59), "LEVELSTART");
+        assert_eq!(opcode_name(263), "PHONE_TEMPLATE");
+        assert_eq!(opcode_name(274), "LAUNCH_MISSION");
+        assert_eq!(opcode_name(391), "FINISH_MISSION");
+        assert_eq!(opcode_name(329), "DO_EASY_PHONE");
+        assert_eq!(opcode_name(118), "DISPLAY_BRIEF");
+        assert_eq!(opcode_name(444), "FORCE_CLEANUP");
+        assert_eq!(opcode_name(98), "IF_JUMP");
+        assert_eq!(opcode_name(0), "0");
+        assert_eq!(opcode_name(500), "UNKNOWN");
+    }
+
+    /// Phase 0: a level script exposes its raw program image - the script
+    /// data and the base pointers the VM walks.
+    #[test]
+    fn the_level_scripts_expose_their_program_image() {
+        let data = std::fs::read(base().join("ste.scr")).unwrap();
+        let scr = ScrFile::parse(&data).expect("ste.scr parses");
+        assert_eq!(scr.script_data().len(), 65536);
+        assert_eq!(scr.base_pointers().len(), 6000);
+        // The first command of the level sits at base pointer 1 (offset 8).
+        assert_eq!(scr.base_pointer(1), Some(8));
+        assert_eq!(scr.base_pointer(0), None, "the empty first pointer");
+    }
+
+    /// Phase 0: `ste` declares its 22 mission script names (the type-21
+    /// entries of its string table).
+    #[test]
+    fn ste_declares_its_mission_names() {
+        let data = std::fs::read(base().join("ste.scr")).unwrap();
+        let scr = ScrFile::parse(&data).expect("ste.scr parses");
+        let entries = scr.string_entries();
+        let missions: Vec<&ScrStringEntry> = entries
+            .iter()
+            .filter(|entry| entry.kind == STRING_KIND_MISSION)
+            .collect();
+        assert_eq!(missions.len(), 22, "ste has 22 missions");
+        assert!(
+            missions
+                .iter()
+                .all(|m| m.name.starts_with("ste_") && m.name.ends_with(".mis")),
+            "the mission names of ste"
+        );
+        assert!(missions.iter().any(|m| m.name == "ste_end.mis"));
+        // The gang names are the type-17 entries.
+        let gangs: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.kind == STRING_KIND_GANG)
+            .collect();
+        assert_eq!(gangs.len(), 5, "ste has 5 gangs");
+    }
+
+    /// Phase 0: every mission script of the three cities parses, and each
+    /// has its sibling base script.
+    #[test]
+    fn the_mission_scripts_parse() {
+        let mut total = 0;
+        for level in ["ste", "wil", "bil"] {
+            let dir = base().join(level);
+            let mut count = 0;
+            for entry in std::fs::read_dir(&dir).expect("the mission directory") {
+                let path = entry.expect("the entry").path();
+                if path.extension().and_then(|e| e.to_str()) != Some("scr") {
+                    continue;
+                }
+                let data = std::fs::read(&path).expect("the mission script reads");
+                let mission =
+                    MissionScript::parse(&data).unwrap_or_else(|| panic!("{} parses", path.display()));
+                assert!(!mission.data.is_empty(), "{} has command data", path.display());
+                assert!(
+                    MissionScript::sibling_base_path(&path).is_some(),
+                    "{} has its sibling base script",
+                    path.display()
+                );
+                count += 1;
+            }
+            assert!(count > 0, "{level} has mission scripts");
+            total += count;
+        }
+        // 24 + 23 + 22 = 69 mission scripts in the shipped data.
+        assert_eq!(total, 69, "the shipped mission scripts");
+    }
+
+    /// Phase 0: a mission merges with its base script into the combined
+    /// program image.  `ste_sm1` is the reference of the SCR viewer: 197
+    /// commands, a combined script data of 34432 bytes, the start command
+    /// 1879 at the combined base-pointer index 1879.
+    #[test]
+    fn the_mission_scripts_merge_with_their_base() {
+        let base_data = std::fs::read(base().join("ste.scr")).unwrap();
+        let base_scr = ScrFile::parse(&base_data).expect("ste.scr parses");
+        let mission_data = std::fs::read(base().join("ste/ste_sm1.scr")).expect("ste_sm1.scr");
+        let mission = MissionScript::parse(&mission_data).expect("ste_sm1 parses");
+        assert_eq!(mission.base_ptr_idx, 1660);
+        assert_eq!(mission.start_cmd, 1879);
+        assert_eq!(mission.data_len, 2692);
+
+        let combined = CombinedScript::combine(&base_scr, &mission).expect("the mission combines");
+        assert_eq!(
+            combined.script_data().len(),
+            34432,
+            "the combined script data (the base script first)"
+        );
+        assert_eq!(combined.command_count(), 197, "the commands of the mission");
+        assert_eq!(combined.base_ptr_idx, 1660);
+        assert_eq!(combined.start_cmd, 1879);
+        // The first command of the mission sits at the combined offset
+        // 31740, where the mission data begins.
+        assert_eq!(combined.base_pointer(1660), Some(31740));
+        // The start command is reachable and names itself.
+        let start = combined
+            .command_at(combined.start_cmd as usize)
+            .expect("the start command");
+        assert_eq!(start.header.cmd_this, 1879);
     }
 }
