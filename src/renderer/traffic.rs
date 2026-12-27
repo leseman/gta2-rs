@@ -202,21 +202,26 @@ pub(super) struct TrafficState {
     /// hit a ped or the player (`Char::HandleCarImpact_5538A0` sets it to
     /// 100 for a dummy driver).
     pub(super) forced_stop: u32,
-    /// How many ticks the car ignores further crash damage.
+    /// `Car::mAI->mCarInCollision` with `mBf24.bCollidedWithCar`
+    /// (`CarPhysics::HandleCarCollision_55FF20`): the index of the car
+    /// this car crashed into in the last physics step, either as the car
+    /// that hit or as the car that was hit.
     ///
-    /// **A rebuild fix**: a car that is wedged against a wall holds the
-    /// gas - the collision speed is rebuilt every few ticks and every
-    /// bounce passes the force threshold of the creep contact
-    /// (`car_response::MIN_IMPULSE`), so the car grinds itself to
-    /// pieces.  The crash that damages the car starts the cooldown; the
-    /// crashes that follow while the car stays in contact do not damage
-    /// it until the cooldown runs down.  The engine has no such cooldown
-    /// because its AI does not wedge a car that holds the gas (a car that
-    /// looks for the road for 200 ticks is given up,
-    /// `CarAI::UpdateDrivingAI_452DF0`); the rebuild wedges its cars
-    /// too, so the damage of the sustained contact is throttled until
-    /// the stuck car is given up (`traffic/ai.rs`).
-    pub(super) crash_cooldown: u32,
+    /// The traffic AI reacts to the collision before it drives on
+    /// (`CarAI::ManageCollisions_452A20`, `traffic/ai.rs`): against the
+    /// car of the player it takes its foot off the pedals, against another
+    /// car it steers away from it - by the stopped timer - instead of
+    /// pressing into it until the two cars wedge together.  The index
+    /// shifts with the cars of the world (`MapRenderer::remove_car`).
+    pub(super) collided_with_car: Option<usize>,
+    /// `CarAI::mStoppedTimer`: how many ticks the car has stood still
+    /// while its AI wanted it to move (`CarAI::UpdateDrivingAI_452DF0`
+    /// counts a tick when the car does not move, and clears the timer
+    /// when it drives on).  The reaction to a collision
+    /// (`CarAI::ManageCollisions_452A20`) steers one way while the timer
+    /// is below twenty ticks and the other way above it, to get around
+    /// the car it hit.
+    pub(super) stopped_ticks: u32,
     /// `Car::mBfA6.bTurnLeft`: the turn the car plans at the next
     /// junction.
     pub(super) turn_left: bool,
@@ -381,7 +386,8 @@ impl TrafficState {
             off_road_timer: 0,
             stuck_from: None,
             forced_stop: 0,
-            crash_cooldown: 0,
+            collided_with_car: None,
+            stopped_ticks: 0,
             turn_direction: 0,
             abandoned: false,
             turn_left: false,
@@ -542,6 +548,16 @@ pub(super) struct ParkedCarSprite {
     /// burns bigger at 25000 and explodes at 32000
     /// (`Car::AccumulateDamage_43DA90`, reG2 `Source/Car.cpp:3689`).
     pub(super) damage: crate::cars::CarDamage,
+    /// How many ticks the car ignores further crash damage
+    /// (`renderer::car_response::CRASH_DAMAGE_COOLDOWN_TICKS`).
+    ///
+    /// **A rebuild fix**: a car in sustained contact with another car would
+    /// otherwise take the damage of every bounce of the contact until it
+    /// catches fire.  The crash that damages the car starts the cooldown;
+    /// the crashes that follow while the car stays in contact do not
+    /// damage it until the cooldown runs down.  It counts down in the
+    /// service that drives the car (the player, the traffic or nobody).
+    pub(super) crash_cooldown: u32,
     /// The flags of the car (`car_flags.hpp`).
     ///
     /// The level script sets them (`ScriptThread.cpp:5679`): a car of the
@@ -1145,6 +1161,42 @@ impl MapRenderer {
         applied
     }
 
+    /// Crush a car (`Car::ProcessCarToCarImpact` crush_damage): a heavy
+    /// car that lands on it (or rams it hard) damages every corner of it
+    /// (`Car::DamageArea_43CF30` for the areas 3, 2, 0 and 1) and its
+    /// velocity is zeroed in the dispatch of the crash
+    /// (`renderer::car_sweep::dispatch`).
+    ///
+    /// The numeric damage of the landing is given through the crash
+    /// damage like every other crash; this only marks the places and
+    /// rebuilds the picture of the car.
+    pub(super) fn crush_car(&mut self, victim: usize) {
+        let Some(car) = self.parked_cars.get(victim) else {
+            return;
+        };
+        let model = car.model;
+        let info = self.car_info_of(model as u8);
+        let popup_headlights = info
+            .as_ref()
+            .is_some_and(|info| info.has_popup_headlights());
+        let top_roof_lights = info
+            .as_ref()
+            .is_some_and(|info| info.has_top_roof_lights());
+        let mut marked = false;
+        for area_index in 0..4 {
+            if let Some(area) = crate::cars::damage::DamageArea::from_index(area_index) {
+                self.parked_cars[victim]
+                    .damage
+                    .damage_area(area, popup_headlights, top_roof_lights);
+                marked = true;
+            }
+        }
+        if marked {
+            self.rebuild_damage_sprite(victim);
+            self.trigger_car_alarm(victim);
+        }
+    }
+
     /// The `CARI` entry of a car model.
     pub(super) fn car_info_of(&self, model: u8) -> Option<crate::sty::StyCarInfo> {
         self.sty_file
@@ -1462,6 +1514,20 @@ impl MapRenderer {
                     ped.steal_target = None;
                 } else if car_index > index {
                     ped.steal_target = Some(car_index - 1);
+                }
+            }
+        }
+        // The traffic AI remembers the car it crashed into by its index
+        // (`TrafficState::collided_with_car`); a gone car leaves it
+        // without one, the others shift with the cars of the world.
+        for car in self.parked_cars.iter_mut() {
+            if let Some(traffic) = car.traffic.as_mut() {
+                if let Some(other) = traffic.collided_with_car {
+                    if other == index {
+                        traffic.collided_with_car = None;
+                    } else if other > index {
+                        traffic.collided_with_car = Some(other - 1);
+                    }
                 }
             }
         }

@@ -160,6 +160,7 @@ pub(in crate::renderer) fn move_and_collide(
                     cars,
                     sty_file,
                     model_physics,
+                    index,
                     physics,
                     &start,
                     dx,
@@ -222,6 +223,7 @@ fn dispatch(
     cars: &mut [ParkedCarSprite],
     sty_file: &crate::sty::StyFile,
     model_physics: &crate::cars::CarInfoTable,
+    index: usize,
     physics: &mut CarPhysics,
     start: &CarBox,
     dx: f32,
@@ -265,6 +267,8 @@ fn dispatch(
                     point: (physics.x, physics.y),
                     impulse: (0.0, 0.0),
                     other_impulse: (0.0, 0.0),
+                    landing_impulse: 0.0,
+                    crush: false,
                 };
             };
             let (
@@ -310,11 +314,111 @@ fn dispatch(
                 half_h: other_half_h,
             };
             let other_physics = cars[other].physics.as_ref();
-            let crash = car_response::car_crash(other, physics, other_physics, &at_hit, &other_box);
-            // The impulse of the crash is given to both cars.
-            car_response::apply_impact(physics, &crash);
-            if let Some(other_physics) = cars[other].physics.as_mut() {
-                car_response::apply_impact(other_physics, &crash.of_other_car());
+            let mut crash = car_response::car_crash(other, physics, other_physics, &at_hit, &other_box);
+
+            // `CarPhysics::HandleCarCollision_55FF20`: a car that falls at
+            // another car - in the air, at a different height - bounces off
+            // it and takes the damage of the landing
+            // (`mass * |z velocity| * 50`); a heavy car driven by the
+            // player (or a tank) crushes the other car instead.  A heavy
+            // car that hits another car hard on the ground crushes it as
+            // well (the great collision: the impulse over `kFpPoint2` at a
+            // linear speed over `kFpPoint01`).
+            let falling = physics.surface == crate::cars::slope::CarSurfaceType::Air
+                && other_z != physics.z
+                && cars[other].physics.is_some();
+            // `car_info::IsHeavy`: the car crushes the other cars.
+            let car_is_heavy = |model: u16| {
+                sty_file
+                    .car_info()
+                    .into_iter()
+                    .flatten()
+                    .find(|info| info.model == model as u8)
+                    .is_some_and(|info| info.is_heavy())
+            };
+            let mover_model = cars[index].model;
+            let heavy_crusher = car_is_heavy(mover_model)
+                && !car_is_heavy(other_model)
+                && (mover_model == crate::cars::models::TANK
+                    || physics.player_driven
+                    || !physics.has_driver);
+            let great_collision = heavy_crusher
+                && crash.intensity() > 0.2
+                && physics.speed() > 0.01;
+            if falling {
+                // The bounce of the landing (`kFpPoint7`), zeroed below a
+                // thirty-second: the bounces decay until the car rests on
+                // the other car.
+                physics.air_z_vel *= -0.7;
+                if physics.air_z_vel.abs() < 1.0 / 32.0 {
+                    physics.air_z_vel = 0.0;
+                }
+                crash.landing_impulse = physics.model.mass * physics.z_vel.abs() * 50.0;
+                crash.crush = heavy_crusher;
+                if !crash.crush {
+                    // The shove along the line of the centres of mass
+                    // (`DirectionBetweenCoMs_Scaled`, a tenth of the
+                    // direction from the other car to this one), halved for
+                    // a car with its handbrake on
+                    // (`ApplyImpulseAndDamage_55FC30`).
+                    let this_com = physics.center_of_mass_world();
+                    let other_com = cars[other]
+                        .physics
+                        .as_ref()
+                        .expect("the other car has a physics")
+                        .center_of_mass_world();
+                    let delta = (this_com.0 - other_com.0, this_com.1 - other_com.1);
+                    let length = (delta.0 * delta.0 + delta.1 * delta.1).sqrt();
+                    if length > 0.0 {
+                        let mut impulse = (delta.0 / length * 0.1, delta.1 / length * 0.1);
+                        if physics.hand_brake {
+                            impulse = (impulse.0 / 2.0, impulse.1 / 2.0);
+                        }
+                        physics.apply_impulse_at((physics.x, physics.y), impulse);
+                        let other_hand_brake = cars[other]
+                            .physics
+                            .as_ref()
+                            .expect("the other car has a physics")
+                            .hand_brake;
+                        let mut other_impulse = (-impulse.0, -impulse.1);
+                        if other_hand_brake {
+                            other_impulse = (other_impulse.0 / 2.0, other_impulse.1 / 2.0);
+                        }
+                        if let Some(other_physics) = cars[other].physics.as_mut() {
+                            other_physics.apply_impulse_at((other_x, other_y), other_impulse);
+                        }
+                    }
+                }
+            } else if great_collision {
+                crash.crush = true;
+            }
+            // The impulse of the crash is given to both cars, unless the
+            // great collision crushes the other car instead
+            // (`bGreatCollision`: neither car takes the impulse).
+            if !great_collision {
+                car_response::apply_impact(physics, &crash);
+                if let Some(other_physics) = cars[other].physics.as_mut() {
+                    car_response::apply_impact(other_physics, &crash.of_other_car());
+                }
+            }
+            if crash.crush {
+                // `Car::ProcessCarToCarImpact` crush_damage: the crushed
+                // car loses its velocity.  Its places are damaged by the
+                // service that collects the crash.
+                if let Some(other_physics) = cars[other].physics.as_mut() {
+                    other_physics.linvel = (0.0, 0.0);
+                    other_physics.ang_vel = 0.0;
+                }
+            }
+            // The other car crashed into this one
+            // (`CarPhysics::HandleCarCollision_55FF20` sets
+            // `mBf24.bCollidedWithCar` on the AI of both cars): its AI
+            // reacts on its next tick (`CarAI::ManageCollisions_452A20`)
+            // instead of pressing into this car.  The car that hit
+            // records the same flag in its own service, because its
+            // traffic state is out of its sprite while it moves.
+            if let Some(other_traffic) = cars[other].traffic.as_mut() {
+                other_traffic.collided_with_car = Some(index);
             }
             crash
         }

@@ -22,7 +22,7 @@ use crate::cars::slope::{
 };
 use crate::cars::CarPhysics;
 use crate::renderer::car_collision::{car_wall_face, Face};
-use crate::renderer::car_response::Crash;
+use crate::renderer::car_response::{Crash, CRASH_DAMAGE_COOLDOWN_TICKS};
 use crate::renderer::car_sweep::move_and_collide;
 use crate::renderer::peds::{emergency_occupant, ped_ground};
 use crate::sty::door_info;
@@ -279,11 +279,74 @@ pub(in crate::renderer) fn process_ground_collision_and_surface_type(
 /// moved the car; the z update of one logic tick.  The map queries are
 /// `FindGroundZForCoord`, `FindGroundZBelowCoord`, `GetGroundZBelowCoord`
 /// at the place the car moved to.
+/// The height of the roof of a car below this one, when the car lands on
+/// it - or `None`.
+///
+/// A car that falls onto another car bounces off it
+/// (`CarPhysics::HandleCarCollision_55FF20` falling branch, in
+/// `renderer::car_sweep::dispatch`): the prisms of the cars touch when
+/// their heights are a level apart.  When the bounce has decayed below
+/// the thirty-second of the engine, the car rests on the roof: the roof
+/// is its ground (`other.z + 1.0`, one level - the height of a car)
+/// until it drives off the side.  A car that is still arriving fast
+/// (`air_z_vel` below minus a thirty-second, above the roof) is not
+/// caught: it falls into the prisms and bounces first.
+pub(in crate::renderer) fn car_roof_z(
+    cars: &[ParkedCarSprite],
+    index: usize,
+    physics: &CarPhysics,
+    half_w: f32,
+    half_h: f32,
+) -> Option<f32> {
+    let car = CarBox {
+        x: physics.x,
+        y: physics.y,
+        angle: physics.theta,
+        z: physics.z,
+        half_w,
+        half_h,
+    };
+    let mut roof: Option<f32> = None;
+    for (i, other) in cars.iter().enumerate() {
+        if i == index || other.on_crane_hook.is_some() {
+            continue;
+        }
+        // The other car below this one.
+        if other.z >= physics.z {
+            continue;
+        }
+        let top = other.z + 1.0;
+        // This car essentially at the roof: at it, or dipped into it by a
+        // decayed bounce.
+        if physics.z > top + ONE_64TH {
+            continue;
+        }
+        // Still arriving fast from above: the bounce comes first.
+        if physics.z > top && physics.air_z_vel <= -1.0 / 32.0 {
+            continue;
+        }
+        let other_box = CarBox {
+            x: other.x,
+            y: other.y,
+            angle: other.rotation,
+            z: other.z,
+            half_w: other.half_w,
+            half_h: other.half_h,
+        };
+        if !boxes_overlap(&car, &other_box) {
+            continue;
+        }
+        roof = Some(roof.map_or(top, |current: f32| current.max(top)));
+    }
+    roof
+}
+
 pub(in crate::renderer) fn update_z_after_move(
     map: &GmpMap,
     physics: &mut CarPhysics,
     half_w: f32,
     half_h: f32,
+    roof_z: Option<f32>,
 ) {
     let x = physics.x;
     let y = physics.y;
@@ -291,6 +354,9 @@ pub(in crate::renderer) fn update_z_after_move(
         Some(ground) if ground != 0.0 => ground,
         _ => K_FP_ONE, // `kFP16Zero` / no block → `kFpOne`
     };
+    // The roof of a car below, when the car rests on it: its ground until
+    // it drives off the side (`car_roof_z`).
+    let ground_z = roof_z.map_or(ground_z, |roof| ground_z.max(roof));
     // `mCp3` clamped for the air query.  The engine asks
     // `FindGroundZBelowCoord(mCp1, mCp3)` in the air branch - with
     // `mCp3` itself, not one 64th less: a car a hair above a slope
@@ -301,6 +367,10 @@ pub(in crate::renderer) fn update_z_after_move(
         cp3_for_query = K_MAX_Z;
     }
     let ground_z_below_current = map.ground_z_below(x, y, cp3_for_query);
+    let ground_z_below_current =
+        roof_z.map_or(ground_z_below_current, |roof| {
+            ground_z_below_current.max(roof)
+        });
     let find_ground_z_below = |arg: f32| map.ground_z_below(x, y, arg);
     let get_ground_z_below = |arg: f32| map.ground_z_below_or_zero(x, y, arg);
     let query = ZQuery {
@@ -1354,6 +1424,10 @@ impl MapRenderer {
         let Some(mut physics) = self.parked_cars[index].physics.take() else {
             return;
         };
+        // The crash damage cooldown of the car counts down with the tick
+        // (`CRASH_DAMAGE_COOLDOWN_TICKS`).
+        self.parked_cars[index].crash_cooldown =
+            self.parked_cars[index].crash_cooldown.saturating_sub(1);
         // The player drives the car: the steering of the player gets weaker
         // with the speed (`CarPhysics::UpdateSteeringAngle_562560`).  A car
         // that the player took from its driver keeps the physics of the
@@ -1425,7 +1499,8 @@ impl MapRenderer {
         // the move.  The engine sweeps the movement: it moves the car in
         // small steps and tests every step, so a car that drives fast
         // does not drive through a thin obstacle.
-        update_z_after_move(map, &mut physics, half_w, half_h);
+        let roof_z = car_roof_z(&self.parked_cars, index, &physics, half_w, half_h);
+        update_z_after_move(map, &mut physics, half_w, half_h, roof_z);
         let mut crashes = Vec::new();
         move_and_collide(
             &mut self.parked_cars,
@@ -1445,13 +1520,30 @@ impl MapRenderer {
             // The place of the car that the crash hit.
             let area = crash_damage_area(&physics, crash);
             // The crash does damage: the impulse times 200
-            // (`Car::ApplyImpactDamage_43D5D0`).
-            self.impact_damage_car(index, impulse, area);
+            // (`Car::ApplyImpactDamage_43D5D0`), throttled by the crash
+            // damage cooldown while the cars stay in contact
+            // (`CRASH_DAMAGE_COOLDOWN_TICKS`).  A landing on the other car
+            // adds its damage (`Crash::landing_impulse`).
+            let damage_impulse = impulse + crash.landing_impulse;
+            if self.parked_cars[index].crash_cooldown == 0 {
+                self.impact_damage_car(index, damage_impulse, area);
+                self.parked_cars[index].crash_cooldown = CRASH_DAMAGE_COOLDOWN_TICKS;
+            }
             // The other car of the crash takes the same damage
             // (`CarPhysics::HandleCarCollision_55FF20`: the engine gives the
-            // damage of the crash to both cars).
+            // damage of the crash to both cars), under its own cooldown.
+            // A crush damages every place of the other car as well.
             if let Blocked::Car(other) = crash.blocked {
-                self.impact_damage_car(other, impulse, None);
+                if self.parked_cars
+                    .get(other)
+                    .is_some_and(|car| car.crash_cooldown == 0)
+                {
+                    self.impact_damage_car(other, damage_impulse, None);
+                    self.parked_cars[other].crash_cooldown = CRASH_DAMAGE_COOLDOWN_TICKS;
+                    if crash.crush {
+                        self.crush_car(other);
+                    }
+                }
             }
             // The sound of the crash (`sound_obj::
             // SelectCarCarCollisionSound_412D40` and `sound_obj::
@@ -1459,7 +1551,7 @@ impl MapRenderer {
             // of two cars and the sound of the crash of a car into a wall
             // are the three sounds of the collisions of the cars.
             let sound = match crash.blocked {
-                Blocked::Car(_) => crate::cars::car_sounds::car_crash_sound(impulse),
+                Blocked::Car(_) => crate::cars::car_sounds::car_crash_sound(damage_impulse),
                 Blocked::Wall(_) => crate::cars::car_sounds::wall_crash_sound(impulse),
             };
             if let Some(sound) = sound {
@@ -1804,8 +1896,17 @@ pub(in crate::renderer) fn collision_at(
             half_w: other.half_w,
             half_h: other.half_h,
         };
-        // The car is only stopped when it drives into the other car.
-        if !boxes_overlap(old, &other_box) && boxes_overlap(new, &other_box) {
+        // The car is stopped when its shape at the new place overlaps the
+        // other car, even when it already overlapped it at the place it
+        // came from: the engine's `CarPhysics::TestCollision_55C150` asks
+        // `Sprite::QuerySpriteCollision_59E7D0` about the shape where the
+        // car is being put, with no memory of where it was.  A car that
+        // starts the step overlapped - put there by a conveyor belt, a
+        // crane or the level - therefore still crashes into the other car
+        // and pushes it away, instead of driving through it: with the
+        // "entering" test the two cars ghosted through each other and
+        // stayed interpenetrated.
+        if boxes_overlap(new, &other_box) {
             return Some(Blocked::Car(i));
         }
     }
@@ -1844,7 +1945,10 @@ pub(in crate::renderer) fn crash_damage_area(
             Some(area_of_velocity(physics))
         }
         Blocked::Car(_) => {
-            if crash.intensity() <= CAR_COLLISION_MIN_DAMAGE {
+            // The damage of a landing on the other car counts towards the
+            // threshold as well (`sCollisionDamage` in
+            // `CarPhysics::HandleCarCollision_55FF20`).
+            if crash.intensity() + crash.landing_impulse <= CAR_COLLISION_MIN_DAMAGE {
                 return None;
             }
             Some(area_of_velocity(physics))

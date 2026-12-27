@@ -9,30 +9,26 @@
 //! any more is recycled (`DespawnSoon_421490`); the rebuild removes it
 //! from the world.
 
-use super::ai::{traffic_inputs, Obstacle, TrafficInputs};
+use super::ai::{manage_collisions, traffic_inputs, Obstacle, TrafficInputs};
 use super::arrows::*;
 use super::*;
 use crate::cars::CarPhysics;
 use crate::renderer::car::{
-    arrow_steer_ang_vel, crash_damage_area, process_ground_collision_and_surface_type,
+    arrow_steer_ang_vel, car_roof_z, crash_damage_area, process_ground_collision_and_surface_type,
     update_z_after_move, CarBox,
 };
+use crate::renderer::car_response::CRASH_DAMAGE_COOLDOWN_TICKS;
 use crate::renderer::car_sweep::move_and_collide;
 
 /// How far a traffic car may be from the player before it is gone.
 pub(in crate::renderer) const TRAFFIC_DESPAWN_DISTANCE: f32 = 32.0;
 
-/// How many ticks a traffic car ignores crash damage after a crash
-/// damaged it.
-///
-/// **A rebuild fix**: a car that is wedged against a wall holds the gas
-/// and grinds itself to pieces - the collision speed is rebuilt every
-/// few ticks and every bounce passes the force threshold of the creep
-/// contact (`car_response::MIN_IMPULSE`), so the car takes the damage of
-/// every bounce.  The cooldown lets the car take the damage of one crash
-/// per cooldown instead of one per bounce, until the AI gives the stuck
-/// car up (`traffic/ai.rs`).
-const CRASH_DAMAGE_COOLDOWN_TICKS: u32 = 30;
+// The crash damage cooldown (`car_response::CRASH_DAMAGE_COOLDOWN_TICKS`)
+// counts the ticks a car ignores further crash damage after a crash
+// damaged it: a car wedged in a sustained contact would otherwise take
+// the damage of every bounce until it catches fire.  The cooldown lives
+// on the car (`ParkedCarSprite::crash_cooldown`) and is applied by every
+// service that damages a car from a crash.
 
 /// The speed above which a given-up car pulls its handbrake while it
 /// brakes to a stop (`CarAI::UpdateDriving_453470`, `kFpPoint05`): the
@@ -156,6 +152,9 @@ impl MapRenderer {
             .map(|player| self.view_bounds(player.z))
             .unwrap_or((0.0, 0.0, 255.0, 255.0));
         let player = self.player.as_ref().map(|player| (player.x, player.y));
+        // The car the player drives, for the reaction to a collision
+        // (`CarAI::ManageCollisions_452A20`).
+        let player_car = self.player.as_ref().and_then(|player| player.car_index());
 
         // The cars that have no physics yet get one.
         let missing: Vec<(usize, CarPhysics)> = (0..self.parked_cars.len())
@@ -180,6 +179,9 @@ impl MapRenderer {
         // The crashes of this tick: the car, the impulse of the crash and
         // the place of the car that was hit.
         let mut crashes: Vec<(usize, f32, Option<crate::cars::DamageArea>)> = Vec::new();
+        // The cars crushed in a crash of this tick
+        // (`Car::ProcessCarToCarImpact` crush_damage).
+        let mut crushes: Vec<usize> = Vec::new();
         // The skid marks of this tick (`CarPhysics::DoSkidmarks_55E260`).
         let mut skid_marks: Vec<crate::cars::skid::SkidMark> = Vec::new();
         // The air brakes of the heavy vehicles that stop in this tick.
@@ -198,7 +200,8 @@ impl MapRenderer {
             };
             // The crash damage cooldown of the car counts down with the
             // tick (`CRASH_DAMAGE_COOLDOWN_TICKS`).
-            traffic.crash_cooldown = traffic.crash_cooldown.saturating_sub(1);
+            parked_cars[index].crash_cooldown =
+                parked_cars[index].crash_cooldown.saturating_sub(1);
             let (half_w, half_h, z) = {
                 let car = &parked_cars[index];
                 (car.half_w, car.half_h, car.z)
@@ -261,7 +264,17 @@ impl MapRenderer {
                     ..TrafficInputs::none()
                 }
             } else {
-                traffic_inputs(
+                // `CarAI::mStoppedTimer` (`UpdateDrivingAI_452DF0`): the
+                // ticks the car stands still - it did not move in the
+                // tick before - until the reaction to a collision
+                // (`CarAI::ManageCollisions_452A20`) turns it the other
+                // way after twenty of them.
+                if physics.speed() == 0.0 && physics.ang_vel == 0.0 {
+                    traffic.stopped_ticks += 1;
+                } else {
+                    traffic.stopped_ticks = 0;
+                }
+                let mut input = traffic_inputs(
                     &mut traffic,
                     &mut physics,
                     z,
@@ -273,7 +286,14 @@ impl MapRenderer {
                     half_w,
                     half_h,
                     index,
-                )
+                );
+                // The reaction to the collision of the tick before
+                // (`CarAI::ManageCollisions_452A20`): against the car of
+                // the player the car takes its foot off the pedals,
+                // against another car it steers away from it instead of
+                // pressing into it.
+                manage_collisions(&mut traffic, &physics, &obstacles, player_car, &mut input);
+                input
             };
 
             let halting = transport.car_index() == Some(index)
@@ -344,7 +364,8 @@ impl MapRenderer {
             //    updates the height before it tests the collision, so the
             //    walls are the walls of the level the car is in after the
             //    move.
-            update_z_after_move(map, &mut physics, half_w, half_h);
+            let roof_z = car_roof_z(parked_cars, index, &physics, half_w, half_h);
+            update_z_after_move(map, &mut physics, half_w, half_h, roof_z);
 
             // 6. The collision with the map and with the other cars.
             //
@@ -380,6 +401,14 @@ impl MapRenderer {
                 // that explodes leaves the world and the indices of the
                 // cars shift.
                 //
+                // The car crashed into another car: the AI reacts to the
+                // collision on the next tick
+                // (`CarAI::ManageCollisions_452A20`) instead of pressing
+                // into the other car.  The other car got the same flag in
+                // the dispatch of the crash (`car_sweep::dispatch`).
+                if let crate::renderer::car::Blocked::Car(other) = crash.blocked {
+                    traffic.collided_with_car = Some(other);
+                }
                 // A car in sustained contact - wedged against a wall with
                 // the gas on, or pinned between two cars - would damage
                 // itself on every bounce: the speed is rebuilt every few
@@ -387,24 +416,24 @@ impl MapRenderer {
                 // creep contact.  The crash damage cooldown lets the car
                 // take the damage of the first crash of the contact and
                 // ignores the crashes that follow while it stays in it
-                // (`CRASH_DAMAGE_COOLDOWN_TICKS`).
-                if impulse > 0.0 && traffic.crash_cooldown == 0 {
-                    crashes.push((index, impulse, area));
-                    traffic.crash_cooldown = CRASH_DAMAGE_COOLDOWN_TICKS;
+                // (`CRASH_DAMAGE_COOLDOWN_TICKS`).  A landing on the other
+                // car adds its damage (`Crash::landing_impulse`).
+                let damage_impulse = impulse + crash.landing_impulse;
+                if damage_impulse > 0.0 && parked_cars[index].crash_cooldown == 0 {
+                    crashes.push((index, damage_impulse, area));
+                    parked_cars[index].crash_cooldown = CRASH_DAMAGE_COOLDOWN_TICKS;
                     // The other car of the crash takes the same damage
                     // (`CarPhysics::HandleCarCollision_55FF20`), under its
                     // own cooldown.
                     if let crate::renderer::car::Blocked::Car(other) = crash.blocked {
-                        let cooled = parked_cars
+                        if parked_cars
                             .get(other)
-                            .and_then(|car| car.traffic.as_ref())
-                            .is_none_or(|car_traffic| car_traffic.crash_cooldown == 0);
-                        if cooled {
-                            crashes.push((other, impulse, None));
-                            if let Some(other) =
-                                parked_cars.get_mut(other).and_then(|car| car.traffic.as_mut())
-                            {
-                                other.crash_cooldown = CRASH_DAMAGE_COOLDOWN_TICKS;
+                            .is_some_and(|car| car.crash_cooldown == 0)
+                        {
+                            crashes.push((other, damage_impulse, None));
+                            parked_cars[other].crash_cooldown = CRASH_DAMAGE_COOLDOWN_TICKS;
+                            if crash.crush {
+                                crushes.push(other);
                             }
                         }
                     }
@@ -414,7 +443,7 @@ impl MapRenderer {
                 // SelectCarWallCollisionSound_413090`).
                 let sound = match crash.blocked {
                     crate::renderer::car::Blocked::Car(_) => {
-                        crate::cars::car_sounds::car_crash_sound(impulse)
+                        crate::cars::car_sounds::car_crash_sound(damage_impulse)
                     }
                     crate::renderer::car::Blocked::Wall(_) => {
                         crate::cars::car_sounds::wall_crash_sound(impulse)
@@ -538,6 +567,12 @@ impl MapRenderer {
         // The skid marks of the tick join the marks of the world.
         for mark in skid_marks {
             self.spawn_skid_mark(mark);
+        }
+
+        // The crushed cars: every place of them is damaged
+        // (`Car::ProcessCarToCarImpact` crush_damage).
+        for victim in crushes {
+            self.crush_car(victim);
         }
 
         // The cars take the damage of their crashes.  A car that explodes

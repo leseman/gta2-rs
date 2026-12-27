@@ -27,9 +27,10 @@
 use crate::map::GmpMap;
 
 use super::car::{
-    crash_damage_area, process_ground_collision_and_surface_type, update_z_after_move, Blocked,
-    CarBox,
+    car_roof_z, crash_damage_area, process_ground_collision_and_surface_type, update_z_after_move,
+    Blocked, CarBox,
 };
+use super::car_response::CRASH_DAMAGE_COOLDOWN_TICKS;
 use super::car_sweep::move_and_collide;
 use super::MapRenderer;
 
@@ -51,6 +52,9 @@ impl MapRenderer {
         // The crashes of the tick: the car, the impulse of the crash and the
         // place of the car that was hit.
         let mut crashes: Vec<(usize, f32, Option<crate::cars::DamageArea>)> = Vec::new();
+        // The cars crushed in a crash of this tick
+        // (`Car::ProcessCarToCarImpact` crush_damage).
+        let mut crushes: Vec<usize> = Vec::new();
         for index in 0..self.parked_cars.len() {
             if Some(index) == player_car {
                 // The player drives this car.
@@ -60,6 +64,12 @@ impl MapRenderer {
                 // The AI of the traffic drives this car.
                 continue;
             }
+            // The crash damage cooldown of the car counts down with the
+            // tick (`CRASH_DAMAGE_COOLDOWN_TICKS`); the car of the player
+            // and the cars of the traffic count theirs down in their own
+            // services.
+            self.parked_cars[index].crash_cooldown =
+                self.parked_cars[index].crash_cooldown.saturating_sub(1);
             if self.parked_cars[index].on_crane_hook.is_some() {
                 // The crane carries this car: its place is the place of the
                 // hook (`Crane::UpdateCraneSprites`), not the ground.
@@ -171,7 +181,8 @@ impl MapRenderer {
             physics.apply_movement_step();
 
             // The height of the car follows the slopes of the map.
-            update_z_after_move(map, &mut physics, half_w, half_h);
+            let roof_z = car_roof_z(&self.parked_cars, index, &physics, half_w, half_h);
+            update_z_after_move(map, &mut physics, half_w, half_h, roof_z);
 
             // The collision with the map and with the other cars.  A car
             // that stands still does not move into anything, so the sweep
@@ -189,17 +200,35 @@ impl MapRenderer {
                     &mut hits,
                 );
                 for crash in &hits {
-                    let impulse = crash.intensity();
+                    // The damage of a landing on the other car counts as
+                    // well (`Crash::landing_impulse`).
+                    let impulse = crash.intensity() + crash.landing_impulse;
                     if impulse <= 0.0 {
                         continue;
                     }
+                    // The crash damage cooldown throttles the damage of
+                    // a sustained contact (`CRASH_DAMAGE_COOLDOWN_TICKS`):
+                    // the first crash of the contact damages the car, the
+                    // crashes that follow while it stays in contact do not.
+                    if self.parked_cars[index].crash_cooldown > 0 {
+                        continue;
+                    }
+                    self.parked_cars[index].crash_cooldown = CRASH_DAMAGE_COOLDOWN_TICKS;
                     // The place of the car that the crash hit.
                     let area = crash_damage_area(&physics, crash);
                     crashes.push((index, impulse, area));
                     // The other car of the crash takes the same damage
-                    // (`CarPhysics::HandleCarCollision_55FF20`).
+                    // (`CarPhysics::HandleCarCollision_55FF20`), under its
+                    // own cooldown.  A crush damages every place of it.
                     if let Blocked::Car(other) = crash.blocked {
-                        crashes.push((other, impulse, None));
+                        if self.parked_cars[other].crash_cooldown == 0 {
+                            crashes.push((other, impulse, None));
+                            self.parked_cars[other].crash_cooldown =
+                                CRASH_DAMAGE_COOLDOWN_TICKS;
+                            if crash.crush {
+                                crushes.push(other);
+                            }
+                        }
                     }
                 }
             }
@@ -232,6 +261,12 @@ impl MapRenderer {
                 continue;
             }
             car.physics = Some(physics);
+        }
+
+        // The crushed cars: every place of them is damaged
+        // (`Car::ProcessCarToCarImpact` crush_damage).
+        for victim in crushes {
+            self.crush_car(victim);
         }
 
         // The cars take the damage of their crashes.  A car that explodes

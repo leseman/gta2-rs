@@ -36,6 +36,22 @@ const INFINITE_MASS: f32 = -1.0;
 /// The smallest impulse that moves a car (`kFpPoint01_6FE37C`).
 pub(in crate::renderer) const MIN_IMPULSE: f32 = 0.01;
 
+/// How many ticks a car ignores crash damage after a crash damaged it.
+///
+/// **A rebuild fix**: a car that stays in contact with another car - held
+/// against it with the gas on, or creeping into it - rebuilds its closing
+/// speed every few ticks and every bounce passes the force threshold of
+/// the creep contact (`MIN_IMPULSE`), so the damage of the crashes piles
+/// up until the car catches fire.  The cooldown lets the car take the
+/// damage of one crash per cooldown instead of one per bounce, until the
+/// contact ends.  The engine has no such cooldown because its cars drive
+/// apart after a crash (`CarPhysics::HandleCarCollision_55FF20` gives
+/// both cars the impulse and the traffic AI reacts to the collision,
+/// `CarAI::ManageCollisions_452A20`); the rebuild applies the cooldown on
+/// every path that damages a car from a crash - the car of the player,
+/// the traffic and the cars nobody drives.
+pub(in crate::renderer) const CRASH_DAMAGE_COOLDOWN_TICKS: u32 = 30;
+
 /// One tenth (`kFpPoint1_6FDFD0`: `Fix16(0x666, 0)`).
 const ONE_TENTH: f32 = 0x666 as f32 / 16384.0;
 
@@ -73,6 +89,15 @@ pub(in crate::renderer) struct Crash {
     pub impulse: (f32, f32),
     /// The impulse of the crash on the other car of the crash.
     pub other_impulse: (f32, f32),
+    /// The damage of a landing on the other car, as an impulse
+    /// (`CarPhysics::HandleCarCollision_55FF20`: a car that falls at
+    /// another car takes the damage `mass * |z velocity| * 50` on top of
+    /// the impulse of the crash; 0 for a crash that is not a landing).
+    pub landing_impulse: f32,
+    /// A heavy car driven by the player (or a tank) crushed the other car
+    /// (`Car::SetCrushFlag`): every place of the other car is damaged and
+    /// its velocity is zeroed.
+    pub crush: bool,
 }
 
 impl Crash {
@@ -97,6 +122,8 @@ impl Crash {
             point: self.point,
             impulse: self.other_impulse,
             other_impulse: self.impulse,
+            landing_impulse: self.landing_impulse,
+            crush: self.crush,
         }
     }
 }
@@ -129,6 +156,8 @@ pub(in crate::renderer) fn wall_crash(physics: &CarPhysics, car: &CarBox, face: 
         point,
         impulse,
         other_impulse: (0.0, 0.0),
+        landing_impulse: 0.0,
+        crush: false,
     }
 }
 
@@ -186,6 +215,8 @@ pub(in crate::renderer) fn car_crash(
         point,
         impulse,
         other_impulse: (-impulse.0, -impulse.1),
+        landing_impulse: 0.0,
+        crush: false,
     }
 }
 

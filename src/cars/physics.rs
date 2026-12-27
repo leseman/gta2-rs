@@ -708,6 +708,12 @@ impl CarPhysics {
                 .map_or(0.0, |trailer| trailer.moment_of_inertia)
     }
 
+    /// The centre of mass of the car in the world (`mCm1`).
+    pub fn center_of_mass_world(&self) -> (f32, f32) {
+        let offset = rotate_vector(self.center_of_mass_offset(), self.theta);
+        (self.x + offset.0, self.y + offset.1)
+    }
+
     /// `CarPhysics::ComputeCombinedCenterOfMass_559EC0`: the place of the
     /// centre of mass of the car, in the frame of the car.
     ///
@@ -1132,9 +1138,16 @@ impl CarPhysics {
         let local = (local.0 - center_of_mass.0, local.1 - center_of_mass.1);
         // The place of the point after the turn of the car.
         let turned = rotate_vector(local, self.theta + self.ang_vel.to_degrees());
+        // From the centre of mass in the world (`mCm1`): the engine adds
+        // the centre of mass, not the centre of the sprite.  With the
+        // centre of the sprite, a car that stands still would give every
+        // point of it the velocity of its centre of mass offset turned
+        // the other way, and two cars that touch at rest would push each
+        // other with a crash that never happened.
+        let com_world = rotate_vector(center_of_mass, self.theta);
         let moved = (
-            turned.0 + self.x + self.linvel.0,
-            turned.1 + self.y + self.linvel.1,
+            turned.0 + self.x + com_world.0 + self.linvel.0,
+            turned.1 + self.y + com_world.1 + self.linvel.1,
         );
         (moved.0 - point.0, moved.1 - point.1)
     }

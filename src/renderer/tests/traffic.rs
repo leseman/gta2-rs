@@ -1191,3 +1191,194 @@ fn the_traffic_brakes_for_the_car_of_the_player() {
         "the traffic car brakes for the car of the player: {fastest}"
     );
 }
+
+/// The reaction of the traffic AI to a collision with the car of the
+/// player (`CarAI::ManageCollisions_452A20`): the car takes its foot off
+/// the pedals and leaves the steering wheel alone, instead of pressing
+/// into the car of the player.
+#[test]
+fn a_traffic_car_gives_way_to_the_car_of_the_player() {
+    let mut state = crate::renderer::traffic::TrafficState::new(ROAD_DOWN, 0.2, 0.0);
+    state.collided_with_car = Some(7);
+    state.seeking_road = true;
+    state.reversing = true;
+    let mut physics = test_car_physics();
+    physics.place(10.0, 10.0, 0.0);
+    let obstacles = [crate::renderer::traffic::ai::Obstacle {
+        x: 11.0,
+        y: 10.0,
+        z: 2.0,
+        half_w: 0.45,
+        half_h: 0.45,
+        is_car: true,
+        car_index: Some(7),
+        angle: 0.0,
+    }];
+    let mut input = crate::renderer::traffic::ai::TrafficInputs {
+        forward_gas: true,
+        foot_brake: true,
+        turn_direction: 1,
+        ..crate::renderer::traffic::ai::TrafficInputs::none()
+    };
+    crate::renderer::traffic::ai::manage_collisions(
+        &mut state,
+        &physics,
+        &obstacles,
+        Some(7),
+        &mut input,
+    );
+    assert!(
+        !input.forward_gas && !input.backward_gas && !input.foot_brake && !input.coasting,
+        "the pedals are off: {input:?}"
+    );
+    assert_eq!(input.turn_direction, 0, "the steering wheel is left alone");
+    assert_eq!(state.collided_with_car, None, "the reaction is consumed");
+    assert!(
+        !state.seeking_road && !state.reversing,
+        "the road-seeking is cleared"
+    );
+}
+
+/// Against another car the traffic AI steers away from it and drives on;
+/// after twenty stopped ticks it tries the other way around
+/// (`CarAI::ManageCollisions_452A20` by `CarAI::mStoppedTimer`).
+#[test]
+fn a_traffic_car_steers_around_the_car_it_hit() {
+    // The other car is on the left of this car (heading south, the other
+    // car to the east): steering away is a turn to the right (-1).
+    let run = |stopped_ticks: u32| {
+        let mut state = crate::renderer::traffic::TrafficState::new(ROAD_DOWN, 0.2, 0.0);
+        state.collided_with_car = Some(7);
+        state.stopped_ticks = stopped_ticks;
+        let mut physics = test_car_physics();
+        physics.place(10.0, 10.0, 0.0);
+        let obstacles = [crate::renderer::traffic::ai::Obstacle {
+            x: 11.0,
+            y: 10.0,
+            z: 2.0,
+            half_w: 0.45,
+            half_h: 0.45,
+            is_car: true,
+            car_index: Some(7),
+            angle: 0.0,
+        }];
+        let mut input = crate::renderer::traffic::ai::TrafficInputs::none();
+        crate::renderer::traffic::ai::manage_collisions(
+            &mut state,
+            &physics,
+            &obstacles,
+            None,
+            &mut input,
+        );
+        input
+    };
+    let input = run(10);
+    assert_eq!(input.turn_direction, -1, "steers away from the other car");
+    assert!(input.forward_gas, "drives around it");
+    let input = run(30);
+    assert_eq!(
+        input.turn_direction, 1,
+        "after twenty stopped ticks it tries the other side"
+    );
+    assert!(input.forward_gas);
+    let input = run(0);
+    assert_eq!(
+        input.turn_direction, 0,
+        "while still moving it does not steer around"
+    );
+    assert!(!input.forward_gas);
+    let input = run(20);
+    assert_eq!(input.turn_direction, 0, "at twenty ticks it stands and waits");
+    assert!(!input.forward_gas);
+}
+
+/// A car of a pursuit drives aggressively
+/// (`CarAI::mBf24.bDriveAggressively`): against the car of the player it
+/// steers away and accelerates instead of giving way
+/// (`CarAI::ManageCollisions_452A20`).
+#[test]
+fn a_pursuing_car_does_not_give_way_to_the_car_of_the_player() {
+    let mut state = crate::renderer::traffic::TrafficState::new(ROAD_DOWN, 0.2, 0.0);
+    state.collided_with_car = Some(7);
+    state.pursuit = Some(crate::renderer::traffic::PursuitTask {
+        target: (20.0, 10.0, 2.0),
+        crew: crate::renderer::traffic::CrewKind::Police,
+        crew_out: false,
+    });
+    let mut physics = test_car_physics();
+    physics.place(10.0, 10.0, 0.0);
+    let obstacles = [crate::renderer::traffic::ai::Obstacle {
+        x: 11.0,
+        y: 10.0,
+        z: 2.0,
+        half_w: 0.45,
+        half_h: 0.45,
+        is_car: true,
+        car_index: Some(7),
+        angle: 0.0,
+    }];
+    let mut input = crate::renderer::traffic::ai::TrafficInputs::none();
+    crate::renderer::traffic::ai::manage_collisions(
+        &mut state,
+        &physics,
+        &obstacles,
+        Some(7),
+        &mut input,
+    );
+    assert_eq!(
+        input.turn_direction, -1,
+        "steers away from the car of the player"
+    );
+    assert!(input.forward_gas, "and drives on");
+}
+
+/// A traffic car that drives into the car ahead remembers the collision
+/// (`mBf24.bCollidedWithCar`) and its AI reacts on the next tick
+/// (`CarAI::ManageCollisions_452A20`) instead of pressing into it.
+#[test]
+fn a_traffic_car_reacts_to_the_car_it_drives_into() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    // The leader, westmost, and the follower right behind it.
+    renderer
+        .parked_cars
+        .push(traffic_car(100.5, 121.5, 0.45, 0.45, ROAD_LEFT));
+    renderer
+        .parked_cars
+        .push(traffic_car(101.5, 121.5, 0.45, 0.45, ROAD_LEFT));
+    // Both cars get their physics.
+    renderer.tick_traffic(&map);
+    // The follower comes at the leader with speed: the probes brake it,
+    // but not in time to stop behind it.
+    renderer.parked_cars[1]
+        .physics
+        .as_mut()
+        .expect("the physics of the follower")
+        .linvel = (-0.3, 0.0);
+    let mut collided = false;
+    for _ in 0..120 {
+        renderer.tick_traffic(&map);
+        if renderer.parked_cars[1]
+            .traffic
+            .as_ref()
+            .expect("the traffic of the follower")
+            .collided_with_car
+            == Some(0)
+        {
+            collided = true;
+            break;
+        }
+    }
+    assert!(collided, "the follower crashes into the leader");
+    // On the next tick the AI consumes the reaction.
+    renderer.tick_traffic(&map);
+    assert_eq!(
+        renderer.parked_cars[1]
+            .traffic
+            .as_ref()
+            .expect("the traffic of the follower")
+            .collided_with_car,
+        None,
+        "the reaction is consumed on the next tick"
+    );
+}

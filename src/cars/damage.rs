@@ -384,6 +384,27 @@ impl CarDamage {
         if anti_strength * amount < 1.0 {
             return false;
         }
+        self.mark_damage_area(area, popup_headlights, top_roof_lights);
+        true
+    }
+
+    /// `Car::DamageArea_43CF30`: mark the place as damaged, without the
+    /// threshold of `TryDamageArea`.
+    ///
+    /// The crush of a car by a tank or a heavy car
+    /// (`Car::ProcessCarToCarImpact` crush_damage) damages every place of
+    /// the crushed car this way.
+    pub fn damage_area(&mut self, area: DamageArea, popup_headlights: bool, top_roof_lights: bool) {
+        self.mark_damage_area(area, popup_headlights, top_roof_lights);
+    }
+
+    /// Mark the place as damaged (the bits of a crash into the place).
+    fn mark_damage_area(
+        &mut self,
+        area: DamageArea,
+        popup_headlights: bool,
+        top_roof_lights: bool,
+    ) {
         match area {
             DamageArea::BottomRight => {
                 self.areas &= !area_bit::FRONT_RIGHT_HEADLIGHT;
@@ -429,7 +450,6 @@ impl CarDamage {
                 self.areas |= area_bit::WINDSHIELD;
             }
         }
-        true
     }
 
     /// `Car::RepairDamage_43D400` (reG2 `Source/Car.cpp:3545`).

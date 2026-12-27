@@ -43,7 +43,7 @@
 use super::arrows::*;
 use super::route::{RouteFinder, ARROW_GREEN};
 use super::*;
-use crate::cars::physics::angle_delta;
+use crate::cars::physics::{angle_delta, rotate_vector};
 use crate::cars::CarPhysics;
 use crate::map::{BlockInfo, BlockType, GmpMap, RouteGraph, RouteJunction};
 use crate::renderer::car::{boxes_overlap, CarBox};
@@ -1416,6 +1416,90 @@ fn plan_turn_at_next_junction(state: &mut TrafficState, finder: &RouteFinder) {
     } else {
         state.turn_right = true;
     }
+}
+
+/// The reaction of the traffic AI to a collision with another car
+/// (`CarAI::ManageCollisions_452A20`).
+///
+/// `CarPhysics::HandleCarCollision_55FF20` remembers the other car of the
+/// crash on the AI of both cars (`mBf24.bCollidedWithCar`,
+/// `mCarInCollision`); before the car drives on, the AI reacts:
+///
+/// * against the car of the player (while the car does not drive
+///   aggressively) it takes its foot off the pedals and leaves the
+///   steering wheel alone - the car coasts to a stop instead of pressing
+///   into the car of the player;
+/// * against another car it steers away from it and accelerates: to the
+///   side away from the other car while `mStoppedTimer` is below twenty
+///   ticks, to the other side above twenty - after waiting that long it
+///   tries to get around the other car the other way - and neither while
+///   the timer stands at zero or twenty.
+///
+/// Without the reaction a traffic car that clips another car keeps its
+/// route and presses into it: the probes ahead see nothing on the side,
+/// so the two cars wedge together and grind.  The reaction is consumed
+/// once; a crash while the cars stay in contact sets it again.
+pub(in crate::renderer) fn manage_collisions(
+    state: &mut TrafficState,
+    physics: &CarPhysics,
+    obstacles: &[Obstacle],
+    player_car: Option<usize>,
+    input: &mut TrafficInputs,
+) {
+    let Some(other) = state.collided_with_car.take() else {
+        return;
+    };
+    let Some(obstacle) = obstacles.iter().find(|o| o.car_index == Some(other)) else {
+        return;
+    };
+    // The engine clears the road-seeking of the car (`mSeekingRoad = 0`,
+    // `bReversing` and `bTurning` off).
+    state.seeking_road = false;
+    state.reversing = false;
+    state.turning = false;
+    // A car of a pursuit drives aggressively (`mBf24.bDriveAggressively`):
+    // it does not give way to the car of the player.
+    let aggressive = state.pursuit.is_some();
+    if !aggressive && player_car == Some(other) {
+        // `CarPhysics::NeutralGear_42AC00` and no steering
+        // (`sCurrCarAIAllowTrafficSteering = false`): the pedals off, the
+        // handbrake as it is.
+        input.forward_gas = false;
+        input.backward_gas = false;
+        input.foot_brake = false;
+        input.coasting = false;
+        input.turn_direction = 0;
+        return;
+    }
+    // The side the other car is on, in the frame of this car: the local
+    // +x is the left side of the car.  To steer away from it is a turn to
+    // the right (-1, clockwise) when the other car is on the left.
+    let local = rotate_vector(
+        (obstacle.x - physics.x, obstacle.y - physics.y),
+        -physics.theta,
+    );
+    let away = if local.0 >= 0.0 { -1 } else { 1 };
+    let turn = if aggressive || (state.stopped_ticks > 0 && state.stopped_ticks < 20) {
+        away
+    } else if state.stopped_ticks > 20 {
+        -away
+    } else {
+        // `CarPhysics::NeutralGear_42AC00`: the car stands and waits.
+        input.forward_gas = false;
+        input.backward_gas = false;
+        input.foot_brake = false;
+        input.coasting = false;
+        input.turn_direction = 0;
+        return;
+    };
+    state.turn_direction = turn;
+    input.turn_direction = turn;
+    // Get around the other car.
+    input.forward_gas = true;
+    input.backward_gas = false;
+    input.foot_brake = false;
+    input.hand_brake = false;
+    input.coasting = false;
 }
 
 /// The inputs of the traffic AI for one car (`CarAI::UpdateDriving_453470`).

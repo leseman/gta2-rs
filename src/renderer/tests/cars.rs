@@ -1141,6 +1141,331 @@ fn the_cars_drive_apart_after_a_crash() {
     );
 }
 
+/// Two cars that start overlapped still crash into each other and drive
+/// apart, instead of ghosting through each other.
+///
+/// `CarPhysics::TestCollision_55C150` asks `Sprite::QuerySpriteCollision`
+/// about the shape where the car is put, whether or not the car already
+/// overlapped the other car where it came from.  A car that starts
+/// overlapped - put there by a conveyor belt, a crane or the level -
+/// therefore crashes into the other car and pushes it away; with the
+/// entering test only, the two cars drove through each other without
+/// ever crashing.
+#[test]
+fn two_overlapping_cars_crash_and_drive_apart() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    // The parked car stands overlapped with the player's car by three
+    // hundredths of a tile - the overlap a conveyor belt leaves between
+    // two cars it pushed together: centres 0.97 tiles apart where
+    // touching is 1.0.
+    renderer.parked_cars.push(test_car(128.5, 129.47, 0.25, 0.5));
+    // The car of the player comes at the parked car with speed.
+    let mut physics = test_car_physics();
+    physics.place(128.5, 128.5, 0.0);
+    physics.z = renderer.parked_cars[0].z;
+    physics.linvel = (0.0, 0.15);
+    renderer.parked_cars[0].physics = Some(physics);
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..120 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let (car, other) = (&renderer.parked_cars[0], &renderer.parked_cars[1]);
+    // The other car is pushed away and takes its physics...
+    assert!(
+        other.physics.is_some(),
+        "the car that was hit has a physics"
+    );
+    assert!(
+        other.y > 129.47 + 0.3,
+        "the overlapped car is pushed away: {}",
+        other.y
+    );
+    // ...and the two cars end up apart, not interpenetrated: the car of
+    // the player drove around the other car after the shove, it did not
+    // pass through it.
+    let car_box = CarBox {
+        x: car.x,
+        y: car.y,
+        angle: car.rotation,
+        z: car.z,
+        half_w: car.half_w,
+        half_h: car.half_h,
+    };
+    let other_box = CarBox {
+        x: other.x,
+        y: other.y,
+        angle: other.rotation,
+        z: other.z,
+        half_w: other.half_w,
+        half_h: other.half_h,
+    };
+    assert!(
+        !crate::renderer::car::boxes_overlap(&car_box, &other_box),
+        "the cars end up apart: ({:.2},{:.2}) against ({:.2},{:.2})",
+        car.x,
+        car.y,
+        other.x,
+        other.y
+    );
+    assert!(
+        other.damage.damage > 0,
+        "the crash damages the other car: {}",
+        other.damage.damage
+    );
+}
+
+/// A car that creeps into a parked car and holds the gas does not grind
+/// itself to pieces on the sustained contact.
+///
+/// **A rebuild fix** (`car_response::CRASH_DAMAGE_COOLDOWN_TICKS`): the
+/// closing speed is rebuilt every few ticks and every bounce passes the
+/// force threshold of the creep contact, so without the cooldown the two
+/// cars take the damage of every bounce until they catch fire.  The
+/// cooldown is applied on the path of the car of the player as well, not
+/// only on the traffic.
+#[test]
+fn creeping_into_a_parked_car_does_not_grind_it_to_pieces() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    // The parked car a bumper's width ahead of the player's car.
+    renderer.parked_cars.push(test_car(128.5, 129.52, 0.25, 0.5));
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    // Four seconds of creeping into the parked car.
+    for _ in 0..240 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    for (index, car) in renderer.parked_cars.iter().enumerate() {
+        assert!(
+            car.damage.damage < 500,
+            "the car {index} takes little damage from the creep contact: {}",
+            car.damage.damage
+        );
+        assert!(!car.damage.is_burning(), "the car {index} does not burn");
+    }
+    // The car of the player still pushes the parked car along: the
+    // contact creeps, it is not frozen.
+    let car = &renderer.parked_cars[0];
+    assert!(
+        car.y > 128.5 + 4.0,
+        "the cars creep forward together: {}",
+        car.y
+    );
+}
+
+/// The velocity of a point of a car that stands still is zero
+/// (`CarPhysics::ComputeRelativePointVelocity_561130`: the engine adds
+/// the centre of mass `mCm1`, not the centre of the sprite).
+///
+/// With the centre of the sprite every point of a standing car would
+/// have the velocity of its centre of mass offset turned the other way,
+/// and two cars that touch at rest would push each other with a crash
+/// that never happened - a truck cab that stood touching a container
+/// shoved itself backwards on every tick.
+#[test]
+fn a_standing_cars_points_have_no_velocity() {
+    let mut physics = test_car_physics();
+    physics.place(10.0, 10.0, 30.0);
+    physics.linvel = (0.0, 0.0);
+    physics.ang_vel = 0.0;
+    let velocity = physics.point_velocity((10.3, 10.2));
+    assert!(
+        velocity.0.abs() < 1e-5 && velocity.1.abs() < 1e-5,
+        "a point of a standing car does not move: {velocity:?}"
+    );
+    // Driving on, every point of the car has the velocity of the car.
+    physics.linvel = (0.1, -0.05);
+    let velocity = physics.point_velocity((10.3, 10.2));
+    assert!(
+        (velocity.0 - 0.1).abs() < 1e-5 && (velocity.1 + 0.05).abs() < 1e-5,
+        "a point of a car that drives straight has its velocity: {velocity:?}"
+    );
+}
+
+/// A car dropped on another car bounces off it and rests on its roof,
+/// instead of falling through it to the ground inside it.
+///
+/// `CarPhysics::HandleCarCollision_55FF20`: a car that falls at another
+/// car (in the air, at a different height) bounces (`mAirZVel` times
+/// -0.7, zeroed below a thirty-second), both cars take the damage of the
+/// landing and a shove along the line of their centres of mass.  When
+/// the bounces decay the car rests on the roof, one level above the
+/// other car, and drives off it.
+#[test]
+fn a_car_dropped_on_another_car_rests_on_its_roof_and_drives_off() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    // The parked car at ground level.
+    renderer.parked_cars.push(test_car(128.5, 130.5, 0.25, 0.5));
+    // The car of the player two and a half tiles above it, drifting south.
+    let mut physics = test_car_physics();
+    physics.place(128.5, 129.8, 0.0);
+    physics.z = 4.5;
+    physics.linvel = (0.0, 0.06);
+    renderer.parked_cars[0].physics = Some(physics);
+    renderer.parked_cars[0].z = 4.5;
+    // No gas: the car falls, bounces on the parked car and settles.
+    for _ in 0..80 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let (car, other) = (&renderer.parked_cars[0], &renderer.parked_cars[1]);
+    // The car rests on the roof: one level above the other car, over it.
+    assert!(
+        (car.z - (other.z + 1.0)).abs() < 0.05,
+        "the car rests on the roof: {} against {}",
+        car.z,
+        other.z
+    );
+    assert!(
+        (car.y - other.y).abs() < 0.6,
+        "the car is over the other car: {} against {}",
+        car.y,
+        other.y
+    );
+    // The landing damages both cars.
+    assert!(
+        car.damage.damage > 0 && other.damage.damage > 0,
+        "the landing hurts both cars: {} and {}",
+        car.damage.damage,
+        other.damage.damage
+    );
+    // With gas the car drives off the roof and down to the ground.
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..120 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let (car, other) = (&renderer.parked_cars[0], &renderer.parked_cars[1]);
+    assert!(
+        (car.z - other.z).abs() < 0.05,
+        "the car is back on the ground: {} against {}",
+        car.z,
+        other.z
+    );
+    assert!(
+        car.y > other.y + 1.5,
+        "the car drove off the roof past the other car: {} against {}",
+        car.y,
+        other.y
+    );
+}
+
+/// A car that jumps a ramp onto another car lands on its roof, shoves it
+/// and drives on past it.
+///
+/// `CarPhysics::HandleCarCollision_55FF20` falling branch: the landing
+/// bounces the falling car, gives both cars the shove along the line of
+/// their centres of mass and the damage of the landing.
+#[test]
+fn a_car_jumping_onto_another_car_lands_on_it_and_drives_on() {
+    let map = walkable_flat_map();
+    let mut renderer = renderer_with_drivable_car();
+    renderer.parked_cars.push(test_car(128.5, 133.0, 0.25, 0.5));
+    // The car of the player launched southward and upward, gas on.
+    let mut physics = test_car_physics();
+    physics.place(128.5, 128.5, 0.0);
+    physics.z = 3.6;
+    physics.linvel = (0.0, 0.3);
+    physics.air_z_vel = 0.12;
+    renderer.parked_cars[0].physics = Some(physics);
+    renderer.parked_cars[0].z = 3.6;
+    renderer.set_car_input(crate::cars::CarInput {
+        forward_gas: true,
+        ..Default::default()
+    });
+    for _ in 0..100 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let (car, other) = (&renderer.parked_cars[0], &renderer.parked_cars[1]);
+    // The jump lands the car past the other car, back on the ground...
+    assert!(
+        (car.z - other.z).abs() < 0.05,
+        "the car landed back on the ground: {} against {}",
+        car.z,
+        other.z
+    );
+    assert!(
+        car.y > 133.0 + 2.0,
+        "the car jumped past the other car: {}",
+        car.y
+    );
+    // ...the other car was shoved along and both took the landing damage.
+    assert!(
+        other.y > 133.0 + 0.3,
+        "the other car was shoved by the landing: {}",
+        other.y
+    );
+    assert!(
+        car.damage.damage > 0 && other.damage.damage > 0,
+        "the landing hurts both cars: {} and {}",
+        car.damage.damage,
+        other.damage.damage
+    );
+}
+
+/// A tank that lands on a car crushes it: every place of the car is
+/// damaged.
+///
+/// `CarPhysics::HandleCarCollision_55FF20`: a heavy car driven by the
+/// player (or a tank) that falls at another car sets the crush flag;
+/// `Car::ProcessCarToCarImpact` crush_damage damages the areas 3, 2, 0
+/// and 1 of the crushed car and zeroes its velocity.
+#[test]
+fn a_tank_landing_on_a_car_crushes_it() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_model_physics(vec![handling_of(54), handling_of(13)]);
+    // The tank (model 54, heavy in `wil.sty`), driven by the player, two
+    // and a half tiles above the parked car, drifting south.
+    let mut tank = test_car(128.5, 129.8, 0.3, 0.55);
+    tank.model = 54;
+    tank.z = 4.5;
+    let mut physics = test_car_physics();
+    physics.place(128.5, 129.8, 0.0);
+    physics.z = 4.5;
+    physics.linvel = (0.0, 0.06);
+    tank.physics = Some(physics);
+    renderer.parked_cars.push(tank);
+    let mut victim = test_car(128.5, 130.5, 0.25, 0.5);
+    victim.model = 13;
+    renderer.parked_cars.push(victim);
+    renderer.set_player(128.5, 129.8, 4.5, 0.0, jumping_player_sprites(), None);
+    renderer
+        .player_mut()
+        .expect("player")
+        .set_in_car(true, Some(0));
+    for _ in 0..80 {
+        renderer.update_world(&map, 1.0 / 30.0);
+    }
+    let (tank, victim) = (&renderer.parked_cars[0], &renderer.parked_cars[1]);
+    // Every corner of the victim is damaged.
+    let corners = crate::cars::damage::area_bit::TOP_LEFT
+        | crate::cars::damage::area_bit::TOP_RIGHT
+        | crate::cars::damage::area_bit::BOTTOM_RIGHT
+        | crate::cars::damage::area_bit::BOTTOM_LEFT;
+    assert_eq!(
+        victim.damage.areas & corners,
+        corners,
+        "every place of the crushed car is damaged: {:#x}",
+        victim.damage.areas
+    );
+    // The tank rests on the crushed car, one level above it.
+    assert!(
+        (tank.z - (victim.z + 1.0)).abs() < 0.05,
+        "the tank rests on the crushed car: {} against {}",
+        tank.z,
+        victim.z
+    );
+}
+
 /// The car of the player and a traffic car push each other away.
 ///
 /// `CarPhysics::HandleCarCollision_55FF20`: the crash gives both cars the

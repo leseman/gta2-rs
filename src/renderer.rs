@@ -1372,6 +1372,7 @@ impl MapRenderer {
             bomb_timer: 0,
             on_crane_hook: None,
             gang_icon: None,
+            crash_cooldown: 0,
             // The car stands still: it has no speed yet.
             last_speed: 0.0,
         })
@@ -1508,6 +1509,7 @@ impl MapRenderer {
             bomb_timer: 0,
             on_crane_hook: None,
             gang_icon: None,
+            crash_cooldown: 0,
             last_speed: 0.0,
         });
     }
