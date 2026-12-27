@@ -44,14 +44,20 @@ jobs:
     # The dependencies of the game are checked for known vulnerabilities.
     # The advisories that are accepted are listed in `.cargo/audit.toml`,
     # with the reason why they are accepted.
+    #
+    # The audit runs `cargo audit` itself: the `rustsec/audit-check`
+    # action it used to run through is end-of-life and ran on the
+    # deprecated Node.js 20; `cargo-audit-install` is its successor and
+    # a composite action without a Node runtime.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Install cargo-audit
+        uses: rustsec/actions/cargo-audit-install@1d0b89e904527e962e0423d2add11ea2208817bc
+
       - name: Check the dependencies for vulnerabilities
-        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+        run: cargo audit
 
 # The tests of the game read the data of the original game, which is
 # copyrighted and cannot be part of the repository, so they cannot run here.
