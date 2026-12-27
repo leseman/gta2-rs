@@ -5,6 +5,7 @@ pub mod map;
 pub mod objects;
 pub mod radio;
 pub mod renderer;
+pub mod script;
 pub mod save;
 pub mod scr;
 pub mod sounds;
