@@ -48,7 +48,7 @@
 //! yet - that is Phase 2 (phones and mission dispatch).
 
 use crate::scr::{MissionScript, ScrFile, ScrStringEntry};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The number of base pointers of the program image.
 const BASE_POINTERS: usize = 6000;
@@ -192,6 +192,27 @@ const LOCATE_CHAR_ONFOOT: u16 = 146;
 const LOCATE_CHAR_BY_CAR: u16 = 147;
 /// `SCRCMD_CHECK_OBJ_MODEL` - the object at the variable has the model.
 const CHECK_OBJ_MODEL: u16 = 362;
+/// `SCRCMD_CHECK_SCORE` - the player's score is over the target.
+const CHECK_SCORE: u16 = 194;
+
+/// The opcodes the engine itself steps over (`default: Next`): the
+/// structured control flow the SCR compiler lowers into
+/// `IF_JUMP`/`GOSUB`/`RETURN` (they exist for the decompiler only) and
+/// `MISSIONSTART`, which the engine never dispatches.  The validation
+/// run does not record them as gaps - the engine skips them too.
+const ENGINE_NO_OPS: &[u16] = &[
+    67,  // FUNCTION
+    69,  // WHILE
+    70,  // WHILE_EXEC
+    72,  // AND
+    73,  // OR
+    74,  // IF
+    75,  // THEN
+    76,  // ELSE
+    77,  // GOTO
+    257, // DO_NOWT
+    272, // MISSIONSTART
+];
 /// The capacity of the mission cleanup list (`mEntries[50]`).
 const MAX_CLEANUP_ENTRIES: usize = 50;
 /// The capacity of the saved script counters (`mScriptCounter[300]`).
@@ -633,6 +654,9 @@ pub struct ScriptManager {
     /// synced by the game; `PHONE_TEMPLATE` and `DO_EASY_PHONE` gate the
     /// launch on `respect / 20 >= mRespect`.
     gang_respect: Vec<(String, i32)>,
+    /// The player's score (`Player::GetScore`), synced by the game;
+    /// `CHECK_SCORE` compares it against the command's target.
+    player_score: i32,
     /// The briefs the scripts queued this tick (`Hud_Brief::SetHudBrief`):
     /// the GXT keys (the decimal text ids) the game resolves and shows.
     pending_briefs: Vec<String>,
@@ -673,6 +697,14 @@ pub struct ScriptManager {
     /// The entity commands queued this tick (`DELETE_ITEM`,
     /// `GIVE_WEAPON` on a car): the renderer applies them.
     pending_entity_commands: Vec<EntityCommand>,
+    /// The Phase 5 validation workflow (`docs/missions-plan.md`): when
+    /// set, the VM records the opcodes it steps over unimplemented
+    /// (`default: Next`) so a run of a real mission shows what it
+    /// stumbles on.  Off by default - no production cost.
+    log_skipped: bool,
+    /// The opcodes skipped while `log_skipped`, drained by
+    /// `take_skipped_opcodes`.
+    skipped_opcodes: HashSet<u16>,
     /// The announcer voice lines queued this tick (`gRoot_sound.PlayVoice`):
     /// the renderer plays them through its vocal channel.
     pending_voices: Vec<u8>,
@@ -705,6 +737,7 @@ impl ScriptManager {
             death_arrest_flag: false,
             strings: Vec::new(),
             gang_respect: Vec::new(),
+            player_score: 0,
             pending_briefs: Vec::new(),
             missions: HashMap::new(),
             phone_triggers: Vec::new(),
@@ -718,6 +751,8 @@ impl ScriptManager {
             entities: Vec::new(),
             pending_char_commands: Vec::new(),
             pending_entity_commands: Vec::new(),
+            log_skipped: false,
+            skipped_opcodes: HashSet::new(),
             pending_voices: Vec::new(),
             rng_state: 1,
         }
@@ -756,6 +791,12 @@ impl ScriptManager {
             .find(|(n, _)| n == gang_name)
             .map(|(_, r)| *r)
             .unwrap_or(0)
+    }
+
+    /// The player's score (`Player::GetScore`); the game syncs it so
+    /// `CHECK_SCORE` reads it.
+    pub fn set_player_score(&mut self, score: i32) {
+        self.player_score = score;
     }
 
     /// The briefs the scripts queued (the GXT keys, decimal text ids); the
@@ -1445,13 +1486,49 @@ impl ScriptManager {
                 self.op_locate_char(t, off, hdr.kind)
             }
             CHECK_OBJ_MODEL => self.op_check_obj_model(t, off),
+            CHECK_SCORE => self.op_check_score(t, off),
             DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
                 self.op_display_message(t, off)
             }
             // The world-creation opcodes and everything the VM does not
             // implement yet: the engine steps over them (`default: Next`).
-            _ => self.next(t),
+            // The validation workflow records them when it is on.
+            _ => {
+                if self.log_skipped && !ENGINE_NO_OPS.contains(&hdr.kind) {
+                    self.skipped_opcodes.insert(hdr.kind);
+                }
+                self.next(t)
+            }
         }
+    }
+
+    /// Turn the skipped-opcode logging on or off (the Phase 5
+    /// validation workflow).
+    pub fn set_log_skipped(&mut self, log: bool) {
+        self.log_skipped = log;
+    }
+
+    /// The opcodes the VM stepped over unimplemented since the last
+    /// call (the Phase 5 validation workflow), sorted.
+    pub fn take_skipped_opcodes(&mut self) -> Vec<u16> {
+        let mut opcodes: Vec<u16> = self.skipped_opcodes.drain().collect();
+        opcodes.sort_unstable();
+        opcodes
+    }
+
+    /// Launch the named mission on a fresh thread (the retry
+    /// checkpoint and the validation runs): the mission overlays and
+    /// runs to its `MISSIONEND`/`RETURN`, which ends the thread.  False
+    /// when the mission is not loaded or the pool is full.
+    pub fn launch_mission_named(&mut self, name: &str) -> bool {
+        if !self.missions.contains_key(name) {
+            return false;
+        }
+        let Some(t) = self.allocate_thread() else {
+            return false;
+        };
+        self.launch_mission(t, name);
+        true
     }
 
     // --- the transfer primitives -------------------------------------------
@@ -2419,6 +2496,17 @@ impl ScriptManager {
         self.next(t);
     }
 
+    /// `Handle_CHECK_SCORE` (`ScriptThread.cpp:3826-3844`): the player's
+    /// score is over the command's target (`mTargetScore` at 0xC).  The
+    /// engine resolves the character at 0x8 and checks it is the player;
+    /// the rebuild's score is the player's (synced by the game), so the
+    /// character variable is not consulted.
+    fn op_check_score(&mut self, t: usize, off: usize) {
+        let target = self.s32_at(off, 0xC).unwrap_or(0);
+        self.threads[t].cond_result = (self.player_score > target) as i32;
+        self.next(t);
+    }
+
     /// Track a created object for the mission cleanup
     /// (`push_type_2_non_pickup_object`): the pickup models (64..=108
     /// and 200..=244) are tracked only when forced.
@@ -3181,6 +3269,91 @@ mod tests {
                 }
                 vm.tick();
             }
+        }
+    }
+
+    /// The Phase 5 validation run (`docs/missions-plan.md`): launch each
+    /// shipped mission of a level on a fresh VM and report the opcodes
+    /// the VM steps over unimplemented.  It prints the gaps per mission
+    /// (the level comes from `GTA2_MISSION_LEVEL`, `ste` by default) and
+    /// asserts nothing - the gap set shrinks as the long tail lands, and
+    /// this is the discovery tool that drives it.
+    #[test]
+    fn report_the_mission_opcode_gaps() {
+        let level = std::env::var("GTA2_MISSION_LEVEL").unwrap_or_else(|_| "ste".to_string());
+        let data = std::fs::read(crate::test_data::data_dir().join(format!("{level}.scr")))
+            .unwrap_or_else(|e| panic!("{level}.scr: {e}"));
+        let scr = ScrFile::parse(&data).unwrap_or_else(|| panic!("{level} parses"));
+        let mission_names: Vec<String> = scr
+            .string_entries()
+            .iter()
+            .filter(|e| e.kind == crate::scr::STRING_KIND_MISSION)
+            .map(|e| e.name.clone())
+            .collect();
+        let mut report = String::new();
+        report.push_str(&format!(
+            "== {level}: {} missions ==\n",
+            mission_names.len()
+        ));
+        for name in &mission_names {
+            // A fresh VM per mission: launching overlays the mission into
+            // the program image, so two missions must not share one.
+            let mut vm = ScriptManager::from_scr(&scr);
+            for mname in &mission_names {
+                let path = crate::test_data::data_dir()
+                    .join(&level)
+                    .join(mname.replace(".mis", ".scr"));
+                if let Ok(bytes) = std::fs::read(&path) {
+                    if let Some(mission) = crate::scr::MissionScript::parse(&bytes) {
+                        vm.add_mission(mname, mission);
+                    }
+                }
+            }
+            vm.start_level();
+            // Let the level thread run to completion (it sets the stage).
+            for _ in 0..4000 {
+                if vm.active_thread_count() == 0 {
+                    break;
+                }
+                vm.tick();
+            }
+            vm.set_log_skipped(true);
+            if !vm.launch_mission_named(name) {
+                report.push_str(&format!("  {name}: NOT LOADED\n"));
+                continue;
+            }
+            // Run the mission for a good while.
+            for _ in 0..6000 {
+                if vm.active_thread_count() == 0 {
+                    break;
+                }
+                vm.tick();
+            }
+            let skips = vm.take_skipped_opcodes();
+            let named: Vec<String> = skips
+                .iter()
+                .map(|k| format!("{}({k})", crate::scr::opcode_name(*k)))
+                .collect();
+            let state = if vm.active_thread_count() == 0 {
+                "ended"
+            } else {
+                "running"
+            };
+            report.push_str(&format!(
+                "  {name}: {} skips, {state}  [{}]\n",
+                skips.len(),
+                named.join(", ")
+            ));
+        }
+        // The test harness swallows stdout here, so the report goes to a
+        // file the discovery run reads back - but only when
+        // `GTA2_MISSION_GAPS_OUT` names it; the default run is the
+        // silent smoke test that every mission launches and steps
+        // without panicking.
+        if let Ok(path) = std::env::var("GTA2_MISSION_GAPS_OUT") {
+            let _ = std::fs::write(&path, &report);
+            println!("{report}");
+            println!("report written to {path}");
         }
     }
 
@@ -4283,6 +4456,34 @@ mod tests {
         assert_eq!(vm.read_counter(105), 1);
         assert_eq!(vm.read_counter(106), 1, "the object's model matches");
         assert_eq!(vm.read_counter(107), 0);
+    }
+
+    /// `CHECK_SCORE` (194) is true when the player's synced score is
+    /// strictly over the command's target.
+    #[test]
+    fn check_score_compares_the_player_score() {
+        let mut o = Vec::with_capacity(8);
+        o.extend_from_slice(&50u16.to_le_bytes()); // char variable (ignored)
+        o.extend_from_slice(&0u16.to_le_bytes());
+        o.extend_from_slice(&100i32.to_le_bytes()); // target
+        let mut b = Builder::new();
+        b.command(1, CHECK_SCORE, 2, &o);
+        b.if_jump(2, 1, 4, 3);
+        b.set_counter(3, 100, 111, 5); // false marker
+        b.set_counter(4, 101, 222, 5); // true marker
+        b.command(5, LEVELEND, -1, &[]);
+        b.counter(100, -1);
+        b.counter(101, -1);
+        let (base_pointers, script_data) = b.build();
+        let run_with = |score: i32| {
+            let mut vm = ScriptManager::new(base_pointers.clone(), script_data.clone());
+            vm.set_player_score(score);
+            run(&mut vm, 1, 10);
+            (vm.read_counter(100), vm.read_counter(101))
+        };
+        assert_eq!(run_with(150), (0, 222), "150 is over 100");
+        assert_eq!(run_with(50), (111, 0), "50 is not over 100");
+        assert_eq!(run_with(100), (111, 0), "100 is not over 100 (strict)");
     }
 
     /// `ARROW_COLOUR` (115) allocates lazily and sets the colour;

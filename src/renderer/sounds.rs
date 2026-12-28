@@ -510,6 +510,10 @@ impl MapRenderer {
         for (name, respect) in &respects {
             vm.set_gang_respect(name, *respect);
         }
+        // The player's score for `CHECK_SCORE`.
+        if let Some(player) = self.player.as_ref() {
+            vm.set_player_score(player.score.min(i32::MAX as u32) as i32);
+        }
         vm.set_entities(entities);
         vm.tick_with_player_down(player_down);
         let briefs = vm.take_briefs();
