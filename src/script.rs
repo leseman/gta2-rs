@@ -214,6 +214,16 @@ const IS_CHAR_ARRESTED: u16 = 355;
 const IS_CHAR_HORN: u16 = 243;
 /// `SCRCMD_ADD_MULTIPLIER` - add to the player's score multiplier.
 const ADD_MULTIPLIER: u16 = 282;
+/// `SCRCMD_START_BONUS1`/`2`/`3`/`4` - allocate a bonus rule for the
+/// player's bonus tracker.
+const START_BONUS1: u16 = 288;
+const START_BONUS2: u16 = 289;
+const START_BONUS3: u16 = 290;
+const START_BONUS4: u16 = 291;
+/// `SCRCMD_CHECK_BONUS1`/`2`/`3` - read a bonus rule's result.
+const CHECK_BONUS1: u16 = 292;
+const CHECK_BONUS2: u16 = 293;
+const CHECK_BONUS3: u16 = 294;
 /// `SCRCMD_SET_NO_COLLIDE` / `SCRCMD_CLEAR_NO_COLLIDE` - set/clear the
 /// car's no-collision-damage flag.
 const SET_NO_COLLIDE: u16 = 173;
@@ -724,6 +734,48 @@ impl Door {
     }
 }
 
+/// One bonus rule of the player's bonus tracker (`BonusTracker`).
+/// `AllocRule` creates one; `GetBonusResult` reads its state:
+/// `unused_rule = -1`, `in_progress = -2`, `passed = -3`, `failed = -4`.
+/// Without game-event hooks (ped killed / car destroyed) a rule stays
+/// `in_progress` forever - that is the documented simplification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BonusState {
+    /// `bonus_event_type`: ped_killed (0), car_destroyed (1), ...
+    pub event_type: i16,
+    /// How many matching events are needed to pass.
+    pub target_count: i16,
+    /// How many matching events have happened so far.
+    pub current_count: i16,
+    /// The score reward when the bonus passes.
+    pub reward: i16,
+    /// `bonus_result` state.
+    pub state: i16,
+}
+
+impl BonusState {
+    /// A new, unused rule.
+    pub fn unused() -> Self {
+        Self {
+            event_type: 0,
+            target_count: 0,
+            current_count: 0,
+            reward: 0,
+            state: -1,
+        }
+    }
+    /// An in-progress rule.
+    pub fn in_progress(event_type: i16, target_count: i16, reward: i16) -> Self {
+        Self {
+            event_type,
+            target_count,
+            current_count: 0,
+            reward,
+            state: -2,
+        }
+    }
+}
+
 /// The damage resistance a `CAR_*PROOF` opcode sets (`car_flag`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CarResistance {
@@ -879,6 +931,10 @@ pub struct ScriptManager {
     /// The world rectangle on screen now, synced every tick (Phase 5):
     /// `IS_ITEM_ONSCREEN` checks the entities against it.
     view_bounds: Option<(f32, f32, f32, f32)>,
+    /// The bonus rules of the player's bonus tracker (`BonusTracker`):
+    /// `START_BONUS*` allocates them, `CHECK_BONUS*` reads their state.
+    /// Without game-event hooks every rule stays `in_progress`.
+    bonuses: Vec<BonusState>,
     /// The char commands queued this tick (`SET_CHAR_OBJ*`,
     /// `CHAR_INTO_CAR`): the renderer applies them to its peds.
     pending_char_commands: Vec<CharCommand>,
@@ -943,6 +999,7 @@ impl ScriptManager {
             entities: Vec::new(),
             zones: Vec::new(),
             view_bounds: None,
+            bonuses: Vec::new(),
             pending_char_commands: Vec::new(),
             pending_entity_commands: Vec::new(),
             log_skipped: false,
@@ -1694,6 +1751,10 @@ impl ScriptManager {
             SET_DOOR_AUTO => self.op_set_door_auto(t, off),
             SET_DOOR_MANUAL => self.op_set_door_manual(t, off),
             UPDATE_DOOR => self.op_update_door(t, off),
+            START_BONUS1 | START_BONUS2 | START_BONUS3 | START_BONUS4 => {
+                self.op_start_bonus(t, off)
+            }
+            CHECK_BONUS1 | CHECK_BONUS2 | CHECK_BONUS3 => self.op_check_bonus(t, off),
             IS_CHAR_OBJ_PASS => self.op_is_char_obj_pass(t, off),
             SET_CHAR_OBJ1 => self.op_set_char_obj1(t, off),
             SET_CHAR_OBJ2 => self.op_set_char_obj2(t, off),
@@ -2542,6 +2603,43 @@ impl ScriptManager {
             var,
             kind: DoorKind::Update,
         });
+        self.next(t);
+    }
+
+    /// `StartBonus` (`ScriptThread.cpp:5344-5413`): allocate a bonus rule
+    /// for the player's bonus tracker and store its rule index in the
+    /// counter at `mPtr` (0x18).  The subtype picks the event type:
+    /// 0/2 = car destroyed, 1/3 = ped killed.
+    fn op_start_bonus(&mut self, t: usize, off: usize) {
+        let subtype = self.script_data.get(off + 0xA).copied().unwrap_or(0) as i16;
+        let event_type = if subtype == 0 || subtype == 2 { 1 } else { 0 };
+        let target_count = self.script_data.get(off + 0xC).copied().unwrap_or(0) as i8 as i16;
+        let reward = self.u16_at(off, 0x14).unwrap_or(0) as i16;
+        let ptr = self.u16_at(off, 0x18).unwrap_or(0) as usize;
+        let rule = BonusState::in_progress(event_type, target_count, reward);
+        let index = self.bonuses.len() as i16;
+        self.bonuses.push(rule);
+        if ptr < self.base_pointers.len() {
+            self.write_counter(ptr, index as i32);
+        }
+        self.next(t);
+    }
+
+    /// `SCRCMD_CHECK_BONUS` (`ScriptThread.cpp:5428-5452`): read the bonus
+    /// rule's result from the counter at the thread's command index and
+    /// cache passed/failed back into it.
+    fn op_check_bonus(&mut self, t: usize, _off: usize) {
+        let idx = self.threads[t].next_cmd as usize;
+        let mut result = self.read_counter(idx);
+        if result != -3 && result != -4 {
+            if let Some(bonus) = self.bonuses.get(result as usize) {
+                result = bonus.state as i32;
+                if result == -3 || result == -4 {
+                    self.write_counter(idx, result);
+                }
+            }
+        }
+        self.threads[t].cond_result = result;
         self.next(t);
     }
 
@@ -5286,6 +5384,51 @@ mod tests {
         run_with(SET_DOOR_AUTO, crate::script::DoorKind::Auto);
         run_with(SET_DOOR_MANUAL, crate::script::DoorKind::Manual);
         run_with(UPDATE_DOOR, crate::script::DoorKind::Update);
+    }
+
+    /// `START_BONUS1` (288) allocates a bonus rule and stores its index in
+    /// the counter at `mPtr` (0x18).
+    #[test]
+    fn start_bonus_allocates_rule() {
+        let mut operands = [0u8; 28];
+        operands[2] = 0; // subtype 0 = car destroyed
+        operands[4] = 5; // target_count 5
+        operands[12..14].copy_from_slice(&100i16.to_le_bytes()); // reward 100
+        operands[16..18].copy_from_slice(&1u16.to_le_bytes()); // mPtr = counter index 1
+        let mut b = Builder::new();
+        b.counter(1, 2); // counter storage at base pointer index 1, next -> 2
+        b.command(2, START_BONUS1, 3, &operands);
+        b.command(3, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(vm.read_counter(1), 0, "counter stores bonus rule index 0");
+        assert_eq!(vm.bonuses.len(), 1, "one bonus rule allocated");
+        assert_eq!(vm.bonuses[0].state, -2, "rule is in_progress");
+        assert_eq!(vm.bonuses[0].event_type, 1, "car destroyed event type");
+        assert_eq!(vm.bonuses[0].target_count, 5, "target count 5");
+        assert_eq!(vm.bonuses[0].reward, 100, "reward 100");
+    }
+
+    /// `CHECK_BONUS1` (292) reads the bonus rule's state from the counter
+    /// and caches passed/failed back into it.
+    #[test]
+    fn check_bonus_reads_result() {
+        let mut b = Builder::new();
+        // CHECK_BONUS at index 1: rule index 0 sits at offset 0x8 (the
+        // operands).  `read_counter(1)` reads exactly that slot.
+        b.command(1, CHECK_BONUS1, 2, &0u32.to_le_bytes());
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        // Pre-seed bonus rule 0 as passed.
+        vm.bonuses.push(crate::script::BonusState {
+            event_type: 1,
+            target_count: 5,
+            current_count: 5,
+            reward: 100,
+            state: -3, // passed
+        });
+        run(&mut vm, 1, 10);
+        assert_eq!(vm.read_counter(1), -3, "counter caches passed result");
     }
 
     /// `ADD_MULTIPLIER` (282) queues AddScoreMultiplier for the renderer.
