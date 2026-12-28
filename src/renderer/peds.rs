@@ -2105,6 +2105,291 @@ pub(super) fn ped_waiting_target(
     None
 }
 
+/// One walk step along the ped's current facing (`Char::
+/// UpdateWalking_54C7E0` as the waiting branch walks it): the place is
+/// taken only when the tile ahead is free of walls and cars.
+pub(super) fn step_ped_along(ped: &mut Ped, map: &GmpMap, parked_cars: &[ParkedCarSprite]) {
+    let step = ped_speed(ped.state);
+    let (sin, cos) = ped.angle.to_radians().sin_cos();
+    let nx = ped.x + sin * step;
+    let ny = ped.y + cos * step;
+    let ahead_x = nx + sin * PED_WALL_PADDING;
+    let ahead_y = ny + cos * PED_WALL_PADDING;
+    if !map.wall_blocks_move(ped.x, ped.y, ahead_x, ahead_y, ped.z)
+        && cars_block_move_index(parked_cars, nx, ny, ped.z).is_none()
+    {
+        ped.x = nx;
+        ped.y = ny;
+    }
+}
+
+/// Walk the ped toward (`tx`, `ty`) at the speed of `state`
+/// (`Char::UpdateWalking_54C7E0`): face the place and step if free.
+pub(super) fn step_ped_toward(
+    ped: &mut Ped,
+    map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
+    tx: f32,
+    ty: f32,
+    state: u8,
+) {
+    ped.state = state;
+    ped.angle = angle_between((ped.x, ped.y), (tx, ty));
+    step_ped_along(ped, map, parked_cars);
+}
+
+/// The outcome of one tick of a script objective: whether the ped's
+/// tick is spent on it, and a punch landed this tick (applied after
+/// the walk, like the mugger's, because the walk borrows the peds):
+/// `punch_ped` is the script variable of the punched ped.
+#[derive(Debug, Default)]
+pub(super) struct ObjectiveOutcome {
+    pub(super) handled: bool,
+    pub(super) punch_ped: Option<usize>,
+    pub(super) punch_player: bool,
+}
+
+/// One tick of the objective the script set on a ped
+/// (`Ped::SetObjective`, `Char` objective state machines): the
+/// objectives the rebuild honours today -
+///
+/// * `wait_on_foot_26` / `guard_area_25` / `no_obj_0`: stand (never
+///   passes);
+/// * `guard_spot_24`: the spot is stored on the ped at set time and
+///   the waiting logic holds it - not handled here;
+/// * `goto_area_on_foot_12` / `walk_to_point_17`: walk to the
+///   coordinate, passes on arrival;
+/// * `goto_char_on_foot_16`: walk to the target ped, passes close,
+///   fails when the target is gone;
+/// * `kill_char_on_foot_20` / `kill_char_any_means_19` /
+///   `punch_char_23`: chase the target ped and punch it in range
+///   (the weapon fire of a script ped comes with the threat AI),
+///   passes when it is dead;
+/// * `flee_char_on_foot_till_safe_2` / `flee_char_on_foot_always_3`:
+///   run from the target ped (the till-safe one passes out of
+///   [`THREAT_SAFE_DISTANCE`]);
+/// * `enter_car_as_driver_35`: walk to the car and get in (driver or
+///   passenger by the variant), passes in the car;
+/// * `leave_car_36`: get out where the car stands, passes on foot;
+/// * `wait_in_car_27` / `follow_car_in_car_55`: stay in the car
+///   (never passes here; the driving AI comes later);
+/// * `destroy_object_58`: walk to the object, passes when it is gone
+///   (damaging objects comes with the weapons).
+///
+/// Every other objective is not handled - the ped falls through to
+/// its ordinary behaviour and the pass state stands.
+///
+/// `targets` is the pre-walk snapshot of the script peds
+/// `(variable, x, y, z, dead)`; `objects` the script objects'
+/// `(variable, x, y)`; the player resolves by `player_var_index`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn tick_script_objective(
+    ped: &mut Ped,
+    map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
+    targets: &[(usize, f32, f32, f32, bool)],
+    objects: &[(usize, f32, f32)],
+    player_var_index: usize,
+    player_pos: Option<(f32, f32, f32)>,
+    player_dead: bool,
+) -> ObjectiveOutcome {
+    let mut outcome = ObjectiveOutcome::default();
+    let Some(objective) = ped.objective else {
+        return outcome;
+    };
+    if ped.health == 0 {
+        return outcome;
+    }
+    let stand = |ped: &mut Ped| {
+        ped.state = 7;
+        ped.timer = 1_000_000;
+    };
+    let resolve_ped = |var: u16| -> Option<(f32, f32, f32, bool)> {
+        if var as usize == player_var_index {
+            player_pos.map(|(x, y, z)| (x, y, z, player_dead))
+        } else {
+            targets
+                .iter()
+                .find(|(v, ..)| *v == var as usize)
+                .map(|(_, x, y, z, dead)| (*x, *y, *z, *dead))
+        }
+    };
+    let distance_to = |tx: f32, ty: f32| ((ped.x - tx).powi(2) + (ped.y - ty).powi(2)).sqrt();
+    match objective.id {
+        // no_obj_0, guard_area_25, wait_on_foot_26: stand, never passes.
+        0 | 25 | 26 => {
+            stand(ped);
+            outcome.handled = true;
+        }
+        // guard_spot_24: held by the waiting logic (the spot was
+        // stored when the objective was set).
+        24 => {}
+        // goto_area_on_foot_12, walk_to_point_17: walk to the
+        // coordinate; passes within half a tile.
+        12 | 17 => {
+            if let Some(crate::script::CharObjectiveTarget::Coord(x, y, _)) = objective.target {
+                if distance_to(x, y) < 0.5 {
+                    stand(ped);
+                    ped.objective_status = 1;
+                } else {
+                    step_ped_toward(ped, map, parked_cars, x, y, 3);
+                }
+                outcome.handled = true;
+            }
+        }
+        // goto_char_on_foot_16: walk to the target ped; passes close,
+        // fails when the target is gone.
+        16 => {
+            if let Some(crate::script::CharObjectiveTarget::Var(var)) = objective.target {
+                match resolve_ped(var) {
+                    Some((tx, ty, _, dead)) if !dead => {
+                        if distance_to(tx, ty) < 0.75 {
+                            stand(ped);
+                            ped.objective_status = 1;
+                        } else {
+                            step_ped_toward(ped, map, parked_cars, tx, ty, 3);
+                        }
+                    }
+                    _ => {
+                        stand(ped);
+                        ped.objective_status = 2;
+                    }
+                }
+                outcome.handled = true;
+            }
+        }
+        // kill_char_any_means_19, kill_char_on_foot_20, punch_char_23:
+        // chase and punch the target ped; passes when it is dead.
+        19 | 20 | 23 => {
+            if let Some(crate::script::CharObjectiveTarget::Var(var)) = objective.target {
+                match resolve_ped(var) {
+                    Some((tx, ty, _, dead)) if !dead => {
+                        if distance_to(tx, ty) <= 0.9 {
+                            ped.angle = angle_between((ped.x, ped.y), (tx, ty));
+                            stand(ped);
+                            if ped.fire_timer > 0 {
+                                ped.fire_timer -= 1;
+                            } else {
+                                ped.fire_timer = 15;
+                                if var as usize == player_var_index {
+                                    outcome.punch_player = true;
+                                } else {
+                                    // The script variable of the punched
+                                    // ped; the caller finds its pool slot.
+                                    outcome.punch_ped = Some(var as usize);
+                                }
+                            }
+                        } else {
+                            step_ped_toward(ped, map, parked_cars, tx, ty, 4);
+                        }
+                    }
+                    Some(_) => {
+                        stand(ped);
+                        ped.objective_status = 1;
+                    }
+                    None => {
+                        stand(ped);
+                        ped.objective_status = 2;
+                    }
+                }
+                outcome.handled = true;
+            }
+        }
+        // flee_char_on_foot_till_safe_2, flee_char_on_foot_always_3:
+        // run from the target ped.
+        2 | 3 => {
+            if let Some(crate::script::CharObjectiveTarget::Var(var)) = objective.target {
+                if let Some((tx, ty, _, _)) = resolve_ped(var) {
+                    if objective.id == 2 && distance_to(tx, ty) > THREAT_SAFE_DISTANCE {
+                        stand(ped);
+                        ped.objective_status = 1;
+                    } else {
+                        ped.state = 4;
+                        ped.angle = angle_between((tx, ty), (ped.x, ped.y));
+                        step_ped_along(ped, map, parked_cars);
+                    }
+                    outcome.handled = true;
+                }
+            }
+        }
+        // enter_car_as_driver_35: walk to the car and get in.
+        35 => {
+            if let Some(crate::script::CharObjectiveTarget::Var(car_var)) = objective.target {
+                match parked_cars.iter().find(|c| c.var_index == car_var as usize) {
+                    Some(car) => {
+                        let (cx, cy) = (car.x, car.y);
+                        if distance_to(cx, cy) < 1.2 {
+                            ped.in_car_var = Some(car_var as usize);
+                            stand(ped);
+                            ped.objective_status = 1;
+                        } else {
+                            step_ped_toward(ped, map, parked_cars, cx, cy, 3);
+                        }
+                    }
+                    None => {
+                        stand(ped);
+                        ped.objective_status = 2;
+                    }
+                }
+                outcome.handled = true;
+            }
+        }
+        // leave_car_36: get out where the car stands; passes on foot.
+        36 => {
+            if let Some(car_var) = ped.in_car_var {
+                if let Some(car) = parked_cars.iter().find(|c| c.var_index == car_var) {
+                    let (cx, cy, cz) = (car.x, car.y, car.z);
+                    ped.in_car_var = None;
+                    ped.x = cx;
+                    ped.y = cy;
+                    ped.z = cz;
+                } else {
+                    ped.in_car_var = None;
+                }
+            }
+            stand(ped);
+            ped.objective_status = 1;
+            outcome.handled = true;
+        }
+        // wait_in_car_27: stay in the car (never passes here).
+        27 => {
+            if ped.in_car_var.is_some() {
+                outcome.handled = true;
+            }
+        }
+        // follow_car_in_car_55: stay in the target car (the driving
+        // AI comes later).
+        55 => {
+            if let Some(crate::script::CharObjectiveTarget::Var(car_var)) = objective.target {
+                if ped.in_car_var == Some(car_var as usize) {
+                    outcome.handled = true;
+                }
+            }
+        }
+        // destroy_object_58: walk to the object; passes when it is gone.
+        58 => {
+            if let Some(crate::script::CharObjectiveTarget::Var(var)) = objective.target {
+                match objects.iter().find(|(v, ..)| *v == var as usize) {
+                    Some(&(_, tx, ty)) => {
+                        if distance_to(tx, ty) > 0.9 {
+                            step_ped_toward(ped, map, parked_cars, tx, ty, 3);
+                        } else {
+                            stand(ped);
+                        }
+                    }
+                    None => {
+                        stand(ped);
+                        ped.objective_status = 1;
+                    }
+                }
+                outcome.handled = true;
+            }
+        }
+        _ => {}
+    }
+    outcome
+}
+
 /// One tick of the Elvis chain follow (`PedGroup::UpdateFormation` for a
 /// chain group, `follow_char_9`): every follower follows the ped ahead
 /// of him with the tiered speeds and stands within 3/16 tile of him
@@ -4179,6 +4464,29 @@ impl MapRenderer {
         // at the same time.
         let ped_positions: Vec<(f32, f32, f32)> =
             self.peds.iter().map(|ped| (ped.x, ped.y, ped.z)).collect();
+        // The snapshot the script objectives resolve their targets
+        // through: the script peds (variable, place, dead) and the
+        // script objects' places, taken before any ped moves.
+        let objective_targets: Vec<(usize, f32, f32, f32, bool)> = self
+            .peds
+            .iter()
+            .filter(|ped| ped.var_index != usize::MAX)
+            .map(|ped| (ped.var_index, ped.x, ped.y, ped.z, ped.health == 0))
+            .collect();
+        let objective_objects: Vec<(usize, f32, f32)> = self
+            .script_objects
+            .iter()
+            .filter(|o| o.var_index != usize::MAX)
+            .map(|o| (o.var_index, o.x, o.y))
+            .collect();
+        let (objective_player, objective_player_dead) = match self.player.as_ref() {
+            Some(player) => (Some((player.x, player.y, player.z)), player.is_dead()),
+            None => (None, false),
+        };
+        // The punches of the script objectives this tick, applied
+        // after the walk like the mugger's.
+        let mut objective_punches: Vec<usize> = Vec::new();
+        let mut objective_punch_player = false;
         // The living peds the mugger can mug - the index and the place of
         // each - for the victim search of the mugger below; the mugger
         // records its punch on a ped and the beating is applied after the
@@ -4352,6 +4660,30 @@ impl MapRenderer {
                 7 => ped.anim.tick(STANDING_FRAME_DELAY, STANDING_FRAMES),
                 _ => ped.anim.tick(WALK_FRAME_DELAY, WALK_FRAMES),
             };
+            // The objective the script set on this ped
+            // (`Ped::SetObjective`): honoured here when not repelled;
+            // a handled objective spends the ped's tick.
+            if ped.var_index != usize::MAX && ped.objective.is_some() && ped.repulsion == 0 {
+                let outcome = tick_script_objective(
+                    ped,
+                    map,
+                    &self.parked_cars,
+                    &objective_targets,
+                    &objective_objects,
+                    self.player_var_index,
+                    objective_player,
+                    objective_player_dead,
+                );
+                if outcome.punch_player {
+                    objective_punch_player = true;
+                }
+                if let Some(var) = outcome.punch_ped {
+                    objective_punches.push(var);
+                }
+                if outcome.handled {
+                    continue;
+                }
+            }
             // `Char::field_6A_repulsion_timer`: a ped that was bumped into
             // is pushed away for a few ticks.  The engine turns it to the
             // repulsion direction, walks it at the repulsion speed and does
@@ -4533,6 +4865,19 @@ impl MapRenderer {
                         victim.threat_flee = true;
                     }
                 }
+            }
+        }
+        // The punches of the script objectives land.
+        for var in &objective_punches {
+            if let Some(victim) = self.peds.iter_mut().find(|p| p.var_index == *var) {
+                if victim.health > 0 && victim.dead_timer == 0 {
+                    victim.take_damage(10, PedDeath::Killed, Some(true), &mut self.ped_rng);
+                }
+            }
+        }
+        if objective_punch_player {
+            if let Some(player) = self.player.as_mut() {
+                player.take_damage(10, None);
             }
         }
         // The shots of the gang members of this tick leave their muzzle.

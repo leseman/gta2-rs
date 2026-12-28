@@ -3877,6 +3877,65 @@ mod tests {
         );
     }
 
+    /// The objectives the missions lean on queue their commands with
+    /// the engine's operand reading: guard spot (OBJ3 coords), goto a
+    /// character (OBJ2 variable), wait (OBJ1 id).
+    #[test]
+    fn the_objectives_queue_their_commands() {
+        let mut b = Builder::new();
+        // SET_CHAR_OBJ3: var 50, objective 24, pos (7.5, 8.25, 2.0).
+        let mut obj3 = Vec::with_capacity(16);
+        obj3.extend_from_slice(&50u16.to_le_bytes());
+        obj3.extend_from_slice(&24i16.to_le_bytes());
+        obj3.extend_from_slice(&fix(7.5));
+        obj3.extend_from_slice(&fix(8.25));
+        obj3.extend_from_slice(&fix(2.0));
+        b.command(1, SET_CHAR_OBJ3, 2, &obj3);
+        // SET_CHAR_OBJ2: var 50, objective 20, target var 60.
+        let mut obj2 = vec![0u8; 8];
+        obj2[0..2].copy_from_slice(&50u16.to_le_bytes());
+        obj2[2..4].copy_from_slice(&20i16.to_le_bytes());
+        obj2[4..6].copy_from_slice(&60u16.to_le_bytes());
+        b.command(2, SET_CHAR_OBJ2, 3, &obj2);
+        // SET_CHAR_OBJ1: var 50, objective 26.
+        let mut obj1 = vec![0u8; 4];
+        obj1[0..2].copy_from_slice(&50u16.to_le_bytes());
+        obj1[2..4].copy_from_slice(&26i16.to_le_bytes());
+        b.command(3, SET_CHAR_OBJ1, 4, &obj1);
+        b.command(4, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_char_commands(),
+            vec![
+                CharCommand::SetObjective {
+                    var: 50,
+                    objective: CharObjective {
+                        id: 24,
+                        target: Some(CharObjectiveTarget::Coord(7.5, 8.25, 2.0)),
+                        variant: 0,
+                    },
+                },
+                CharCommand::SetObjective {
+                    var: 50,
+                    objective: CharObjective {
+                        id: 20,
+                        target: Some(CharObjectiveTarget::Var(60)),
+                        variant: 0,
+                    },
+                },
+                CharCommand::SetObjective {
+                    var: 50,
+                    objective: CharObjective {
+                        id: 26,
+                        target: None,
+                        variant: 0,
+                    },
+                },
+            ]
+        );
+    }
+
     /// `ARROW_COLOUR` (115) allocates lazily and sets the colour;
     /// `REMOVE_ARROW` (116) clears the targets only.
     #[test]

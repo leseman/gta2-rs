@@ -4306,3 +4306,204 @@ fn a_car_thief_gives_up_the_jack_when_its_car_is_blown_up() {
         "no thief drives the wreck"
     );
 }
+
+// --- the script objectives (Phase 5d) ------------------------------------
+
+/// The objective behaviours the missions lean on, driven directly
+/// (`tick_script_objective`) over the flat map: wait stands and never
+/// passes, goto walks to its coordinate and passes on arrival, and a
+/// character target that is gone fails the goto.
+#[test]
+fn the_script_objectives_walk_and_pass() {
+    use crate::script::{CharObjective, CharObjectiveTarget};
+    let map = pavement_field_map();
+    let parked_cars: Vec<ParkedCarSprite> = Vec::new();
+    let tick = |ped: &mut Ped, ticks: usize| {
+        for _ in 0..ticks {
+            crate::renderer::peds::tick_script_objective(
+                ped,
+                &map,
+                &parked_cars,
+                &[],
+                &[],
+                usize::MAX,
+                None,
+                false,
+            );
+        }
+    };
+
+    // wait_on_foot_26: stands, never passes.
+    let mut ped = test_ped(128.5, 130.0, 2.0, 0.0);
+    ped.objective = Some(CharObjective {
+        id: 26,
+        target: None,
+        variant: 0,
+    });
+    tick(&mut ped, 20);
+    assert_eq!(ped.state, 7, "the waiting ped stands");
+    assert_eq!(ped.objective_status, 0, "waiting never passes");
+
+    // goto_area_on_foot_12: walks to the coordinate, passes on arrival.
+    let mut ped = test_ped(128.5, 130.0, 2.0, 0.0);
+    ped.objective = Some(CharObjective {
+        id: 12,
+        target: Some(CharObjectiveTarget::Coord(128.5, 125.0, 2.0)),
+        variant: 0,
+    });
+    tick(&mut ped, 200);
+    assert_eq!(ped.objective_status, 1, "the goto passed on arrival");
+    assert!(
+        ((ped.x - 128.5).abs() < 0.6 && (ped.y - 125.0).abs() < 0.6),
+        "the ped arrived at ({:.1}, {:.1})",
+        ped.x,
+        ped.y
+    );
+
+    // goto_char_on_foot_16 with no target present: fails.
+    let mut ped = test_ped(128.5, 130.0, 2.0, 0.0);
+    ped.objective = Some(CharObjective {
+        id: 16,
+        target: Some(CharObjectiveTarget::Var(60)),
+        variant: 0,
+    });
+    tick(&mut ped, 5);
+    assert_eq!(ped.objective_status, 2, "a missing target fails the goto");
+}
+
+/// `enter_car_as_driver_35`: the ped walks to the car and gets in,
+/// passing on the ride; `leave_car_36` puts it back on the ground.
+#[test]
+fn the_car_objectives_board_and_leave() {
+    use crate::script::{CharObjective, CharObjectiveTarget};
+    let map = pavement_field_map();
+    let mut car = test_car(128.5, 125.0, 0.3, 0.3);
+    car.var_index = 60;
+    let mut ped = test_ped(128.5, 131.0, 2.0, 0.0);
+    ped.objective = Some(CharObjective {
+        id: 35,
+        target: Some(CharObjectiveTarget::Var(60)),
+        variant: 0,
+    });
+    for _ in 0..300 {
+        crate::renderer::peds::tick_script_objective(
+            &mut ped,
+            &map,
+            std::slice::from_ref(&car),
+            &[],
+            &[],
+            usize::MAX,
+            None,
+            false,
+        );
+        if ped.in_car_var.is_some() {
+            break;
+        }
+    }
+    assert_eq!(ped.in_car_var, Some(60), "the ped boarded the car");
+    assert_eq!(ped.objective_status, 1, "boarding passed");
+
+    // leave_car_36: back on the ground at the car's place.
+    ped.objective = Some(CharObjective {
+        id: 36,
+        target: None,
+        variant: 0,
+    });
+    car.z = 2.5;
+    crate::renderer::peds::tick_script_objective(
+        &mut ped,
+        &map,
+        std::slice::from_ref(&car),
+        &[],
+        &[],
+        usize::MAX,
+        None,
+        false,
+    );
+    assert_eq!(ped.in_car_var, None, "the ped left the car");
+    assert_eq!(ped.objective_status, 1, "leaving passed");
+    assert_eq!(ped.z, 2.5, "the ped landed on the car's height");
+}
+
+/// A punch objective (23) lands a punch every 15 ticks on its target,
+/// and a kill objective (20) passes when the target is dead.
+#[test]
+fn the_punch_and_kill_objectives_land_and_pass() {
+    use crate::script::{CharObjective, CharObjectiveTarget};
+    let map = pavement_field_map();
+    let parked_cars: Vec<ParkedCarSprite> = Vec::new();
+
+    // punch_char_23: the punch queues every 15 ticks.
+    let mut ped = test_ped(128.5, 130.0, 2.0, 0.0);
+    ped.objective = Some(CharObjective {
+        id: 23,
+        target: Some(CharObjectiveTarget::Var(60)),
+        variant: 0,
+    });
+    let target_alive = vec![(60usize, 128.5f32, 130.5f32, 2.0f32, false)];
+    let mut punches = 0;
+    for _ in 0..45 {
+        let outcome = crate::renderer::peds::tick_script_objective(
+            &mut ped,
+            &map,
+            &parked_cars,
+            &target_alive,
+            &[],
+            usize::MAX,
+            None,
+            false,
+        );
+        if outcome.punch_ped == Some(60) {
+            punches += 1;
+        }
+    }
+    assert!(punches >= 2, "the punch landed {punches} times in 45 ticks");
+
+    // kill_char_on_foot_20: passes when the target is dead.
+    let target_dead = vec![(60usize, 128.5f32, 130.5f32, 2.0f32, true)];
+    let outcome = crate::renderer::peds::tick_script_objective(
+        &mut ped,
+        &map,
+        &parked_cars,
+        &target_dead,
+        &[],
+        usize::MAX,
+        None,
+        false,
+    );
+    assert!(outcome.handled);
+    assert_eq!(ped.objective_status, 1, "the kill passed");
+}
+
+/// `guard_spot_24` set through `apply_char_commands` stores the spot
+/// for the waiting logic, like a roadblock guard's spot.
+#[test]
+fn the_guard_spot_objective_stores_its_spot() {
+    use crate::script::{CharCommand, CharObjective, CharObjectiveTarget};
+    let gmp_data = std::fs::read(crate::test_data::data_file("wil.gmp")).unwrap();
+    let map = crate::map::parse_gmp(&gmp_data).expect("wil.gmp parses");
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_script_chars(
+        &[crate::scr::ScrChar {
+            index: 4242,
+            x: 50.0,
+            y: 60.0,
+            z: 2.0,
+            rotation_deg: 0.0,
+            remap: 3,
+            occupation: 7,
+        }],
+        &map,
+    );
+    renderer.apply_char_commands(vec![CharCommand::SetObjective {
+        var: 4242,
+        objective: CharObjective {
+            id: 24,
+            target: Some(CharObjectiveTarget::Coord(52.0, 61.0, 2.0)),
+            variant: 0,
+        },
+    }]);
+    let ped = renderer.peds.iter().find(|p| p.var_index == 4242).unwrap();
+    assert_eq!(ped.guard_spot, Some((52.0, 61.0)), "the spot was stored");
+    assert_eq!(ped.objective.map(|o| o.id), Some(24));
+}

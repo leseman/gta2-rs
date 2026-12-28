@@ -320,6 +320,15 @@ impl MapRenderer {
             match command {
                 CharCommand::SetObjective { var, objective } => {
                     if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                        // guard_spot_24: the waiting logic holds the ped
+                        // at the objective's coordinate.
+                        if objective.id == 24 {
+                            if let Some(crate::script::CharObjectiveTarget::Coord(x, y, _)) =
+                                objective.target
+                            {
+                                ped.guard_spot = Some((x, y));
+                            }
+                        }
                         ped.objective = Some(objective);
                         ped.objective_status = 0;
                     }
