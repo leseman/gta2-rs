@@ -544,6 +544,9 @@ impl MapRenderer {
                         }
                     }
                 }
+                EntityCommand::Explode { x, y, z } => {
+                    self.spawn_explosion(x, y, z);
+                }
                 EntityCommand::GiveCarWeapon {
                     var,
                     weapon,

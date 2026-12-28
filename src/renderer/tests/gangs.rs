@@ -1355,3 +1355,22 @@ fn car_no_collide_applies() {
         "the no-collide flag is cleared again"
     );
 }
+
+/// `EXPLODE_NO_RING2` creates an explosion at the given position,
+/// applied by the renderer.
+#[test]
+fn explode_no_ring_applies() {
+    use crate::script::EntityCommand;
+    let mut renderer = test_renderer_with_sty();
+    renderer.apply_entity_commands(vec![EntityCommand::Explode {
+        x: 10.5,
+        y: 20.25,
+        z: 2.0,
+    }]);
+    // An explosion was spawned at the given position.
+    assert_eq!(renderer.explosions.len(), 1);
+    let explosion = &renderer.explosions[0];
+    assert!((explosion.x - 10.5).abs() < 0.001);
+    assert!((explosion.y - 20.25).abs() < 0.001);
+    assert!((explosion.z - 2.0).abs() < 0.001);
+}

@@ -224,6 +224,8 @@ const SET_MODEL_WANTED: u16 = 442;
 const CAR_SUNK: u16 = 190;
 /// Water level in tiles; a car is "sunk" if its z is below this.
 const WATER_LEVEL: f32 = 2.0;
+/// `SCRCMD_EXPLODE_NO_RING2` - creates an explosion without ringing sound.
+const EXPLODE_NO_RING2: u16 = 406;
 /// `SCRCMD_CHECK_CAR_MODEL` - the car's model matches.
 const CHECK_CAR_MODEL: u16 = 157;
 /// `SCRCMD_CHECK_CAR_REMAP` - the car's remap palette matches.
@@ -662,6 +664,9 @@ pub enum EntityCommand {
     CarNoCollide { var: u16, on: bool },
     /// `CHANGE_CAR_LOCK`: lock or unlock the car's doors (`Car_Door_Lock`).
     ChangeCarLock { var: u16, lock_type: i16 },
+    /// `EXPLODE_NO_RING2`: creates an explosion at the given position
+    /// without ringing sound.
+    Explode { x: f32, y: f32, z: f32 },
 }
 
 /// The damage resistance a `CAR_*PROOF` opcode sets (`car_flag`).
@@ -1628,6 +1633,7 @@ impl ScriptManager {
             CHECK_CAR_REMAP => self.op_check_car_remap(t, off),
             CHECK_CAR_BOTH => self.op_check_car_both(t, off),
             CAR_SUNK => self.op_car_sunk(t, off),
+            EXPLODE_NO_RING2 => self.op_explode_no_ring(t, off),
             IS_CHAR_OBJ_PASS => self.op_is_char_obj_pass(t, off),
             SET_CHAR_OBJ1 => self.op_set_char_obj1(t, off),
             SET_CHAR_OBJ2 => self.op_set_char_obj2(t, off),
@@ -2412,6 +2418,17 @@ impl ScriptManager {
             .entity(var)
             .is_some_and(|e| e.kind == EntityKind::Car && e.z < WATER_LEVEL);
         self.threads[t].cond_result = sunk as i32;
+        self.next(t);
+    }
+
+    /// `Handle_EXPLODE_NO_RING2` - creates an explosion at the command's
+    /// position (`SCR_EXPLODE::mPos` @0x8) without ringing sound.
+    fn op_explode_no_ring(&mut self, t: usize, off: usize) {
+        let x = self.fix16_at(off, 0x8).unwrap_or(0.0);
+        let y = self.fix16_at(off, 0xC).unwrap_or(0.0);
+        let z = self.fix16_at(off, 0x10).unwrap_or(0.0);
+        self.pending_entity_commands
+            .push(EntityCommand::Explode { x, y, z });
         self.next(t);
     }
 
@@ -5110,6 +5127,29 @@ mod tests {
         };
         assert_eq!(run_with(true), (0, 1), "sunken car is sunk");
         assert_eq!(run_with(false), (1, 0), "non-sunken car is not sunk");
+    }
+
+    /// `EXPLODE_NO_RING2` (406) queues an Explode command for the renderer.
+    #[test]
+    fn explode_no_ring_queues() {
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let mut o = Vec::with_capacity(12);
+        o.extend_from_slice(&fix(10.5));
+        o.extend_from_slice(&fix(20.25));
+        o.extend_from_slice(&fix(3.0));
+        let mut b = Builder::new();
+        b.command(1, EXPLODE_NO_RING2, 2, &o);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![EntityCommand::Explode {
+                x: 10.5,
+                y: 20.25,
+                z: 3.0,
+            }]
+        );
     }
 
     /// `ADD_MULTIPLIER` (282) queues AddScoreMultiplier for the renderer.
