@@ -841,6 +841,8 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         gang: None,
         weapon: None,
         fire_timer: 0,
+        var_index: usize::MAX,
+        occupation: 0,
     }
 }
 

@@ -858,3 +858,93 @@ fn a_script_arrow_rings_around_the_player_until_removed() {
         "REMOVE_ARROW clears the targets"
     );
 }
+
+/// A script character spawned from its declaration
+/// (`SCRCMD_CHAR_DECSET_2D_3D` at level load, `SCRCMD_CREATE_CHAR` at
+/// runtime) stands in the world under its variable: an arrow can point
+/// at it, and the mission cleanup takes it out again.  (The shipped
+/// level scripts declare almost no characters - mission scripts create
+/// theirs with `CREATE_CHAR`.)
+#[test]
+fn script_chars_spawn_and_resolve_for_arrows_and_cleanup() {
+    use crate::script::{ArrowCommand, ArrowTarget, CleanupEntry, CleanupKind, Creation};
+    let gmp_data = std::fs::read(crate::test_data::data_file("wil.gmp")).unwrap();
+    let map = crate::map::parse_gmp(&gmp_data).expect("wil.gmp parses");
+    let mut renderer = test_renderer_with_sty();
+    // The declaration-pass path (`set_script_chars`).
+    renderer.set_script_chars(
+        &[crate::scr::ScrChar {
+            index: 4242,
+            x: 50.0,
+            y: 60.0,
+            z: 255.0,
+            rotation_deg: 90.0,
+            remap: 3,
+            occupation: 7,
+        }],
+        &map,
+    );
+    // The runtime path (`CREATE_CHAR` drained by `execute_scripts`).
+    renderer.spawn_creation(
+        &Creation::Char {
+            var: 4243,
+            x: 52.0,
+            y: 60.0,
+            z: 255.0,
+            rotation_deg: 0.0,
+            remap: 5,
+            occupation: 2,
+        },
+        &map,
+    );
+    for var in [4242usize, 4243] {
+        let ped = renderer
+            .peds
+            .iter()
+            .find(|p| p.var_index == var)
+            .expect("the script character spawned");
+        assert_eq!(ped.health, 100, "a script ped starts at full health");
+        assert_eq!(ped.graphic, crate::renderer::peds::PED_GRAPHIC_CHARACTER);
+        assert_ne!(ped.z, 255.0, "the height snapped to the ground");
+    }
+    assert_eq!(
+        renderer
+            .peds
+            .iter()
+            .find(|p| p.var_index == 4242)
+            .unwrap()
+            .occupation,
+        7
+    );
+    // The player stands far away; the arrow at the ped rides its ring.
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect =
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+    renderer.apply_arrow_commands(vec![
+        ArrowCommand::Ensure(310),
+        ArrowCommand::Point {
+            var: 310,
+            target: ArrowTarget::Ped(4242),
+        },
+    ]);
+    tick_arrows(&mut renderer, &map, 10);
+    let slot = renderer.script_arrow_slots[&310];
+    assert!(
+        renderer.hud_arrows[slot].has_target() && renderer.hud_arrows[slot].is_visible(),
+        "the arrow resolves the script ped and shows"
+    );
+    // The mission cleanup takes the ped out.
+    renderer.apply_mission_cleanup(&[CleanupEntry {
+        var: 4242,
+        kind: CleanupKind::Ped,
+        forced: false,
+    }]);
+    assert!(
+        renderer.peds.iter().all(|p| p.var_index != 4242),
+        "the cleanup removed the script ped"
+    );
+    assert!(
+        renderer.peds.iter().any(|p| p.var_index == 4243),
+        "the other script ped stays"
+    );
+}

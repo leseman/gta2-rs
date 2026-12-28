@@ -130,6 +130,13 @@ const REMOVE_ARROW: u16 = 116;
 const LEVEL_END_ARROW1: u16 = 440;
 /// `SCRCMD_LEVEL_END_ARROW2` (POINT_ARROW_3D with the colour forced to 5).
 const LEVEL_END_ARROW2: u16 = 441;
+/// `SCRCMD_CREATE_CHAR_2D` / `SCRCMD_CREATE_CHAR_3D`.
+const CREATE_CHAR_2D: u16 = 41;
+const CREATE_CHAR_3D: u16 = 42;
+/// `SCRCMD_CREATE_CAR_2D` .. `SCRCMD_CREATE_CAR_3D_STR`.
+const CREATE_CAR: [u16; 4] = [43, 44, 45, 46];
+/// `SCRCMD_CREATE_OBJ_2D` .. `SCRCMD_CREATE_OBJ_2D_STR`.
+const CREATE_OBJ: [u16; 6] = [47, 48, 49, 50, 51, 52];
 /// The capacity of the mission cleanup list (`mEntries[50]`).
 const MAX_CLEANUP_ENTRIES: usize = 50;
 /// The capacity of the saved script counters (`mScriptCounter[300]`).
@@ -282,6 +289,53 @@ pub enum ArrowCommand {
     Remove(u16),
 }
 
+/// One entity a `CREATE_*` opcode created (`SCRCMD_CREATE_CHAR`,
+/// `SCRCMD_CREATE_CAR`, `SCRCMD_CREATE_OBJ`): the command carries its
+/// declaration data inline (the `SCR_CHAR_DATA_DEC` / `SCR_CAR_DATA_DEC`
+/// / `SCR_OBJ_DATA` layout) and the variable that receives the entity
+/// at 0x8; the VM queues the parsed declaration and the renderer spawns
+/// it under that variable.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Creation {
+    /// A character (`SCR_CHAR_DATA_DEC`).
+    Char {
+        /// The variable the ped is stored under.
+        var: u16,
+        x: f32,
+        y: f32,
+        /// 255.0 = snap to the ground (resolved by the renderer).
+        z: f32,
+        rotation_deg: f32,
+        remap: i16,
+        occupation: i16,
+    },
+    /// A car (`SCR_CAR_DATA_DEC`).
+    Car {
+        /// The variable the car is stored under (`mCarIdx`).
+        var: u16,
+        /// The car model (`mCarId`).
+        model: u16,
+        x: f32,
+        y: f32,
+        z: f32,
+        rotation_deg: f32,
+        /// The remap byte (255 = the car's own palette).
+        remap: u8,
+        trailer_id: i16,
+    },
+    /// An object (`SCR_OBJ_DATA`).
+    Object {
+        /// The variable the object is stored under.
+        var: u16,
+        model: u16,
+        x: f32,
+        y: f32,
+        z: f32,
+        rotation_deg: f32,
+        param: u8,
+    },
+}
+
 /// One script thread (`ScriptThread`, `ScriptThread.hpp:892-1177`).
 #[derive(Debug, Clone)]
 struct Thread {
@@ -410,6 +464,9 @@ pub struct ScriptManager {
     /// The script arrow commands queued this tick (Phase 4): the HUD
     /// arrow opcodes applied by the renderer.
     pending_arrow_commands: Vec<ArrowCommand>,
+    /// The entities the `CREATE_*` opcodes created this tick (Phase 5):
+    /// the renderer spawns them.
+    pending_creations: Vec<Creation>,
     /// The announcer voice lines queued this tick (`gRoot_sound.PlayVoice`):
     /// the renderer plays them through its vocal channel.
     pending_voices: Vec<u8>,
@@ -451,6 +508,7 @@ impl ScriptManager {
             stored_car_var: None,
             dead_phone_vars: Vec::new(),
             pending_arrow_commands: Vec::new(),
+            pending_creations: Vec::new(),
             pending_voices: Vec::new(),
             rng_state: 1,
         }
@@ -1145,6 +1203,10 @@ impl ScriptManager {
             POINT_ARROW_AT | LEVEL_END_ARROW1 => self.op_point_arrow_at(t, off, hdr.kind),
             ARROW_COLOUR => self.op_arrow_colour(t, off),
             REMOVE_ARROW => self.op_remove_arrow(t, off),
+            // The entity creation (Phase 5).
+            CREATE_CHAR_2D | CREATE_CHAR_3D => self.op_create_char(t, off),
+            k if CREATE_CAR.contains(&k) => self.op_create_car(t, off),
+            k if CREATE_OBJ.contains(&k) => self.op_create_obj(t, off),
             DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
                 self.op_display_message(t, off)
             }
@@ -1722,6 +1784,90 @@ impl ScriptManager {
     fn op_remove_arrow(&mut self, t: usize, off: usize) {
         let var = self.u16_at(off, 0x8).unwrap_or(0);
         self.pending_arrow_commands.push(ArrowCommand::Remove(var));
+        self.next(t);
+    }
+
+    // --- the entity creation (Phase 5) -------------------------------------
+
+    /// The creations the `CREATE_*` opcodes queued this tick; the
+    /// renderer spawns them.
+    pub fn take_creations(&mut self) -> Vec<Creation> {
+        std::mem::take(&mut self.pending_creations)
+    }
+
+    /// Track a created object for the mission cleanup
+    /// (`push_type_2_non_pickup_object`): the pickup models (64..=108
+    /// and 200..=244) are tracked only when forced.
+    fn push_cleanup_object(&mut self, var: u16, model: u16, forced: bool) {
+        if forced || !((64..=108).contains(&model) || (200..=244).contains(&model)) {
+            self.push_cleanup(var, CleanupKind::Object, forced);
+        }
+    }
+
+    /// `SCRCMD_CREATE_CHAR` (`ScriptThread.cpp:2580-2589`): spawn the
+    /// ped the command's own `SCR_CHAR_DATA_DEC` data declares, stored
+    /// under the variable at 0x8; outside the level-start block the ped
+    /// joins the mission cleanup list.
+    fn op_create_char(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_creations.push(Creation::Char {
+            var,
+            x: self.fix16_at(off, 0xC).unwrap_or(0.0),
+            y: self.fix16_at(off, 0x10).unwrap_or(0.0),
+            z: self.fix16_at(off, 0x14).unwrap_or(0.0),
+            rotation_deg: self.u16_at(off, 0x18).unwrap_or(0) as f32,
+            remap: self.i16_at(off, 0x1A).unwrap_or(0),
+            occupation: self.i16_at(off, 0x1C).unwrap_or(0),
+        });
+        if !self.threads[t].in_level_start {
+            self.push_cleanup(var, CleanupKind::Ped, false);
+        }
+        self.next(t);
+    }
+
+    /// `SCRCMD_CREATE_CAR` (`ScriptThread.cpp:2190-2208`): spawn the car
+    /// the command's own `SCR_CAR_DATA_DEC` data declares, stored under
+    /// the variable `mCarIdx` at 0x8; outside the level-start block the
+    /// car joins the mission cleanup list.
+    fn op_create_car(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_creations.push(Creation::Car {
+            var,
+            model: self.i16_at(off, 0x1C).unwrap_or(0) as u16,
+            x: self.fix16_at(off, 0xC).unwrap_or(0.0),
+            y: self.fix16_at(off, 0x10).unwrap_or(0.0),
+            z: self.fix16_at(off, 0x14).unwrap_or(0.0),
+            rotation_deg: self.u16_at(off, 0x18).unwrap_or(0) as f32,
+            remap: self.u8_at(off, 0x1A).unwrap_or(0),
+            trailer_id: self.i16_at(off, 0x1E).unwrap_or(-1),
+        });
+        if !self.threads[t].in_level_start {
+            self.push_cleanup(var, CleanupKind::Car, false);
+        }
+        self.next(t);
+    }
+
+    /// `SCRCMD_CREATE_OBJ` (`ScriptThread.cpp:2162-2187`): spawn the
+    /// object the command's own `SCR_OBJ_DATA` declares, stored under
+    /// the variable at 0x8 (a gang phone model also takes its HUD
+    /// arrow - the renderer places it when the object appears);
+    /// outside the level-start block the object joins the cleanup list
+    /// unless it is a pickup model.
+    fn op_create_obj(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let model = self.u16_at(off, 0x18).unwrap_or(0);
+        self.pending_creations.push(Creation::Object {
+            var,
+            model,
+            x: self.fix16_at(off, 0xC).unwrap_or(0.0),
+            y: self.fix16_at(off, 0x10).unwrap_or(0.0),
+            z: self.fix16_at(off, 0x14).unwrap_or(0.0),
+            rotation_deg: self.u16_at(off, 0x1A).unwrap_or(0) as f32,
+            param: self.u8_at(off, 0x1C).unwrap_or(0),
+        });
+        if !self.threads[t].in_level_start {
+            self.push_cleanup_object(var, model, false);
+        }
         self.next(t);
     }
 
@@ -2900,6 +3046,167 @@ mod tests {
                     target: ArrowTarget::Coord(5.0, 6.0, 2.0),
                 },
             ]
+        );
+    }
+
+    // --- the entity creation (Phase 5) ------------------------------------
+
+    fn fix(v: f32) -> [u8; 4] {
+        ((v * 16384.0) as i32).to_le_bytes()
+    }
+
+    /// `CREATE_CHAR_3D` (42) creates the ped its own data declares under
+    /// the variable at 0x8; outside the level-start block the ped joins
+    /// the cleanup list, inside it does not.
+    #[test]
+    fn create_char_queues_the_ped_and_tracks_it_outside_level_start() {
+        let operands = |var: u16| {
+            let mut o = Vec::with_capacity(22);
+            o.extend_from_slice(&var.to_le_bytes());
+            o.extend_from_slice(&0u16.to_le_bytes());
+            o.extend_from_slice(&fix(10.5));
+            o.extend_from_slice(&fix(20.25));
+            o.extend_from_slice(&fix(255.0));
+            o.extend_from_slice(&90u16.to_le_bytes());
+            o.extend_from_slice(&3i16.to_le_bytes());
+            o.extend_from_slice(&7i16.to_le_bytes());
+            o
+        };
+        let expected = Creation::Char {
+            var: 50,
+            x: 10.5,
+            y: 20.25,
+            z: 255.0,
+            rotation_deg: 90.0,
+            remap: 3,
+            occupation: 7,
+        };
+        // Outside LEVELSTART: tracked for the cleanup (drained by
+        // FINISH_MISSION).
+        let mut b = Builder::new();
+        b.command(1, 42, 2, &operands(50));
+        b.command(2, FINISH_MISSION, 3, &[]);
+        b.command(3, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(vm.take_creations(), vec![expected]);
+        assert_eq!(
+            vm.take_cleanup(),
+            vec![CleanupEntry {
+                var: 50,
+                kind: CleanupKind::Ped,
+                forced: false,
+            }]
+        );
+        // Inside LEVELSTART..LEVELEND: not tracked.
+        let mut b = Builder::new();
+        b.command(1, LEVELSTART, 2, &[]);
+        b.command(2, 42, 3, &operands(50));
+        b.command(3, FINISH_MISSION, 4, &[]);
+        b.command(4, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(vm.take_creations(), vec![expected]);
+        assert!(vm.take_cleanup().is_empty(), "level-start peds are kept");
+    }
+
+    /// `CREATE_CAR_3D` (44) creates the car its data declares and tracks
+    /// it for the cleanup.
+    #[test]
+    fn create_car_queues_the_car_and_tracks_it() {
+        let mut o = Vec::with_capacity(24);
+        o.extend_from_slice(&51u16.to_le_bytes());
+        o.extend_from_slice(&0u16.to_le_bytes());
+        o.extend_from_slice(&fix(30.0));
+        o.extend_from_slice(&fix(40.0));
+        o.extend_from_slice(&fix(2.0));
+        o.extend_from_slice(&180u16.to_le_bytes());
+        o.extend_from_slice(&(-1i16).to_le_bytes());
+        o.extend_from_slice(&37i16.to_le_bytes());
+        o.extend_from_slice(&(-1i16).to_le_bytes());
+        let mut b = Builder::new();
+        b.command(1, 44, 2, &o);
+        b.command(2, FINISH_MISSION, 3, &[]);
+        b.command(3, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_creations(),
+            vec![Creation::Car {
+                var: 51,
+                model: 37,
+                x: 30.0,
+                y: 40.0,
+                z: 2.0,
+                rotation_deg: 180.0,
+                remap: 255,
+                trailer_id: -1,
+            }]
+        );
+        assert_eq!(
+            vm.take_cleanup(),
+            vec![CleanupEntry {
+                var: 51,
+                kind: CleanupKind::Car,
+                forced: false,
+            }]
+        );
+    }
+
+    /// `CREATE_OBJ_3D` (48) creates its object; a pickup model is not
+    /// tracked for the cleanup, an ordinary model is.
+    #[test]
+    fn create_obj_tracks_only_non_pickup_models() {
+        let operands = |var: u16, model: u16| {
+            let mut o = Vec::with_capacity(21);
+            o.extend_from_slice(&var.to_le_bytes());
+            o.extend_from_slice(&0u16.to_le_bytes());
+            o.extend_from_slice(&fix(1.0));
+            o.extend_from_slice(&fix(2.0));
+            o.extend_from_slice(&fix(3.0));
+            o.extend_from_slice(&model.to_le_bytes());
+            o.extend_from_slice(&45u16.to_le_bytes());
+            o.push(2);
+            o
+        };
+        let mut b = Builder::new();
+        b.command(1, 48, 2, &operands(52, 200)); // a pistol pickup
+        b.command(2, 48, 3, &operands(53, 121)); // an ordinary object
+        b.command(3, FINISH_MISSION, 4, &[]);
+        b.command(4, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_creations(),
+            vec![
+                Creation::Object {
+                    var: 52,
+                    model: 200,
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                    rotation_deg: 45.0,
+                    param: 2,
+                },
+                Creation::Object {
+                    var: 53,
+                    model: 121,
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                    rotation_deg: 45.0,
+                    param: 2,
+                },
+            ]
+        );
+        assert_eq!(
+            vm.take_cleanup(),
+            vec![CleanupEntry {
+                var: 53,
+                kind: CleanupKind::Object,
+                forced: false,
+            }],
+            "the pickup model is not tracked"
         );
     }
 

@@ -741,6 +741,8 @@ impl MapRenderer {
                 gang: None,
                 weapon: Some(kind.weapon()),
                 fire_timer: 0,
+                var_index: usize::MAX,
+                occupation: 0,
             });
             spawned = true;
         }
@@ -1689,6 +1691,8 @@ impl MapRenderer {
             gang: None,
             weapon: Some(weapon.index()),
             fire_timer: 0,
+            var_index: usize::MAX,
+            occupation: 0,
         });
         true
     }

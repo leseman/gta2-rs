@@ -1416,6 +1416,8 @@ impl MapRenderer {
             gang: None,
             weapon: None,
             fire_timer: 0,
+            var_index: usize::MAX,
+            occupation: 0,
         });
     }
 

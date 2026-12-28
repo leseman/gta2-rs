@@ -1174,36 +1174,158 @@ impl MapRenderer {
             return;
         }
         for object in objects {
-            let Some(definition) = crate::objects::code_object(object.model) else {
-                continue;
-            };
-            let sprites = self.decode_script_object(object.model);
-            if sprites.is_empty() {
-                continue;
+            if let Some(sprite) = self.build_script_object(object, gmp_map) {
+                self.script_objects.push(sprite);
             }
-            let z = if object.z == 255.0 {
-                match gmp_map.ground_z(object.x, object.y) {
+        }
+    }
+
+    /// Build the sprite of one script object (`SCRCMD_OBJ_DECSET` /
+    /// `SCRCMD_CREATE_OBJ`): its decoded frames and its height (255 snaps
+    /// to the ground).  `None` when the model has no picture.
+    fn build_script_object(
+        &self,
+        object: &crate::scr::ScrObject,
+        gmp_map: &GmpMap,
+    ) -> Option<ScriptObjectSprite> {
+        let definition = crate::objects::code_object(object.model)?;
+        let sprites = self.decode_script_object(object.model);
+        if sprites.is_empty() {
+            return None;
+        }
+        let z = if object.z == 255.0 {
+            gmp_map.ground_z(object.x, object.y)?
+        } else {
+            object.z
+        };
+        let textures = vec![None; sprites.len()];
+        Some(ScriptObjectSprite {
+            var_index: object.index,
+            model: object.model,
+            x: object.x,
+            y: object.y,
+            z,
+            rotation: object.rotation_deg,
+            param: object.param,
+            sprites,
+            textures,
+            frame: 0,
+            frame_counter: 0,
+            frame_max: definition.template.frame_max,
+        })
+    }
+
+    /// Place the characters of the level script
+    /// (`SCRCMD_CHAR_DECSET_2D_3D`: the declaration pass spawns them as
+    /// script-created peds standing on foot; a height of 255.0 snaps to
+    /// the ground).  The player's own ped is the player's, not one of
+    /// these.
+    pub fn set_script_chars(&mut self, chars: &[crate::scr::ScrChar], gmp_map: &GmpMap) {
+        for ch in chars {
+            let z = if ch.z == 255.0 {
+                match gmp_map.ground_z(ch.x, ch.y) {
                     Some(z) => z,
                     None => continue,
                 }
             } else {
-                object.z
+                ch.z
             };
-            let textures = vec![None; sprites.len()];
-            self.script_objects.push(ScriptObjectSprite {
-                var_index: object.index,
-                model: object.model,
-                x: object.x,
-                y: object.y,
+            self.spawn_script_char(
+                ch.index,
+                ch.x,
+                ch.y,
                 z,
-                rotation: object.rotation_deg,
-                param: object.param,
-                sprites,
-                textures,
-                frame: 0,
-                frame_counter: 0,
-                frame_max: definition.template.frame_max,
-            });
+                ch.rotation_deg,
+                ch.remap,
+                ch.occupation,
+            );
+        }
+    }
+
+    /// Spawn one entity a `CREATE_*` opcode created this tick
+    /// (`SCRCMD_CREATE_CHAR`/`CREATE_CAR`/`CREATE_OBJ`): the VM parsed
+    /// the declaration the command carries; the renderer puts the
+    /// entity in the world under its script variable.
+    pub(super) fn spawn_creation(&mut self, creation: &crate::script::Creation, gmp_map: &GmpMap) {
+        use crate::script::Creation;
+        match creation {
+            Creation::Char {
+                var,
+                x,
+                y,
+                z,
+                rotation_deg,
+                remap,
+                occupation,
+            } => {
+                let z = if *z == 255.0 {
+                    match gmp_map.ground_z(*x, *y) {
+                        Some(z) => z,
+                        None => return,
+                    }
+                } else {
+                    *z
+                };
+                self.spawn_script_char(
+                    *var as usize,
+                    *x,
+                    *y,
+                    z,
+                    *rotation_deg,
+                    *remap,
+                    *occupation,
+                );
+            }
+            Creation::Object {
+                var,
+                model,
+                x,
+                y,
+                z,
+                rotation_deg,
+                param,
+            } => {
+                let object = crate::scr::ScrObject {
+                    index: *var as usize,
+                    model: *model,
+                    x: *x,
+                    y: *y,
+                    z: *z,
+                    rotation_deg: *rotation_deg,
+                    param: *param,
+                };
+                if let Some(sprite) = self.build_script_object(&object, gmp_map) {
+                    self.script_objects.push(sprite);
+                }
+                // A gang phone created at runtime takes its arrow too
+                // (`place_gang_phone` from the object creation).
+                if (176..=181).contains(model) {
+                    self.place_one_gang_phone(*var as usize, *model, *x, *y, gmp_map);
+                }
+            }
+            Creation::Car {
+                var,
+                model,
+                x,
+                y,
+                z,
+                rotation_deg,
+                remap,
+                trailer_id,
+            } => {
+                let car = crate::scr::ScrCar {
+                    index: *var as usize,
+                    model: *model,
+                    x: *x,
+                    y: *y,
+                    z: *z,
+                    rotation_deg: *rotation_deg,
+                    remap: *remap,
+                    trailer_id: *trailer_id,
+                    alarm: false,
+                };
+                self.spawn_script_car(&car, gmp_map);
+            }
         }
     }
 
@@ -1243,10 +1365,11 @@ impl MapRenderer {
     }
 
     /// Apply the mission cleanup (`MissionCleanupList::MissionCleanUp`):
-    /// remove the tracked objects and cars by their script variables.  A
-    /// pickup-model object survives unless its entry was forced
-    /// (`FORCE_CLEANUP`); ped entries resolve to nothing yet (the rebuild
-    /// spawns no script-created peds - the `CREATE_CHAR` family is Phase 5).
+    /// remove the tracked objects, cars and peds by their script
+    /// variables.  A pickup-model object survives unless its entry was
+    /// forced (`FORCE_CLEANUP`); a ped entry takes the script ped out
+    /// of the world (the engine disbands its group and schedules the
+    /// removal - the rebuild has no ped groups yet).
     pub(in crate::renderer) fn apply_mission_cleanup(
         &mut self,
         entries: &[crate::script::CleanupEntry],
@@ -1279,6 +1402,12 @@ impl MapRenderer {
         for index in cars {
             self.remove_car(index);
         }
+        // Peds by variable index.
+        self.peds.retain(|ped| {
+            !entries
+                .iter()
+                .any(|entry| entry.kind == CleanupKind::Ped && entry.var as usize == ped.var_index)
+        });
     }
 
     /// Morph the script object at the variable `var_index` to the model
@@ -1324,50 +1453,57 @@ impl MapRenderer {
         self.parked_cars.clear();
         self.trailers.clear();
         for car in cars {
-            // `ScriptThread::SCRCMD_CAR_DECSET_503BC0` (reG2
-            // `Source/ScriptThread.cpp:498`): a trailer id of -1 means no
-            // trailer and -2 a small car (half the size of the other cars);
-            // any other value is the model of the trailer.
-            let small = car.trailer_id == -2;
-            let Some(mut cab) = self.build_parked_car(car, gmp_map) else {
-                continue;
-            };
-            if small {
-                // `CarManager::SpawnCar_426AC0`: the small car is half as
-                // big as the other cars.
-                cab.half_w *= 0.5;
-                cab.half_h *= 0.5;
-                cab.scale = 0.5;
-                self.parked_cars.push(cab);
-                continue;
-            }
-            let cab_index = self.parked_cars.len();
-            // A flatbed (`TRUKTRNS`) carries its cargo on its own picture:
-            // the cargo is not a trailer of its own.
-            if car.trailer_id >= 0 && car.model == crate::cars::trailer::TRUKTRNS {
-                let cargo = self.build_cargo(car);
-                cab.cargo = cargo;
-                self.parked_cars.push(cab);
-                continue;
-            }
-            self.parked_cars.push(cab);
-            if car.trailer_id < 0 {
-                continue;
-            }
-            let Some(trailer) = self.build_trailer(car, gmp_map) else {
-                continue;
-            };
-            let trailer_index = self.parked_cars.len();
-            self.parked_cars.push(trailer);
-            let link = self.trailers.len();
-            self.trailers.push(TrailerLink {
-                cab: cab_index,
-                trailer: trailer_index,
-                hitch_clamped: false,
-            });
-            self.parked_cars[cab_index].trailer_link = Some(link);
-            self.parked_cars[trailer_index].trailer_link = Some(link);
+            self.spawn_script_car(car, gmp_map);
         }
+    }
+
+    /// Spawn one script car (`SCRCMD_CAR_DECSET` / `SCRCMD_CREATE_CAR`)
+    /// with its trailer cargo where the declaration asks (`mTrailerId`:
+    /// -1 none, -2 a small car, any other value the trailer model).
+    fn spawn_script_car(&mut self, car: &crate::scr::ScrCar, gmp_map: &GmpMap) {
+        // `ScriptThread::SCRCMD_CAR_DECSET_503BC0` (reG2
+        // `Source/ScriptThread.cpp:498`): a trailer id of -1 means no
+        // trailer and -2 a small car (half the size of the other cars);
+        // any other value is the model of the trailer.
+        let small = car.trailer_id == -2;
+        let Some(mut cab) = self.build_parked_car(car, gmp_map) else {
+            return;
+        };
+        if small {
+            // `CarManager::SpawnCar_426AC0`: the small car is half as
+            // big as the other cars.
+            cab.half_w *= 0.5;
+            cab.half_h *= 0.5;
+            cab.scale = 0.5;
+            self.parked_cars.push(cab);
+            return;
+        }
+        let cab_index = self.parked_cars.len();
+        // A flatbed (`TRUKTRNS`) carries its cargo on its own picture:
+        // the cargo is not a trailer of its own.
+        if car.trailer_id >= 0 && car.model == crate::cars::trailer::TRUKTRNS {
+            let cargo = self.build_cargo(car);
+            cab.cargo = cargo;
+            self.parked_cars.push(cab);
+            return;
+        }
+        self.parked_cars.push(cab);
+        if car.trailer_id < 0 {
+            return;
+        }
+        let Some(trailer) = self.build_trailer(car, gmp_map) else {
+            return;
+        };
+        let trailer_index = self.parked_cars.len();
+        self.parked_cars.push(trailer);
+        let link = self.trailers.len();
+        self.trailers.push(TrailerLink {
+            cab: cab_index,
+            trailer: trailer_index,
+            hitch_clamped: false,
+        });
+        self.parked_cars[cab_index].trailer_link = Some(link);
+        self.parked_cars[trailer_index].trailer_link = Some(link);
     }
 
     /// Build the car of a command of the level script.
@@ -2731,7 +2867,7 @@ impl MapRenderer {
             // `ScriptManager::AnswerPhone`); then the script VM steps
             // (`ScriptManager::ExecuteScriptThreads`, `Game::UpdateGame`).
             self.service_phones();
-            self.execute_scripts();
+            self.execute_scripts(gmp_map);
             // The guidance arrows (`Hud::UpdateHUD` services them after
             // the script threads ran).
             self.service_hud_arrows(gmp_map);

@@ -37,6 +37,10 @@ pub const MISSION_HEADER_LEN: usize = 8 + MISSION_POINTERS * 2;
 
 /// `SCRCMD_PLAYER_PED` - the player's spawn.
 pub const SCRCMD_PLAYER_PED: u16 = 5;
+/// `SCRCMD_CHAR_DECSET_2D` - a character placed in the level.
+pub const SCRCMD_CHAR_DECSET_2D: u16 = 7;
+/// `SCRCMD_CHAR_DECSET_3D` - a character placed in the level.
+pub const SCRCMD_CHAR_DECSET_3D: u16 = 8;
 /// `SCRCMD_OBJ_DECSET_3D` - an object placed in the level.
 pub const SCRCMD_OBJ_DECSET_3D: u16 = 16;
 /// `SCRCMD_OBJ_DECSET_3D_INT` - an object with an extra integer.
@@ -349,6 +353,29 @@ impl<'a> ScrCommand<'a> {
             // (`GIVE_CAR_ALARM`); `ScrFile::cars` marks the cars that have
             // one.
             alarm: false,
+        })
+    }
+
+    /// The character this command places (`SCR_CHAR_DATA_DEC`).
+    ///
+    /// `SCRCMD_CHAR_DECSET_2D` and `SCRCMD_CHAR_DECSET_3D` carry the same
+    /// data: the position (`Fix16`) at 0x0C, the rotation at 0x18, the
+    /// remap at 0x1A and the occupation at 0x1C
+    /// (`ScriptThread::SCRCMD_CHAR_DECSET_2D_3D` spawns the ped from it:
+    /// graphic `character_1`, health 100, objective wait-on-foot).
+    pub fn char(&self) -> Option<ScrChar> {
+        match self.kind() {
+            SCRCMD_CHAR_DECSET_2D | SCRCMD_CHAR_DECSET_3D => {}
+            _ => return None,
+        }
+        Some(ScrChar {
+            index: self.index,
+            x: self.fix16(0x0C)?,
+            y: self.fix16(0x10)?,
+            z: self.fix16(0x14)?,
+            rotation_deg: self.u16_at(0x18)? as f32,
+            remap: self.i16_at(0x1A)?,
+            occupation: self.i16_at(0x1C)?,
         })
     }
 
@@ -713,6 +740,28 @@ pub struct ScrCar {
     /// The alarm of the car rings when the car is stolen or when it takes
     /// damage (`Car::TriggerCarAlarm_43A9F0`).
     pub alarm: bool,
+}
+
+/// A character placed by a script command (`SCR_CHAR_DATA_DEC`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrChar {
+    /// The index of the declaring command in the base-pointer table: the
+    /// variable the script names the character by (the arrows, the
+    /// checks and the mission cleanup resolve by it).
+    pub index: usize,
+    /// The position in tiles.
+    pub x: f32,
+    pub y: f32,
+    /// The height in tiles; 255.0 means "snap to the ground".
+    pub z: f32,
+    /// The facing (the raw rotation field, as [`ScrCar::rotation_deg`]).
+    pub rotation_deg: f32,
+    /// The remap palette of the character (`mRemap`; the engine casts it
+    /// to `u8`).
+    pub remap: i16,
+    /// The occupation of the character (`mOccupation`: the ped type the
+    /// script gives it - a gang member, a driver, ...).
+    pub occupation: i16,
 }
 
 /// A sound object placed by a script command (`SCR_SOUND_DECSET`).
@@ -1229,6 +1278,18 @@ impl<'a> ScrFile<'a> {
                     ..car
                 })
             })
+            .collect()
+    }
+
+    /// The characters the script places in the level
+    /// (`SCRCMD_CHAR_DECSET_2D`/`3D`): the engine spawns them in the
+    /// declaration pass (`SCRCMD_CHAR_DECSET_2D_3D`) - script-created
+    /// peds, standing on foot until a command gives them an objective.
+    /// The player's own ped (`SCRCMD_PLAYER_PED`) is not one of them.
+    pub fn chars(&self) -> Vec<ScrChar> {
+        self.commands()
+            .iter()
+            .filter_map(|command| command.char())
             .collect()
     }
 

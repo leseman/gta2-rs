@@ -1232,6 +1232,20 @@ pub(super) struct Ped {
     /// The ticks until the ped shoots again
     /// (`Weapon::field_2_reload_timer` of the weapon in its hands).
     pub(super) fire_timer: u32,
+    /// The script variable of the ped: the index of the declaring
+    /// command (`SCR_CHAR_DATA_DEC`/`CREATE_CHAR`) that spawned it, the
+    /// index the script names it by - the arrows, the checks and the
+    /// mission cleanup resolve by it.  `usize::MAX` for a ped no script
+    /// command names (the street population): those despawn off screen,
+    /// a script ped never does.
+    pub(super) var_index: usize,
+    /// The occupation the script gave the ped
+    /// (`SCR_CHAR_DATA_DEC::mOccupation`): the ped type of the engine
+    /// (`Ped::set_occupation`) - a gang member, a driver, ...  Zero for
+    /// a ped the script never named.  Read by the tests; the behaviour
+    /// it selects comes with the char objectives.
+    #[allow(dead_code)]
+    pub(super) occupation: i16,
 }
 
 /// The animation frames of one ped sprite set and remap.
@@ -4630,6 +4644,10 @@ impl MapRenderer {
             ped.dead_timer > 0
                 || ((ped.guard_spot.is_some()
                     || ped.crew_car.is_some()
+                    // A script-created ped (`ped_type::script_created_5`)
+                    // is no dummy of the street: it stays however long
+                    // it stands unseen, until the mission cleans it up.
+                    || ped.var_index != usize::MAX
                     || ped.offscreen < PED_OFFSCREEN_DESPAWN)
                     && ped.health > 0)
         });
@@ -5003,6 +5021,8 @@ impl MapRenderer {
             gang: gang_name,
             weapon: gang_weapon,
             fire_timer: 0,
+            var_index: usize::MAX,
+            occupation: 0,
         });
     }
 
@@ -5148,6 +5168,8 @@ impl MapRenderer {
             gang: ped_gang,
             weapon,
             fire_timer: 0,
+            var_index: usize::MAX,
+            occupation: 0,
         });
     }
 
@@ -5292,6 +5314,74 @@ impl MapRenderer {
         }
     }
 
+    /// Spawn a script-created character (`SCRCMD_CHAR_DECSET_2D_3D` /
+    /// `SCRCMD_CREATE_CHAR`): a `character_1` ped at the declaration,
+    /// health 100, standing on foot (`objectives_enum::wait_on_foot_26`)
+    /// under its script variable.  It is a dummy of the street with a
+    /// huge stand timer for now - the objectives the script sets come
+    /// with the char commands; it never despawns off screen.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spawn_script_char(
+        &mut self,
+        var_index: usize,
+        x: f32,
+        y: f32,
+        z: f32,
+        angle: f32,
+        remap: i16,
+        occupation: i16,
+    ) {
+        self.peds.push(Ped {
+            x,
+            y,
+            z,
+            angle,
+            graphic: PED_GRAPHIC_CHARACTER,
+            remap: remap as u8,
+            kind: PedKind::Dummy,
+            elvis_leader: false,
+            health: 100,
+            shock: 0,
+            electrocuted: 0,
+            shock_by_player: false,
+            on_fire: false,
+            bus_stop: None,
+            train_station: None,
+            guard_spot: None,
+            crew_car: None,
+            steal_target: None,
+            mug_count: 0,
+            dead_timer: 0,
+            corpse: None,
+            knockdown: None,
+            shoved: None,
+            falling: None,
+            anim: FrameAnim::new(),
+            state: 7,
+            timer: 1_000_000,
+            jitter: 0.0,
+            repulsion: 0,
+            repulsion_angle: 0.0,
+            offscreen: 0,
+            flee_from: None,
+            flee_always: false,
+            hit_by_player: false,
+            blame: None,
+            blame_ticks: 0,
+            stolen_car: None,
+            threat_flee: false,
+            fight_back: false,
+            fight_back_unseen: 0,
+            voice_event: 0,
+            voice_stamp: 0,
+            gang: None,
+            weapon: None,
+            fire_timer: 0,
+            var_index,
+            occupation,
+        });
+    }
+
     /// `SpawnPedChainGroupAt_46DB90`: spawn an elvis chain — a leader snapped
     /// to the tile centre followed by `ELVIS_FOLLOWERS` elvises trailing
     /// north-west at `0.1 * (i + 1)` tiles each.
@@ -5352,6 +5442,8 @@ impl MapRenderer {
             gang: None,
             weapon: None,
             fire_timer: 0,
+            var_index: usize::MAX,
+            occupation: 0,
         });
         for i in 0..ELVIS_FOLLOWERS {
             self.peds.push(Ped {
@@ -5402,6 +5494,8 @@ impl MapRenderer {
                 gang: None,
                 weapon: None,
                 fire_timer: 0,
+                var_index: usize::MAX,
+                occupation: 0,
             });
         }
     }

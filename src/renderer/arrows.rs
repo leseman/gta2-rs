@@ -31,8 +31,7 @@
 //! a gang and colour is dropped instead of the engine's fatal error, a
 //! full pool drops the allocation instead of dereferencing null, the
 //! colour-5 remap-palette flicker of the level-end arrows is not
-//! modelled (there is no user-remap palette in the rebuild), and ped
-//! targets resolve to nothing until the script peds exist (Phase 5).
+//! modelled (there is no user-remap palette in the rebuild)).
 
 use super::*;
 
@@ -72,7 +71,7 @@ enum ArrowTargetKind {
     Object(usize),
     /// `Car_3`: the parked car at the variable.
     Car(usize),
-    /// `Ped_2`: the ped at the variable (unresolved until Phase 5).
+    /// `Ped_2`: the ped at the variable.
     Ped(usize),
 }
 
@@ -308,6 +307,61 @@ impl MapRenderer {
         }
     }
 
+    /// `Hud_Arrow_7C_Array::place_gang_phone` for one phone object: the
+    /// gang of its zone, its colour from the model, the second phone of
+    /// a gang and colour rides the existing arrow as its secondary
+    /// target.  Outside every gang zone the phone is skipped (the
+    /// engine's fatal error), a third phone of the colour is dropped
+    /// (its second).
+    pub(super) fn place_one_gang_phone(
+        &mut self,
+        var: usize,
+        model: u16,
+        x: f32,
+        y: f32,
+        map: &GmpMap,
+    ) {
+        let Some(gang_name) = self
+            .gangs
+            .at(map, x as i32, y as i32)
+            .map(|g| g.name.clone())
+        else {
+            return;
+        };
+        let Some(gang_idx) = self.gangs.all().iter().position(|g| g.name == gang_name) else {
+            return;
+        };
+        let sprite_idx = self.gangs.all()[gang_idx].arrow_colour;
+        let phone_type = phone_type_of(model);
+        let existing = (0..self.hud_arrows.len()).find(|&i| {
+            let a = &self.hud_arrows[i];
+            a.in_use && a.gang == Some(gang_idx) && a.colour == phone_type && a.has_target()
+        });
+        match existing {
+            Some(slot) => {
+                if !self.hud_arrows[slot].secondary.has_target() {
+                    self.hud_arrows[slot].secondary = ArrowTraceState {
+                        kind: ArrowTargetKind::Object(var),
+                        ..Default::default()
+                    };
+                }
+            }
+            None => {
+                if let Some(slot) = self.alloc_hud_arrow() {
+                    let arrow = &mut self.hud_arrows[slot];
+                    arrow.primary = ArrowTraceState {
+                        kind: ArrowTargetKind::Object(var),
+                        ..Default::default()
+                    };
+                    arrow.colour = phone_type;
+                    arrow.gang = Some(gang_idx);
+                    arrow.min_respect = min_respect_of(phone_type);
+                    arrow.sprite_idx = sprite_idx as u16;
+                }
+            }
+        }
+    }
+
     /// Place the automatic gang arrows (`place_gang_phone` for the placed
     /// phones, `SetNewGangArrow` for the gangs with a kill-respect change
     /// (the declaration pass of the engine, in the rebuild's own order:
@@ -326,45 +380,7 @@ impl MapRenderer {
             .map(|o| (o.var_index, o.model, o.x, o.y))
             .collect();
         for (var, model, x, y) in phones {
-            let Some(gang_name) = self
-                .gangs
-                .at(map, x as i32, y as i32)
-                .map(|g| g.name.clone())
-            else {
-                continue;
-            };
-            let Some(gang_idx) = self.gangs.all().iter().position(|g| g.name == gang_name) else {
-                continue;
-            };
-            let sprite_idx = self.gangs.all()[gang_idx].arrow_colour;
-            let phone_type = phone_type_of(model);
-            let existing = (0..self.hud_arrows.len()).find(|&i| {
-                let a = &self.hud_arrows[i];
-                a.in_use && a.gang == Some(gang_idx) && a.colour == phone_type && a.has_target()
-            });
-            match existing {
-                Some(slot) => {
-                    if !self.hud_arrows[slot].secondary.has_target() {
-                        self.hud_arrows[slot].secondary = ArrowTraceState {
-                            kind: ArrowTargetKind::Object(var),
-                            ..Default::default()
-                        };
-                    }
-                }
-                None => {
-                    if let Some(slot) = self.alloc_hud_arrow() {
-                        let arrow = &mut self.hud_arrows[slot];
-                        arrow.primary = ArrowTraceState {
-                            kind: ArrowTargetKind::Object(var),
-                            ..Default::default()
-                        };
-                        arrow.colour = phone_type;
-                        arrow.gang = Some(gang_idx);
-                        arrow.min_respect = min_respect_of(phone_type);
-                        arrow.sprite_idx = sprite_idx as u16;
-                    }
-                }
-            }
+            self.place_one_gang_phone(var, model, x, y, map);
         }
         let infos: Vec<(usize, u8, (f32, f32, f32))> = self
             .gangs
@@ -553,7 +569,11 @@ impl MapRenderer {
                 .iter()
                 .find(|c| c.var_index == var)
                 .map(|car| (car.x, car.y, car.z)),
-            ArrowTargetKind::Ped(_) => None,
+            ArrowTargetKind::Ped(var) => self
+                .peds
+                .iter()
+                .find(|p| p.var_index == var && p.health > 0)
+                .map(|p| (p.x, p.y, p.z)),
         };
         let on_screen = resolved.is_some_and(|(x, y, z)| self.point_on_screen(x, y, z));
         let trace = if secondary {

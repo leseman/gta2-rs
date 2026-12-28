@@ -191,6 +191,13 @@ pub(super) fn load_map(
         .and_then(ScrFile::parse)
         .map(|scr| scr.cars())
         .unwrap_or_default();
+    // The characters the level places (`SCRCMD_CHAR_DECSET_2D`/`3D`):
+    // script-created peds standing on foot from the start.
+    let script_chars: Vec<crate::scr::ScrChar> = scr_data
+        .as_deref()
+        .and_then(ScrFile::parse)
+        .map(|scr| scr.chars())
+        .unwrap_or_default();
     // The sound objects the level places (`SOUND` / `CREATE_SOUND`): the
     // engine turns them into objects that play their sound for as long as the
     // level (`sound_obj::ProcessEffectOnlyObject_41E850`).
@@ -381,6 +388,7 @@ pub(super) fn load_map(
     // objects that sit on the ground (`SpawnMapObjects_4DFB90`).
     renderer.set_map_objects(&gmp_map.map_objects);
     renderer.set_script_objects(&script_objects, &gmp_map);
+    renderer.set_script_chars(&script_chars, &gmp_map);
     // The cranes of the level, their conveyor belts, the generators and the
     // power-ups (`CranePool::NewCrane` and the generator declarations of
     // `ScriptThread::ExecOpCode_5061C0`).

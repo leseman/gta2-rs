@@ -212,7 +212,7 @@ impl MapRenderer {
     /// run the threads (with the player's death/arrest state for the
     /// mission failure), queue the briefs and voices, morph the phones,
     /// and apply a finished mission's cleanup.
-    pub(super) fn execute_scripts(&mut self) {
+    pub(super) fn execute_scripts(&mut self, gmp_map: &GmpMap) {
         let respects: Vec<(String, i32)> = self
             .gangs
             .all()
@@ -238,6 +238,7 @@ impl MapRenderer {
         let voices = vm.take_voices();
         let cleanup = vm.take_cleanup();
         let arrow_commands = vm.take_arrow_commands();
+        let creations = vm.take_creations();
         for key in briefs {
             self.queue_brief_text(&key, -1);
         }
@@ -255,6 +256,9 @@ impl MapRenderer {
         }
         if !arrow_commands.is_empty() {
             self.apply_arrow_commands(arrow_commands);
+        }
+        for creation in &creations {
+            self.spawn_creation(creation, gmp_map);
         }
     }
 
