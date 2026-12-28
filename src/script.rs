@@ -1134,6 +1134,26 @@ impl ScriptManager {
         self.view_bounds = Some(bounds);
     }
 
+    /// Process a bonus event (`BonusTracker::ProcessBonusEvent`).  The
+    /// renderer calls this when a ped is killed or a car is destroyed;
+    /// the event is matched against all active bonus rules, and matching
+    /// rules have their `current_count` incremented.  When the target is
+    /// reached, the rule transitions to `passed` (-3).
+    pub fn process_bonus_event(&mut self, event_type: i16) {
+        for bonus in &mut self.bonuses {
+            if bonus.state != -2 {
+                // Only process in-progress bonuses (-2).
+                continue;
+            }
+            if bonus.event_type == event_type {
+                bonus.current_count += 1;
+                if bonus.current_count >= bonus.target_count {
+                    bonus.state = -3; // passed
+                }
+            }
+        }
+    }
+
     /// The zone of `zone_type` at the tile (`GetZoneAtPosOfType`).
     fn zone_at(&self, x: f32, y: f32, zone_type: u8) -> Option<&VMZone> {
         self.zones
