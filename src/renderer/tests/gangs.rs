@@ -1202,6 +1202,28 @@ fn the_entity_commands_apply() {
         "the car got its weapon"
     );
 
+    // The car resistances set and clear the car_flag bits.
+    use crate::script::CarResistance;
+    renderer.apply_entity_commands(vec![EntityCommand::CarResistance {
+        var: 60,
+        resistance: CarResistance::Bullet,
+        on: true,
+    }]);
+    assert!(
+        renderer.parked_cars[0].flags & crate::cars::damage::car_flag::BULLETPROOF != 0,
+        "the car is bulletproof"
+    );
+    renderer.apply_entity_commands(vec![EntityCommand::CarResistance {
+        var: 60,
+        resistance: CarResistance::Bullet,
+        on: false,
+    }]);
+    assert_eq!(
+        renderer.parked_cars[0].flags & crate::cars::damage::car_flag::BULLETPROOF,
+        0,
+        "the bulletproof flag is cleared again"
+    );
+
     // DELETE_ITEM takes each entity out of its pool.
     renderer.apply_entity_commands(vec![
         EntityCommand::Delete {

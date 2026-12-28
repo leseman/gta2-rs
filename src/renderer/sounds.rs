@@ -457,6 +457,29 @@ impl MapRenderer {
                         self.script_objects.retain(|o| o.var_index != var as usize);
                     }
                 },
+                EntityCommand::CarResistance {
+                    var,
+                    resistance,
+                    on,
+                } => {
+                    use crate::cars::damage::car_flag;
+                    let bit = match resistance {
+                        crate::script::CarResistance::Bullet => car_flag::BULLETPROOF,
+                        crate::script::CarResistance::Rocket => car_flag::ROCKETPROOF,
+                        crate::script::CarResistance::Flame => car_flag::FLAMEPROOF,
+                    };
+                    if let Some(car) = self
+                        .parked_cars
+                        .iter_mut()
+                        .find(|c| c.var_index == var as usize)
+                    {
+                        if on {
+                            car.flags |= bit;
+                        } else {
+                            car.flags &= !bit;
+                        }
+                    }
+                }
                 EntityCommand::GiveCarWeapon {
                     var,
                     weapon,

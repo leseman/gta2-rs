@@ -133,8 +133,10 @@ const LEVEL_END_ARROW2: u16 = 441;
 /// `SCRCMD_CREATE_CHAR_2D` / `SCRCMD_CREATE_CHAR_3D`.
 const CREATE_CHAR_2D: u16 = 41;
 const CREATE_CHAR_3D: u16 = 42;
-/// `SCRCMD_CREATE_CAR_2D` .. `SCRCMD_CREATE_CAR_3D_STR`.
-const CREATE_CAR: [u16; 4] = [43, 44, 45, 46];
+/// `SCRCMD_CREATE_CAR_2D` .. `SCRCMD_CREATE_CAR_3D_STR`, and the gang
+/// cars `SCRCMD_CREATE_GANG_CAR1` .. `_4` (394-397), which the engine
+/// dispatches to the same `SCRCMD_CREATE_CAR` handler.
+const CREATE_CAR: [u16; 8] = [43, 44, 45, 46, 394, 395, 396, 397];
 /// `SCRCMD_CREATE_OBJ_2D` .. `SCRCMD_CREATE_OBJ_2D_STR`.
 const CREATE_OBJ: [u16; 6] = [47, 48, 49, 50, 51, 52];
 /// `SCRCMD_IS_CHAR_IN_CAR`.
@@ -194,6 +196,11 @@ const LOCATE_CHAR_BY_CAR: u16 = 147;
 const CHECK_OBJ_MODEL: u16 = 362;
 /// `SCRCMD_CHECK_SCORE` - the player's score is over the target.
 const CHECK_SCORE: u16 = 194;
+/// `SCRCMD_CAR_BULLETPROOF` / `_ROCKETPROOF` / `_FLAMEPROOF` - the car
+/// takes (or stops taking) that damage (`car_flag`).
+const CAR_BULLETPROOF: u16 = 311;
+const CAR_ROCKETPROOF: u16 = 312;
+const CAR_FLAMEPROOF: u16 = 313;
 
 /// The opcodes the engine itself steps over (`default: Next`): the
 /// structured control flow the SCR compiler lowers into
@@ -538,8 +545,9 @@ pub enum CharCommand {
 }
 
 /// One command the entity opcodes ask the world to apply
-/// (`DELETE_ITEM`, `GIVE_WEAPON` on a car): queued like the creations,
-/// the renderer applies them to its cars, peds and objects.
+/// (`DELETE_ITEM`, `GIVE_WEAPON` on a car, the car resistances): queued
+/// like the creations, the renderer applies them to its cars, peds and
+/// objects.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntityCommand {
     /// `DELETE_ITEM`: deallocate the entity of that kind at the
@@ -552,6 +560,24 @@ pub enum EntityCommand {
         weapon: u8,
         ammo_clips: u8,
     },
+    /// `CAR_BULLETPROOF`/`_ROCKETPROOF`/`_FLAMEPROOF`: the car takes
+    /// (`on`) or stops taking that damage.
+    CarResistance {
+        var: u16,
+        resistance: CarResistance,
+        on: bool,
+    },
+}
+
+/// The damage resistance a `CAR_*PROOF` opcode sets (`car_flag`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CarResistance {
+    /// `car_flag::Bulletproof`.
+    Bullet,
+    /// `car_flag::Rocketproof`.
+    Rocket,
+    /// `car_flag::Flameproof`.
+    Flame,
 }
 
 /// One script thread (`ScriptThread`, `ScriptThread.hpp:892-1177`).
@@ -1487,6 +1513,9 @@ impl ScriptManager {
             }
             CHECK_OBJ_MODEL => self.op_check_obj_model(t, off),
             CHECK_SCORE => self.op_check_score(t, off),
+            CAR_BULLETPROOF | CAR_ROCKETPROOF | CAR_FLAMEPROOF => {
+                self.op_car_resistance(t, off, hdr.kind)
+            }
             DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
                 self.op_display_message(t, off)
             }
@@ -2504,6 +2533,27 @@ impl ScriptManager {
     fn op_check_score(&mut self, t: usize, off: usize) {
         let target = self.s32_at(off, 0xC).unwrap_or(0);
         self.threads[t].cond_result = (self.player_score > target) as i32;
+        self.next(t);
+    }
+
+    /// `SCRCMD_CAR_WEAPON_KIND_PROOF` (`ScriptThread.cpp:5666-5710`):
+    /// the car at the variable (0x8) takes (`mStatus == 1` at 0xA) or
+    /// stops taking that damage.  The renderer sets or clears the
+    /// `car_flag` bit; the car damage already honours them.
+    fn op_car_resistance(&mut self, t: usize, off: usize, kind: u16) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let on = self.u8_at(off, 0xA).unwrap_or(0) == 1;
+        let resistance = match kind {
+            CAR_BULLETPROOF => CarResistance::Bullet,
+            CAR_ROCKETPROOF => CarResistance::Rocket,
+            _ => CarResistance::Flame,
+        };
+        self.pending_entity_commands
+            .push(EntityCommand::CarResistance {
+                var,
+                resistance,
+                on,
+            });
         self.next(t);
     }
 
@@ -4456,6 +4506,64 @@ mod tests {
         assert_eq!(vm.read_counter(105), 1);
         assert_eq!(vm.read_counter(106), 1, "the object's model matches");
         assert_eq!(vm.read_counter(107), 0);
+    }
+
+    /// `CREATE_GANG_CAR2` (395) spawns a car like `CREATE_CAR` (the
+    /// engine dispatches both to one handler), and the `CAR_*PROOF`
+    /// opcodes queue the resistance the renderer sets on the car flag.
+    #[test]
+    fn gang_car_and_resistance_commands_queue() {
+        let mut o = Vec::with_capacity(24);
+        o.extend_from_slice(&60u16.to_le_bytes()); // car variable @0x8
+        o.extend_from_slice(&0u16.to_le_bytes());
+        o.extend_from_slice(&fix(30.0));
+        o.extend_from_slice(&fix(40.0));
+        o.extend_from_slice(&fix(2.0));
+        o.extend_from_slice(&180u16.to_le_bytes()); // rotation @0x18
+        o.extend_from_slice(&(-1i16).to_le_bytes()); // remap @0x1A
+        o.extend_from_slice(&37i16.to_le_bytes()); // car id @0x1C
+        o.extend_from_slice(&(-1i16).to_le_bytes()); // trailer @0x1E
+        let mut b = Builder::new();
+        b.command(1, 395, 2, &o); // CREATE_GANG_CAR2
+        let mut on = vec![0u8; 4];
+        on[0..2].copy_from_slice(&60u16.to_le_bytes());
+        on[2] = 1; // status 1: take the damage
+        b.command(2, CAR_BULLETPROOF, 3, &on);
+        let mut off = vec![0u8; 4];
+        off[0..2].copy_from_slice(&60u16.to_le_bytes());
+        off[2] = 0; // status 0: stop taking it
+        b.command(3, CAR_FLAMEPROOF, 4, &off);
+        b.command(4, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_creations(),
+            vec![Creation::Car {
+                var: 60,
+                model: 37,
+                x: 30.0,
+                y: 40.0,
+                z: 2.0,
+                rotation_deg: 180.0,
+                remap: 255,
+                trailer_id: -1,
+            }]
+        );
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![
+                EntityCommand::CarResistance {
+                    var: 60,
+                    resistance: CarResistance::Bullet,
+                    on: true,
+                },
+                EntityCommand::CarResistance {
+                    var: 60,
+                    resistance: CarResistance::Flame,
+                    on: false,
+                },
+            ]
+        );
     }
 
     /// `CHECK_SCORE` (194) is true when the player's synced score is
