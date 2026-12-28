@@ -218,6 +218,8 @@ const ADD_MULTIPLIER: u16 = 282;
 /// car's no-collision-damage flag.
 const SET_NO_COLLIDE: u16 = 173;
 const CLEAR_NO_COLLIDE: u16 = 174;
+/// `SCRCMD_SET_MODEL_WANTED` - the wanted car model (`none` for -1).
+const SET_MODEL_WANTED: u16 = 442;
 /// `SCRCMD_PED_GRAPHIC` - set the ped's graphic type and remap palette.
 const PED_GRAPHIC: u16 = 364;
 /// The zone types the zone checks read (`gmp_zone_type`): navigation,
@@ -826,6 +828,10 @@ pub struct ScriptManager {
     /// failure brief picks `get_uint8(5)`.  A fixed-seed LCG is enough -
     /// the engine's stream is not part of the save.
     rng_state: u32,
+    /// The wanted car model (`SET_MODEL_WANTED`): the model the script
+    /// wants the player to use (`none` for none).  Stored but not yet
+    /// acted on by the rebuild (documented simplification).
+    wanted_car_model: Option<u16>,
 }
 
 impl ScriptManager {
@@ -871,6 +877,7 @@ impl ScriptManager {
             skipped_opcodes: HashSet::new(),
             pending_voices: Vec::new(),
             rng_state: 1,
+            wanted_car_model: None,
         }
     }
 
@@ -1615,6 +1622,7 @@ impl ScriptManager {
             ADD_SCORE2 => self.op_add_score2(t, off),
             CLEAR_WANTED_LEVEL => self.op_clear_wanted(t, off),
             ADD_MULTIPLIER => self.op_add_score_multiplier(t, off),
+            SET_MODEL_WANTED => self.op_set_model_wanted(t, off),
             SET_CHAR_RESPECT => self.op_set_char_respect(t, off),
             CHANGE_RESPECT => self.op_change_respect(t, off, false),
             CHANGE_GANG_RESP => self.op_change_respect(t, off, true),
@@ -2466,6 +2474,19 @@ impl ScriptManager {
         let var = self.u16_at(off, 0x8).unwrap_or(0);
         self.pending_char_commands
             .push(CharCommand::ClearWanted { var });
+        self.next(t);
+    }
+
+    /// `Handle_SET_MODEL_WANTED` (`ScriptThread.cpp:6853-6859`): set the
+    /// wanted car model (`mSigned2` at 0xA), or `none` when -1.  Stored on
+    /// the VM but not yet acted on (documented simplification).
+    fn op_set_model_wanted(&mut self, t: usize, off: usize) {
+        let model = self.i16_at(off, 0xA).unwrap_or(0);
+        self.wanted_car_model = if model == -1 {
+            None
+        } else {
+            Some(model as u16)
+        };
         self.next(t);
     }
 
@@ -4936,6 +4957,28 @@ mod tests {
             vm.take_char_commands(),
             vec![CharCommand::AddScoreMultiplier { var: 50, amount: 5 }]
         );
+    }
+
+    /// `SET_MODEL_WANTED` (442) sets the wanted car model (`none` for -1).
+    #[test]
+    fn set_model_wanted_queues() {
+        let mut b = Builder::new();
+        // model 37 @0xA.
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&50u16.to_le_bytes()); // char variable @0x8
+        o.extend_from_slice(&37i16.to_le_bytes()); // model @0xA
+        b.command(1, SET_MODEL_WANTED, 2, &o);
+        // model -1 clears it @0xA.
+        let mut o2 = Vec::with_capacity(4);
+        o2.extend_from_slice(&50u16.to_le_bytes());
+        o2.extend_from_slice(&(-1i16).to_le_bytes());
+        b.command(2, SET_MODEL_WANTED, 3, &o2);
+        b.command(3, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 1);
+        assert_eq!(vm.wanted_car_model, Some(37));
+        run(&mut vm, 1, 10);
+        assert_eq!(vm.wanted_car_model, None);
     }
 
     /// `SET_NO_COLLIDE` (173) / `CLEAR_NO_COLLIDE` (174) set/clear the
