@@ -1224,6 +1224,25 @@ fn the_entity_commands_apply() {
         "the bulletproof flag is cleared again"
     );
 
+    // CHANGE_CAR_LOCK locks the car (locked_1 blocks entering) and
+    // unlocks it again (unlocked_3).
+    renderer.apply_entity_commands(vec![EntityCommand::ChangeCarLock {
+        var: 60,
+        lock_type: 1,
+    }]);
+    assert!(
+        !renderer.parked_cars[0].enterable,
+        "the locked car cannot be entered"
+    );
+    renderer.apply_entity_commands(vec![EntityCommand::ChangeCarLock {
+        var: 60,
+        lock_type: 3,
+    }]);
+    assert!(
+        renderer.parked_cars[0].enterable,
+        "the unlocked car can be entered"
+    );
+
     // DELETE_ITEM takes each entity out of its pool.
     renderer.apply_entity_commands(vec![
         EntityCommand::Delete {

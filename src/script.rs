@@ -214,6 +214,8 @@ const ZONE_LOCAL_NAVIGATION: u8 = 15;
 const CAR_BULLETPROOF: u16 = 311;
 const CAR_ROCKETPROOF: u16 = 312;
 const CAR_FLAMEPROOF: u16 = 313;
+/// `SCRCMD_CHANGE_CAR_LOCK` - lock or unlock the car's doors.
+const CHANGE_CAR_LOCK: u16 = 278;
 
 /// The opcodes the engine itself steps over (`default: Next`): the
 /// structured control flow the SCR compiler lowers into
@@ -607,6 +609,8 @@ pub enum EntityCommand {
         resistance: CarResistance,
         on: bool,
     },
+    /// `CHANGE_CAR_LOCK`: lock or unlock the car's doors (`Car_Door_Lock`).
+    ChangeCarLock { var: u16, lock_type: i16 },
 }
 
 /// The damage resistance a `CAR_*PROOF` opcode sets (`car_flag`).
@@ -1594,6 +1598,7 @@ impl ScriptManager {
             CAR_BULLETPROOF | CAR_ROCKETPROOF | CAR_FLAMEPROOF => {
                 self.op_car_resistance(t, off, hdr.kind)
             }
+            CHANGE_CAR_LOCK => self.op_change_car_lock(t, off),
             DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
                 self.op_display_message(t, off)
             }
@@ -2632,6 +2637,22 @@ impl ScriptManager {
                 resistance,
                 on,
             });
+        self.next(t);
+    }
+
+    /// `Handle_CHANGE_CAR_LOCK` (`ScriptThread.cpp:5118-5164`): lock or
+    /// unlock the car's doors.  The engine sets `Car_Door_Lock` (guarding
+    /// the permanently locked car); the rebuild maps the lock to the
+    /// car's enterability - the locked, permanently locked and
+    /// player-lockout types block entering, the thief-lockout and
+    /// unlocked types allow it, and `no_lock` (0) changes nothing.  The
+    /// thief-vs-player distinction and the permanent guard are not
+    /// modelled (the rebuild has no separate thief lockout).
+    fn op_change_car_lock(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let lock_type = self.i16_at(off, 0xA).unwrap_or(0);
+        self.pending_entity_commands
+            .push(EntityCommand::ChangeCarLock { var, lock_type });
         self.next(t);
     }
 
@@ -4697,6 +4718,26 @@ mod tests {
                     on: false,
                 },
             ]
+        );
+    }
+
+    /// `CHANGE_CAR_LOCK` (278) queues the lock type for the renderer.
+    #[test]
+    fn change_car_lock_queues() {
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&60u16.to_le_bytes()); // car variable @0x8
+        o.extend_from_slice(&1i16.to_le_bytes()); // lock_type 1 (locked) @0xA
+        let mut b = Builder::new();
+        b.command(1, CHANGE_CAR_LOCK, 2, &o);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![EntityCommand::ChangeCarLock {
+                var: 60,
+                lock_type: 1
+            }]
         );
     }
 

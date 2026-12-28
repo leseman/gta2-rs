@@ -457,6 +457,24 @@ impl MapRenderer {
                         self.script_objects.retain(|o| o.var_index != var as usize);
                     }
                 },
+                EntityCommand::ChangeCarLock { var, lock_type } => {
+                    // Car_Door_Lock: the locked (1), permanently locked
+                    // (4) and player-lockout (5) types block entering;
+                    // the thief-lockout (2) and unlocked (3) types allow
+                    // it; no_lock (0) and the unknown types change
+                    // nothing (the engine's default).
+                    let locked = matches!(lock_type, 1 | 4 | 5);
+                    let unlocks = matches!(lock_type, 2 | 3);
+                    if locked || unlocks {
+                        if let Some(car) = self
+                            .parked_cars
+                            .iter_mut()
+                            .find(|c| c.var_index == var as usize)
+                        {
+                            car.enterable = !locked;
+                        }
+                    }
+                }
                 EntityCommand::CarResistance {
                     var,
                     resistance,
