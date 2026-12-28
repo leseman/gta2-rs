@@ -254,21 +254,22 @@ impl GameApp {
             "LIGHTING".to_string(),
             "BRIGHTNESS".to_string(),
             "FIELD OF VIEW".to_string(),
-            "4.0x".to_string(),
+            "TEXT SPEED".to_string(),
             "RESTORE DEFAULTS".to_string(),
             "BACK".to_string(),
         ];
         // Title, the lighting selector, the brightness label and readout,
-        // the field-of-view label and readout, restore and back.
+        // the field-of-view label and readout, the text speed label and
+        // readout, restore and back.
         let scale = self.menu_font_scale(ui, &labels, 8, 84.0);
 
         ui.add_space(MENU_TOP_SPACE);
         self.draw_centered_label(ui, "DISPLAY SETUP", false, true, scale);
         ui.add_space(MENU_TITLE_SPACE);
 
-        // Five rows: Lighting selector (0), Brightness (1), Field of view
-        // (2), Restore defaults (3), Back (4).
-        let n_rows = 5;
+        // Six rows: Lighting selector (0), Brightness (1), Field of view
+        // (2), Text speed (3), Restore defaults (4), Back (5).
+        let n_rows = 6;
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
             self.menu_selected = if self.menu_selected == 0 {
                 n_rows - 1
@@ -438,42 +439,99 @@ impl GameApp {
             self.menu_selected = 2;
         }
 
-        // Row 3: Restore defaults.
+        // Row 3: Text speed slider (1 slow … 5 fast, default 3).
+        let text_speed_selected = self.menu_selected == 3;
+        self.draw_centered_label(ui, "TEXT SPEED", text_speed_selected, true, scale);
+        ui.add_space(4.0);
+
+        let mut hovered = false;
+        let mut dragged = false;
+        {
+            let visuals = ui.visuals_mut();
+            visuals.selection.bg_fill = egui::Color32::RED;
+            visuals.widgets.hovered.bg_fill = egui::Color32::RED;
+            visuals.widgets.active.bg_fill = egui::Color32::from_rgb(255, 96, 96);
+            visuals.widgets.hovered.fg_stroke.color = egui::Color32::WHITE;
+            visuals.widgets.active.fg_stroke.color = egui::Color32::WHITE;
+
+            let mut value = self.settings.text_speed.clamp(1, 5);
+            let response = ui.add_sized(
+                egui::vec2(320.0, 18.0),
+                egui::Slider::new(&mut value, 1..=5).show_value(false),
+            );
+            if response.changed() {
+                self.settings.text_speed = value;
+                self.apply_text_speed();
+            }
+            hovered = response.hovered();
+            dragged = response.dragged();
+        }
+        ui.add_space(2.0);
+        let speed_text = format!("{}", self.settings.text_speed);
+        self.draw_centered_label(ui, &speed_text, text_speed_selected, true, scale);
+
+        // Arrow keys for text speed when row 3 is selected.
+        if !dragged && self.menu_selected == 3 {
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+                self.settings.text_speed = self.settings.text_speed.saturating_sub(1);
+                self.apply_text_speed();
+                self.save_settings();
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                self.settings.text_speed = (self.settings.text_speed + 1).min(5);
+                self.apply_text_speed();
+                self.save_settings();
+            }
+        }
+
+        // Restore the default text speed when row 3 is selected.
+        if self.menu_selected == 3 && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.settings.text_speed = 3;
+            self.apply_text_speed();
+            self.save_settings();
+        }
+        if hovered {
+            self.menu_selected = 3;
+        }
+
+        // Row 4: Restore defaults.
         let mut restore = {
             let response = self.draw_centered_label(
                 ui,
                 "RESTORE DEFAULTS",
-                self.menu_selected == 3,
+                self.menu_selected == 4,
                 true,
                 scale,
             );
             if response.hovered() {
-                self.menu_selected = 3;
+                self.menu_selected = 4;
             }
             response.clicked()
         };
-        if self.menu_selected == 3 {
+        if self.menu_selected == 4 {
             restore |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
         if restore {
             self.settings.lighting_mode = LightingMode::TimeBased;
             self.settings.gamma = 10;
             self.settings.field_of_view = 25;
+            self.settings.text_speed = 3;
             self.apply_lighting_mode();
             self.apply_field_of_view();
+            self.apply_text_speed();
             self.save_settings();
             self.play_sfx_id(SfxId::MenuSelect);
             self.status = "Display settings restored to defaults".into();
             self.menu_selected = 0; // Reset cursor
         }
 
-        // Row 4: Back.
+        // Row 5: Back.
         ui.add_space(28.0);
         let mut back = {
             let response =
-                self.draw_centered_label(ui, "BACK", self.menu_selected == 4, true, scale);
+                self.draw_centered_label(ui, "BACK", self.menu_selected == 5, true, scale);
             if response.hovered() {
-                self.menu_selected = 4;
+                self.menu_selected = 5;
             }
             response.clicked()
         };

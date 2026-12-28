@@ -44,7 +44,7 @@ pub(in crate::renderer) use crate::sty::{StyFile, StySprite, StyTile};
 pub(in crate::renderer) use crate::sty_font::StyFont;
 pub(in crate::renderer) use crate::tile_anim::TileAnimations;
 pub(in crate::renderer) use eframe::egui;
-pub(in crate::renderer) use std::collections::HashMap;
+pub(in crate::renderer) use std::collections::{HashMap, VecDeque};
 pub(in crate::renderer) use std::sync::Arc;
 
 mod arrows;
@@ -727,11 +727,12 @@ pub struct MapRenderer {
     /// ShowPickupText`): the game resolves it in the GXT file and hands
     /// the string back with [`MapRenderer::show_pickup_text`].
     pub(in crate::renderer) pending_pickup_text: Option<String>,
-    /// The brief of this tick (`Hud_Brief::SetHudBriefWithCost`): its GXT
-    /// key and its cost parameter (-1 for a brief without a cost).  The
-    /// game resolves it in the GXT file, puts the cost in the text and
-    /// shows it through the pickup text channel of the rebuild.
-    pub(in crate::renderer) pending_brief_text: Option<(String, i32)>,
+    /// The briefs queued this tick (`Hud_Brief::SetHudBriefWithCost`): their
+    /// GXT keys and cost parameters (-1 for a brief without a cost).  A
+    /// queue instead of a single slot so briefs don't overwrite each other;
+    /// the next brief is shown only after the current one's show time plus
+    /// a gap has elapsed.
+    pub(in crate::renderer) pending_brief_text: VecDeque<(String, i32)>,
     /// The pickup text shown at the top centre of the screen
     /// (`Hud_PickupText::mStr`), and how many logic ticks it stays
     /// (`mTimer`, 90 ticks in the engine).
@@ -740,9 +741,16 @@ pub struct MapRenderer {
     /// The brief shown at the bottom of the screen (`Hud_Brief::DrawBrief`):
     /// the resolved text and how many logic ticks it stays.  The engine
     /// times a brief by its length (`mNumChars * mTextSpeed`); the rebuild
-    /// keeps every brief for [`BRIEF_TEXT_TICKS`] ticks.
+    /// scales `BRIEF_TEXT_TICKS` by `text_speed`.
     pub(in crate::renderer) brief_text: String,
     pub(in crate::renderer) brief_timer: u8,
+    /// The gap in logic ticks between two consecutive briefs.  Counts down
+    /// in `tick_brief_text`; a new brief can only start when both
+    /// `brief_timer` and `brief_gap_timer` are zero.
+    pub(in crate::renderer) brief_gap_timer: u8,
+    /// Text speed from Options > Display (1 slow … 5 fast, default 3).
+    /// Scales how long a brief stays on screen.
+    pub text_speed: u32,
     /// The global cooldown of the ped voices 2 and 3
     /// (`sound_obj::Cooldown`).
     pub(in crate::renderer) voice_cooldown_global: u8,
@@ -875,11 +883,13 @@ impl MapRenderer {
             pending_vocal: None,
             pending_pickup_vocal: None,
             pending_pickup_text: None,
-            pending_brief_text: None,
+            pending_brief_text: VecDeque::new(),
             pickup_text: String::new(),
             pickup_text_timer: 0,
             brief_text: String::new(),
             brief_timer: 0,
+            brief_gap_timer: 0,
+            text_speed: 3,
             voice_cooldown_global: 0,
             voice_cooldown_1: 0,
             voice_cooldown_17: 0,
@@ -3256,11 +3266,13 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         pending_vocal: None,
         pending_pickup_vocal: None,
         pending_pickup_text: None,
-        pending_brief_text: None,
+        pending_brief_text: VecDeque::new(),
         pickup_text: String::new(),
         pickup_text_timer: 0,
         brief_text: String::new(),
         brief_timer: 0,
+        brief_gap_timer: 0,
+        text_speed: 3,
         voice_cooldown_global: 0,
         voice_cooldown_1: 0,
         voice_cooldown_17: 0,

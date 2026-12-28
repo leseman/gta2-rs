@@ -133,6 +133,11 @@ pub(super) struct Settings {
     /// tenths: 10 is the classic 640-wide framing (no zoom-out), 25 (the
     /// default) is 2.5x the city, up to 40.  See `camera::adaptive_zoom`.
     pub(super) field_of_view: u32,
+    /// `[video] text_speed` — how long a brief stays on screen, 1 (slow)
+    /// through 5 (fast), default 3.  A brief's show time is
+    /// `BRIEF_TEXT_TICKS * 3 / text_speed`, with a short gap between
+    /// briefs so they don't overwrite each other.
+    pub(super) text_speed: u32,
     pub(super) max_frame_rate: bool,
     pub(super) start_mode: bool,
     pub(super) do_play_movie: bool,
@@ -637,6 +642,7 @@ impl Settings {
             lighting_mode,
             gamma: get_u32("gamma", 10),
             field_of_view: get_u32("field_of_view", 25).clamp(10, 40),
+            text_speed: get_u32("text_speed", 3).clamp(1, 5),
             max_frame_rate: get_bool("max_frame_rate", true),
             start_mode: get_bool("start_mode", true),
             do_play_movie: get_bool("do_play_movie", true),
@@ -700,6 +706,7 @@ impl Settings {
         wl!("lighting_mode = \"{}\"", self.lighting_mode.key());
         wl!("gamma = {}", self.gamma);
         wl!("field_of_view = {}", self.field_of_view);
+        wl!("text_speed = {}", self.text_speed);
         wl!("max_frame_rate = {}", self.max_frame_rate);
         wl!("start_mode = {}", self.start_mode);
         wl!("do_play_movie = {}", self.do_play_movie);

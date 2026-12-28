@@ -781,6 +781,14 @@ impl GameApp {
         }
     }
 
+    /// Apply the current text speed setting to the renderer: how long a
+    /// brief stays on screen (1 slow … 5 fast).
+    pub(super) fn apply_text_speed(&mut self) {
+        if let Some(renderer) = self.map_renderer.as_mut() {
+            renderer.text_speed = self.settings.text_speed;
+        }
+    }
+
     /// Check whether the manager signaled a settings reload (SIGUSR1) and, if
     /// so, re-read the settings file and GXT. Returns true if reloaded.
     pub(super) fn maybe_reload_settings(&mut self) -> bool {

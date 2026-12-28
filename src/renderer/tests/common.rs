@@ -12,7 +12,7 @@ use crate::renderer::traffic::arrows::{
 use crate::renderer::traffic::spawn::TRAFFIC_SPAWN_DISTANCE;
 use crate::renderer::traffic::{CarKind, ParkedCarSprite, TrafficModels};
 use crate::renderer::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 pub(super) fn point_in_triangle(
     p: egui::Pos2,
@@ -620,11 +620,13 @@ pub(super) fn bare_renderer() -> MapRenderer {
         pending_vocal: None,
         pending_pickup_vocal: None,
         pending_pickup_text: None,
-        pending_brief_text: None,
+        pending_brief_text: VecDeque::new(),
         pickup_text: String::new(),
         pickup_text_timer: 0,
         brief_text: String::new(),
         brief_timer: 0,
+        brief_gap_timer: 0,
+        text_speed: 3,
         voice_cooldown_global: 0,
         voice_cooldown_1: 0,
         voice_cooldown_17: 0,

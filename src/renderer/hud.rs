@@ -67,6 +67,9 @@ pub(super) const PICKUP_TEXT_TICKS: u8 = 90;
 /// brief by its length (`mNumChars * mTextSpeed` in
 /// `Hud_Brief::StartCurrentBrief`); the rebuild keeps it simple.
 pub(super) const BRIEF_TEXT_TICKS: u8 = 150;
+/// How many logic ticks pass between two consecutive briefs, so they don't
+/// follow each other immediately.
+pub(super) const BRIEF_GAP_TICKS: u8 = 30;
 
 /// The places of the parts of the HUD.
 ///
@@ -146,16 +149,22 @@ impl MapRenderer {
     /// SetHudBriefWithCost_5D3F10`): the GXT key of the text and its cost
     /// parameter (-1 for a brief without a cost).  The game resolves the
     /// key, puts the cost in the `%d` of the text and shows it through
-    /// [`Self::show_pickup_text`] - the rebuild has no brief queue of its
-    /// own, so a brief overwrites a pickup name shown in the same tick
-    /// and is overwritten by the next one.
+    /// [`Self::show_pickup_text`].  Briefs are queued in a VecDeque so they
+    /// don't overwrite each other; the next brief starts after the current
+    /// one's show time plus [`BRIEF_GAP_TICKS`] has elapsed.
     pub(in crate::renderer) fn queue_brief_text(&mut self, key: &str, cost: i32) {
-        self.pending_brief_text = Some((key.to_string(), cost));
+        self.pending_brief_text.push_back((key.to_string(), cost));
     }
 
-    /// The brief queued this tick, consumed once.
+    /// The next brief from the queue, if the current one is done and the
+    /// gap between briefs has elapsed.  Returns None while a brief is still
+    /// showing or during the gap, so briefs are shown one at a time with a
+    /// pause between them.
     pub fn take_brief_text(&mut self) -> Option<(String, i32)> {
-        self.pending_brief_text.take()
+        if self.brief_timer > 0 || self.brief_gap_timer > 0 {
+            return None;
+        }
+        self.pending_brief_text.pop_front()
     }
 
     /// Show the name of a collected pickup for [`PICKUP_TEXT_TICKS`]
@@ -173,17 +182,25 @@ impl MapRenderer {
 
     /// Show a brief at the bottom of the screen (`Hud_Brief::
     /// SetHudBriefWithCost` resolved by the game, then
-    /// `Hud_Brief::DrawBrief`): the resolved text for
-    /// [`BRIEF_TEXT_TICKS`] logic ticks.  The face the engine draws at
-    /// the left of a brief is skipped.
+    /// `Hud_Brief::DrawBrief`): the resolved text.  The show time scales
+    /// with `text_speed` (1 slow … 5 fast, default 3 = `BRIEF_TEXT_TICKS`);
+    /// a gap follows before the next brief can start.  The face the engine
+    /// draws at the left of a brief is skipped.
     pub fn show_brief_text(&mut self, text: &str) {
         self.brief_text = text.to_string();
-        self.brief_timer = BRIEF_TEXT_TICKS;
+        // Show time: BRIEF_TEXT_TICKS * 3 / text_speed, so text_speed 3
+        // (the default) shows a brief for BRIEF_TEXT_TICKS ticks.  Slower
+        // speeds show it longer, faster speeds shorter.  Clamped so a brief
+        // never flashes away instantly or stays forever.
+        let ticks = (BRIEF_TEXT_TICKS as u32 * 3 / self.text_speed).clamp(30, BRIEF_TEXT_TICKS as u32 * 2) as u8;
+        self.brief_timer = ticks;
+        self.brief_gap_timer = BRIEF_GAP_TICKS;
     }
 
     /// Count the brief down one logic tick.
     pub(in crate::renderer) fn tick_brief_text(&mut self) {
         self.brief_timer = self.brief_timer.saturating_sub(1);
+        self.brief_gap_timer = self.brief_gap_timer.saturating_sub(1);
     }
 
     /// The style of a piece of HUD text.
