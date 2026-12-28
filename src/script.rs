@@ -210,6 +210,8 @@ const IS_CHAR_STUNNED: u16 = 125;
 /// reads `mBf21C.bBusted`; the rebuild has no separate arrest state for
 /// script peds, so it is mapped to the char being dead (incapacitated).
 const IS_CHAR_ARRESTED: u16 = 355;
+/// `SCRCMD_ADD_MULTIPLIER` - add to the player's score multiplier.
+const ADD_MULTIPLIER: u16 = 282;
 /// `SCRCMD_PED_GRAPHIC` - set the ped's graphic type and remap palette.
 const PED_GRAPHIC: u16 = 364;
 /// The zone types the zone checks read (`gmp_zone_type`): navigation,
@@ -551,6 +553,11 @@ pub enum CharCommand {
     },
     /// `ADD_SCORE1`/`ADD_SCORE2`: add to the player's score.
     AddScore {
+        var: u16,
+        amount: i32,
+    },
+    /// `ADD_MULTIPLIER`: add to the player's score multiplier.
+    AddScoreMultiplier {
         var: u16,
         amount: i32,
     },
@@ -1596,6 +1603,7 @@ impl ScriptManager {
             ADD_SCORE1 => self.op_add_score1(t, off),
             ADD_SCORE2 => self.op_add_score2(t, off),
             CLEAR_WANTED_LEVEL => self.op_clear_wanted(t, off),
+            ADD_MULTIPLIER => self.op_add_score_multiplier(t, off),
             SET_CHAR_RESPECT => self.op_set_char_respect(t, off),
             CHANGE_RESPECT => self.op_change_respect(t, off, false),
             CHANGE_GANG_RESP => self.op_change_respect(t, off, true),
@@ -2423,6 +2431,17 @@ impl ScriptManager {
         let amount = self.read_counter(counter);
         self.pending_char_commands
             .push(CharCommand::AddScore { var, amount });
+        self.next(t);
+    }
+
+    /// `Handle_ADD_MULTIPLIER` (`ScriptThread.cpp:5237-5244`): add the
+    /// command's amount (`mCounterIdx` @0x8) to the player's score
+    /// multiplier.  The char var @0x8 must be the player.
+    fn op_add_score_multiplier(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let amount = self.u16_at(off, 0xA).unwrap_or(0) as i32;
+        self.pending_char_commands
+            .push(CharCommand::AddScoreMultiplier { var, amount });
         self.next(t);
     }
 
@@ -4834,6 +4853,24 @@ mod tests {
         };
         assert_eq!(run_with(true), (0, 222), "a dead char counts as arrested");
         assert_eq!(run_with(false), (111, 0), "a healthy char is not arrested");
+    }
+
+    /// `ADD_MULTIPLIER` (282) queues AddScoreMultiplier for the renderer.
+    #[test]
+    fn add_score_multiplier_queues() {
+        // SCR_TWO_PARAMS: mUnsigned1 = char var @0x8, amount @0xA.
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&50u16.to_le_bytes()); // player variable @0x8
+        o.extend_from_slice(&5i16.to_le_bytes()); // amount @0xA
+        let mut b = Builder::new();
+        b.command(1, ADD_MULTIPLIER, 2, &o);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_char_commands(),
+            vec![CharCommand::AddScoreMultiplier { var: 50, amount: 5 }]
+        );
     }
 
     /// `PED_GRAPHIC` (364) queues SetPedGraphic for the renderer.

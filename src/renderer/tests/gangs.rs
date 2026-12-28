@@ -1301,3 +1301,32 @@ fn ped_graphic_applies() {
     assert_eq!(ped.graphic, PED_GRAPHIC_CIVILIAN);
     assert_eq!(ped.remap, 9);
 }
+
+/// `ADD_MULTIPLIER` adds to the player's score multiplier, applied only
+/// for the player's variable.
+#[test]
+fn add_score_multiplier_applies() {
+    use crate::script::CharCommand;
+    let mut renderer = test_renderer_with_sty();
+    renderer.player_var_index = 50;
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.player_mut().unwrap().score_multiplier = 1;
+
+    renderer.apply_char_commands(vec![CharCommand::AddScoreMultiplier { var: 50, amount: 3 }]);
+    assert_eq!(
+        renderer.player().unwrap().score_multiplier,
+        4,
+        "the multiplier was added"
+    );
+
+    // A non-player variable is ignored.
+    renderer.apply_char_commands(vec![CharCommand::AddScoreMultiplier {
+        var: 51,
+        amount: 10,
+    }]);
+    assert_eq!(
+        renderer.player().unwrap().score_multiplier,
+        4,
+        "a non-player variable is ignored"
+    );
+}

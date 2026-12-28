@@ -286,6 +286,10 @@ pub struct Player {
     pub armour: u32,
     /// The player's money (`Player::AddScore_41DC40`).
     pub score: u32,
+    /// The score multiplier (`ADD_MULTIPLIER`).  Score gained is multiplied
+    /// by this; the rebuild stores it but does not yet apply it to scoring
+    /// (documented simplification).
+    pub score_multiplier: u32,
     /// The power-ups the player has collected.
     ///
     /// The death takes them all away (the notes §28.9).
@@ -472,6 +476,7 @@ impl Player {
             armour: 0,
             steps_taken: 0,
             score: 0,
+            score_multiplier: 1,
             powerups: PowerUps::new(),
             respawn_invulnerability: 0.0,
             weapons: crate::weapons::PlayerWeapons::new(),

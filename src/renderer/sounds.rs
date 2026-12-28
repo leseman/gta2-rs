@@ -381,6 +381,14 @@ impl MapRenderer {
                         }
                     }
                 }
+                CharCommand::AddScoreMultiplier { var, amount } => {
+                    if var as usize == self.player_var_index {
+                        if let Some(player) = self.player.as_mut() {
+                            player.score_multiplier =
+                                player.score_multiplier.saturating_add(amount as u32);
+                        }
+                    }
+                }
                 CharCommand::ClearWanted { var } => {
                     if var as usize == self.player_var_index {
                         self.wanted_points = 0;
