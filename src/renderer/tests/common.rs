@@ -578,6 +578,8 @@ pub(super) fn bare_renderer() -> MapRenderer {
         map_objects: Vec::new(),
         script_objects: Vec::new(),
         parked_cars: Vec::new(),
+        script_manager: None,
+        pending_phone_rings: Vec::new(),
         skid_marks: crate::renderer::skid::SkidMarks::new(),
         destroyed_cars: Vec::new(),
         weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
@@ -1208,6 +1210,7 @@ pub(super) fn test_ped_sprite_set(width: u16, height: u16) -> PedSpriteSet {
 /// An object the level script places, for the pickup tests.
 pub(super) fn test_script_object(model: u16, x: f32, y: f32) -> ScriptObjectSprite {
     ScriptObjectSprite {
+        var_index: usize::MAX,
         model,
         x,
         y,

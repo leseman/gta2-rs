@@ -2405,7 +2405,60 @@ pub fn code_object(model: u16) -> Option<CodeObject> {
         }
         base_sprite += template.sprites as u16;
     }
-    None
+    // A phone cloned from a blue phone (`CloneDefinition`,
+    // `ObjectDefinitions.cpp:967-1060`): the clone shares the sprites of
+    // its source with a remap, so its definition is the source's with its
+    // own model, impact and next definitions.
+    let (source, _remap, impact, next) = phone_clone(model)?;
+    let mut source_object = code_object(source)?;
+    source_object.template.model = model;
+    source_object.template.impact = impact;
+    source_object.template.next = next;
+    if model == 174 {
+        // The dead phone (`dead_phone_174`): touched by nobody.
+        source_object.template.touch = 0;
+    }
+    Some(source_object)
+}
+
+/// A phone model cloned from a blue phone: `(source model, remap, impact,
+/// next)` (`ObjectDefinitions.cpp:967-1060` - `CloneDefinition` with
+/// `SetRemap`).
+///
+/// The ringing and not-ringing phones of the other colours clone the blue
+/// ringing (164) and not-ringing (163) phones with remap 1 (red) and 2
+/// (yellow); the green phones clone them with remap 0.  The answered and
+/// after-answer phones clone the blue answered variants (which clone the
+/// not-ringing blue phone).  The dead phone (174) clones the blue
+/// not-ringing phone.  The blue phones themselves are table entries
+/// (163, 164) and have no clone.
+fn phone_clone(model: u16) -> Option<(u16, Option<u8>, u16, u16)> {
+    Some(match model {
+        174 => (163, None, 164, 164),
+        176 => (163, Some(1), 177, 177),
+        177 => (164, Some(1), 187, 187),
+        178 => (163, Some(2), 179, 179),
+        179 => (164, Some(2), 189, 189),
+        180 => (163, Some(0), 181, 181),
+        181 => (164, Some(0), 191, 191),
+        184 => (163, None, 185, 164),
+        185 => (163, None, 184, 184),
+        186 => (163, Some(1), 187, 177),
+        187 => (163, Some(1), 186, 186),
+        188 => (163, Some(2), 189, 179),
+        189 => (163, Some(2), 188, 188),
+        190 => (163, Some(0), 191, 181),
+        191 => (163, Some(0), 190, 190),
+        _ => return None,
+    })
+}
+
+/// The remap a code object is drawn with (`ObjectDefinition::mRemap`):
+/// `Some(remap)` for a phone cloned with `SetRemap` (the code-object
+/// remap palettes), `None` for the own palette (the table entries, whose
+/// `mRemap` stands at the 9999 sentinel of `ObjectDefinitions.cpp:449`).
+pub fn code_object_remap(model: u16) -> Option<u8> {
+    phone_clone(model).and_then(|(_, remap, _, _)| remap)
 }
 
 /// The model whose sprites a bullet uses.

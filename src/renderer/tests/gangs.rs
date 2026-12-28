@@ -591,3 +591,77 @@ fn hijacking_a_gang_car_steps_out_a_member_of_the_gang() {
     assert_eq!(ped.weapon, expected_weapon, "the weapon of the gang");
     assert_eq!(ped.kind, PedKind::RobbedDriver, "the driver flees");
 }
+
+/// The player walking into a ringing gang phone answers it: the phone
+/// morphs to its answered variant and its thread spawns
+/// (`Char::PhoneTouched` -> `ScriptManager::AnswerPhone` ->
+/// `THREAD_DECLARE4` spawns the mission thread, which reaches the gang
+/// phone's `PHONE_TEMPLATE`).
+#[test]
+fn walking_into_a_ringing_phone_answers_it() {
+    let scr_data = std::fs::read(crate::test_data::data_file("wil.scr")).unwrap();
+    let gmp_data = std::fs::read(crate::test_data::data_file("wil.gmp")).unwrap();
+    let scr = crate::scr::ScrFile::parse(&scr_data).expect("wil.scr parses");
+    let map = crate::map::parse_gmp(&gmp_data).expect("wil.gmp parses");
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_script_objects(&scr.objects(), &map);
+    // A phone of the level, placed not-ringing (blue 163, red 176, yellow
+    // 178, green 180); its trigger morphs it to ringing at level start.
+    let phone = renderer
+        .script_objects
+        .iter()
+        .find(|o| matches!(o.model, 163 | 176 | 178 | 180))
+        .expect("wil has a phone");
+    let (px, py, pz) = (phone.x, phone.y, phone.z);
+    let var_index = phone.var_index;
+    let ringing_model = phone.model;
+    renderer.set_player(px, py, pz, 0.0, jumping_player_sprites(), None);
+    // The VM over wil, with its mission scripts preloaded (as the game
+    // loads them), started at the level thread.
+    let mut vm = crate::script::ScriptManager::from_scr(&scr);
+    for entry in scr
+        .string_entries()
+        .iter()
+        .filter(|e| e.kind == crate::scr::STRING_KIND_MISSION)
+    {
+        let path = crate::test_data::data_dir()
+            .join("wil")
+            .join(entry.name.replace(".mis", ".scr"));
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Some(mission) = crate::scr::MissionScript::parse(&bytes) {
+                vm.add_mission(&entry.name, mission);
+            }
+        }
+    }
+    renderer.set_script_manager(vm);
+    // The player stands on the phone: a few world ticks ring it (its
+    // trigger morphed it) and answer it.
+    let mut answered_model = None;
+    for _ in 0..60 {
+        renderer.update_world(&map, 1.0 / 30.0);
+        if let Some(object) = renderer
+            .script_objects
+            .iter()
+            .find(|o| o.var_index == var_index)
+        {
+            if matches!(object.model, 185 | 187 | 189 | 191) {
+                answered_model = Some(object.model);
+                break;
+            }
+        }
+    }
+    let answered = answered_model.expect("the phone answered");
+    assert!(
+        matches!(answered, 185 | 187 | 189 | 191),
+        "the phone placed as {ringing_model} became its answered variant {answered}"
+    );
+    // The phone thread keeps running (one command per tick): let it reach
+    // the phone template and queue its brief.
+    for _ in 0..300 {
+        renderer.update_world(&map, 1.0 / 30.0);
+        if renderer.take_brief_text().is_some() {
+            return;
+        }
+    }
+    panic!("the phone thread queued its brief");
+}

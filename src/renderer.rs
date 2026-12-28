@@ -424,6 +424,15 @@ pub struct MapRenderer {
     /// `Source/Gang.cpp`).  The members of a gang walk where its zone is,
     /// and its cars drive there.
     pub(in crate::renderer) gangs: crate::gangs::Gangs,
+    /// The script VM that runs the level script and the missions
+    /// (`ScriptManager`): created by the game at level load
+    /// (`set_script_manager`), stepped on the logic tick
+    /// (`execute_scripts`).
+    pub(in crate::renderer) script_manager: Option<crate::script::ScriptManager>,
+    /// The places of the ringing phones since `take_phone_ring` was called:
+    /// the ring every 130 frames of a ringing phone within earshot
+    /// (`sound_obj.cpp:5474-5490`).
+    pub(in crate::renderer) pending_phone_rings: Vec<(f32, f32)>,
     /// The per-model handling read from the city's `.gci` file
     /// (`nyc.gci`, `ModelPhysics`).
     pub(in crate::renderer) model_physics: crate::cars::CarInfoTable,
@@ -875,6 +884,8 @@ impl MapRenderer {
             map_objects: Vec::new(),
             script_objects: Vec::new(),
             parked_cars: Vec::new(),
+            script_manager: None,
+            pending_phone_rings: Vec::new(),
             skid_marks: SkidMarks::new(),
             destroyed_cars: Vec::new(),
             weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
@@ -1136,37 +1147,17 @@ impl MapRenderer {
     /// "snap to the ground" (`Char::kFp255_6F7570`).
     pub fn set_script_objects(&mut self, objects: &[crate::scr::ScrObject], gmp_map: &GmpMap) {
         self.script_objects.clear();
-        let code_object_base = match self.sty_file.sprite_graphic_bases() {
-            Some(bases) => bases[2] as usize,
-            None => return,
-        };
+        if self.sty_file.sprite_graphic_bases().is_none() {
+            return;
+        }
         for object in objects {
             let Some(definition) = crate::objects::code_object(object.model) else {
                 continue;
             };
-            // The pickups (the weapon and power-up models 200..=244) are
-            // animated: they have eight frames each in the style file and
-            // the engine cycles through them (`Object::
-            // UpdateAnimation_5257D0`).  Every other script object keeps
-            // its first (and usually only) frame, as before.
-            let animated_pickup = (200..=244).contains(&object.model) && definition.num_sprites > 1;
-            let sprites = if animated_pickup {
-                let sprites = self.code_object_sprites(object.model);
-                if sprites.is_empty() {
-                    continue;
-                }
-                sprites
-            } else {
-                let index = code_object_base + definition.base_sprite as usize;
-                let Some(sprite) = self.sty_file.parse_sprite(
-                    &self.pal_data,
-                    index,
-                    crate::sty::SpritePalette::Own,
-                ) else {
-                    continue;
-                };
-                vec![sprite]
-            };
+            let sprites = self.decode_script_object(object.model);
+            if sprites.is_empty() {
+                continue;
+            }
             let z = if object.z == 255.0 {
                 match gmp_map.ground_z(object.x, object.y) {
                     Some(z) => z,
@@ -1177,6 +1168,7 @@ impl MapRenderer {
             };
             let textures = vec![None; sprites.len()];
             self.script_objects.push(ScriptObjectSprite {
+                var_index: object.index,
                 model: object.model,
                 x: object.x,
                 y: object.y,
@@ -1190,6 +1182,68 @@ impl MapRenderer {
                 frame_max: definition.template.frame_max,
             });
         }
+    }
+
+    /// The sprites of a script object of the given model, the way the engine
+    /// draws it: a cloned phone (`CloneDefinition`) shares the sprites of
+    /// its source with its remap (`code_object_remap`); the pickups (the
+    /// weapon and power-up models 200..=244) are animated - the engine
+    /// cycles through their eight frames (`Object::UpdateAnimation_5257D0`)
+    /// - and every other object keeps its first (and usually only) frame.
+    fn decode_script_object(&self, model: u16) -> Vec<crate::sty::StySprite> {
+        let Some(definition) = crate::objects::code_object(model) else {
+            return Vec::new();
+        };
+        let Some(bases) = self.sty_file.sprite_graphic_bases() else {
+            return Vec::new();
+        };
+        let palette = match crate::objects::code_object_remap(model) {
+            Some(remap) => crate::sty::SpritePalette::CodeObjRemap(remap),
+            None => crate::sty::SpritePalette::Own,
+        };
+        let animated_pickup = (200..=244).contains(&model) && definition.num_sprites > 1;
+        if animated_pickup {
+            let base = bases[2] as usize + definition.base_sprite as usize;
+            (0..definition.num_sprites as usize)
+                .filter_map(|frame| {
+                    self.sty_file
+                        .parse_sprite(&self.pal_data, base + frame, palette)
+                })
+                .collect()
+        } else {
+            let index = bases[2] as usize + definition.base_sprite as usize;
+            match self.sty_file.parse_sprite(&self.pal_data, index, palette) {
+                Some(sprite) => vec![sprite],
+                None => Vec::new(),
+            }
+        }
+    }
+
+    /// Morph the script object at the variable `var_index` to the model
+    /// `new_model` (`Object::PoolGiveAndQueueObjectType` /
+    /// `PoolGiveAndMarkDone`: the phone answers, stops ringing or dies).
+    /// A no-op when the object is not there, the model is the same, or the
+    /// new model has no sprites.
+    pub(in crate::renderer) fn morph_script_object(&mut self, var_index: usize, new_model: u16) {
+        let Some(pos) = self
+            .script_objects
+            .iter()
+            .position(|o| o.var_index == var_index)
+        else {
+            return;
+        };
+        if self.script_objects[pos].model == new_model {
+            return;
+        }
+        let sprites = self.decode_script_object(new_model);
+        if sprites.is_empty() {
+            return;
+        }
+        let object = &mut self.script_objects[pos];
+        object.model = new_model;
+        object.sprites = sprites;
+        object.textures = vec![None; object.sprites.len()];
+        object.frame = 0;
     }
 
     /// Place the parked cars of the level script.
@@ -2606,6 +2660,12 @@ impl MapRenderer {
             // The cars that drove into the peds and the player
             // (`Char::HandleCarImpact_5538A0`).
             self.service_car_ped_impacts();
+            // The phones: the ringing ones ring, and the player walking
+            // into one answers it (`Char::PhoneTouched` ->
+            // `ScriptManager::AnswerPhone`); then the script VM steps
+            // (`ScriptManager::ExecuteScriptThreads`, `Game::UpdateGame`).
+            self.service_phones();
+            self.execute_scripts();
             // The skid marks get older and the old ones go away
             // (`Object::UpdateAnimation_5257D0`).
             self.age_skid_marks();
@@ -2880,6 +2940,8 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         map_objects: Vec::new(),
         script_objects: Vec::new(),
         parked_cars: Vec::new(),
+        script_manager: None,
+        pending_phone_rings: Vec::new(),
         skid_marks: SkidMarks::new(),
         destroyed_cars: Vec::new(),
         weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)

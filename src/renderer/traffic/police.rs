@@ -1604,6 +1604,9 @@ impl MapRenderer {
         let textures = vec![None];
         self.script_objects
             .push(crate::renderer::mesh::ScriptObjectSprite {
+                // A roadblock barrier: placed by the pursuit, not by a
+                // script command.
+                var_index: usize::MAX,
                 model: ROADBLOCK_BARRIER_MODEL,
                 x,
                 y,

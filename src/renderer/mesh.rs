@@ -575,6 +575,12 @@ pub(super) struct MapObjectSprite {
 
 /// An object the level script places (`SCRCMD_OBJ_DECSET_3D`).
 pub(super) struct ScriptObjectSprite {
+    /// The variable index of the object: the base-pointer index of the
+    /// command that declares it (`SCR_OBJ_DATA`), the index the script
+    /// names it by.  The phone triggers and the morphs are keyed by it.
+    /// `usize::MAX` for objects the rebuild spawns itself (the crane
+    /// power-ups).
+    pub(super) var_index: usize,
     /// The object model (`objects::`).
     pub(super) model: u16,
     /// The position in tiles.

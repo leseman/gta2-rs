@@ -305,6 +305,7 @@ impl<'a> ScrCommand<'a> {
             _ => return None,
         }
         Some(ScrObject {
+            index: self.index,
             model: self.u16_at(0x18)?,
             x: self.fix16(0x0C)?,
             y: self.fix16(0x10)?,
@@ -655,6 +656,11 @@ impl<'a> ScrCommand<'a> {
 /// An object placed by a script command.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrObject {
+    /// The index of the declaring command in the base-pointer table: the
+    /// variable the script names the object by (`SCR_OBJ_DATA` sits at that
+    /// entry, its entity handle at offset 0x8).  The phone triggers and the
+    /// morphs are keyed by it.
+    pub index: usize,
     /// The object model (`objects::` in `enums.hpp`).
     pub model: u16,
     /// The position in tiles.
@@ -1031,12 +1037,7 @@ impl<'a> ScrFile<'a> {
     /// The whole base-pointer table of the script (6000 entries).
     pub fn base_pointers(&self) -> Vec<u16> {
         (0..self.base_pointers.len() / 2)
-            .map(|i| {
-                u16::from_le_bytes([
-                    self.base_pointers[i * 2],
-                    self.base_pointers[i * 2 + 1],
-                ])
-            })
+            .map(|i| u16::from_le_bytes([self.base_pointers[i * 2], self.base_pointers[i * 2 + 1]]))
             .collect()
     }
 
@@ -1923,8 +1924,7 @@ impl MissionScript {
         }
         let base_ptr_idx = u16::from_le_bytes([data[0], data[1]]);
         let start_cmd = u16::from_le_bytes([data[2], data[3]]);
-        let data_len =
-            u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
+        let data_len = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
         let mut pointers = Vec::with_capacity(MISSION_POINTERS);
         for i in 0..MISSION_POINTERS {
             let off = 8 + i * 2;
@@ -2573,9 +2573,13 @@ mod tests {
                     continue;
                 }
                 let data = std::fs::read(&path).expect("the mission script reads");
-                let mission =
-                    MissionScript::parse(&data).unwrap_or_else(|| panic!("{} parses", path.display()));
-                assert!(!mission.data.is_empty(), "{} has command data", path.display());
+                let mission = MissionScript::parse(&data)
+                    .unwrap_or_else(|| panic!("{} parses", path.display()));
+                assert!(
+                    !mission.data.is_empty(),
+                    "{} has command data",
+                    path.display()
+                );
                 assert!(
                     MissionScript::sibling_base_path(&path).is_some(),
                     "{} has its sibling base script",

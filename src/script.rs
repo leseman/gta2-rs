@@ -92,6 +92,18 @@ const DISPLAY_BRIEF_SOON: u16 = 321;
 const PHONE_TEMPLATE: u16 = 263;
 /// `SCRCMD_DO_EASY_PHONE` - the simplified phone template.
 const DO_EASY_PHONE: u16 = 329;
+/// `SCRCMD_THREAD_DECLARE4` - the phone thread trigger.
+const THREAD_DECLARE4: u16 = 213;
+/// `SCRCMD_ANSWER_PHONE`.
+const ANSWER_PHONE: u16 = 168;
+/// `SCRCMD_CHECK_PHONE`.
+const CHECK_PHONE: u16 = 227;
+/// `SCRCMD_CHECK_PHONETIMER`.
+const CHECK_PHONETIMER: u16 = 228;
+/// `SCRCMD_STOP_PHONE_RING`.
+const STOP_PHONE_RING: u16 = 229;
+/// `SCRCMD_SET_PHONE_DEAD`.
+const SET_PHONE_DEAD: u16 = 245;
 
 /// The header of a command (`SCR_CMD_HEADER`, `ScriptThread.hpp:32-38`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +126,36 @@ struct Frame {
     cond_result: i32,
     /// The command to return to (the caller's `mCmdNext`).
     return_cmd: u16,
+}
+
+/// A phone trigger (`ThreadTrigger`, `ScriptManager.hpp:491-499`): answering
+/// the phone object wakes it - a `THREAD_DECLARE4` (213) spawns its thread,
+/// an `ANSWER_PHONE` (168) command has its `mAnswered` set.
+#[derive(Debug, Clone, Copy)]
+struct PhoneTrigger {
+    /// The variable index of the phone object (`mTargetId`, the object).
+    obj_var: u16,
+    /// The command index of the trigger (`mCmdLine`): the
+    /// `THREAD_DECLARE4` or the `ANSWER_PHONE` command.
+    cmd: u16,
+    /// The start command of a `THREAD_DECLARE4` (`mThreadStartCmd`).
+    start_cmd: Option<u16>,
+}
+
+/// What a phone opcode asks the world to do with a phone object
+/// (`PoolGiveAndMarkDone` / `PoolGiveAndQueueObjectType`): the VM queues it,
+/// the renderer morphs the object (`morph_script_object`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneMorph {
+    /// Ringing (`163 -> 164`): the declaration of the phone's trigger marks
+    /// the placed phone done, and it advances to its ringing definition.
+    Ringing,
+    /// Answered (`164 -> 185`): the phone was picked up.
+    Answered,
+    /// Ringing stopped (`163`): `STOP_PHONE_RING` queues model 163 literally.
+    Stopped,
+    /// Dead (`174`): `SET_PHONE_DEAD`.
+    Dead,
 }
 
 /// One script thread (`ScriptThread`, `ScriptThread.hpp:892-1177`).
@@ -223,6 +265,12 @@ pub struct ScriptManager {
     pending_briefs: Vec<String>,
     /// The mission scripts the game preloaded (`LoadSubScripts`), by name.
     missions: HashMap<String, MissionScript>,
+    /// The phone triggers (`mPhoneTriggers[20]`, `ScriptManager.hpp:705-707`):
+    /// answered phones in the world.
+    phone_triggers: Vec<PhoneTrigger>,
+    /// The phone morphs the opcodes queued this tick (`PoolGiveAndMarkDone`
+    /// / `PoolGiveAndQueueObjectType` on a phone object).
+    pending_phone_morphs: Vec<(u16, PhoneMorph)>,
 }
 
 impl ScriptManager {
@@ -250,6 +298,8 @@ impl ScriptManager {
             gang_respect: Vec::new(),
             pending_briefs: Vec::new(),
             missions: HashMap::new(),
+            phone_triggers: Vec::new(),
+            pending_phone_morphs: Vec::new(),
         }
     }
 
@@ -317,6 +367,85 @@ impl ScriptManager {
             .iter()
             .find(|entry| entry.str_id as u16 == id)
             .map(|entry| entry.name.as_str())
+    }
+
+    /// The morphs the phone opcodes queued (`PoolGiveAndMarkDone` /
+    /// `PoolGiveAndQueueObjectType`): the variable index of the phone and
+    /// what it becomes.  The game takes them and morphs the objects.
+    pub fn take_phone_morphs(&mut self) -> Vec<(u16, PhoneMorph)> {
+        std::mem::take(&mut self.pending_phone_morphs)
+    }
+
+    /// Queue a morph of the phone at the variable `obj_var`.
+    fn queue_morph(&mut self, obj_var: u16, morph: PhoneMorph) {
+        self.pending_phone_morphs.push((obj_var, morph));
+    }
+
+    /// Whether a phone trigger stands for the phone variable `obj_var`.
+    pub fn has_phone_trigger(&self, obj_var: u16) -> bool {
+        self.phone_triggers.iter().any(|tr| tr.obj_var == obj_var)
+    }
+
+    /// `ScriptManager::AnswerPhone` (`ScriptManager.cpp:824-851`): the
+    /// player touched the phone object at the variable `obj_var`.
+    ///
+    /// * a `THREAD_DECLARE4` trigger spawns its thread at the start command;
+    /// * an `ANSWER_PHONE` trigger has its `mAnswered` set (the thread
+    ///   polling with `CHECK_PHONE` wakes).
+    ///
+    /// Returns whether a trigger answered.
+    pub fn answer_phone(&mut self, obj_var: u16) -> bool {
+        let Some(trigger) = self
+            .phone_triggers
+            .iter()
+            .find(|tr| tr.obj_var == obj_var)
+            .copied()
+        else {
+            return false;
+        };
+        let Some(hdr) = self.header(trigger.cmd as usize) else {
+            return false;
+        };
+        match hdr.kind {
+            ANSWER_PHONE => {
+                // `mAnswered` is the byte at 0x12 of the ANSWER_PHONE
+                // command (`SCR_ANSWER_PHONE`, ScriptThread.hpp:712-720).
+                if let Some(off) = self.base_pointer(trigger.cmd as usize) {
+                    if off + 0x12 < self.script_data.len() {
+                        self.script_data[off + 0x12] = 1;
+                    }
+                }
+                true
+            }
+            THREAD_DECLARE4 => {
+                // The port spawns the thread of the trigger (the original
+                // spawns the mission thread this way too).
+                if let Some(start) = trigger.start_cmd {
+                    if let Some(t) = self.allocate_thread() {
+                        self.init_thread(t, 0, start);
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Find the trigger a phone opcode at `cmd_idx` answers by its object
+    /// variable (the `mIndex` operand of the command).
+    fn phone_trigger_of(&self, obj_var: u16) -> Option<PhoneTrigger> {
+        self.phone_triggers
+            .iter()
+            .find(|tr| tr.obj_var == obj_var)
+            .copied()
+    }
+
+    /// The `mAnswered` byte of the trigger command (`SCR_ANSWER_PHONE`
+    /// at 0x12).
+    fn answered_of(&self, trigger: &PhoneTrigger) -> u8 {
+        self.base_pointer(trigger.cmd as usize)
+            .and_then(|off| self.script_data.get(off + 0x12).copied())
+            .unwrap_or(0)
     }
 
     // --- the program image -------------------------------------------------
@@ -494,6 +623,24 @@ impl ScriptManager {
                     let g = (hdr.kind - 435) as usize;
                     self.death_bases[g] = self.u16_at(off, 0xC).unwrap_or(0) as i16;
                 }
+                // THREAD_DECLARE4 (213): the phone thread trigger
+                // (`Handle_THREAD_DECLARE4` -> `AddPhoneThread`).  The start
+                // command is at 0xE, the phone variable at 0x12
+                // (`SCR_THREAD`).  The engine registers it only when the char
+                // and the phone resolve; the VM has no entity handles yet, so
+                // it registers by the phone variable alone.
+                213 => {
+                    let start_cmd = self.u16_at(off, 0xE);
+                    let obj_var = self.u16_at(off, 0x12).unwrap_or(0);
+                    self.phone_triggers.push(PhoneTrigger {
+                        obj_var,
+                        cmd: idx as u16,
+                        start_cmd,
+                    });
+                    // `PoolGiveAndMarkDone` on the phone: it advances to its
+                    // ringing definition.
+                    self.queue_morph(obj_var, PhoneMorph::Ringing);
+                }
                 _ => {}
             }
         }
@@ -663,6 +810,11 @@ impl ScriptManager {
             LAUNCH_MISSION => self.op_launch_mission(t, off),
             PHONE_TEMPLATE => self.op_phone_template(t, off),
             DO_EASY_PHONE => self.op_do_easy_phone(t, off),
+            ANSWER_PHONE => self.op_answer_phone(t, off),
+            CHECK_PHONE => self.op_check_phone(t, off),
+            CHECK_PHONETIMER => self.op_check_phonetimer(t, off),
+            STOP_PHONE_RING => self.op_stop_phone_ring(t, off),
+            SET_PHONE_DEAD => self.op_set_phone_dead(t, off),
             DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
                 self.op_display_message(t, off)
             }
@@ -679,7 +831,9 @@ impl ScriptManager {
     /// one-shot latch.
     fn next(&mut self, t: usize) {
         let next_cmd = self.threads[t].next_cmd;
-        let cmd_next = self.header(next_cmd as usize).map_or(THREAD_DONE, |h| h.cmd_next as u16);
+        let cmd_next = self
+            .header(next_cmd as usize)
+            .map_or(THREAD_DONE, |h| h.cmd_next as u16);
         if cmd_next != THREAD_DONE {
             self.threads[t].next_cmd = cmd_next;
             self.threads[t].cmd_initialised = false;
@@ -917,6 +1071,95 @@ impl ScriptManager {
             return;
         }
         self.brief_and_next(t, brief_id - 7);
+    }
+
+    /// `Handle_ANSWER_PHONE` (`ScriptThread.cpp:3607-3632`): arm the phone
+    /// trigger for this command and set the answer timer.  The phone object
+    /// is the variable at 0x8, the ped at 0xC (the VM answers for the player
+    /// alone, so the ped operand is not consulted), the timer at 0x10.
+    fn op_answer_phone(&mut self, t: usize, off: usize) {
+        let obj_var = self.u16_at(off, 0x8).unwrap_or(0);
+        let timer = self.i16_at(off, 0x10).unwrap_or(0);
+        let cmd_idx = self.threads[t].next_cmd;
+        // `AddPhoneThread(ped, obj, this)` - re-registering replaces the
+        // trigger of this command.
+        self.phone_triggers
+            .retain(|tr| !(tr.obj_var == obj_var && tr.cmd == cmd_idx));
+        self.phone_triggers.push(PhoneTrigger {
+            obj_var,
+            cmd: cmd_idx,
+            start_cmd: None,
+        });
+        self.threads[t].cond_result = 0;
+        // `mAnswered = 0` (the byte at 0x12 of the command).
+        if off + 0x12 < self.script_data.len() {
+            self.script_data[off + 0x12] = 0;
+        }
+        self.threads[t].phone_timer = if timer > 0 { timer } else { -1 };
+        // The phone stops ringing (`PoolGiveAndMarkDone`).
+        self.queue_morph(obj_var, PhoneMorph::Answered);
+        self.next(t);
+    }
+
+    /// `Handle_CHECK_PHONE` (`ScriptThread.cpp:3634-3650`): was the phone
+    /// answered?  The object variable is at 0x8.
+    fn op_check_phone(&mut self, t: usize, off: usize) {
+        let obj_var = self.u16_at(off, 0x8).unwrap_or(0);
+        let answered = self
+            .phone_trigger_of(obj_var)
+            .is_some_and(|tr| self.answered_of(&tr) == 1);
+        if answered {
+            self.phone_triggers.retain(|tr| tr.obj_var != obj_var);
+            self.threads[t].cond_result = 1;
+        } else {
+            self.threads[t].cond_result = 0;
+        }
+        self.next(t);
+    }
+
+    /// `Handle_CHECK_PHONETIMER` (`ScriptThread.cpp:3652-3679`): count the
+    /// answer timer down; it is true when the timer ran out unanswered (and
+    /// the phone stops ringing).
+    fn op_check_phonetimer(&mut self, t: usize, off: usize) {
+        let obj_var = self.u16_at(off, 0x8).unwrap_or(0);
+        match self.phone_trigger_of(obj_var) {
+            None => self.threads[t].cond_result = 0,
+            Some(trigger) => {
+                if self.threads[t].phone_timer != -1 {
+                    let answered = self.answered_of(&trigger);
+                    if self.threads[t].phone_timer == 0 && answered == 0 {
+                        self.threads[t].cond_result = 1;
+                        self.queue_morph(obj_var, PhoneMorph::Answered);
+                    } else {
+                        self.threads[t].phone_timer -= 1;
+                        self.threads[t].cond_result = 0;
+                    }
+                }
+                // With no timer (`-1`) the engine leaves the condition as it
+                // stands.
+            }
+        }
+        self.next(t);
+    }
+
+    /// `Handle_STOP_PHONE_RING` (`ScriptThread.cpp:3681-3696`): remove the
+    /// phone's trigger and queue the not-ringing phone (`163`, literally -
+    /// the engine queues model 163 whatever the colour of the phone).
+    fn op_stop_phone_ring(&mut self, t: usize, off: usize) {
+        let obj_var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.phone_triggers.retain(|tr| tr.obj_var != obj_var);
+        self.queue_morph(obj_var, PhoneMorph::Stopped);
+        self.next(t);
+    }
+
+    /// `Handle_SET_PHONE_DEAD` (`ScriptThread.cpp:4201-4223`): morph the
+    /// phone to the dead phone (174) and remove its trigger.  The save bit
+    /// of the answered phones comes with the save (Phase 3).
+    fn op_set_phone_dead(&mut self, t: usize, off: usize) {
+        let obj_var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.queue_morph(obj_var, PhoneMorph::Dead);
+        self.phone_triggers.retain(|tr| tr.obj_var != obj_var);
+        self.next(t);
     }
 
     // --- the opcodes -------------------------------------------------------
@@ -1324,7 +1567,11 @@ mod tests {
         b.counter(101, -1);
         let mut vm = vm_from(b);
         run(&mut vm, 1, 100);
-        assert_eq!(vm.read_counter(101), 222, "the false condition fell through");
+        assert_eq!(
+            vm.read_counter(101),
+            222,
+            "the false condition fell through"
+        );
     }
 
     /// `NOT` negates the condition register (`== 0`, not a bitwise not):
@@ -1447,6 +1694,130 @@ mod tests {
         assert_eq!(vm.read_counter(4), 0, "100 / 0 defines 0");
     }
 
+    /// `ANSWER_PHONE` (168) arms the trigger and `CHECK_PHONE` (227) wakes
+    /// on the answer: the thread waits, the answer marks the command, the
+    /// check is true, the trigger is consumed.
+    #[test]
+    fn answer_phone_and_check_phone() {
+        let mut b = Builder::new();
+        // 1: ANSWER_PHONE (obj var 10, timer -1), next 2.
+        let mut operands = vec![0u8; 10];
+        operands[0..2].copy_from_slice(&10u16.to_le_bytes()); // mObjIdx @0x8
+        operands[8..10].copy_from_slice(&(-1i16).to_le_bytes()); // mTimer @0x10
+        b.command(1, ANSWER_PHONE, 2, &operands);
+        // 2: CHECK_PHONE (obj var 10), next 3.
+        b.command(2, CHECK_PHONE, 3, &10u16.to_le_bytes());
+        // 3: IF_JUMP is_or=0 -> 2 while false (loop), else fall to 4.
+        b.if_jump(3, 0, 2, 4);
+        // 4: the answer came: counter 11 := 1.
+        b.set_counter(4, 11, 1, 5);
+        b.counter(11, 5);
+        b.command(5, LEVELEND, -1, &[]);
+        b.command(10, 15, -1, &[]); // the phone object variable (unused by the VM)
+        let (base_pointers, script_data) = b.build();
+        let mut vm = ScriptManager::new(base_pointers, script_data);
+        run(&mut vm, 1, 3); // 168 arms, then CHECK_PHONE spins (unanswered)
+        assert_eq!(vm.read_counter(11), 0, "not answered yet");
+        assert!(vm.answer_phone(10), "the phone answered");
+        // Tick the waiting thread (no new thread: ANSWER_PHONE would
+        // re-arm and clear the answer).
+        for _ in 0..50 {
+            if vm.active_thread_count() == 0 {
+                break;
+            }
+            vm.tick();
+        }
+        assert_eq!(vm.read_counter(11), 1, "CHECK_PHONE saw the answer");
+        assert!(!vm.has_phone_trigger(10), "the trigger is consumed");
+        let morphs = vm.take_phone_morphs();
+        assert!(
+            morphs.contains(&(10, PhoneMorph::Answered)),
+            "the phone morphs to answered: {morphs:?}"
+        );
+    }
+
+    /// `CHECK_PHONETIMER` (228) counts the answer timer down and is true
+    /// on timeout unanswered (and the phone stops ringing).
+    #[test]
+    fn check_phonetimer_times_out_unanswered() {
+        let mut b = Builder::new();
+        // 1: ANSWER_PHONE (obj var 10, timer 3), next 2.
+        let mut operands = vec![0u8; 10];
+        operands[0..2].copy_from_slice(&10u16.to_le_bytes());
+        operands[8..10].copy_from_slice(&3i16.to_le_bytes());
+        b.command(1, ANSWER_PHONE, 2, &operands);
+        // 2: CHECK_PHONETIMER (obj var 10), next 3.
+        b.command(2, CHECK_PHONETIMER, 3, &10u16.to_le_bytes());
+        // 3: IF_JUMP is_or=0 -> 2 while false (loop), else fall to 4.
+        b.if_jump(3, 0, 2, 4);
+        // 4: timed out: counter 11 := 1.
+        b.set_counter(4, 11, 1, 5);
+        b.counter(11, 5);
+        b.command(5, LEVELEND, -1, &[]);
+        b.command(10, 15, -1, &[]);
+        let (base_pointers, script_data) = b.build();
+        let mut vm = ScriptManager::new(base_pointers, script_data);
+        run(&mut vm, 1, 50);
+        assert_eq!(vm.read_counter(11), 1, "the timer ran out unanswered");
+        assert!(
+            vm.take_phone_morphs().contains(&(10, PhoneMorph::Answered)),
+            "the phone stops ringing on timeout"
+        );
+    }
+
+    /// `SET_PHONE_DEAD` (245) morphs the phone to the dead phone and
+    /// removes its trigger.
+    #[test]
+    fn set_phone_dead_removes_the_trigger() {
+        let mut b = Builder::new();
+        let mut operands = vec![0u8; 10];
+        operands[0..2].copy_from_slice(&10u16.to_le_bytes());
+        operands[8..10].copy_from_slice(&(-1i16).to_le_bytes());
+        b.command(1, ANSWER_PHONE, 2, &operands);
+        b.command(2, SET_PHONE_DEAD, 3, &10u16.to_le_bytes());
+        b.command(3, LEVELEND, -1, &[]);
+        b.command(10, 15, -1, &[]);
+        let (base_pointers, script_data) = b.build();
+        let mut vm = ScriptManager::new(base_pointers, script_data);
+        run(&mut vm, 1, 10);
+        assert!(!vm.has_phone_trigger(10), "the trigger is removed");
+        assert!(!vm.answer_phone(10), "the dead phone no longer answers");
+        assert!(vm.take_phone_morphs().contains(&(10, PhoneMorph::Dead)));
+    }
+
+    /// A `THREAD_DECLARE4` (213) trigger spawns its thread when the phone
+    /// is answered.
+    #[test]
+    fn answering_a_thread_declare4_phone_spawns_its_thread() {
+        let mut b = Builder::new();
+        // 1: THREAD_DECLARE4: start cmd 5 (@0xE), phone var 10 (@0x12).
+        let mut operands = vec![0u8; 12];
+        operands[6..8].copy_from_slice(&5u16.to_le_bytes()); // mThreadStartCmd @0xE
+        operands[10..12].copy_from_slice(&10u16.to_le_bytes()); // mCarOrPhoneIdx @0x12
+        b.command(1, THREAD_DECLARE4, 2, &operands);
+        b.command(2, LEVELEND, -1, &[]);
+        // 5: the phone thread: counter 11 := 1, then end.
+        b.set_counter(5, 11, 1, 6);
+        b.counter(11, 6);
+        b.command(6, LEVELEND, -1, &[]);
+        b.command(10, 15, -1, &[]);
+        let (base_pointers, script_data) = b.build();
+        let mut vm = ScriptManager::new(base_pointers, script_data);
+        vm.declaration_pass();
+        assert!(
+            vm.has_phone_trigger(10),
+            "the declaration registered the phone"
+        );
+        assert!(vm.answer_phone(10), "the phone answered");
+        for _ in 0..10 {
+            if vm.active_thread_count() == 0 {
+                break;
+            }
+            vm.tick();
+        }
+        assert_eq!(vm.read_counter(11), 1, "the phone thread ran");
+    }
+
     /// The three level scripts boot and run their level thread from
     /// `LEVELSTART` without panicking, and their `DECLARE_MISSION` binds
     /// the mission flag.
@@ -1499,17 +1870,7 @@ mod tests {
     ) -> Vec<u8> {
         let mut o = Vec::with_capacity(22);
         for v in [
-            brief_id,
-            passed,
-            on0,
-            mission2,
-            failed,
-            on1,
-            on2,
-            on3,
-            gang,
-            need,
-            mission1,
+            brief_id, passed, on0, mission2, failed, on1, on2, on3, gang, need, mission1,
         ] {
             o.extend_from_slice(&v.to_le_bytes());
         }
@@ -1593,7 +1954,11 @@ mod tests {
         // Respect 0 -> 0 / 20 = 0 < 2: the "zero respect" brief (100 - 6).
         let mut vm = dispatch_vm_with(0, base_pointers, script_data);
         run(&mut vm, 1, 50);
-        assert_eq!(vm.take_briefs(), vec!["94".to_string()], "the zero-respect brief");
+        assert_eq!(
+            vm.take_briefs(),
+            vec!["94".to_string()],
+            "the zero-respect brief"
+        );
         assert_eq!(vm.read_counter(1), 0, "the mission did not launch");
     }
 
@@ -1627,7 +1992,11 @@ mod tests {
     }
 
     /// A dispatch VM with the given gang respect over a built script.
-    fn dispatch_vm_with(respect: i32, base_pointers: Vec<u16>, script_data: Vec<u8>) -> ScriptManager {
+    fn dispatch_vm_with(
+        respect: i32,
+        base_pointers: Vec<u16>,
+        script_data: Vec<u8>,
+    ) -> ScriptManager {
         let mut vm = ScriptManager::new(base_pointers, script_data);
         vm.set_strings(vec![
             ScrStringEntry {

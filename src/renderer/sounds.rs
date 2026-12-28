@@ -161,6 +161,92 @@ impl MapRenderer {
         &self.gangs
     }
 
+    /// Install the script VM of the level and start it
+    /// (`ScriptManager::StartLevelThread`: the declaration pass runs, then
+    /// the level thread starts at `LEVELSTART`).
+    pub fn set_script_manager(&mut self, mut manager: crate::script::ScriptManager) {
+        manager.start_level();
+        self.script_manager = Some(manager);
+    }
+
+    /// Step the script VM on the logic tick
+    /// (`ScriptManager::ExecuteScriptThreads`): sync the gangs' respect,
+    /// run the threads, queue the briefs, morph the phones.
+    pub(super) fn execute_scripts(&mut self) {
+        let respects: Vec<(String, i32)> = self
+            .gangs
+            .all()
+            .iter()
+            .map(|gang| (gang.name.clone(), gang.respect as i32))
+            .collect();
+        let Some(vm) = self.script_manager.as_mut() else {
+            return;
+        };
+        for (name, respect) in &respects {
+            vm.set_gang_respect(name, *respect);
+        }
+        vm.tick();
+        let briefs = vm.take_briefs();
+        let morphs = vm.take_phone_morphs();
+        for key in briefs {
+            self.queue_brief_text(&key, -1);
+        }
+        for (var_index, morph) in morphs {
+            let target = phone_morph_target(var_index, morph, self);
+            if let Some((var, model)) = target {
+                self.morph_script_object(var, model);
+            }
+        }
+    }
+
+    /// The ringing phones and the player's touch on them
+    /// (`Char::OnObjectTouched` -> `Char::PhoneTouched` ->
+    /// `ScriptManager::AnswerPhone`): a ringing phone within earshot rings
+    /// every 130 ticks at most fifteen tiles away; the player walking into
+    /// it answers it (the VM spawns its thread or marks it answered).
+    pub(super) fn service_phones(&mut self) {
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        let (px, py, pz) = (player.x, player.y, player.z);
+        let tick = self.logic_ticks;
+        let mut answers: Vec<usize> = Vec::new();
+        for (i, object) in self.script_objects.iter().enumerate() {
+            if !is_ringing_phone(object.model) {
+                continue;
+            }
+            let dx = object.x - px;
+            let dy = object.y - py;
+            let dist2 = dx * dx + dy * dy;
+            if dist2 <= 15.0 * 15.0 && (tick as usize + i) % 130 == 0 {
+                self.pending_phone_rings.push((object.x, object.y));
+            }
+            if dist2 <= 0.5 * 0.5 && (pz - object.z).abs() < 1.0 {
+                answers.push(object.var_index);
+            }
+        }
+        for var_index in answers {
+            let answered = self
+                .script_manager
+                .as_mut()
+                .is_some_and(|vm| vm.answer_phone(var_index as u16));
+            if answered {
+                self.morph_script_object(var_index, answered_model_of(var_index, self));
+            }
+        }
+    }
+
+    /// The ring of the nearest ringing phone within earshot since
+    /// `take_phone_ring` was called: its loudness, like
+    /// [`MapRenderer::take_crash_sound`].
+    pub fn take_phone_ring(&mut self) -> Option<u8> {
+        let rings = std::mem::take(&mut self.pending_phone_rings);
+        rings
+            .into_iter()
+            .filter_map(|(x, y)| super::sound_volume(127, self.distance_to(x, y), 15.0))
+            .max()
+    }
+
     /// The gang of the zone at the tile (`Map_0x370::GetGangAtCoords_4DFB50`).
     pub(super) fn gang_at(&self, map: &GmpMap, x: i32, y: i32) -> Option<&crate::gangs::Gang> {
         self.gangs.at(map, x, y)
@@ -192,4 +278,76 @@ impl MapRenderer {
     pub fn take_script_sound_events(&mut self) -> Vec<(f32, f32, ScriptSoundOfTick)> {
         std::mem::take(&mut self.script_sound_events)
     }
+}
+
+/// Whether the model is a ringing phone (`objects::blue_phone_164`,
+/// `red_phone_177`, `yellow_phone_179`, `green_phone_181`): it rings while
+/// it stands, and the player answers it by walking into it.
+fn is_ringing_phone(model: u16) -> bool {
+    matches!(model, 164 | 177 | 179 | 181)
+}
+
+/// The ringing model a not-ringing phone advances to when it is marked
+/// done (`ObjectDefinition` next of the not-ringing phones:
+/// `blue_phone_not_ringing_163 -> blue_phone_164`, and the clones).
+fn ringing_model(not_ringing: u16) -> Option<u16> {
+    match not_ringing {
+        163 => Some(164),
+        176 => Some(177),
+        178 => Some(179),
+        180 => Some(181),
+        _ => None,
+    }
+}
+
+/// The model a ringing phone becomes when it is answered
+/// (`ObjectDefinition` impact of the ringing phones:
+/// `blue_phone_164 -> blue_phone_answered_185`, and the red, yellow and
+/// green clones likewise).
+fn answered_model(ringing: u16) -> Option<u16> {
+    match ringing {
+        164 => Some(185),
+        177 => Some(187),
+        179 => Some(189),
+        181 => Some(191),
+        _ => None,
+    }
+}
+
+/// The model a ringing phone stops ringing to (`STOP_PHONE_RING` queues
+/// model 163 literally in the engine - the blue not-ringing phone -
+/// whatever the colour of the phone).
+fn stopped_model(_ringing: u16) -> u16 {
+    163
+}
+
+/// The answered variant of the phone object at the variable `var_index`
+/// (by its current model; an unchanged model when it does not ring).
+fn answered_model_of(var_index: usize, renderer: &MapRenderer) -> u16 {
+    renderer
+        .script_objects
+        .iter()
+        .find(|o| o.var_index == var_index)
+        .map(|o| answered_model(o.model).unwrap_or(o.model))
+        .unwrap_or(0)
+}
+
+/// The morph target of a phone morph the VM queued: the model the phone at
+/// the variable `var_index` becomes now (by its current model).
+fn phone_morph_target(
+    var_index: u16,
+    morph: crate::script::PhoneMorph,
+    renderer: &MapRenderer,
+) -> Option<(usize, u16)> {
+    let object = renderer
+        .script_objects
+        .iter()
+        .find(|o| o.var_index == var_index as usize)?;
+    let target = match morph {
+        crate::script::PhoneMorph::Ringing => ringing_model(object.model)?,
+        crate::script::PhoneMorph::Answered => answered_model(object.model)?,
+        crate::script::PhoneMorph::Stopped => stopped_model(object.model),
+        crate::script::PhoneMorph::Dead => 174,
+    };
+    Some((var_index as usize, target))
 }

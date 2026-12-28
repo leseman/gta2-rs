@@ -1393,6 +1393,9 @@ impl MapRenderer {
         };
         let textures = vec![None; sprites.len()];
         self.script_objects.push(super::mesh::ScriptObjectSprite {
+            // A crane power-up: spawned by the rebuild, not by a script
+            // command, so no script variable names it.
+            var_index: usize::MAX,
             model: gen.obj_id,
             x: gen.x,
             y: gen.y,

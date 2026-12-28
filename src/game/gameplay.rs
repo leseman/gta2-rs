@@ -401,6 +401,30 @@ pub(super) fn load_map(
     renderer.set_parked_cars(&parked_cars, &gmp_map);
     renderer.set_script_sounds(&script_sounds);
     renderer.set_gangs(gangs);
+    // The script VM (`ScriptManager`): it runs the level script and the
+    // missions from here (`set_script_manager` runs the declaration pass
+    // and starts the level thread at `LEVELSTART`).  The mission scripts
+    // of the level are preloaded with it (`LoadSubScripts`): the type-21
+    // names of the string table, read from `data/<level>/<name>.scr`.
+    if let Some(scr_data) = &scr_data {
+        if let Some(scr) = ScrFile::parse(scr_data) {
+            let mut vm = crate::script::ScriptManager::from_scr(&scr);
+            for entry in scr
+                .string_entries()
+                .iter()
+                .filter(|entry| entry.kind == crate::scr::STRING_KIND_MISSION)
+            {
+                let file_name = entry.name.replace(".mis", ".scr");
+                let path = data_file(game_root, &format!("{}/{}", selection.map, file_name));
+                if let Ok(bytes) = std::fs::read(&path) {
+                    if let Some(mission) = crate::scr::MissionScript::parse(&bytes) {
+                        vm.add_mission(&entry.name, mission);
+                    }
+                }
+            }
+            renderer.set_script_manager(vm);
+        }
+    }
     // The traffic lights of the level: the crossroads of the map
     // (`TrafficLights::CreateFromMapZones_5C2A80`).
     renderer.set_traffic_lights(&light_zones, &gmp_map);
@@ -805,6 +829,8 @@ impl GameApp {
         // The sounds of the crashes of the cars and of the splash of the
         // player: they are short sounds.
         let mut crash_sound = None;
+        // The ring of a ringing phone within earshot.
+        let mut phone_ring: Option<u8> = None;
         let mut splash = false;
         let dt = self.frame_dt;
         // Set when the player enters or leaves a car this frame.  The radio
@@ -917,6 +943,7 @@ impl GameApp {
                 starter_sounds = renderer.take_starter_sounds();
                 air_brake_sounds = renderer.take_air_brake_sounds();
                 crash_sound = renderer.take_crash_sound();
+                phone_ring = renderer.take_phone_ring();
                 splash = renderer.take_splash();
                 // The places where a character was electrocuted on the
                 // railway tracks of the level.
@@ -1108,6 +1135,11 @@ impl GameApp {
                 _ => WorldSfx::CollisionCarCarHard,
             };
             self.play_world_sfx_volume(entry, sound.volume);
+        }
+
+        // The ringing phone within earshot (every 130 frames while it rings).
+        if let Some(volume) = phone_ring {
+            self.play_world_sfx_volume(WorldSfx::PhoneRing, volume);
         }
 
         // The player that falls into the water makes the sound of the
