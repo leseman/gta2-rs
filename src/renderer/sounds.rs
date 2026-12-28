@@ -310,8 +310,10 @@ impl MapRenderer {
     /// Apply the char commands the VM queued this tick
     /// (`SET_CHAR_OBJ*` stores the objective on the ped - its pass
     /// state resets to not finished; `CHAR_INTO_CAR` spawns the ped
-    /// inside the car).  An objective on the player's variable has no
-    /// ped to store on in the rebuild and is dropped.
+    /// inside the car; the score/wanted/respect ops apply to the
+    /// player variable only, as the engine applies them to the player
+    /// ped).  An objective on the player's variable has no ped to
+    /// store on in the rebuild and is dropped.
     pub(super) fn apply_char_commands(&mut self, commands: Vec<crate::script::CharCommand>) {
         use crate::script::CharCommand;
         for command in commands {
@@ -347,6 +349,59 @@ impl MapRenderer {
                     );
                     if let Some(ped) = self.peds.last_mut() {
                         ped.in_car_var = Some(car_var as usize);
+                    }
+                }
+                CharCommand::AddScore { var, amount } => {
+                    if var as usize == self.player_var_index {
+                        if let Some(player) = self.player.as_mut() {
+                            player.score = if amount >= 0 {
+                                player.score.saturating_add(amount as u32)
+                            } else {
+                                player.score.saturating_sub(amount.unsigned_abs())
+                            };
+                        }
+                    }
+                }
+                CharCommand::ClearWanted { var } => {
+                    if var as usize == self.player_var_index {
+                        self.wanted_points = 0;
+                        self.wanted_level = 0;
+                        self.wanted_cooldown = 0;
+                    }
+                }
+                CharCommand::ChangeGangRespect { var, gang, delta } => {
+                    if var as usize == self.player_var_index {
+                        self.gangs.adjust_respect(&gang, delta);
+                    }
+                }
+                CharCommand::SetGangRespect { var, gang, value } => {
+                    if var as usize == self.player_var_index {
+                        self.gangs.set_respect(&gang, value);
+                        if let Some(g) = self.gangs.by_name_mut(&gang) {
+                            g.kill_affects_respect = true;
+                        }
+                    }
+                }
+                CharCommand::DoNothing { var } => {
+                    if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                        ped.state = 7;
+                        ped.timer = 1_000_000;
+                        ped.flee_from = None;
+                        ped.threat_flee = false;
+                        ped.flee_always = false;
+                        ped.fight_back = false;
+                        ped.objective = None;
+                        ped.objective_status = 0;
+                    }
+                }
+                CharCommand::SetThreatReact { var, value } => {
+                    if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                        ped.threat_reaction = value;
+                    }
+                }
+                CharCommand::SetThreatSearch { var, value } => {
+                    if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                        ped.threat_search = value;
                     }
                 }
             }

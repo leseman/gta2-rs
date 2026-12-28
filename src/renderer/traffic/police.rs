@@ -745,6 +745,8 @@ impl MapRenderer {
                 occupation: 0,
                 objective: None,
                 objective_status: 0,
+                threat_reaction: 0,
+                threat_search: 0,
                 in_car_var: None,
             });
             spawned = true;
@@ -1698,6 +1700,8 @@ impl MapRenderer {
             occupation: 0,
             objective: None,
             objective_status: 0,
+            threat_reaction: 0,
+            threat_search: 0,
             in_car_var: None,
         });
         true

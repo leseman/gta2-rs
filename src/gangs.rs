@@ -271,6 +271,23 @@ impl Gangs {
         }
     }
 
+    /// Move the respect of the named gang by `delta`
+    /// (`Gang::IncrementRespect_4BEE50` / `DecrementRespect_4BEEA0` for
+    /// a positive/negative change): clamped to -100..=100.
+    pub fn adjust_respect(&mut self, gang_name: &str, delta: i32) {
+        if let Some(gang) = self.by_name_mut(gang_name) {
+            gang.respect = (gang.respect as i32 + delta).clamp(-100, 100) as i8;
+        }
+    }
+
+    /// Set the respect of the named gang (`Gang::SetRespect_4BEE00`):
+    /// clamped to -100..=100.
+    pub fn set_respect(&mut self, gang_name: &str, value: i32) {
+        if let Some(gang) = self.by_name_mut(gang_name) {
+            gang.respect = value.clamp(-100, 100) as i8;
+        }
+    }
+
     /// The player killed `kills` members of a gang (`Gang::
     /// ApplyKillRespectChange_4BEF70`).
     ///

@@ -1020,3 +1020,117 @@ fn the_snapshot_and_char_commands_track_the_script_peds() {
     let snapshot = renderer.script_entity_snapshot();
     assert!(snapshot.iter().find(|e| e.var == 4242).unwrap().dead);
 }
+
+/// The score/wanted/respect ops and `CHAR_DO_NOTHING`, applied by the
+/// renderer: the score moves on the player variable only, the wanted
+/// level clears, the gang respect moves (clamped), and the ped stands
+/// down.
+#[test]
+fn score_wanted_respect_and_do_nothing_apply() {
+    use crate::script::{CharCommand, CharObjective};
+    let scr_data = std::fs::read(crate::test_data::data_file("wil.scr")).unwrap();
+    let gmp_data = std::fs::read(crate::test_data::data_file("wil.gmp")).unwrap();
+    let scr = crate::scr::ScrFile::parse(&scr_data).expect("wil.scr parses");
+    let map = crate::map::parse_gmp(&gmp_data).expect("wil.gmp parses");
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_gangs(Gangs::of_level(
+        &map.zones,
+        &scr.gangs(),
+        &scr.gang_kill_reactions(),
+        &scr.strings(),
+    ));
+    renderer.player_var_index = 50;
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.player_mut().unwrap().score = 1000;
+    renderer.wanted_points = 500;
+    renderer.wanted_level = 3;
+    let gang_name = renderer.gangs.all()[0].name.clone();
+    renderer.apply_char_commands(vec![
+        CharCommand::AddScore {
+            var: 50,
+            amount: 250,
+        },
+        CharCommand::AddScore {
+            var: 51,
+            amount: 250,
+        }, // not the player: dropped
+        CharCommand::ClearWanted { var: 50 },
+        CharCommand::ChangeGangRespect {
+            var: 50,
+            gang: gang_name.clone(),
+            delta: 40,
+        },
+    ]);
+    assert_eq!(renderer.player().unwrap().score, 1250);
+    assert_eq!((renderer.wanted_points, renderer.wanted_level), (0, 0));
+    assert_eq!(renderer.gangs.by_name(&gang_name).unwrap().respect, 40);
+    renderer.apply_char_commands(vec![
+        CharCommand::AddScore {
+            var: 50,
+            amount: -5000,
+        },
+        CharCommand::ChangeGangRespect {
+            var: 50,
+            gang: gang_name.clone(),
+            delta: 1000,
+        },
+        CharCommand::SetGangRespect {
+            var: 50,
+            gang: gang_name.clone(),
+            value: -20,
+        },
+    ]);
+    assert_eq!(
+        renderer.player().unwrap().score,
+        0,
+        "the score saturates at 0"
+    );
+    let gang = renderer.gangs.by_name(&gang_name).unwrap();
+    assert_eq!(gang.respect, -20);
+    assert!(gang.kill_affects_respect, "SET_CHAR_RESPECT marks the gang");
+    // DO_NOTHING stands a reacting ped down; the threat settings store.
+    renderer.set_script_chars(
+        &[crate::scr::ScrChar {
+            index: 4242,
+            x: 50.0,
+            y: 60.0,
+            z: 2.0,
+            rotation_deg: 0.0,
+            remap: 3,
+            occupation: 7,
+        }],
+        &map,
+    );
+    {
+        let ped = renderer
+            .peds
+            .iter_mut()
+            .find(|p| p.var_index == 4242)
+            .unwrap();
+        ped.flee_from = Some((0.0, 0.0));
+        ped.state = 1;
+        ped.objective = Some(CharObjective {
+            id: 26,
+            target: None,
+            variant: 0,
+        });
+        ped.objective_status = 1;
+    }
+    renderer.apply_char_commands(vec![
+        CharCommand::SetThreatReact {
+            var: 4242,
+            value: 3,
+        },
+        CharCommand::SetThreatSearch {
+            var: 4242,
+            value: 2,
+        },
+        CharCommand::DoNothing { var: 4242 },
+    ]);
+    let ped = renderer.peds.iter().find(|p| p.var_index == 4242).unwrap();
+    assert_eq!(ped.threat_reaction, 3);
+    assert_eq!(ped.threat_search, 2);
+    assert_eq!(ped.state, 7, "standing");
+    assert!(ped.flee_from.is_none() && ped.objective.is_none());
+    assert_eq!(ped.objective_status, 0);
+}

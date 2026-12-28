@@ -157,6 +157,23 @@ const IS_CAR_WRECKED: u16 = 154;
 const CLEAR_BRIEFS: u16 = 317;
 /// `SCRCMD_CHAR_INTO_CAR`.
 const CHAR_INTO_CAR: u16 = 330;
+/// `SCRCMD_ADD_SCORE1` - add a score immediate to the player.
+const ADD_SCORE1: u16 = 141;
+/// `SCRCMD_ADD_SCORE2` - add a counter's value as score.
+const ADD_SCORE2: u16 = 342;
+/// `SCRCMD_CLEAR_WANTED_LEVEL`.
+const CLEAR_WANTED_LEVEL: u16 = 163;
+/// `SCRCMD_SET_CHAR_RESPECT` - set a gang's respect outright.
+const SET_CHAR_RESPECT: u16 = 225;
+/// `SCRCMD_CHANGE_RESPECT` - move a gang's respect by a signed amount.
+const CHANGE_RESPECT: u16 = 262;
+/// `SCRCMD_CHANGE_GANG_RESP` - move a gang's respect by a byte amount.
+const CHANGE_GANG_RESP: u16 = 393;
+/// `SCRCMD_SET_THREAT_SEARCH` / `SCRCMD_SET_THREAT_REACT`.
+const SET_THREAT_SEARCH: u16 = 151;
+const SET_THREAT_REACT: u16 = 152;
+/// `SCRCMD_CHAR_DO_NOTHING`.
+const CHAR_DO_NOTHING: u16 = 360;
 /// The capacity of the mission cleanup list (`mEntries[50]`).
 const MAX_CLEANUP_ENTRIES: usize = 50;
 /// The capacity of the saved script counters (`mScriptCounter[300]`).
@@ -409,9 +426,11 @@ pub struct CharObjective {
 }
 
 /// One command the char opcodes ask the world to apply
-/// (`SET_CHAR_OBJ*`, `CHAR_INTO_CAR`): queued like the creations, the
-/// renderer applies them to its peds.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// (`SET_CHAR_OBJ*`, `CHAR_INTO_CAR`, the score/wanted/respect ops):
+/// queued like the creations, the renderer applies them.  The
+/// player-targeted commands carry the char variable the script names;
+/// the renderer only applies them to its player variable.
+#[derive(Debug, Clone, PartialEq)]
 pub enum CharCommand {
     SetObjective {
         var: u16,
@@ -424,6 +443,42 @@ pub enum CharCommand {
         car_var: u16,
         remap: u8,
         occupation: i16,
+    },
+    /// `ADD_SCORE1`/`ADD_SCORE2`: add to the player's score.
+    AddScore {
+        var: u16,
+        amount: i32,
+    },
+    /// `CLEAR_WANTED_LEVEL`: clear the player's wanted level.
+    ClearWanted {
+        var: u16,
+    },
+    /// `CHANGE_RESPECT`/`CHANGE_GANG_RESP`: move a gang's respect.
+    ChangeGangRespect {
+        var: u16,
+        gang: String,
+        delta: i32,
+    },
+    /// `SET_CHAR_RESPECT`: set a gang's respect outright (and mark the
+    /// gang kill-affected, like the engine).
+    SetGangRespect {
+        var: u16,
+        gang: String,
+        value: i32,
+    },
+    /// `CHAR_DO_NOTHING`: the ped stands and forgets its reactions.
+    DoNothing {
+        var: u16,
+    },
+    /// `SET_THREAT_REACT`: store the threat reaction on the ped.
+    SetThreatReact {
+        var: u16,
+        value: i16,
+    },
+    /// `SET_THREAT_SEARCH`: store the threat search on the ped.
+    SetThreatSearch {
+        var: u16,
+        value: i16,
     },
 }
 
@@ -1318,6 +1373,15 @@ impl ScriptManager {
             SET_CHAR_OBJ3 => self.op_set_char_obj3(t, off),
             CHAR_INTO_CAR => self.op_char_into_car(t, off),
             CLEAR_BRIEFS => self.op_clear_briefs(t),
+            ADD_SCORE1 => self.op_add_score1(t, off),
+            ADD_SCORE2 => self.op_add_score2(t, off),
+            CLEAR_WANTED_LEVEL => self.op_clear_wanted(t, off),
+            SET_CHAR_RESPECT => self.op_set_char_respect(t, off),
+            CHANGE_RESPECT => self.op_change_respect(t, off, false),
+            CHANGE_GANG_RESP => self.op_change_respect(t, off, true),
+            SET_THREAT_REACT => self.op_set_threat(t, off, true),
+            SET_THREAT_SEARCH => self.op_set_threat(t, off, false),
+            CHAR_DO_NOTHING => self.op_char_do_nothing(t, off),
             DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
                 self.op_display_message(t, off)
             }
@@ -2063,6 +2127,100 @@ impl ScriptManager {
     /// single brief channel goes with them).
     fn op_clear_briefs(&mut self, t: usize) {
         self.pending_briefs.clear();
+        self.next(t);
+    }
+
+    /// `SCRCMD_ADD_SCORE` (`ScriptThread.cpp:2819-2843`, the
+    /// `ADD_SCORE1` form): the char at 0x8 gains the `s32` at 0xC of
+    /// score when it is the player (the renderer checks).
+    fn op_add_score1(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let amount = self.s32_at(off, 0xC).unwrap_or(0);
+        self.pending_char_commands
+            .push(CharCommand::AddScore { var, amount });
+        self.next(t);
+    }
+
+    /// `Handle_ADD_SCORE2` (`ScriptThread.cpp:2845-2861`): the score is
+    /// the value of the counter the command names at 0xC, read live.
+    fn op_add_score2(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let counter = self.u16_at(off, 0xC).unwrap_or(0) as usize;
+        let amount = self.read_counter(counter);
+        self.pending_char_commands
+            .push(CharCommand::AddScore { var, amount });
+        self.next(t);
+    }
+
+    /// `Handle_CLEAR_WANTED_LEVEL` (`ScriptThread.cpp:3958-3963`): the
+    /// char at 0x8 (the player, in every script) loses its wanted level.
+    fn op_clear_wanted(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_char_commands
+            .push(CharCommand::ClearWanted { var });
+        self.next(t);
+    }
+
+    /// The gang name of a respect command (`mIndex` at 0x8 is a string
+    /// id) and its char variable (0xC).
+    fn respect_operands(&self, off: usize) -> (String, u16) {
+        let gang = self
+            .u16_at(off, 0x8)
+            .and_then(|id| self.find_string(id))
+            .unwrap_or("")
+            .to_string();
+        let var = self.u16_at(off, 0xC).unwrap_or(0);
+        (gang, var)
+    }
+
+    /// `Handle_CHANGE_RESPECT` (`ScriptThread.cpp:3484-3518`):
+    /// `SET_CHAR_RESPECT` (225) sets the gang's respect to
+    /// `20 * (u8)amount`; `CHANGE_RESPECT` (262) moves it by the signed
+    /// `20 * amount`; `CHANGE_GANG_RESP` (393) moves it by
+    /// `20 * (u8)amount` wrapped through the engine's `char` parameter
+    /// (the shipped amounts are small, so the wrap never bites).
+    fn op_set_char_respect(&mut self, t: usize, off: usize) {
+        let (gang, var) = self.respect_operands(off);
+        let amount = self.i16_at(off, 0xA).unwrap_or(0);
+        let value = (20 * (amount as u8 as i32)) as i8 as i32;
+        self.pending_char_commands
+            .push(CharCommand::SetGangRespect { var, gang, value });
+        self.next(t);
+    }
+
+    fn op_change_respect(&mut self, t: usize, off: usize, byte_amount: bool) {
+        let (gang, var) = self.respect_operands(off);
+        let amount = self.i16_at(off, 0xA).unwrap_or(0);
+        let delta = if byte_amount {
+            (20 * (amount as u8 as i32)) as i8 as i32
+        } else {
+            20 * amount as i32
+        };
+        self.pending_char_commands
+            .push(CharCommand::ChangeGangRespect { var, gang, delta });
+        self.next(t);
+    }
+
+    /// `Handle_SET_THREAT_REACT` / `Handle_SET_THREAT_SEARCH`
+    /// (`ScriptThread.cpp:4027-4032`): store the value (0xA) on the ped
+    /// at the char variable (0x8).
+    fn op_set_threat(&mut self, t: usize, off: usize, react: bool) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let value = self.i16_at(off, 0xA).unwrap_or(0);
+        self.pending_char_commands.push(if react {
+            CharCommand::SetThreatReact { var, value }
+        } else {
+            CharCommand::SetThreatSearch { var, value }
+        });
+        self.next(t);
+    }
+
+    /// `Handle_CHAR_DO_NOTHING` (`ScriptThread.cpp:6194-6204`):
+    /// `ForceDoNothing` on the ped at the variable (0x8).
+    fn op_char_do_nothing(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_char_commands
+            .push(CharCommand::DoNothing { var });
         self.next(t);
     }
 
@@ -3648,6 +3806,74 @@ mod tests {
                 forced: false,
             }],
             "the car ped is tracked"
+        );
+    }
+
+    /// The score/wanted/respect/threat ops queue their commands with
+    /// the engine's operand reading (`ADD_SCORE2` reads its counter
+    /// live; the respect amounts are pre-scaled by 20).
+    #[test]
+    fn score_wanted_respect_and_threat_commands_queue() {
+        let four = |a: u16, b: i16, c: u16| {
+            let mut o = Vec::with_capacity(6);
+            o.extend_from_slice(&a.to_le_bytes());
+            o.extend_from_slice(&b.to_le_bytes());
+            o.extend_from_slice(&c.to_le_bytes());
+            o
+        };
+        let mut b = Builder::new();
+        b.set_counter(1, 90, 777, 2); // the score counter
+                                      // 2: ADD_SCORE1: var 50, amount -250 (s32 at 0xC).
+        let mut score1 = vec![0u8; 8];
+        score1[0..2].copy_from_slice(&50u16.to_le_bytes());
+        score1[4..8].copy_from_slice(&(-250i32).to_le_bytes());
+        b.command(2, ADD_SCORE1, 3, &score1);
+        // 3: ADD_SCORE2: var 50, counter 90 (at 0xC).
+        b.command(3, ADD_SCORE2, 4, &four(50, 0, 90));
+        b.command(4, CLEAR_WANTED_LEVEL, 5, &50u16.to_le_bytes());
+        // Respect ops: gang string 1, amount, char var 50.
+        b.command(5, CHANGE_RESPECT, 6, &four(1, 2, 50));
+        b.command(6, CHANGE_GANG_RESP, 7, &four(1, 1, 50));
+        b.command(7, SET_CHAR_RESPECT, 8, &four(1, 3, 50));
+        b.command(8, SET_THREAT_REACT, 9, &four(50, 3, 0));
+        b.command(9, SET_THREAT_SEARCH, 10, &four(50, 2, 0));
+        b.command(10, CHAR_DO_NOTHING, 11, &50u16.to_le_bytes());
+        b.command(11, LEVELEND, -1, &[]);
+        b.counter(90, -1);
+        let (base_pointers, script_data) = b.build();
+        let mut vm = dispatch_vm_with(0, base_pointers, script_data);
+        run(&mut vm, 1, 20);
+        assert_eq!(
+            vm.take_char_commands(),
+            vec![
+                CharCommand::AddScore {
+                    var: 50,
+                    amount: -250
+                },
+                CharCommand::AddScore {
+                    var: 50,
+                    amount: 777
+                },
+                CharCommand::ClearWanted { var: 50 },
+                CharCommand::ChangeGangRespect {
+                    var: 50,
+                    gang: "testgang".to_string(),
+                    delta: 40,
+                },
+                CharCommand::ChangeGangRespect {
+                    var: 50,
+                    gang: "testgang".to_string(),
+                    delta: 20,
+                },
+                CharCommand::SetGangRespect {
+                    var: 50,
+                    gang: "testgang".to_string(),
+                    value: 60,
+                },
+                CharCommand::SetThreatReact { var: 50, value: 3 },
+                CharCommand::SetThreatSearch { var: 50, value: 2 },
+                CharCommand::DoNothing { var: 50 },
+            ]
         );
     }
 

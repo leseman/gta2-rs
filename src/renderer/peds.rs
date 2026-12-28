@@ -1258,6 +1258,15 @@ pub(super) struct Ped {
     /// (`CHAR_INTO_CAR`): the ped rides with the car and is not drawn
     /// standing.  `None` on foot.
     pub(super) in_car_var: Option<usize>,
+    /// The threat reaction the script set (`SET_THREAT_REACT`,
+    /// `Ped::mThreatReaction`): stored; the behaviour it selects comes
+    /// with the threat AI.
+    #[allow(dead_code)]
+    pub(super) threat_reaction: i16,
+    /// The threat search the script set (`SET_THREAT_SEARCH`,
+    /// `Ped::mThreatSearch`): stored like the reaction.
+    #[allow(dead_code)]
+    pub(super) threat_search: i16,
 }
 
 /// The animation frames of one ped sprite set and remap.
@@ -5037,6 +5046,8 @@ impl MapRenderer {
             occupation: 0,
             objective: None,
             objective_status: 0,
+            threat_reaction: 0,
+            threat_search: 0,
             in_car_var: None,
         });
     }
@@ -5187,6 +5198,8 @@ impl MapRenderer {
             occupation: 0,
             objective: None,
             objective_status: 0,
+            threat_reaction: 0,
+            threat_search: 0,
             in_car_var: None,
         });
     }
@@ -5399,6 +5412,8 @@ impl MapRenderer {
             occupation,
             objective: None,
             objective_status: 0,
+            threat_reaction: 0,
+            threat_search: 0,
             in_car_var: None,
         });
     }
@@ -5467,6 +5482,8 @@ impl MapRenderer {
             occupation: 0,
             objective: None,
             objective_status: 0,
+            threat_reaction: 0,
+            threat_search: 0,
             in_car_var: None,
         });
         for i in 0..ELVIS_FOLLOWERS {
@@ -5522,6 +5539,8 @@ impl MapRenderer {
                 occupation: 0,
                 objective: None,
                 objective_status: 0,
+                threat_reaction: 0,
+                threat_search: 0,
                 in_car_var: None,
             });
         }

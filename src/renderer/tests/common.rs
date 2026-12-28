@@ -846,6 +846,8 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         occupation: 0,
         objective: None,
         objective_status: 0,
+        threat_reaction: 0,
+        threat_search: 0,
         in_car_var: None,
     }
 }
