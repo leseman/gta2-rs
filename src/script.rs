@@ -226,6 +226,18 @@ const CAR_SUNK: u16 = 190;
 const WATER_LEVEL: f32 = 2.0;
 /// `SCRCMD_EXPLODE_NO_RING2` - creates an explosion without ringing sound.
 const EXPLODE_NO_RING2: u16 = 406;
+/// `SCRCMD_OPEN_DOOR` - opens the door at the variable.
+const OPEN_DOOR: u16 = 177;
+/// `SCRCMD_CLOSE_DOOR` - closes the door at the variable.
+const CLOSE_DOOR: u16 = 178;
+/// `SCRCMD_SET_DOOR_AUTO` - the door at the variable opens/closes by itself.
+const SET_DOOR_AUTO: u16 = 179;
+/// `SCRCMD_SET_DOOR_MANUAL` - the door at the variable only opens when
+/// scripted (`OPEN_DOOR`).
+const SET_DOOR_MANUAL: u16 = 180;
+/// `SCRCMD_UPDATE_DOOR` - updates the door at the variable (its open
+/// target).
+const UPDATE_DOOR: u16 = 265;
 /// `SCRCMD_CHECK_CAR_MODEL` - the car's model matches.
 const CHECK_CAR_MODEL: u16 = 157;
 /// `SCRCMD_CHECK_CAR_REMAP` - the car's remap palette matches.
@@ -664,9 +676,52 @@ pub enum EntityCommand {
     CarNoCollide { var: u16, on: bool },
     /// `CHANGE_CAR_LOCK`: lock or unlock the car's doors (`Car_Door_Lock`).
     ChangeCarLock { var: u16, lock_type: i16 },
+    /// `SET_DOOR_MANUAL`/`SET_DOOR_AUTO`/`OPEN_DOOR`/`CLOSE_DOOR`/`UPDATE_DOOR`:
+    /// the door at the variable is switched to manual/auto, opened/closed,
+    /// or updated.
+    Door { var: u16, kind: DoorKind },
     /// `EXPLODE_NO_RING2`: creates an explosion at the given position
     /// without ringing sound.
     Explode { x: f32, y: f32, z: f32 },
+}
+
+/// How a script door behaves (`door_open_type` / `door_close_type`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoorKind {
+    /// `SET_DOOR_MANUAL`: the door only opens when scripted (`OPEN_DOOR`).
+    Manual,
+    /// `SET_DOOR_AUTO`: the door opens/closes by itself when approached.
+    Auto,
+    /// `OPEN_DOOR`: the door is opened.
+    Open,
+    /// `CLOSE_DOOR`: the door is closed.
+    Close,
+    /// `UPDATE_DOOR`: the door's open target is refreshed.
+    Update,
+}
+
+/// A script door tracked by the renderer: its open/closed and auto/manual
+/// state, named by its variable.  A door starts closed and automatic
+/// (`door_state::closed_1`, `mbAuto = true`) like the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Door {
+    /// The variable naming the door.
+    pub var: u16,
+    /// Whether the door is currently open.
+    pub open: bool,
+    /// Whether the door is manual (only opens when scripted) or automatic.
+    pub manual: bool,
+}
+
+impl Door {
+    /// A new door: closed and automatic.
+    pub fn new(var: u16) -> Self {
+        Self {
+            var,
+            open: false,
+            manual: false,
+        }
+    }
 }
 
 /// The damage resistance a `CAR_*PROOF` opcode sets (`car_flag`).
@@ -1634,6 +1689,11 @@ impl ScriptManager {
             CHECK_CAR_BOTH => self.op_check_car_both(t, off),
             CAR_SUNK => self.op_car_sunk(t, off),
             EXPLODE_NO_RING2 => self.op_explode_no_ring(t, off),
+            OPEN_DOOR => self.op_open_door(t, off),
+            CLOSE_DOOR => self.op_close_door(t, off),
+            SET_DOOR_AUTO => self.op_set_door_auto(t, off),
+            SET_DOOR_MANUAL => self.op_set_door_manual(t, off),
+            UPDATE_DOOR => self.op_update_door(t, off),
             IS_CHAR_OBJ_PASS => self.op_is_char_obj_pass(t, off),
             SET_CHAR_OBJ1 => self.op_set_char_obj1(t, off),
             SET_CHAR_OBJ2 => self.op_set_char_obj2(t, off),
@@ -2429,6 +2489,59 @@ impl ScriptManager {
         let z = self.fix16_at(off, 0x10).unwrap_or(0.0);
         self.pending_entity_commands
             .push(EntityCommand::Explode { x, y, z });
+        self.next(t);
+    }
+
+    /// `Handle_OPEN_DOOR`: the door at the variable (0x8) is opened.
+    fn op_open_door(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_entity_commands.push(EntityCommand::Door {
+            var,
+            kind: DoorKind::Open,
+        });
+        self.next(t);
+    }
+
+    /// `Handle_CLOSE_DOOR`: the door at the variable (0x8) is closed.
+    fn op_close_door(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_entity_commands.push(EntityCommand::Door {
+            var,
+            kind: DoorKind::Close,
+        });
+        self.next(t);
+    }
+
+    /// `Handle_SET_DOOR_AUTO`: the door at the variable (0x8) opens/closes
+    /// by itself when approached.
+    fn op_set_door_auto(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_entity_commands.push(EntityCommand::Door {
+            var,
+            kind: DoorKind::Auto,
+        });
+        self.next(t);
+    }
+
+    /// `Handle_SET_DOOR_MANUAL`: the door at the variable (0x8) only opens
+    /// when scripted (`OPEN_DOOR`).
+    fn op_set_door_manual(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_entity_commands.push(EntityCommand::Door {
+            var,
+            kind: DoorKind::Manual,
+        });
+        self.next(t);
+    }
+
+    /// `Handle_UPDATE_DOOR`: the door at the variable (0x8) is updated
+    /// (its open target refreshed).
+    fn op_update_door(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_entity_commands.push(EntityCommand::Door {
+            var,
+            kind: DoorKind::Update,
+        });
         self.next(t);
     }
 
@@ -5150,6 +5263,29 @@ mod tests {
                 z: 3.0,
             }]
         );
+    }
+
+    /// `SET_DOOR_MANUAL` (180) / `SET_DOOR_AUTO` (179) / `OPEN_DOOR` (177)
+    /// / `CLOSE_DOOR` (178) / `UPDATE_DOOR` (265) queue a Door command for
+    /// the renderer, keyed by the door variable at 0x8.
+    #[test]
+    fn door_opcodes_queue_door_commands() {
+        let run_with = |opcode: u16, kind: crate::script::DoorKind| {
+            let mut b = Builder::new();
+            b.command(1, opcode, 2, &60u16.to_le_bytes());
+            b.command(2, LEVELEND, -1, &[]);
+            let mut vm = vm_from(b);
+            run(&mut vm, 1, 10);
+            assert_eq!(
+                vm.take_entity_commands(),
+                vec![crate::script::EntityCommand::Door { var: 60, kind }]
+            );
+        };
+        run_with(OPEN_DOOR, crate::script::DoorKind::Open);
+        run_with(CLOSE_DOOR, crate::script::DoorKind::Close);
+        run_with(SET_DOOR_AUTO, crate::script::DoorKind::Auto);
+        run_with(SET_DOOR_MANUAL, crate::script::DoorKind::Manual);
+        run_with(UPDATE_DOOR, crate::script::DoorKind::Update);
     }
 
     /// `ADD_MULTIPLIER` (282) queues AddScoreMultiplier for the renderer.

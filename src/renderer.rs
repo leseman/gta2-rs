@@ -324,6 +324,9 @@ pub struct MapRenderer {
     pub(in crate::renderer) script_objects: Vec<ScriptObjectSprite>,
     /// The parked cars the level script places.
     pub(in crate::renderer) parked_cars: Vec<ParkedCarSprite>,
+    /// The script doors of the level (`SET_DOOR_MANUAL` / `OPEN_DOOR` /
+    /// `CLOSE_DOOR` / `SET_DOOR_AUTO` / `UPDATE_DOOR` operate on them).
+    pub(in crate::renderer) doors: Vec<crate::script::Door>,
     /// The skid marks of the world (`CarPhysics::DoSkidmarks_55E260`).
     ///
     /// The marks lie on the ground under the cars that slide; they live
@@ -901,6 +904,7 @@ impl MapRenderer {
             map_objects: Vec::new(),
             script_objects: Vec::new(),
             parked_cars: Vec::new(),
+            doors: Vec::new(),
             script_manager: None,
             hud_arrows: arrows::fresh_hud_arrows(),
             script_arrow_slots: HashMap::new(),
@@ -3150,6 +3154,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         map_objects: Vec::new(),
         script_objects: Vec::new(),
         parked_cars: Vec::new(),
+        doors: Vec::new(),
         script_manager: None,
         hud_arrows: arrows::fresh_hud_arrows(),
         script_arrow_slots: HashMap::new(),

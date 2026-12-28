@@ -547,6 +547,17 @@ impl MapRenderer {
                 EntityCommand::Explode { x, y, z } => {
                     self.spawn_explosion(x, y, z);
                 }
+                EntityCommand::Door { var, kind } => {
+                    if let Some(door) = self.doors.iter_mut().find(|d| d.var == var) {
+                        match kind {
+                            crate::script::DoorKind::Manual => door.manual = true,
+                            crate::script::DoorKind::Auto => door.manual = false,
+                            crate::script::DoorKind::Open => door.open = true,
+                            crate::script::DoorKind::Close => door.open = false,
+                            crate::script::DoorKind::Update => {}
+                        }
+                    }
+                }
                 EntityCommand::GiveCarWeapon {
                     var,
                     weapon,

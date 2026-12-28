@@ -1374,3 +1374,37 @@ fn explode_no_ring_applies() {
     assert!((explosion.y - 20.25).abs() < 0.001);
     assert!((explosion.z - 2.0).abs() < 0.001);
 }
+
+/// `SET_DOOR_MANUAL`/`OPEN_DOOR`/`CLOSE_DOOR`/`SET_DOOR_AUTO` applied by the
+/// renderer toggle the door's state, keyed by its variable.
+#[test]
+fn door_commands_apply_to_doors() {
+    use crate::script::{Door, DoorKind, EntityCommand};
+    let mut renderer = test_renderer_with_sty();
+    renderer.doors.push(Door::new(60));
+
+    renderer.apply_entity_commands(vec![EntityCommand::Door {
+        var: 60,
+        kind: DoorKind::Manual,
+    }]);
+    assert!(renderer.doors[0].manual, "the door is manual");
+    assert!(!renderer.doors[0].open, "the door is still closed");
+
+    renderer.apply_entity_commands(vec![EntityCommand::Door {
+        var: 60,
+        kind: DoorKind::Open,
+    }]);
+    assert!(renderer.doors[0].open, "the door is now open");
+
+    renderer.apply_entity_commands(vec![EntityCommand::Door {
+        var: 60,
+        kind: DoorKind::Close,
+    }]);
+    assert!(!renderer.doors[0].open, "the door is closed again");
+
+    renderer.apply_entity_commands(vec![EntityCommand::Door {
+        var: 60,
+        kind: DoorKind::Auto,
+    }]);
+    assert!(!renderer.doors[0].manual, "the door is automatic again");
+}

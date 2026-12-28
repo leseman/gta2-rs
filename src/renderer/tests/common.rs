@@ -578,6 +578,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         map_objects: Vec::new(),
         script_objects: Vec::new(),
         parked_cars: Vec::new(),
+        doors: Vec::new(),
         script_manager: None,
         hud_arrows: crate::renderer::arrows::fresh_hud_arrows(),
         script_arrow_slots: HashMap::new(),
