@@ -527,6 +527,12 @@ impl MapRenderer {
                 || (player.is_busted() && player.busted_left == 2)
         });
         let entities = self.script_entity_snapshot();
+        // The world rectangle on screen now, for `IS_ITEM_ONSCREEN`
+        // (computed before the VM borrow: `view_bounds` reads the camera).
+        let view_bounds = self
+            .player
+            .as_ref()
+            .map(|player| self.view_bounds(player.z));
         let Some(vm) = self.script_manager.as_mut() else {
             return;
         };
@@ -536,6 +542,9 @@ impl MapRenderer {
         // The player's score for `CHECK_SCORE`.
         if let Some(player) = self.player.as_ref() {
             vm.set_player_score(player.score.min(i32::MAX as u32) as i32);
+        }
+        if let Some(bounds) = view_bounds {
+            vm.set_view_bounds(bounds);
         }
         vm.set_entities(entities);
         vm.tick_with_player_down(player_down);

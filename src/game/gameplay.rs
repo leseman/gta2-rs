@@ -439,6 +439,23 @@ pub(super) fn load_map(
                     .map(|start| start.index)
                     .unwrap_or(usize::MAX),
             );
+            // The map's zones for the VM's zone checks
+            // (`IS_CHAR_IN_GANG`, `IS_CHAR_IN_ZONE`): synced once, they
+            // are static map data.
+            vm.set_map_zones(
+                gmp_map
+                    .zones
+                    .iter()
+                    .map(|zone| crate::script::VMZone {
+                        zone_type: zone.zone_type,
+                        x: zone.x as i32,
+                        y: zone.y as i32,
+                        w: zone.w as i32,
+                        h: zone.h as i32,
+                        name: zone.name.clone(),
+                    })
+                    .collect(),
+            );
             renderer.set_script_manager(vm);
         }
     }

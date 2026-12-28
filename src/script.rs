@@ -196,6 +196,19 @@ const LOCATE_CHAR_BY_CAR: u16 = 147;
 const CHECK_OBJ_MODEL: u16 = 362;
 /// `SCRCMD_CHECK_SCORE` - the player's score is over the target.
 const CHECK_SCORE: u16 = 194;
+/// `SCRCMD_IS_CHAR_IN_GANG` - the character stands in the named gang's
+/// zone.
+const IS_CHAR_IN_GANG: u16 = 232;
+/// `SCRCMD_IS_CHAR_IN_ZONE` - the character stands in the named
+/// navigation zone.
+const IS_CHAR_IN_ZONE: u16 = 242;
+/// `SCRCMD_IS_ITEM_ONSCREEN` - the item is in a player's view.
+const IS_ITEM_ONSCREEN: u16 = 160;
+/// The zone types the zone checks read (`gmp_zone_type`): navigation,
+/// gang, local navigation.
+const ZONE_NAVIGATION: u8 = 1;
+const ZONE_GANG: u8 = 14;
+const ZONE_LOCAL_NAVIGATION: u8 = 15;
 /// `SCRCMD_CAR_BULLETPROOF` / `_ROCKETPROOF` / `_FLAMEPROOF` - the car
 /// takes (or stops taking) that damage (`car_flag`).
 const CAR_BULLETPROOF: u16 = 311;
@@ -426,6 +439,33 @@ pub enum EntityKind {
     Char,
     Car,
     Object,
+}
+
+/// One zone of the map the VM's zone checks read (`GmpZone`): the game
+/// syncs the map's zones once at level load, and `IS_CHAR_IN_GANG` /
+/// `IS_CHAR_IN_ZONE` look the zone up at the character's place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VMZone {
+    /// The `gmp_zone_type` value (1 = navigation, 14 = gang, 15 = local
+    /// navigation).
+    pub zone_type: u8,
+    /// The rectangle in tiles: `x .. x + w`, `y .. y + h`.
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// The zone name (the level script refers to zones by this name).
+    pub name: String,
+}
+
+impl VMZone {
+    /// Whether the tile (`x`, `y`) is inside the zone
+    /// (`gmp_map_zone::ContainsPoint_463020`).
+    fn contains(&self, x: f32, y: f32) -> bool {
+        let xi = x.floor() as i32;
+        let yi = y.floor() as i32;
+        xi >= self.x && yi >= self.y && xi < self.x + self.w && yi < self.y + self.h
+    }
 }
 
 /// One entity of the snapshot (`SCR_POINTER` resolved): what the
@@ -717,6 +757,13 @@ pub struct ScriptManager {
     /// The entity snapshot synced by the game this tick (Phase 5): the
     /// `CHECK_*` opcodes read it.
     entities: Vec<ScriptEntity>,
+    /// The map's zones, synced once at level load (Phase 5): the zone
+    /// checks (`IS_CHAR_IN_GANG`, `IS_CHAR_IN_ZONE`) look them up at the
+    /// character's place.
+    zones: Vec<VMZone>,
+    /// The world rectangle on screen now, synced every tick (Phase 5):
+    /// `IS_ITEM_ONSCREEN` checks the entities against it.
+    view_bounds: Option<(f32, f32, f32, f32)>,
     /// The char commands queued this tick (`SET_CHAR_OBJ*`,
     /// `CHAR_INTO_CAR`): the renderer applies them to its peds.
     pending_char_commands: Vec<CharCommand>,
@@ -775,6 +822,8 @@ impl ScriptManager {
             pending_arrow_commands: Vec::new(),
             pending_creations: Vec::new(),
             entities: Vec::new(),
+            zones: Vec::new(),
+            view_bounds: None,
             pending_char_commands: Vec::new(),
             pending_entity_commands: Vec::new(),
             log_skipped: false,
@@ -823,6 +872,32 @@ impl ScriptManager {
     /// `CHECK_SCORE` reads it.
     pub fn set_player_score(&mut self, score: i32) {
         self.player_score = score;
+    }
+
+    /// The map's zones (`GmpZone`); the game syncs them once at level
+    /// load so the zone checks read them.
+    pub fn set_map_zones(&mut self, zones: Vec<VMZone>) {
+        self.zones = zones;
+    }
+
+    /// The world rectangle on screen now; the game syncs it every tick
+    /// so `IS_ITEM_ONSCREEN` reads it.
+    pub fn set_view_bounds(&mut self, bounds: (f32, f32, f32, f32)) {
+        self.view_bounds = Some(bounds);
+    }
+
+    /// The zone of `zone_type` at the tile (`GetZoneAtPosOfType`).
+    fn zone_at(&self, x: f32, y: f32, zone_type: u8) -> Option<&VMZone> {
+        self.zones
+            .iter()
+            .find(|z| z.zone_type == zone_type && z.contains(x, y))
+    }
+
+    /// The engine's zone-name match (`_strnicmp(zone->mName, name,
+    /// zone->mNameLength)`): the script's name starts with the zone's
+    /// name, case-insensitive.
+    fn zone_name_matches(zone_name: &str, name: &str) -> bool {
+        name.to_lowercase().starts_with(&zone_name.to_lowercase())
     }
 
     /// The briefs the scripts queued (the GXT keys, decimal text ids); the
@@ -1513,6 +1588,9 @@ impl ScriptManager {
             }
             CHECK_OBJ_MODEL => self.op_check_obj_model(t, off),
             CHECK_SCORE => self.op_check_score(t, off),
+            IS_CHAR_IN_GANG => self.op_is_char_in_gang(t, off),
+            IS_CHAR_IN_ZONE => self.op_is_char_in_zone(t, off),
+            IS_ITEM_ONSCREEN => self.op_is_item_onscreen(t, off),
             CAR_BULLETPROOF | CAR_ROCKETPROOF | CAR_FLAMEPROOF => {
                 self.op_car_resistance(t, off, hdr.kind)
             }
@@ -2554,6 +2632,62 @@ impl ScriptManager {
                 resistance,
                 on,
             });
+        self.next(t);
+    }
+
+    /// `Handle_IS_CHAR_IN_GANG` (`ScriptThread.cpp:3864-3893`): the gang
+    /// zone (type 14) at the character's place is the named gang.  The
+    /// engine reads the player's current gang and a non-player's zone at
+    /// its place; the rebuild looks the zone up at the character's place
+    /// for both (the player's place is in the snapshot).
+    fn op_is_char_in_gang(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let gang = self
+            .u16_at(off, 0xA)
+            .and_then(|id| self.find_string(id))
+            .unwrap_or("")
+            .to_string();
+        let inside = self.entity(var).is_some_and(|e| {
+            self.zone_at(e.x, e.y, ZONE_GANG)
+                .is_some_and(|z| Self::zone_name_matches(&z.name, &gang))
+        });
+        self.threads[t].cond_result = inside as i32;
+        self.next(t);
+    }
+
+    /// `Handle_IS_CHAR_IN_ZONE` (`ScriptThread.cpp:4163-4196`): the
+    /// character stands in the named navigation (type 1) or local
+    /// navigation (type 15) zone.
+    fn op_is_char_in_zone(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let zone = self
+            .u16_at(off, 0xA)
+            .and_then(|id| self.find_string(id))
+            .unwrap_or("")
+            .to_string();
+        let inside = self.entity(var).is_some_and(|e| {
+            [ZONE_NAVIGATION, ZONE_LOCAL_NAVIGATION].iter().any(|&ty| {
+                self.zone_at(e.x, e.y, ty)
+                    .is_some_and(|z| Self::zone_name_matches(&z.name, &zone))
+            })
+        });
+        self.threads[t].cond_result = inside as i32;
+        self.next(t);
+    }
+
+    /// `IS_ITEM_ONSCREEN` (`ScriptThread.cpp:3240-3340`): the item (car,
+    /// character or object) at the variable is in a player's view.  The
+    /// engine projects the sprite; the rebuild checks the entity's place
+    /// against the view rectangle synced this tick.
+    fn op_is_item_onscreen(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let on_screen = match (self.entity(var), self.view_bounds) {
+            (Some(e), Some((left, top, right, bottom))) => {
+                e.x >= left && e.x <= right && e.y >= top && e.y <= bottom
+            }
+            _ => false,
+        };
+        self.threads[t].cond_result = on_screen as i32;
         self.next(t);
     }
 
@@ -4592,6 +4726,94 @@ mod tests {
         assert_eq!(run_with(150), (0, 222), "150 is over 100");
         assert_eq!(run_with(50), (111, 0), "50 is not over 100");
         assert_eq!(run_with(100), (111, 0), "100 is not over 100 (strict)");
+    }
+
+    /// The zone and on-screen checks read the map context the game
+    /// syncs: the zones (`IS_CHAR_IN_GANG`, `IS_CHAR_IN_ZONE`) and the
+    /// view rectangle (`IS_ITEM_ONSCREEN`).
+    #[test]
+    fn the_zone_and_onscreen_checks_read_the_map_context() {
+        let operands = |a: u16, b: u16| {
+            let mut o = Vec::with_capacity(4);
+            o.extend_from_slice(&a.to_le_bytes());
+            o.extend_from_slice(&b.to_le_bytes());
+            o
+        };
+        let mut b = Builder::new();
+        // 1: IS_CHAR_IN_GANG (char 50, gang string 1).
+        b.command(1, IS_CHAR_IN_GANG, 2, &operands(50, 1));
+        b.if_jump(2, 1, 4, 3);
+        b.set_counter(3, 100, 1, 5); // gang false marker
+        b.set_counter(4, 101, 1, 5); // gang true marker
+                                     // 5: IS_CHAR_IN_ZONE (char 50, zone string 2).
+        b.command(5, IS_CHAR_IN_ZONE, 6, &operands(50, 2));
+        b.if_jump(6, 1, 8, 7);
+        b.set_counter(7, 102, 1, 9); // zone false marker
+        b.set_counter(8, 103, 1, 9); // zone true marker
+                                     // 9: IS_ITEM_ONSCREEN (char 50).
+        b.command(9, IS_ITEM_ONSCREEN, 10, &50u16.to_le_bytes());
+        b.if_jump(10, 1, 12, 11);
+        b.set_counter(11, 104, 1, 13); // onscreen false marker
+        b.set_counter(12, 105, 1, 13); // onscreen true marker
+        b.command(13, LEVELEND, -1, &[]);
+        for m in 100..=105 {
+            b.counter(m, -1);
+        }
+        let (base_pointers, script_data) = b.build();
+
+        let run_case = |cx: f32, cy: f32| {
+            let mut vm = ScriptManager::new(base_pointers.clone(), script_data.clone());
+            vm.set_strings(vec![
+                ScrStringEntry {
+                    str_id: 1,
+                    zone_idx: 0,
+                    kind: 17,
+                    name: "yakuzagang".to_string(),
+                },
+                ScrStringEntry {
+                    str_id: 2,
+                    zone_idx: 0,
+                    kind: 10,
+                    name: "downtown".to_string(),
+                },
+            ]);
+            vm.set_map_zones(vec![
+                VMZone {
+                    zone_type: 14,
+                    x: 10,
+                    y: 10,
+                    w: 4,
+                    h: 4,
+                    name: "yakuzagang".to_string(),
+                },
+                VMZone {
+                    zone_type: 1,
+                    x: 0,
+                    y: 0,
+                    w: 20,
+                    h: 20,
+                    name: "downtown".to_string(),
+                },
+            ]);
+            vm.set_view_bounds((0.0, 0.0, 20.0, 20.0));
+            let mut ped = entity(50, EntityKind::Char);
+            ped.x = cx;
+            ped.y = cy;
+            vm.set_entities(vec![ped]);
+            run(&mut vm, 1, 40);
+            (
+                vm.read_counter(100),
+                vm.read_counter(101),
+                vm.read_counter(102),
+                vm.read_counter(103),
+                vm.read_counter(104),
+                vm.read_counter(105),
+            )
+        };
+        // Inside the gang and navigation zones, on screen: all true.
+        assert_eq!(run_case(11.0, 11.0), (0, 1, 0, 1, 0, 1));
+        // Outside the zones and off screen: all false.
+        assert_eq!(run_case(50.0, 50.0), (1, 0, 1, 0, 1, 0));
     }
 
     /// `ARROW_COLOUR` (115) allocates lazily and sets the colour;
