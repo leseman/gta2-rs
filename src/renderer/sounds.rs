@@ -526,6 +526,20 @@ impl MapRenderer {
                         }
                     }
                 }
+                EntityCommand::CarNoCollide { var, on } => {
+                    use crate::cars::damage::car_flag;
+                    if let Some(car) = self
+                        .parked_cars
+                        .iter_mut()
+                        .find(|c| c.var_index == var as usize)
+                    {
+                        if on {
+                            car.flags |= car_flag::NO_COLLISION_DAMAGE;
+                        } else {
+                            car.flags &= !car_flag::NO_COLLISION_DAMAGE;
+                        }
+                    }
+                }
                 EntityCommand::GiveCarWeapon {
                     var,
                     weapon,

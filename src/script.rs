@@ -214,6 +214,10 @@ const IS_CHAR_ARRESTED: u16 = 355;
 const IS_CHAR_HORN: u16 = 243;
 /// `SCRCMD_ADD_MULTIPLIER` - add to the player's score multiplier.
 const ADD_MULTIPLIER: u16 = 282;
+/// `SCRCMD_SET_NO_COLLIDE` / `SCRCMD_CLEAR_NO_COLLIDE` - set/clear the
+/// car's no-collision-damage flag.
+const SET_NO_COLLIDE: u16 = 173;
+const CLEAR_NO_COLLIDE: u16 = 174;
 /// `SCRCMD_PED_GRAPHIC` - set the ped's graphic type and remap palette.
 const PED_GRAPHIC: u16 = 364;
 /// The zone types the zone checks read (`gmp_zone_type`): navigation,
@@ -639,6 +643,9 @@ pub enum EntityCommand {
         resistance: CarResistance,
         on: bool,
     },
+    /// `SET_NO_COLLIDE`/`CLEAR_NO_COLLIDE`: the car takes (or stops
+    /// taking) collision damage (`car_flag::NoCollisionDamage`).
+    CarNoCollide { var: u16, on: bool },
     /// `CHANGE_CAR_LOCK`: lock or unlock the car's doors (`Car_Door_Lock`).
     ChangeCarLock { var: u16, lock_type: i16 },
 }
@@ -1632,6 +1639,9 @@ impl ScriptManager {
             IS_CHAR_HORN => self.op_is_char_horn(t, off),
             CAR_BULLETPROOF | CAR_ROCKETPROOF | CAR_FLAMEPROOF => {
                 self.op_car_resistance(t, off, hdr.kind)
+            }
+            SET_NO_COLLIDE | CLEAR_NO_COLLIDE => {
+                self.op_car_no_collide(t, off, hdr.kind == SET_NO_COLLIDE)
             }
             CHANGE_CAR_LOCK => self.op_change_car_lock(t, off),
             DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
@@ -2699,6 +2709,15 @@ impl ScriptManager {
                 resistance,
                 on,
             });
+        self.next(t);
+    }
+
+    /// `Handle_SET_NO_COLLIDE` / `Handle_CLEAR_NO_COLLIDE` (`ScriptThread.cpp:3899-3907`):
+    /// set or clear the car's no-collision-damage flag (`car_flag::NoCollisionDamage`).
+    fn op_car_no_collide(&mut self, t: usize, off: usize, on: bool) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_entity_commands
+            .push(EntityCommand::CarNoCollide { var, on });
         self.next(t);
     }
 
@@ -4916,6 +4935,27 @@ mod tests {
         assert_eq!(
             vm.take_char_commands(),
             vec![CharCommand::AddScoreMultiplier { var: 50, amount: 5 }]
+        );
+    }
+
+    /// `SET_NO_COLLIDE` (173) / `CLEAR_NO_COLLIDE` (174) set/clear the
+    /// car's no-collision-damage flag.
+    #[test]
+    fn car_no_collide_queues() {
+        let on = vec![60u16.to_le_bytes(), 1u16.to_le_bytes()].concat();
+        let off = vec![60u16.to_le_bytes(), 0u16.to_le_bytes()].concat();
+        let mut b = Builder::new();
+        b.command(1, SET_NO_COLLIDE, 2, &on);
+        b.command(2, CLEAR_NO_COLLIDE, 3, &off);
+        b.command(3, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![
+                EntityCommand::CarNoCollide { var: 60, on: true },
+                EntityCommand::CarNoCollide { var: 60, on: false },
+            ]
         );
     }
 

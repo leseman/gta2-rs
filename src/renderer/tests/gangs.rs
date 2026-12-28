@@ -1330,3 +1330,28 @@ fn add_score_multiplier_applies() {
         "a non-player variable is ignored"
     );
 }
+
+/// `SET_NO_COLLIDE` (173) / `CLEAR_NO_COLLIDE` (174) set/clear the car's
+/// no-collision-damage flag, applied by the renderer.
+#[test]
+fn car_no_collide_applies() {
+    use crate::script::EntityCommand;
+    let mut renderer = test_renderer();
+    let mut car = test_car(128.5, 128.5, 0.3, 0.3);
+    car.model = 37;
+    car.var_index = 60;
+    renderer.parked_cars.push(car);
+
+    renderer.apply_entity_commands(vec![EntityCommand::CarNoCollide { var: 60, on: true }]);
+    assert!(
+        renderer.parked_cars[0].flags & crate::cars::damage::car_flag::NO_COLLISION_DAMAGE != 0,
+        "the car is no-collide"
+    );
+
+    renderer.apply_entity_commands(vec![EntityCommand::CarNoCollide { var: 60, on: false }]);
+    assert_eq!(
+        renderer.parked_cars[0].flags & crate::cars::damage::car_flag::NO_COLLISION_DAMAGE,
+        0,
+        "the no-collide flag is cleared again"
+    );
+}
