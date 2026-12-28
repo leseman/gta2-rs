@@ -150,12 +150,28 @@ fn parse_brief_runs(text: &str) -> Vec<BriefRun> {
     runs
 }
 
-/// Strip a leading mission-type code (`D`) from each line of the text.
-/// The GTA2 mission scripts prefix each brief line with `D`; it is not
-/// part of the displayed text.
+/// Strip leading mission-type codes and gang speaker codes from each line
+/// of the text.  The GTA2 GXT files prefix some brief lines with gang
+/// speaker codes (various codes in the 0x216B-0x217A and 0x6800 ranges) or
+/// a mission-type code ('D'); neither is part of the displayed text.
 fn strip_mission_codes(text: &str) -> String {
     text.lines()
-        .map(|line| line.strip_prefix('D').unwrap_or(line))
+        .map(|line| {
+            // Strip gang speaker codes (they map to Unicode Roman numerals
+            // or CJK characters which would fall back to egui's default font).
+            let stripped = if let Some(c) = line.chars().next() {
+                if (0x216B..=0x217A).contains(&(c as u32)) || c as u32 == 0x6800 {
+                    // Gang speaker code - skip it
+                    line.chars().skip(1).collect::<String>()
+                } else {
+                    line.to_string()
+                }
+            } else {
+                line.to_string()
+            };
+            // Strip leading 'D' mission-type code.
+            stripped.strip_prefix('D').unwrap_or(&stripped).to_string()
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
