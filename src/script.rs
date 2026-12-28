@@ -220,6 +220,12 @@ const SET_NO_COLLIDE: u16 = 173;
 const CLEAR_NO_COLLIDE: u16 = 174;
 /// `SCRCMD_SET_MODEL_WANTED` - the wanted car model (`none` for -1).
 const SET_MODEL_WANTED: u16 = 442;
+/// `SCRCMD_CHECK_CAR_MODEL` - the car's model matches.
+const CHECK_CAR_MODEL: u16 = 157;
+/// `SCRCMD_CHECK_CAR_REMAP` - the car's remap palette matches.
+const CHECK_CAR_REMAP: u16 = 158;
+/// `SCRCMD_CHECK_CAR_BOTH` - the car's model and remap both match.
+const CHECK_CAR_BOTH: u16 = 159;
 /// `SCRCMD_PED_GRAPHIC` - set the ped's graphic type and remap palette.
 const PED_GRAPHIC: u16 = 364;
 /// The zone types the zone checks read (`gmp_zone_type`): navigation,
@@ -511,6 +517,8 @@ pub struct ScriptEntity {
     pub in_car: Option<u16>,
     /// The model of that car (0 on foot).
     pub car_model: u16,
+    /// The remap palette of that car (0 on foot / other entities).
+    pub car_remap: u16,
     /// The entity's own model (`Object::mModel` / `Car::mCarId`): the
     /// object model for an object, the car model for a car, 0 for a
     /// char (`CHECK_OBJ_MODEL` reads it).
@@ -1612,6 +1620,9 @@ impl ScriptManager {
             IS_CHAR_IN_MODEL => self.op_is_char_in_model(t, off),
             IS_CHAR_IN_ANY_CAR => self.op_is_char_in_any_car(t, off),
             IS_CAR_WRECKED => self.op_is_car_wrecked(t, off),
+            CHECK_CAR_MODEL => self.op_check_car_model(t, off),
+            CHECK_CAR_REMAP => self.op_check_car_remap(t, off),
+            CHECK_CAR_BOTH => self.op_check_car_both(t, off),
             IS_CHAR_OBJ_PASS => self.op_is_char_obj_pass(t, off),
             SET_CHAR_OBJ1 => self.op_set_char_obj1(t, off),
             SET_CHAR_OBJ2 => self.op_set_char_obj2(t, off),
@@ -2347,6 +2358,43 @@ impl ScriptManager {
             None => true,
         };
         self.threads[t].cond_result = wrecked as i32;
+        self.next(t);
+    }
+
+    /// `Handle_CHECK_CAR_MODEL` (`ScriptThread.cpp:3182-3199`): the car's
+    /// model matches.
+    fn op_check_car_model(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let model = self.i16_at(off, 0xA).unwrap_or(0) as u16;
+        let matches = self
+            .entity(var)
+            .is_some_and(|e| e.kind == EntityKind::Car && e.car_model == model);
+        self.threads[t].cond_result = matches as i32;
+        self.next(t);
+    }
+
+    /// `Handle_CHECK_CAR_REMAP` (`ScriptThread.cpp:3202-3221`): the car's
+    /// remap palette matches.
+    fn op_check_car_remap(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let remap = self.i16_at(off, 0xA).unwrap_or(0) as u16;
+        let matches = self
+            .entity(var)
+            .is_some_and(|e| e.kind == EntityKind::Car && e.car_remap == remap);
+        self.threads[t].cond_result = matches as i32;
+        self.next(t);
+    }
+
+    /// `Handle_CHECK_CAR_BOTH` (`ScriptThread.cpp:3222-3234`): the car's
+    /// model and remap palette both match.
+    fn op_check_car_both(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let model = self.i16_at(off, 0xA).unwrap_or(0) as u16;
+        let remap = self.i16_at(off, 0xC).unwrap_or(0) as u16;
+        let matches = self.entity(var).is_some_and(|e| {
+            e.kind == EntityKind::Car && e.car_model == model && e.car_remap == remap
+        });
+        self.threads[t].cond_result = matches as i32;
         self.next(t);
     }
 
@@ -4368,6 +4416,7 @@ mod tests {
             horn_emitting: false,
             in_car: None,
             car_model: 0,
+            car_remap: 0,
             model: 0,
             wrecked: false,
             objective_status: 0,
@@ -4939,6 +4988,86 @@ mod tests {
         };
         assert_eq!(run_with(true), (0, 222), "the char's car horn is sounding");
         assert_eq!(run_with(false), (111, 0), "the char's car horn is silent");
+    }
+
+    /// `CHECK_CAR_MODEL` (157) / `CHECK_CAR_REMAP` (158) / `CHECK_CAR_BOTH`
+    /// (159) read the car's model and remap from the snapshot.
+    #[test]
+    fn check_car_model_and_remap() {
+        let run_with = |car_model: u16,
+                        car_remap: u16,
+                        want_model: u16,
+                        want_remap: u16,
+                        want_both_model: u16,
+                        want_both_remap: u16| {
+            // cmd 1: CHECK_CAR_MODEL (var 60, model @0xA).
+            let mut model_o = Vec::with_capacity(4);
+            model_o.extend_from_slice(&60u16.to_le_bytes());
+            model_o.extend_from_slice(&want_model.to_le_bytes());
+            // cmd 3: CHECK_CAR_REMAP (var 60, remap @0xA).
+            let mut remap_o = Vec::with_capacity(4);
+            remap_o.extend_from_slice(&60u16.to_le_bytes());
+            remap_o.extend_from_slice(&want_remap.to_le_bytes());
+            // cmd 5: CHECK_CAR_BOTH (var 60, model @0xA, remap @0xC).
+            let mut both_o = Vec::with_capacity(6);
+            both_o.extend_from_slice(&60u16.to_le_bytes());
+            both_o.extend_from_slice(&want_both_model.to_le_bytes());
+            both_o.extend_from_slice(&want_both_remap.to_le_bytes());
+            let mut b = Builder::new();
+            b.command(1, CHECK_CAR_MODEL, 2, &model_o);
+            // is_or=0: jump to target=4 if cond==false; fall through to 3 if true.
+            b.if_jump(2, 0, 4, 3);
+            // cmd 3: model matches → counter 100 = 1 → jump to 5.
+            b.set_counter(3, 100, 1, 5);
+            // cmd 4: model doesn't match → counter 101 = 1 → jump to 5.
+            b.set_counter(4, 101, 1, 5);
+            b.command(5, CHECK_CAR_REMAP, 6, &remap_o);
+            // is_or=0: jump to target=8 if cond==false; fall through to 7 if true.
+            b.if_jump(6, 0, 8, 7);
+            // cmd 7: remap matches → counter 102 = 1 → jump to 9.
+            b.set_counter(7, 102, 1, 9);
+            // cmd 8: remap doesn't match → counter 103 = 1 → jump to 9.
+            b.set_counter(8, 103, 1, 9);
+            b.command(9, CHECK_CAR_BOTH, 10, &both_o);
+            // is_or=0: jump to target=13 if cond==false; fall through to 11 if true.
+            b.if_jump(10, 0, 13, 11);
+            // cmd 11: both matches → counter 104 = 1 → jump to 12.
+            b.set_counter(11, 104, 1, 12);
+            // cmd 12: LEVELEND.
+            b.command(12, LEVELEND, -1, &[]);
+            // cmd 13: both doesn't match → counter 105 = 1 → jump to 14.
+            b.set_counter(13, 105, 1, 14);
+            // cmd 14: LEVELEND.
+            b.command(14, LEVELEND, -1, &[]);
+            b.counter(100, -1);
+            b.counter(101, -1);
+            b.counter(102, -1);
+            b.counter(103, -1);
+            b.counter(104, -1);
+            b.counter(105, -1);
+            let (base_pointers, script_data) = b.build();
+            let mut vm = ScriptManager::new(base_pointers, script_data);
+            let mut car = entity(60, EntityKind::Car);
+            car.car_model = car_model;
+            car.car_remap = car_remap;
+            vm.set_entities(vec![car]);
+            run(&mut vm, 1, 20);
+            (
+                vm.read_counter(100),
+                vm.read_counter(101),
+                vm.read_counter(102),
+                vm.read_counter(103),
+                vm.read_counter(104),
+                vm.read_counter(105),
+            )
+        };
+        // model 37 remap 5: all match.
+        // model 37 remap 5: all match.
+        assert_eq!(run_with(37, 5, 37, 5, 37, 5), (1, 0, 1, 0, 1, 0));
+        // model matches, remap doesn't match, both doesn't match.
+        assert_eq!(run_with(37, 9, 37, 5, 37, 5), (1, 0, 0, 1, 0, 1));
+        // model doesn't match, remap matches, both doesn't match.
+        assert_eq!(run_with(99, 5, 37, 5, 37, 5), (0, 1, 1, 0, 0, 1));
     }
 
     /// `ADD_MULTIPLIER` (282) queues AddScoreMultiplier for the renderer.

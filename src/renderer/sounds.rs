@@ -247,6 +247,7 @@ impl MapRenderer {
                 model: car.model,
                 wrecked: car.damage.is_destroyed(),
                 horn_emitting: car.horn.is_emitting(),
+                car_remap: car.remap as u16,
                 objective_status: 0,
             });
         }
@@ -265,6 +266,7 @@ impl MapRenderer {
                 stunned: ped.knockdown.is_some() || ped.health <= 25,
                 in_car: ped.in_car_var.map(|v| v as u16),
                 car_model: ped.in_car_var.map_or(0, car_model_of),
+                car_remap: 0,
                 model: 0,
                 wrecked: false,
                 horn_emitting: false,
@@ -291,6 +293,7 @@ impl MapRenderer {
                     stunned: player.health() <= 25,
                     in_car,
                     car_model,
+                    car_remap: 0,
                     model: 0,
                     wrecked: false,
                     horn_emitting: false,
@@ -312,6 +315,7 @@ impl MapRenderer {
                 stunned: false,
                 in_car: None,
                 car_model: 0,
+                car_remap: 0,
                 model: object.model,
                 wrecked: false,
                 horn_emitting: false,
