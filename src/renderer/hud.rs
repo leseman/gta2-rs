@@ -71,6 +71,91 @@ pub(super) const BRIEF_TEXT_TICKS: u8 = 150;
 /// follow each other immediately.
 pub(super) const BRIEF_GAP_TICKS: u8 = 30;
 
+/// The colors used by `#` codes in brief text (`#W` white, `#B` blue,
+/// `#C` cyan, `#G` green), and the light-blue highlight color toggled by a
+/// lone `#`.
+pub(super) const BRIEF_COLOR_WHITE: egui::Color32 = egui::Color32::WHITE;
+pub(super) const BRIEF_COLOR_BLUE: egui::Color32 = egui::Color32::from_rgb(0, 150, 255);
+pub(super) const BRIEF_COLOR_CYAN: egui::Color32 = egui::Color32::from_rgb(0, 255, 255);
+pub(super) const BRIEF_COLOR_GREEN: egui::Color32 = egui::Color32::from_rgb(0, 255, 0);
+pub(super) const BRIEF_COLOR_HIGHLIGHT: egui::Color32 = egui::Color32::from_rgb(135, 206, 250);
+
+/// One segment of brief text with a single color.
+#[derive(Clone)]
+struct BriefRun {
+    text: String,
+    color: egui::Color32,
+}
+
+/// The color a `#` code switches to (`#W` white, `#B` blue, `#C` cyan,
+/// `#G` green).
+fn brief_color_for(code: char) -> egui::Color32 {
+    match code {
+        'W' => BRIEF_COLOR_WHITE,
+        'B' => BRIEF_COLOR_BLUE,
+        'C' => BRIEF_COLOR_CYAN,
+        'G' => BRIEF_COLOR_GREEN,
+        _ => BRIEF_COLOR_WHITE,
+    }
+}
+
+/// Parse brief text into colored runs, handling `#W`/`#B`/`#C`/`#G` color
+/// codes and lone `#` highlight toggles.  A `#` followed by W/B/C/G sets
+/// the color; a lone `#` toggles the light-blue highlight on/off.  Any
+/// other `#` is passed through literally.
+fn parse_brief_runs(text: &str) -> Vec<BriefRun> {
+    let mut runs: Vec<BriefRun> = Vec::new();
+    let mut color = BRIEF_COLOR_WHITE;
+    let mut highlight = false;
+    let mut current = String::new();
+    let mut chars = text.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if ch == '#' {
+            // Flush the current run before the code takes effect.
+            if !current.is_empty() {
+                runs.push(BriefRun {
+                    text: current.clone(),
+                    color: if highlight { BRIEF_COLOR_HIGHLIGHT } else { color },
+                });
+                current.clear();
+            }
+
+            match chars.peek() {
+                Some(&'W') | Some(&'B') | Some(&'C') | Some(&'G') => {
+                    color = brief_color_for(chars.next().unwrap());
+                }
+                Some(&'#') => {
+                    highlight = !highlight;
+                    chars.next();
+                }
+                _ => current.push('#'),
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+
+    if !current.is_empty() {
+        runs.push(BriefRun {
+            text: current,
+            color: if highlight { BRIEF_COLOR_HIGHLIGHT } else { color },
+        });
+    }
+
+    runs
+}
+
+/// Strip a leading mission-type code (`D`) from each line of the text.
+/// The GTA2 mission scripts prefix each brief line with `D`; it is not
+/// part of the displayed text.
+fn strip_mission_codes(text: &str) -> String {
+    text.lines()
+        .map(|line| line.strip_prefix('D').unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The places of the parts of the HUD.
 ///
 /// The weapon and its ammo are at the top of the column next to the clock;
@@ -266,19 +351,84 @@ impl MapRenderer {
         // The brief at the bottom of the screen (`Hud_Brief::DrawBrief`,
         // `Hud.cpp:2355`: the text at x = 64, its lines above the bottom
         // edge of the 640x480 frame - `480 - line_spacing * num_lines`).
+        //
+        // The text is wrapped to fit the screen width, and `#W`/`#B`/`#C`/
+        // `#G`/`#` color codes are honoured.  A leading `D` mission-type
+        // code is stripped from each line.
         if self.brief_timer > 0 && !self.brief_text.is_empty() {
+            let clean = strip_mission_codes(&self.brief_text);
+            let runs = parse_brief_runs(&clean);
             let style = self.hud_style(PICKUP_TEXT_HEIGHT, egui::Color32::WHITE);
             let scale_x = screen.width() / 640.0;
             let scale_y = screen.height() / 480.0;
-            let lines = self.brief_text.lines().count().max(1) as f32;
-            let top = screen.bottom() - scale_y * (37.0 + lines * PICKUP_TEXT_HEIGHT);
-            self.hud_font.draw_text(
-                &painter,
-                egui::pos2(screen.left() + 64.0 * scale_x, top),
-                egui::Align2::LEFT_TOP,
-                &self.brief_text,
-                &style,
-            );
+            let space_advance = self
+                .hud_font
+                .space_advance(HUD_FONT)
+                .unwrap_or(HUD_SPACE_ADVANCE);
+            let ctx = painter.ctx().clone();
+
+            // Available width: from x = 64 to the right screen edge.
+            let max_width = screen.width() - 64.0 * scale_x - 16.0 * scale_x;
+
+            // Turn the runs into coloured words and wrap them into lines.
+            let mut lines: Vec<Vec<BriefRun>> = Vec::new();
+            let mut current_line: Vec<BriefRun> = Vec::new();
+            let mut current_width = 0.0;
+
+            for run in &runs {
+                for word in run.text.split_whitespace() {
+                    if word.is_empty() {
+                        continue;
+                    }
+                    let word_run = BriefRun {
+                        text: word.to_string(),
+                        color: run.color,
+                    };
+                    let word_style = self.hud_style(PICKUP_TEXT_HEIGHT, word_run.color);
+                    let word_width = self
+                        .hud_font
+                        .measure_text(&ctx, &word_run.text, &word_style)
+                        .x;
+                    let gap = if current_line.is_empty() {
+                        0.0
+                    } else {
+                        space_advance * scale_x
+                    };
+
+                    if current_width + gap + word_width > max_width && !current_line.is_empty() {
+                        lines.push(std::mem::take(&mut current_line));
+                        current_width = 0.0;
+                    }
+
+                    if !current_line.is_empty() {
+                        current_width += gap;
+                    }
+                    current_width += word_width * scale_x;
+                    current_line.push(word_run);
+                }
+            }
+            if !current_line.is_empty() {
+                lines.push(current_line);
+            }
+
+            // Draw each wrapped line below the previous one.
+            let num_lines = lines.len().max(1) as f32;
+            let mut y = screen.bottom() - scale_y * (37.0 + num_lines * PICKUP_TEXT_HEIGHT);
+            for line in &lines {
+                let mut x = screen.left() + 64.0 * scale_x;
+                for run in line {
+                    let run_style = self.hud_style(PICKUP_TEXT_HEIGHT, run.color);
+                    let rect = self.hud_font.draw_text(
+                        &painter,
+                        egui::pos2(x, y),
+                        egui::Align2::LEFT_TOP,
+                        &run.text,
+                        &run_style,
+                    );
+                    x += rect.width();
+                }
+                y += scale_y * PICKUP_TEXT_HEIGHT;
+            }
         }
 
         // The radio station name: at the top left of the screen, under the
