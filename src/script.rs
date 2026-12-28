@@ -206,6 +206,10 @@ const IS_CHAR_IN_ZONE: u16 = 242;
 const IS_ITEM_ONSCREEN: u16 = 160;
 /// `SCRCMD_IS_CHAR_STUNNED` - the character is lying down or nearly dead.
 const IS_CHAR_STUNNED: u16 = 125;
+/// `SCRCMD_CHAR_ARRESTED` - the character is busted/arrested.  The engine
+/// reads `mBf21C.bBusted`; the rebuild has no separate arrest state for
+/// script peds, so it is mapped to the char being dead (incapacitated).
+const IS_CHAR_ARRESTED: u16 = 355;
 /// `SCRCMD_PED_GRAPHIC` - set the ped's graphic type and remap palette.
 const PED_GRAPHIC: u16 = 364;
 /// The zone types the zone checks read (`gmp_zone_type`): navigation,
@@ -1612,6 +1616,7 @@ impl ScriptManager {
             IS_CHAR_IN_ZONE => self.op_is_char_in_zone(t, off),
             IS_ITEM_ONSCREEN => self.op_is_item_onscreen(t, off),
             IS_CHAR_STUNNED => self.op_is_char_stunned(t, off),
+            IS_CHAR_ARRESTED => self.op_is_char_arrested(t, off),
             CAR_BULLETPROOF | CAR_ROCKETPROOF | CAR_FLAMEPROOF => {
                 self.op_car_resistance(t, off, hdr.kind)
             }
@@ -2754,6 +2759,20 @@ impl ScriptManager {
             .entity(var)
             .is_some_and(|e| e.kind == EntityKind::Char && e.stunned);
         self.threads[t].cond_result = stunned as i32;
+        self.next(t);
+    }
+
+    /// `Handle_CHAR_ARRESTED` (`ScriptThread.cpp:5555-5567`): the character
+    /// at the variable is busted/arrested.  The engine reads `bBusted`; the
+    /// rebuild has no separate arrest state for script peds, so it is mapped
+    /// to the char being dead/incapacitated (`IS_CHAR_STUNNED` covers the
+    /// knocked-down state).
+    fn op_is_char_arrested(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let arrested = self
+            .entity(var)
+            .is_some_and(|e| e.kind == EntityKind::Char && e.dead);
+        self.threads[t].cond_result = arrested as i32;
         self.next(t);
     }
 
@@ -4790,6 +4809,31 @@ mod tests {
         };
         assert_eq!(run_with(true), (0, 222), "a stunned char is stunned");
         assert_eq!(run_with(false), (111, 0), "a healthy char is not");
+    }
+
+    /// `IS_CHAR_ARRESTED` (355) is true when the char is dead/incapacitated
+    /// (the engine's arrest state has no direct rebuild equivalent).
+    #[test]
+    fn is_char_arrested_reads_the_snapshot() {
+        let mut b = Builder::new();
+        b.command(1, IS_CHAR_ARRESTED, 2, &50u16.to_le_bytes());
+        b.if_jump(2, 1, 4, 3);
+        b.set_counter(3, 100, 111, 5); // false marker
+        b.set_counter(4, 101, 222, 5); // true marker
+        b.command(5, LEVELEND, -1, &[]);
+        b.counter(100, -1);
+        b.counter(101, -1);
+        let (base_pointers, script_data) = b.build();
+        let run_with = |dead: bool| {
+            let mut vm = ScriptManager::new(base_pointers.clone(), script_data.clone());
+            let mut ped = entity(50, EntityKind::Char);
+            ped.dead = dead;
+            vm.set_entities(vec![ped]);
+            run(&mut vm, 1, 10);
+            (vm.read_counter(100), vm.read_counter(101))
+        };
+        assert_eq!(run_with(true), (0, 222), "a dead char counts as arrested");
+        assert_eq!(run_with(false), (111, 0), "a healthy char is not arrested");
     }
 
     /// `PED_GRAPHIC` (364) queues SetPedGraphic for the renderer.
