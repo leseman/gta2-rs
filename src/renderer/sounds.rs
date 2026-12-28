@@ -241,6 +241,7 @@ impl MapRenderer {
                 y: car.y,
                 z: car.z,
                 dead: false,
+                stunned: false,
                 in_car: None,
                 car_model: car.model,
                 model: car.model,
@@ -259,6 +260,8 @@ impl MapRenderer {
                 y: ped.y,
                 z: ped.z,
                 dead: ped.health == 0,
+                // `IS_CHAR_STUNNED`: lying on the floor or nearly dead.
+                stunned: ped.knockdown.is_some() || ped.health <= 25,
                 in_car: ped.in_car_var.map(|v| v as u16),
                 car_model: ped.in_car_var.map_or(0, car_model_of),
                 model: 0,
@@ -282,6 +285,8 @@ impl MapRenderer {
                     y: player.y,
                     z: player.z,
                     dead: player.is_dead(),
+                    // `IS_CHAR_STUNNED` on the player: nearly dead.
+                    stunned: player.health() <= 25,
                     in_car,
                     car_model,
                     model: 0,
@@ -301,6 +306,7 @@ impl MapRenderer {
                 y: object.y,
                 z: object.z,
                 dead: false,
+                stunned: false,
                 in_car: None,
                 car_model: 0,
                 model: object.model,

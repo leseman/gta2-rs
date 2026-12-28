@@ -204,6 +204,8 @@ const IS_CHAR_IN_GANG: u16 = 232;
 const IS_CHAR_IN_ZONE: u16 = 242;
 /// `SCRCMD_IS_ITEM_ONSCREEN` - the item is in a player's view.
 const IS_ITEM_ONSCREEN: u16 = 160;
+/// `SCRCMD_IS_CHAR_STUNNED` - the character is lying down or nearly dead.
+const IS_CHAR_STUNNED: u16 = 125;
 /// The zone types the zone checks read (`gmp_zone_type`): navigation,
 /// gang, local navigation.
 const ZONE_NAVIGATION: u8 = 1;
@@ -484,6 +486,11 @@ pub struct ScriptEntity {
     pub z: f32,
     /// A char whose health is gone (`GetPedState() == dead_9`).
     pub dead: bool,
+    /// A char the script can check with `IS_CHAR_STUNNED`: lying on the
+    /// floor (knocked down) or at 25 health or less (`GetPedState2() ==
+    /// lying_on_floor_22 || get_health() <= 25`).  False for a car or
+    /// object.
+    pub stunned: bool,
     /// The car a char sits in, by its variable.
     pub in_car: Option<u16>,
     /// The model of that car (0 on foot).
@@ -1595,6 +1602,7 @@ impl ScriptManager {
             IS_CHAR_IN_GANG => self.op_is_char_in_gang(t, off),
             IS_CHAR_IN_ZONE => self.op_is_char_in_zone(t, off),
             IS_ITEM_ONSCREEN => self.op_is_item_onscreen(t, off),
+            IS_CHAR_STUNNED => self.op_is_char_stunned(t, off),
             CAR_BULLETPROOF | CAR_ROCKETPROOF | CAR_FLAMEPROOF => {
                 self.op_car_resistance(t, off, hdr.kind)
             }
@@ -2709,6 +2717,18 @@ impl ScriptManager {
             _ => false,
         };
         self.threads[t].cond_result = on_screen as i32;
+        self.next(t);
+    }
+
+    /// `Handle_IS_CHAR_STUNNED` (`ScriptThread.cpp:4347-4361`): the
+    /// character at the variable (0x8) is lying on the floor or at 25
+    /// health or less; the snapshot carries the state.
+    fn op_is_char_stunned(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let stunned = self
+            .entity(var)
+            .is_some_and(|e| e.kind == EntityKind::Char && e.stunned);
+        self.threads[t].cond_result = stunned as i32;
         self.next(t);
     }
 
@@ -4222,6 +4242,7 @@ mod tests {
             y: 0.0,
             z: 2.0,
             dead: false,
+            stunned: false,
             in_car: None,
             car_model: 0,
             model: 0,
@@ -4719,6 +4740,31 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// `IS_CHAR_STUNNED` (125) is true when the snapshot marks the
+    /// character stunned (lying down or nearly dead).
+    #[test]
+    fn is_char_stunned_reads_the_snapshot() {
+        let mut b = Builder::new();
+        b.command(1, IS_CHAR_STUNNED, 2, &50u16.to_le_bytes());
+        b.if_jump(2, 1, 4, 3);
+        b.set_counter(3, 100, 111, 5); // false marker
+        b.set_counter(4, 101, 222, 5); // true marker
+        b.command(5, LEVELEND, -1, &[]);
+        b.counter(100, -1);
+        b.counter(101, -1);
+        let (base_pointers, script_data) = b.build();
+        let run_with = |stunned: bool| {
+            let mut vm = ScriptManager::new(base_pointers.clone(), script_data.clone());
+            let mut ped = entity(50, EntityKind::Char);
+            ped.stunned = stunned;
+            vm.set_entities(vec![ped]);
+            run(&mut vm, 1, 10);
+            (vm.read_counter(100), vm.read_counter(101))
+        };
+        assert_eq!(run_with(true), (0, 222), "a stunned char is stunned");
+        assert_eq!(run_with(false), (111, 0), "a healthy char is not");
     }
 
     /// `CHANGE_CAR_LOCK` (278) queues the lock type for the renderer.
