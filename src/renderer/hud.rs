@@ -358,53 +358,57 @@ impl MapRenderer {
         if self.brief_timer > 0 && !self.brief_text.is_empty() {
             let clean = strip_mission_codes(&self.brief_text);
             let runs = parse_brief_runs(&clean);
-            let style = self.hud_style(PICKUP_TEXT_HEIGHT, egui::Color32::WHITE);
             let scale_x = screen.width() / 640.0;
             let scale_y = screen.height() / 480.0;
-            let space_advance = self
-                .hud_font
-                .space_advance(HUD_FONT)
-                .unwrap_or(HUD_SPACE_ADVANCE);
             let ctx = painter.ctx().clone();
 
             // Available width: from x = 64 to the right screen edge.
             let max_width = screen.width() - 64.0 * scale_x - 16.0 * scale_x;
 
-            // Turn the runs into coloured words and wrap them into lines.
+            // Build wrapped lines from the coloured runs.  Spaces between
+            // words are preserved as separate tokens so the font's space
+            // advance is used for the gap.
             let mut lines: Vec<Vec<BriefRun>> = Vec::new();
             let mut current_line: Vec<BriefRun> = Vec::new();
             let mut current_width = 0.0;
 
             for run in &runs {
-                for word in run.text.split_whitespace() {
-                    if word.is_empty() {
-                        continue;
+                // Split the run into words and spaces, preserving spaces.
+                let mut tokens: Vec<String> = Vec::new();
+                let mut word = String::new();
+                for ch in run.text.chars() {
+                    if ch.is_whitespace() {
+                        if !word.is_empty() {
+                            tokens.push(word.clone());
+                            word.clear();
+                        }
+                        tokens.push(ch.to_string());
+                    } else {
+                        word.push(ch);
                     }
-                    let word_run = BriefRun {
-                        text: word.to_string(),
+                }
+                if !word.is_empty() {
+                    tokens.push(word);
+                }
+
+                for token in tokens {
+                    let token_run = BriefRun {
+                        text: token.clone(),
                         color: run.color,
                     };
-                    let word_style = self.hud_style(PICKUP_TEXT_HEIGHT, word_run.color);
-                    let word_width = self
+                    let token_style = self.hud_style(PICKUP_TEXT_HEIGHT, token_run.color);
+                    let token_width = self
                         .hud_font
-                        .measure_text(&ctx, &word_run.text, &word_style)
+                        .measure_text(&ctx, &token_run.text, &token_style)
                         .x;
-                    let gap = if current_line.is_empty() {
-                        0.0
-                    } else {
-                        space_advance * scale_x
-                    };
 
-                    if current_width + gap + word_width > max_width && !current_line.is_empty() {
+                    if current_width + token_width > max_width && !current_line.is_empty() {
                         lines.push(std::mem::take(&mut current_line));
                         current_width = 0.0;
                     }
 
-                    if !current_line.is_empty() {
-                        current_width += gap;
-                    }
-                    current_width += word_width * scale_x;
-                    current_line.push(word_run);
+                    current_width += token_width;
+                    current_line.push(token_run);
                 }
             }
             if !current_line.is_empty() {
