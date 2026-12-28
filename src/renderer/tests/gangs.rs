@@ -1271,3 +1271,33 @@ fn the_entity_commands_apply() {
         "the ped is gone"
     );
 }
+
+/// PED_GRAPHIC sets the ped's graphic type and remap palette, applied by
+/// the renderer (`apply_char_commands`).
+#[test]
+fn ped_graphic_applies() {
+    use crate::script::CharCommand;
+    let gmp_data = std::fs::read(crate::test_data::data_file("wil.gmp")).unwrap();
+    let map = crate::map::parse_gmp(&gmp_data).expect("wil.gmp parses");
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_script_chars(
+        &[crate::scr::ScrChar {
+            index: 4242,
+            x: 50.0,
+            y: 60.0,
+            z: 2.0,
+            rotation_deg: 0.0,
+            remap: 3,
+            occupation: 7,
+        }],
+        &map,
+    );
+    renderer.apply_char_commands(vec![CharCommand::SetPedGraphic {
+        var: 4242,
+        graphic: PED_GRAPHIC_CIVILIAN,
+        remap: 9,
+    }]);
+    let ped = renderer.peds.iter().find(|p| p.var_index == 4242).unwrap();
+    assert_eq!(ped.graphic, PED_GRAPHIC_CIVILIAN);
+    assert_eq!(ped.remap, 9);
+}

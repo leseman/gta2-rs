@@ -433,6 +433,16 @@ impl MapRenderer {
                         ped.weapon = Some(weapon);
                     }
                 }
+                CharCommand::SetPedGraphic {
+                    var,
+                    graphic,
+                    remap,
+                } => {
+                    if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                        ped.graphic = graphic;
+                        ped.remap = remap;
+                    }
+                }
             }
         }
     }

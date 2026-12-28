@@ -206,6 +206,8 @@ const IS_CHAR_IN_ZONE: u16 = 242;
 const IS_ITEM_ONSCREEN: u16 = 160;
 /// `SCRCMD_IS_CHAR_STUNNED` - the character is lying down or nearly dead.
 const IS_CHAR_STUNNED: u16 = 125;
+/// `SCRCMD_PED_GRAPHIC` - set the ped's graphic type and remap palette.
+const PED_GRAPHIC: u16 = 364;
 /// The zone types the zone checks read (`gmp_zone_type`): navigation,
 /// gang, local navigation.
 const ZONE_NAVIGATION: u8 = 1;
@@ -590,6 +592,12 @@ pub enum CharCommand {
     GivePedWeapon {
         var: u16,
         weapon: u8,
+    },
+    /// `PED_GRAPHIC`: set the ped's graphic type and remap palette.
+    SetPedGraphic {
+        var: u16,
+        graphic: u16,
+        remap: u8,
     },
 }
 
@@ -1591,6 +1599,7 @@ impl ScriptManager {
             SET_THREAT_SEARCH => self.op_set_threat(t, off, false),
             CHAR_DO_NOTHING => self.op_char_do_nothing(t, off),
             ADD_CHAR_TO_GANG => self.op_add_char_to_gang(t, off),
+            PED_GRAPHIC => self.op_ped_graphic(t, off),
             DELETE_ITEM => self.op_delete_item(t, off),
             GIVE_WEAPON1 | GIVE_WEAPON2 => self.op_give_weapon(t, off),
             CAR_IN_AREA => self.op_car_in_area(t, off),
@@ -2481,6 +2490,22 @@ impl ScriptManager {
         let var = self.u16_at(off, 0x8).unwrap_or(0);
         self.pending_char_commands
             .push(CharCommand::DoNothing { var });
+        self.next(t);
+    }
+
+    /// `Handle_PED_GRAPHIC` (`ScriptThread.cpp:6247-6258`): set the ped's
+    /// graphic type and remap palette (`SCR_SET_CHAR_GRAPHIC_TYPE`: var
+    /// @0x8, graphic type @0xC, remap @0xA).  Visual in the rebuild -
+    /// applied to the ped's sprite graphic/remap fields.
+    fn op_ped_graphic(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let graphic = self.u16_at(off, 0xC).unwrap_or(0);
+        let remap = self.u8_at(off, 0xA).unwrap_or(0);
+        self.pending_char_commands.push(CharCommand::SetPedGraphic {
+            var,
+            graphic,
+            remap,
+        });
         self.next(t);
     }
 
@@ -4765,6 +4790,29 @@ mod tests {
         };
         assert_eq!(run_with(true), (0, 222), "a stunned char is stunned");
         assert_eq!(run_with(false), (111, 0), "a healthy char is not");
+    }
+
+    /// `PED_GRAPHIC` (364) queues SetPedGraphic for the renderer.
+    #[test]
+    fn ped_graphic_queues() {
+        // SCR_SET_CHAR_GRAPHIC_TYPE: mVarname@0x8, mRemap@0xA, mGraphicType@0xC.
+        let mut o = Vec::with_capacity(8);
+        o.extend_from_slice(&60u16.to_le_bytes()); // char variable @0x8
+        o.extend_from_slice(&7i16.to_le_bytes()); // remap @0xA
+        o.extend_from_slice(&158u16.to_le_bytes()); // graphic type @0xC
+        let mut b = Builder::new();
+        b.command(1, PED_GRAPHIC, 2, &o);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_char_commands(),
+            vec![CharCommand::SetPedGraphic {
+                var: 60,
+                graphic: 158,
+                remap: 7,
+            }]
+        );
     }
 
     /// `CHANGE_CAR_LOCK` (278) queues the lock type for the renderer.
