@@ -47,7 +47,8 @@
 //! with the missions (Phase 3).  The VM is not ticked by the live game
 //! yet - that is Phase 2 (phones and mission dispatch).
 
-use crate::scr::ScrFile;
+use crate::scr::{MissionScript, ScrFile, ScrStringEntry};
+use std::collections::HashMap;
 
 /// The number of base pointers of the program image.
 const BASE_POINTERS: usize = 6000;
@@ -77,6 +78,20 @@ const IF_JUMP: u16 = 98;
 const NOT: u16 = 71;
 /// `SCRCMD_GOSUB`.
 const GOSUB: u16 = 78;
+/// `SCRCMD_DISPLAY_MESSAGE` - the message overlay.
+const DISPLAY_MESSAGE: u16 = 117;
+/// `SCRCMD_DISPLAY_BRIEF` - a brief at the normal priority.
+const DISPLAY_BRIEF: u16 = 118;
+/// `SCRCMD_LAUNCH_MISSION`.
+const LAUNCH_MISSION: u16 = 274;
+/// `SCRCMD_DISPLAY_BRIEF_NOW` - a brief at the now priority.
+const DISPLAY_BRIEF_NOW: u16 = 279;
+/// `SCRCMD_DISPLAY_BRIEF_SOON` - a brief at the soon priority.
+const DISPLAY_BRIEF_SOON: u16 = 321;
+/// `SCRCMD_PHONE_TEMPLATE` - "call the gang's phone booth".
+const PHONE_TEMPLATE: u16 = 263;
+/// `SCRCMD_DO_EASY_PHONE` - the simplified phone template.
+const DO_EASY_PHONE: u16 = 329;
 
 /// The header of a command (`SCR_CMD_HEADER`, `ScriptThread.hpp:32-38`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +145,9 @@ struct Thread {
     /// read there once the triggers land (Phase 2).
     #[allow(dead_code)]
     thread_id: i16,
+    /// `mStr[255]` - the name of the mission this thread launched
+    /// (`launch_mission` stores it); the retry checkpoint reads it.
+    mission_name: String,
 }
 
 impl Thread {
@@ -146,6 +164,7 @@ impl Thread {
             gosub: Vec::new(),
             in_level_start: false,
             thread_id: 0,
+            mission_name: String::new(),
         }
     }
 }
@@ -188,6 +207,22 @@ pub struct ScriptManager {
     death_bases: [i16; 3],
     #[allow(dead_code)]
     death_arrest_flag: bool,
+    // The dispatch data of the phone missions (Phase 2).  The game feeds
+    // these to the VM: the string table resolves the gang and mission names
+    // the script commands carry, the respect gates the launch, the brief
+    // queue carries the text ids the scripts show, and the mission table
+    // holds the mission scripts `LAUNCH_MISSION` overlays.
+    /// The string table of the script (`FindStringById`).
+    strings: Vec<ScrStringEntry>,
+    /// The player's respect for each gang (`Gang::GetRespectForPlayer`),
+    /// synced by the game; `PHONE_TEMPLATE` and `DO_EASY_PHONE` gate the
+    /// launch on `respect / 20 >= mRespect`.
+    gang_respect: Vec<(String, i32)>,
+    /// The briefs the scripts queued this tick (`Hud_Brief::SetHudBrief`):
+    /// the GXT keys (the decimal text ids) the game resolves and shows.
+    pending_briefs: Vec<String>,
+    /// The mission scripts the game preloaded (`LoadSubScripts`), by name.
+    missions: HashMap<String, MissionScript>,
 }
 
 impl ScriptManager {
@@ -211,13 +246,77 @@ impl ScriptManager {
             death_arr_state: 0,
             death_bases: [0; 3],
             death_arrest_flag: false,
+            strings: Vec::new(),
+            gang_respect: Vec::new(),
+            pending_briefs: Vec::new(),
+            missions: HashMap::new(),
         }
     }
 
     /// A VM over a level script: it copies the script image (the VM writes
-    /// the counters into its own copy, like the engine's `mScriptData`).
+    /// the counters into its own copy, like the engine's `mScriptData`) and
+    /// takes the string table the dispatch resolves the names with.
     pub fn from_scr(scr: &ScrFile) -> Self {
-        Self::new(scr.base_pointers(), scr.script_data().to_vec())
+        let mut vm = Self::new(scr.base_pointers(), scr.script_data().to_vec());
+        vm.strings = scr.string_entries();
+        vm
+    }
+
+    // --- the dispatch data (Phase 2) ---------------------------------------
+
+    /// The string table of the script (`FindStringById` resolves the gang
+    /// and mission names the phone commands carry).
+    pub fn set_strings(&mut self, strings: Vec<ScrStringEntry>) {
+        self.strings = strings;
+    }
+
+    /// The player's respect for the named gang (`Gang::GetRespectForPlayer`);
+    /// the game syncs it from the gangs.
+    pub fn set_gang_respect(&mut self, gang_name: &str, respect: i32) {
+        match self.gang_respect.iter_mut().find(|(n, _)| n == gang_name) {
+            Some(slot) => slot.1 = respect,
+            None => self.gang_respect.push((gang_name.to_string(), respect)),
+        }
+    }
+
+    /// The respect of the named gang (0 when the game never synced it).
+    fn gang_respect_of(&self, gang_name: &str) -> i32 {
+        self.gang_respect
+            .iter()
+            .find(|(n, _)| n == gang_name)
+            .map(|(_, r)| *r)
+            .unwrap_or(0)
+    }
+
+    /// The briefs the scripts queued (the GXT keys, decimal text ids); the
+    /// game takes them, resolves them and shows them at the bottom of the
+    /// screen.
+    pub fn take_briefs(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_briefs)
+    }
+
+    /// A mission script the game preloaded (`LoadSubScripts`), by name.
+    pub fn add_mission(&mut self, name: &str, mission: MissionScript) {
+        self.missions.insert(name.to_string(), mission);
+    }
+
+    /// The mission the last `LAUNCH_MISSION` loaded (`mStr` of the thread),
+    /// for the tests and the retry checkpoint.
+    pub fn launched_mission(&self) -> Option<&str> {
+        self.threads
+            .iter()
+            .filter(|t| t.active)
+            .map(|t| t.mission_name.as_str())
+            .find(|name| !name.is_empty())
+    }
+
+    /// The name of the string table entry `id` (`FindStringById`,
+    /// `ScriptManager.cpp:113-128`).
+    fn find_string(&self, id: u16) -> Option<&str> {
+        self.strings
+            .iter()
+            .find(|entry| entry.str_id as u16 == id)
+            .map(|entry| entry.name.as_str())
     }
 
     // --- the program image -------------------------------------------------
@@ -560,6 +659,13 @@ impl ScriptManager {
             97 => self.op_increment(t, off, false),
             // SET_COUNTER_INT.
             340 => self.op_set_counter_int(t, off),
+            // The phone mission dispatch and the briefs (Phase 2).
+            LAUNCH_MISSION => self.op_launch_mission(t, off),
+            PHONE_TEMPLATE => self.op_phone_template(t, off),
+            DO_EASY_PHONE => self.op_do_easy_phone(t, off),
+            DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
+                self.op_display_message(t, off)
+            }
             // The world-creation opcodes and everything the VM does not
             // implement yet: the engine steps over them (`default: Next`).
             _ => self.next(t),
@@ -596,6 +702,221 @@ impl ScriptManager {
     /// `ScriptThread::EndCmd` (`ScriptThread.cpp:314-318`).
     fn end_cmd(&mut self, t: usize) {
         self.threads[t].next_cmd = THREAD_DONE;
+    }
+
+    // --- the mission dispatch (Phase 2) ------------------------------------
+
+    /// Queue a brief: the GXT key is the decimal text id the script carries
+    /// (`Hud_Brief::SetHudBrief` stores it; the game resolves and shows it).
+    fn push_brief(&mut self, id: i32) {
+        self.pending_briefs.push(id.to_string());
+    }
+
+    /// Queue a brief and step to the next command (the shape every
+    /// `PHONE_TEMPLATE`/`DO_EASY_PHONE` "show a brief" branch ends with).
+    fn brief_and_next(&mut self, t: usize, id: i32) {
+        self.push_brief(id);
+        self.next(t);
+    }
+
+    /// `ScriptManager::LoadMissionScript` (`ScriptManager.cpp:634-666`):
+    /// overlay a mission script into the live program image - its base
+    /// pointers at `base_ptr_idx + i`, its command data at the first pointer
+    /// (the combined offset the base script's commands leave free).
+    fn overlay_mission(&mut self, mission: &MissionScript) {
+        let base = mission.base_ptr_idx as usize;
+        for (i, &ptr) in mission.pointers.iter().enumerate() {
+            if base + i < BASE_POINTERS {
+                self.base_pointers[base + i] = ptr;
+            }
+        }
+        if let Some(&first) = mission.pointers.iter().find(|&&p| p != 0) {
+            let off = first as usize;
+            if off < self.script_data.len() {
+                let len = mission.data.len().min(self.script_data.len() - off);
+                self.script_data[off..off + len].copy_from_slice(&mission.data[..len]);
+            }
+        }
+    }
+
+    /// `ScriptThread::launch_mission` (`ScriptThread.cpp:7753-7779`): load
+    /// the mission by name, overlay it, and GOSUB into its start command on
+    /// this thread - the mission ends with `MISSIONEND`/`RETURN` back to the
+    /// command after the launch.
+    fn launch_mission(&mut self, t: usize, name: &str) {
+        let Some(mission) = self.missions.get(name).cloned() else {
+            // The mission is not loaded: the engine would never get here
+            // (the script names a mission it has); step over the command.
+            self.next(t);
+            return;
+        };
+        self.threads[t].mission_name = name.to_string();
+        self.death_arrest_flag = false;
+        self.overlay_mission(&mission);
+        let return_cmd = self
+            .header(self.threads[t].next_cmd as usize)
+            .map_or(THREAD_DONE, |h| h.cmd_next as u16);
+        let frame = Frame {
+            cond_result: self.threads[t].cond_result,
+            return_cmd,
+        };
+        self.threads[t].gosub.push(frame);
+        self.jump_to_cmd(t, mission.start_cmd);
+    }
+
+    /// Launch the mission named by the string id `mission_id` (or step over
+    /// the command when the name does not resolve).
+    fn launch_mission_by_id(&mut self, t: usize, mission_id: Option<u16>) {
+        let name = mission_id
+            .and_then(|id| self.find_string(id))
+            .map(|s| s.to_string());
+        match name {
+            Some(name) => self.launch_mission(t, &name),
+            None => self.next(t),
+        }
+    }
+
+    /// `Handle_LAUNCH_MISSION` (`ScriptThread.cpp:5044-5049`): the command
+    /// carries the string id of the mission name.
+    fn op_launch_mission(&mut self, t: usize, off: usize) {
+        let id = self.u16_at(off, 0x8);
+        self.launch_mission_by_id(t, id);
+    }
+
+    /// `Handle_DISPLAY_MESSAGE` (`ScriptThread.cpp:2420-2567`): the text is
+    /// the numeric GXT id at `mUnsigned1` (0x8).  The message overlay (117)
+    /// and the three brief priorities (118/279/321) all go through the
+    /// rebuild's single brief channel for now; the voice lines the special
+    /// ids trigger come with the sound work.
+    fn op_display_message(&mut self, t: usize, off: usize) {
+        if let Some(id) = self.u16_at(off, 0x8) {
+            self.push_brief(id as i32);
+        }
+        self.next(t);
+    }
+
+    /// The respect the phone commands gate on: the player's respect for the
+    /// gang, over 20 (`Gang::GetRespectForPlayer(idx) / 20`).
+    fn phone_respect(&self, gang_id: Option<u16>) -> i32 {
+        let name = gang_id.and_then(|id| self.find_string(id)).unwrap_or("");
+        self.gang_respect_of(name) / 20
+    }
+
+    /// `Handle_PHONE_TEMPLATE` (`ScriptThread.cpp:4872-5030`): "call the
+    /// gang's phone booth".  The command carries the passed/failed/on-mission
+    /// flag counters, the gang name, the respect it needs, the brief-id block
+    /// and the two missions; the branch decides whether the mission launches
+    /// or a brief from the block explains why it does not.
+    fn op_phone_template(&mut self, t: usize, off: usize) {
+        let brief_id = self.u16_at(off, 0x8).unwrap_or(0) as i32;
+        let passed = self.read_counter(self.u16_at(off, 0xA).unwrap_or(0) as usize);
+        let on0 = self.read_counter(self.u16_at(off, 0xC).unwrap_or(0) as usize);
+        let mission2 = self.u16_at(off, 0xE);
+        let failed = self.read_counter(self.u16_at(off, 0x10).unwrap_or(0) as usize);
+        let on1 = self.read_counter(self.u16_at(off, 0x12).unwrap_or(0) as usize);
+        let on2 = self.read_counter(self.u16_at(off, 0x14).unwrap_or(0) as usize);
+        let on3 = self.read_counter(self.u16_at(off, 0x16).unwrap_or(0) as usize);
+        let gang = self.u16_at(off, 0x18);
+        let need = self.u16_at(off, 0x1A).unwrap_or(0) as i32;
+        let mission1 = self.u16_at(off, 0x1C);
+
+        let respect = self.phone_respect(gang);
+        let idle = on0 == 0 && on1 == 0 && on2 == 0 && on3 == 0;
+
+        // The previous mission passed or failed, and no mission is on: the
+        // second mission of the booth, if the respect is enough.
+        if (passed >= 1 || failed >= 1) && idle {
+            if respect >= need {
+                self.launch_mission_by_id(t, mission2);
+            } else {
+                self.brief_and_next(t, brief_id - 7);
+            }
+            return;
+        }
+        if on1 >= 1 {
+            self.brief_and_next(t, brief_id - 5);
+            return;
+        }
+        if on2 == 1 {
+            self.brief_and_next(t, brief_id - 2);
+            return;
+        }
+        if on3 == 1 {
+            self.brief_and_next(t, brief_id - 1);
+            return;
+        }
+        if passed == 1 {
+            self.brief_and_next(t, brief_id);
+            return;
+        }
+        if failed == 1 {
+            self.brief_and_next(t, brief_id + 1);
+            return;
+        }
+        if respect >= need {
+            self.launch_mission_by_id(t, mission1);
+            return;
+        }
+        if respect == 0 {
+            self.brief_and_next(t, brief_id - 6);
+            return;
+        }
+        if respect < 0 {
+            self.brief_and_next(t, brief_id - 4);
+            return;
+        }
+        self.brief_and_next(t, brief_id - 7);
+    }
+
+    /// `Handle_DO_EASY_PHONE` (`ScriptThread.cpp:5929-6027`): the simplified
+    /// phone template - no second mission, the gang flags are the on-mission
+    /// counters directly.
+    fn op_do_easy_phone(&mut self, t: usize, off: usize) {
+        let brief_id = self.u16_at(off, 0x8).unwrap_or(0) as i32;
+        let passed = self.read_counter(self.u16_at(off, 0xA).unwrap_or(0) as usize);
+        let failed = self.read_counter(self.u16_at(off, 0x10).unwrap_or(0) as usize);
+        let on1 = self.read_counter(self.u16_at(off, 0x12).unwrap_or(0) as usize);
+        let on2 = self.read_counter(self.u16_at(off, 0x14).unwrap_or(0) as usize);
+        let on3 = self.read_counter(self.u16_at(off, 0x16).unwrap_or(0) as usize);
+        let gang = self.u16_at(off, 0x18);
+        let need = self.u16_at(off, 0x1A).unwrap_or(0) as i32;
+        let mission1 = self.u16_at(off, 0x1C);
+
+        let respect = self.phone_respect(gang);
+
+        if on1 == 1 {
+            self.brief_and_next(t, brief_id - 5);
+            return;
+        }
+        if on2 == 1 {
+            self.brief_and_next(t, brief_id - 2);
+            return;
+        }
+        if on3 == 1 {
+            self.brief_and_next(t, brief_id - 1);
+            return;
+        }
+        if passed == 1 {
+            self.brief_and_next(t, brief_id);
+            return;
+        }
+        if failed == 1 {
+            self.brief_and_next(t, brief_id + 1);
+            return;
+        }
+        if respect >= need {
+            self.launch_mission_by_id(t, mission1);
+            return;
+        }
+        if respect == 0 {
+            self.brief_and_next(t, brief_id - 6);
+            return;
+        }
+        if respect < 0 {
+            self.brief_and_next(t, brief_id - 4);
+            return;
+        }
+        self.brief_and_next(t, brief_id - 7);
     }
 
     // --- the opcodes -------------------------------------------------------
@@ -1155,5 +1476,175 @@ mod tests {
                 vm.tick();
             }
         }
+    }
+
+    // --- the mission dispatch (Phase 2) ------------------------------------
+
+    /// The 22 operand bytes of `SCR_PHONE_TEMPLATE` (0x8..0x1E): the brief
+    /// id, the passed/failed/on-mission flag counters, the two mission
+    /// string ids, the gang name, the respect it needs.
+    #[allow(clippy::too_many_arguments)]
+    fn phone_operands(
+        brief_id: u16,
+        passed: u16,
+        on0: u16,
+        mission2: u16,
+        failed: u16,
+        on1: u16,
+        on2: u16,
+        on3: u16,
+        gang: u16,
+        need: u16,
+        mission1: u16,
+    ) -> Vec<u8> {
+        let mut o = Vec::with_capacity(22);
+        for v in [
+            brief_id,
+            passed,
+            on0,
+            mission2,
+            failed,
+            on1,
+            on2,
+            on3,
+            gang,
+            need,
+            mission1,
+        ] {
+            o.extend_from_slice(&v.to_le_bytes());
+        }
+        o
+    }
+
+    /// A minimal mission script: one `SET_COUNTER_INT` at `base_idx` that
+    /// sets the counter `counter` to `value` and ends; its data sits at the
+    /// combined offset `data_offset` (clear of the level script's commands).
+    fn test_mission(base_idx: u16, data_offset: u16, counter: u16, value: i16) -> MissionScript {
+        let mut data = Vec::with_capacity(12);
+        data.extend_from_slice(&(base_idx as i16).to_le_bytes());
+        data.extend_from_slice(&340u16.to_le_bytes()); // SET_COUNTER_INT
+        data.extend_from_slice(&(-1i16).to_le_bytes()); // next: end
+        data.extend_from_slice(&0i16.to_le_bytes());
+        data.extend_from_slice(&counter.to_le_bytes());
+        data.extend_from_slice(&value.to_le_bytes());
+        let mut pointers = vec![0u16; 1536];
+        pointers[0] = data_offset;
+        MissionScript {
+            base_ptr_idx: base_idx,
+            start_cmd: base_idx,
+            data_len: data.len() as u32,
+            pointers,
+            data,
+        }
+    }
+
+    /// `DISPLAY_BRIEF` (118) queues the GXT key (the decimal text id).
+    #[test]
+    fn display_brief_queues_the_gxt_key() {
+        let mut b = Builder::new();
+        // 1: DISPLAY_BRIEF, text id 2353, next 2.
+        b.command(1, 118, 2, &2353u16.to_le_bytes());
+        // 2: LEVELEND.
+        b.command(2, LEVELEND, -1, &[]);
+        let (base_pointers, script_data) = b.build();
+        let mut vm = ScriptManager::new(base_pointers, script_data);
+        run(&mut vm, 1, 10);
+        assert_eq!(vm.take_briefs(), vec!["2353".to_string()]);
+    }
+
+    /// `DO_EASY_PHONE` launches the mission when the player's respect for
+    /// the gang is enough (`respect / 20 >= mRespect`): the mission overlays
+    /// and runs, setting its counter.
+    #[test]
+    fn easy_phone_launches_the_mission_with_enough_respect() {
+        let mut b = Builder::new();
+        // 1: the storage of counter 1 (the mission's target).
+        b.counter(1, 2);
+        // 2: the storage of counter 2 (the phone's flags, all 0).
+        b.counter(2, 10);
+        // 10: DO_EASY_PHONE: brief 100, flags counter 2, gang 1, need 2,
+        //     mission1 = string id 2 ("test_mission").
+        let operands = phone_operands(100, 2, 0, 0, 2, 2, 2, 2, 1, 2, 2);
+        b.command(10, DO_EASY_PHONE, 11, &operands);
+        // 11: LEVELEND.
+        b.command(11, LEVELEND, -1, &[]);
+        let (base_pointers, script_data) = b.build();
+        // Respect 100 -> 100 / 20 = 5 >= 2: the mission launches.
+        let mut vm = dispatch_vm_with(100, base_pointers, script_data);
+        run(&mut vm, 1, 50);
+        assert_eq!(
+            vm.read_counter(1),
+            777,
+            "the mission ran and set its counter"
+        );
+    }
+
+    /// `DO_EASY_PHONE` shows a brief instead of launching when the respect
+    /// is not enough: zero respect queues the `mBriefId - 6` brief.
+    #[test]
+    fn easy_phone_shows_a_brief_without_enough_respect() {
+        let mut b = Builder::new();
+        b.counter(1, 2);
+        b.counter(2, 10);
+        let operands = phone_operands(100, 2, 0, 0, 2, 2, 2, 2, 1, 2, 2);
+        b.command(10, DO_EASY_PHONE, 11, &operands);
+        b.command(11, LEVELEND, -1, &[]);
+        let (base_pointers, script_data) = b.build();
+        // Respect 0 -> 0 / 20 = 0 < 2: the "zero respect" brief (100 - 6).
+        let mut vm = dispatch_vm_with(0, base_pointers, script_data);
+        run(&mut vm, 1, 50);
+        assert_eq!(vm.take_briefs(), vec!["94".to_string()], "the zero-respect brief");
+        assert_eq!(vm.read_counter(1), 0, "the mission did not launch");
+    }
+
+    /// `PHONE_TEMPLATE` launches the booth's second mission when the first
+    /// one passed and the respect is enough.
+    #[test]
+    fn phone_template_launches_mission2_after_passed() {
+        let mut b = Builder::new();
+        // The storage of the counters: 1 (the mission's target), 2 (unused),
+        // 3 (the passed flag), 5 (the on-mission and failed flags).
+        b.counter(1, 2);
+        b.counter(2, 3);
+        b.counter(3, 4);
+        b.counter(5, 10);
+        // 4: the passed flag (counter 3) := 1, on the running path.
+        b.set_counter(4, 3, 1, 10);
+        // 10: PHONE_TEMPLATE: brief 200, passed counter 3, on0 counter 5,
+        //     mission2 = string id 2, failed counter 5, on1/2/3 counter 5,
+        //     gang 1, need 2, mission1 = string id 2.
+        let operands = phone_operands(200, 3, 5, 2, 5, 5, 5, 5, 1, 2, 2);
+        b.command(10, PHONE_TEMPLATE, 11, &operands);
+        b.command(11, LEVELEND, -1, &[]);
+        let (base_pointers, script_data) = b.build();
+        let mut vm = dispatch_vm_with(100, base_pointers, script_data);
+        run(&mut vm, 1, 50);
+        assert_eq!(
+            vm.read_counter(1),
+            777,
+            "the passed booth launched its second mission"
+        );
+    }
+
+    /// A dispatch VM with the given gang respect over a built script.
+    fn dispatch_vm_with(respect: i32, base_pointers: Vec<u16>, script_data: Vec<u8>) -> ScriptManager {
+        let mut vm = ScriptManager::new(base_pointers, script_data);
+        vm.set_strings(vec![
+            ScrStringEntry {
+                str_id: 1,
+                zone_idx: 0,
+                kind: 17,
+                name: "testgang".to_string(),
+            },
+            ScrStringEntry {
+                str_id: 2,
+                zone_idx: 0,
+                kind: 21,
+                name: "test_mission".to_string(),
+            },
+        ]);
+        vm.set_gang_respect("testgang", respect);
+        vm.add_mission("test_mission", test_mission(200, 1000, 1, 777));
+        vm
     }
 }
