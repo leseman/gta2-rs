@@ -122,8 +122,9 @@ fn parse_brief_runs(text: &str) -> Vec<BriefRun> {
             }
 
             match chars.peek() {
-                Some(&'W') | Some(&'B') | Some(&'C') | Some(&'G') => {
-                    color = brief_color_for(chars.next().unwrap());
+                Some(&'W') | Some(&'w') | Some(&'B') | Some(&'b')
+                | Some(&'C') | Some(&'c') | Some(&'G') | Some(&'g') => {
+                    color = brief_color_for(chars.next().unwrap().to_ascii_uppercase());
                 }
                 Some(&'#') => {
                     highlight = !highlight;
@@ -365,9 +366,9 @@ impl MapRenderer {
             // Available width: from x = 64 to the right screen edge.
             let max_width = screen.width() - 64.0 * scale_x - 16.0 * scale_x;
 
-            // Build wrapped lines from the coloured runs.  Spaces between
-            // words are preserved as separate tokens so the font's space
-            // advance is used for the gap.
+            // Build wrapped lines from the coloured runs.  Each token (word
+            // or space) is measured with its own colour; when the accumulated
+            // width exceeds the available width, the line is broken.
             let mut lines: Vec<Vec<BriefRun>> = Vec::new();
             let mut current_line: Vec<BriefRun> = Vec::new();
             let mut current_width = 0.0;
@@ -377,7 +378,7 @@ impl MapRenderer {
                 let mut tokens: Vec<String> = Vec::new();
                 let mut word = String::new();
                 for ch in run.text.chars() {
-                    if ch.is_whitespace() {
+                    if ch.is_ascii_whitespace() {
                         if !word.is_empty() {
                             tokens.push(word.clone());
                             word.clear();
