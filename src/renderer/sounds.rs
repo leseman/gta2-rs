@@ -243,6 +243,7 @@ impl MapRenderer {
                 dead: false,
                 in_car: None,
                 car_model: car.model,
+                model: car.model,
                 wrecked: car.damage.is_destroyed(),
                 objective_status: 0,
             });
@@ -260,6 +261,7 @@ impl MapRenderer {
                 dead: ped.health == 0,
                 in_car: ped.in_car_var.map(|v| v as u16),
                 car_model: ped.in_car_var.map_or(0, car_model_of),
+                model: 0,
                 wrecked: false,
                 objective_status: ped.objective_status,
             });
@@ -282,6 +284,7 @@ impl MapRenderer {
                     dead: player.is_dead(),
                     in_car,
                     car_model,
+                    model: 0,
                     wrecked: false,
                     objective_status: 0,
                 });
@@ -300,6 +303,7 @@ impl MapRenderer {
                 dead: false,
                 in_car: None,
                 car_model: 0,
+                model: object.model,
                 wrecked: false,
                 objective_status: 0,
             });

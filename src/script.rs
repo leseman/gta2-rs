@@ -184,6 +184,14 @@ const GIVE_WEAPON1: u16 = 138;
 const GIVE_WEAPON2: u16 = 266;
 /// `SCRCMD_CAR_IN_AREA` - the car stands in the command's rectangle.
 const CAR_IN_AREA: u16 = 270;
+/// `SCRCMD_LOCATE_CHAR_ANY` / `_ONFOOT` / `_BY_CAR` - the character
+/// stands in the command's rectangle (on foot / by car for the latter
+/// two).
+const LOCATE_CHAR_ANY: u16 = 145;
+const LOCATE_CHAR_ONFOOT: u16 = 146;
+const LOCATE_CHAR_BY_CAR: u16 = 147;
+/// `SCRCMD_CHECK_OBJ_MODEL` - the object at the variable has the model.
+const CHECK_OBJ_MODEL: u16 = 362;
 /// The capacity of the mission cleanup list (`mEntries[50]`).
 const MAX_CLEANUP_ENTRIES: usize = 50;
 /// The capacity of the saved script counters (`mScriptCounter[300]`).
@@ -410,6 +418,10 @@ pub struct ScriptEntity {
     pub in_car: Option<u16>,
     /// The model of that car (0 on foot).
     pub car_model: u16,
+    /// The entity's own model (`Object::mModel` / `Car::mCarId`): the
+    /// object model for an object, the car model for a car, 0 for a
+    /// char (`CHECK_OBJ_MODEL` reads it).
+    pub model: u16,
     /// A car wrecked/despawned (`IS_CAR_WRECKED`).
     pub wrecked: bool,
     /// The objective pass state: 0 not finished, 1 passed, 2 failed.
@@ -1429,6 +1441,10 @@ impl ScriptManager {
             DELETE_ITEM => self.op_delete_item(t, off),
             GIVE_WEAPON1 | GIVE_WEAPON2 => self.op_give_weapon(t, off),
             CAR_IN_AREA => self.op_car_in_area(t, off),
+            LOCATE_CHAR_ANY | LOCATE_CHAR_ONFOOT | LOCATE_CHAR_BY_CAR => {
+                self.op_locate_char(t, off, hdr.kind)
+            }
+            CHECK_OBJ_MODEL => self.op_check_obj_model(t, off),
             DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
                 self.op_display_message(t, off)
             }
@@ -2360,6 +2376,47 @@ impl ScriptManager {
     /// The entity commands queued this tick; the renderer applies them.
     pub fn take_entity_commands(&mut self) -> Vec<EntityCommand> {
         std::mem::take(&mut self.pending_entity_commands)
+    }
+
+    /// `Locate` (`ScriptThread.cpp:2967-3040`), the three locating
+    /// forms: the character at the variable (0x8) stands in the
+    /// command's rectangle (centre 0xC/0x10, size 0x18/0x1C) - `_ANY`
+    /// however it stands, `_ONFOOT` on foot, `_BY_CAR` in a car.  The
+    /// engine also matches the height level; the rebuild checks the
+    /// rectangle and the standing state (the level match is a
+    /// simplification it drops).
+    fn op_locate_char(&mut self, t: usize, off: usize, kind: u16) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let cx = self.fix16_at(off, 0xC).unwrap_or(0.0);
+        let cy = self.fix16_at(off, 0x10).unwrap_or(0.0);
+        let half_w = self.fix16_at(off, 0x18).unwrap_or(0.0) / 2.0;
+        let half_h = self.fix16_at(off, 0x1C).unwrap_or(0.0) / 2.0;
+        let in_rect = self
+            .entity(var)
+            .is_some_and(|e| (e.x - cx).abs() <= half_w && (e.y - cy).abs() <= half_h);
+        let state_ok = match kind {
+            LOCATE_CHAR_ONFOOT => self
+                .entity(var)
+                .is_some_and(|e| e.kind == EntityKind::Char && e.in_car.is_none()),
+            LOCATE_CHAR_BY_CAR => self
+                .entity(var)
+                .is_some_and(|e| e.kind == EntityKind::Char && e.in_car.is_some()),
+            _ => true,
+        };
+        self.threads[t].cond_result = (in_rect && state_ok) as i32;
+        self.next(t);
+    }
+
+    /// `Handle_CHECK_OBJ_MODEL` (`ScriptThread.cpp:6227-6241`): the
+    /// object at the variable (0x8) has the model (`mU32` at 0xC).
+    fn op_check_obj_model(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let model = self.u16_at(off, 0xC).unwrap_or(0);
+        let matches = self
+            .entity(var)
+            .is_some_and(|e| e.kind == EntityKind::Object && e.model == model);
+        self.threads[t].cond_result = matches as i32;
+        self.next(t);
     }
 
     /// Track a created object for the mission cleanup
@@ -3789,6 +3846,7 @@ mod tests {
             dead: false,
             in_car: None,
             car_model: 0,
+            model: 0,
             wrecked: false,
             objective_status: 0,
         }
@@ -4160,6 +4218,71 @@ mod tests {
         };
         assert_eq!(run_with(12.0, 22.0), (0, 222), "inside the rectangle");
         assert_eq!(run_with(20.0, 20.0), (111, 0), "outside the rectangle");
+    }
+
+    /// The locating forms check the character against the command's
+    /// rectangle and its standing state; `CHECK_OBJ_MODEL` checks the
+    /// object's model.
+    #[test]
+    fn locate_char_and_check_obj_model() {
+        // The rectangle operand: var, unused, centre x/y/z, size x/y.
+        let rect = |var: u16, cx: f32, cy: f32, sx: f32, sy: f32| {
+            let mut o = Vec::with_capacity(24);
+            o.extend_from_slice(&var.to_le_bytes());
+            o.extend_from_slice(&0u16.to_le_bytes());
+            o.extend_from_slice(&fix(cx));
+            o.extend_from_slice(&fix(cy));
+            o.extend_from_slice(&fix(2.0));
+            o.extend_from_slice(&fix(sx));
+            o.extend_from_slice(&fix(sy));
+            o
+        };
+        let mut b = Builder::new();
+        // 1: LOCATE_CHAR_ANY (ped 50, rect around (10, 20)).
+        b.command(1, LOCATE_CHAR_ANY, 2, &rect(50, 10.0, 20.0, 8.0, 8.0));
+        b.if_jump(2, 1, 4, 3);
+        b.set_counter(3, 101, 1, 5); // ANY false
+        b.set_counter(4, 100, 1, 5); // ANY true
+                                     // 5: LOCATE_CHAR_ONFOOT (ped 50, on foot).
+        b.command(5, LOCATE_CHAR_ONFOOT, 6, &rect(50, 10.0, 20.0, 8.0, 8.0));
+        b.if_jump(6, 1, 8, 7);
+        b.set_counter(7, 103, 1, 9); // ONFOOT false
+        b.set_counter(8, 102, 1, 9); // ONFOOT true
+                                     // 9: LOCATE_CHAR_BY_CAR (ped 50, on foot -> false).
+        b.command(9, LOCATE_CHAR_BY_CAR, 10, &rect(50, 10.0, 20.0, 8.0, 8.0));
+        b.if_jump(10, 1, 12, 11);
+        b.set_counter(11, 105, 1, 13); // BY_CAR false (expected)
+        b.set_counter(12, 104, 1, 13); // BY_CAR true
+                                       // 13: CHECK_OBJ_MODEL (object 60, model 121).
+        let mut model_operands = vec![0u8; 8];
+        model_operands[0..2].copy_from_slice(&60u16.to_le_bytes());
+        model_operands[4..6].copy_from_slice(&121u16.to_le_bytes());
+        b.command(13, CHECK_OBJ_MODEL, 14, &model_operands);
+        b.if_jump(14, 1, 16, 15);
+        b.set_counter(15, 107, 1, 17); // OBJ_MODEL false
+        b.set_counter(16, 106, 1, 17); // OBJ_MODEL true
+        b.command(17, LEVELEND, -1, &[]);
+        for m in 100..=107 {
+            b.counter(m, -1);
+        }
+        let (base_pointers, script_data) = b.build();
+        let mut vm = ScriptManager::new(base_pointers, script_data);
+        // The ped at (10, 20) on foot; the object 60 of model 121.
+        let mut ped = entity(50, EntityKind::Char);
+        ped.x = 10.0;
+        ped.y = 20.0;
+        let mut obj = entity(60, EntityKind::Object);
+        obj.model = 121;
+        vm.set_entities(vec![ped, obj]);
+        run(&mut vm, 1, 30);
+        assert_eq!(vm.read_counter(100), 1, "the ped is in the rectangle");
+        assert_eq!(vm.read_counter(101), 0);
+        assert_eq!(vm.read_counter(102), 1, "the ped is on foot");
+        assert_eq!(vm.read_counter(103), 0);
+        assert_eq!(vm.read_counter(104), 0, "the ped is not by car");
+        assert_eq!(vm.read_counter(105), 1);
+        assert_eq!(vm.read_counter(106), 1, "the object's model matches");
+        assert_eq!(vm.read_counter(107), 0);
     }
 
     /// `ARROW_COLOUR` (115) allocates lazily and sets the colour;
