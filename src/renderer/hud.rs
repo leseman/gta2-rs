@@ -130,7 +130,10 @@ fn parse_brief_runs(text: &str) -> Vec<BriefRun> {
                     highlight = !highlight;
                     chars.next();
                 }
-                _ => current.push('#'),
+                _ => {
+                    // Unknown code: consume the # but don't add it to text.
+                    // The letter after # will be processed in the next iteration.
+                }
             }
         } else {
             current.push(ch);
