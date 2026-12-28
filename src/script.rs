@@ -174,6 +174,16 @@ const SET_THREAT_SEARCH: u16 = 151;
 const SET_THREAT_REACT: u16 = 152;
 /// `SCRCMD_CHAR_DO_NOTHING`.
 const CHAR_DO_NOTHING: u16 = 360;
+/// `SCRCMD_ADD_CHAR_TO_GANG` - the character joins the named gang.
+const ADD_CHAR_TO_GANG: u16 = 258;
+/// `SCRCMD_DELETE_ITEM` - the entity at the variable is deallocated.
+const DELETE_ITEM: u16 = 140;
+/// `SCRCMD_GIVE_WEAPON1` - give a weapon (full ammo) to a char or car.
+const GIVE_WEAPON1: u16 = 138;
+/// `SCRCMD_GIVE_WEAPON2` - give a weapon with an ammo count.
+const GIVE_WEAPON2: u16 = 266;
+/// `SCRCMD_CAR_IN_AREA` - the car stands in the command's rectangle.
+const CAR_IN_AREA: u16 = 270;
 /// The capacity of the mission cleanup list (`mEntries[50]`).
 const MAX_CLEANUP_ENTRIES: usize = 50;
 /// The capacity of the saved script counters (`mScriptCounter[300]`).
@@ -480,6 +490,35 @@ pub enum CharCommand {
         var: u16,
         value: i16,
     },
+    /// `ADD_CHAR_TO_GANG`: the ped joins the named gang.
+    AddToGang {
+        var: u16,
+        gang: String,
+    },
+    /// `GIVE_WEAPON1`/`GIVE_WEAPON2` on a character: the ped carries
+    /// the weapon (the rebuild's ped has no ammo counter, so the ammo
+    /// the command names is not tracked).
+    GivePedWeapon {
+        var: u16,
+        weapon: u8,
+    },
+}
+
+/// One command the entity opcodes ask the world to apply
+/// (`DELETE_ITEM`, `GIVE_WEAPON` on a car): queued like the creations,
+/// the renderer applies them to its cars, peds and objects.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EntityCommand {
+    /// `DELETE_ITEM`: deallocate the entity of that kind at the
+    /// variable (`DeallocOrDeleteItem`).
+    Delete { var: u16, kind: CleanupKind },
+    /// `GIVE_WEAPON1`/`GIVE_WEAPON2` on a car: the car carries the
+    /// weapon with the ammo the command names (clips).
+    GiveCarWeapon {
+        var: u16,
+        weapon: u8,
+        ammo_clips: u8,
+    },
 }
 
 /// One script thread (`ScriptThread`, `ScriptThread.hpp:892-1177`).
@@ -619,6 +658,9 @@ pub struct ScriptManager {
     /// The char commands queued this tick (`SET_CHAR_OBJ*`,
     /// `CHAR_INTO_CAR`): the renderer applies them to its peds.
     pending_char_commands: Vec<CharCommand>,
+    /// The entity commands queued this tick (`DELETE_ITEM`,
+    /// `GIVE_WEAPON` on a car): the renderer applies them.
+    pending_entity_commands: Vec<EntityCommand>,
     /// The announcer voice lines queued this tick (`gRoot_sound.PlayVoice`):
     /// the renderer plays them through its vocal channel.
     pending_voices: Vec<u8>,
@@ -663,6 +705,7 @@ impl ScriptManager {
             pending_creations: Vec::new(),
             entities: Vec::new(),
             pending_char_commands: Vec::new(),
+            pending_entity_commands: Vec::new(),
             pending_voices: Vec::new(),
             rng_state: 1,
         }
@@ -1382,6 +1425,10 @@ impl ScriptManager {
             SET_THREAT_REACT => self.op_set_threat(t, off, true),
             SET_THREAT_SEARCH => self.op_set_threat(t, off, false),
             CHAR_DO_NOTHING => self.op_char_do_nothing(t, off),
+            ADD_CHAR_TO_GANG => self.op_add_char_to_gang(t, off),
+            DELETE_ITEM => self.op_delete_item(t, off),
+            GIVE_WEAPON1 | GIVE_WEAPON2 => self.op_give_weapon(t, off),
+            CAR_IN_AREA => self.op_car_in_area(t, off),
             DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
                 self.op_display_message(t, off)
             }
@@ -2222,6 +2269,97 @@ impl ScriptManager {
         self.pending_char_commands
             .push(CharCommand::DoNothing { var });
         self.next(t);
+    }
+
+    /// `Handle_ADD_CHAR_TO_GANG` (`ScriptThread.cpp:4419-4430`): the
+    /// character at the variable (0x8) joins the named gang (string id
+    /// at 0xA).
+    fn op_add_char_to_gang(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let gang = self
+            .u16_at(off, 0xA)
+            .and_then(|id| self.find_string(id))
+            .unwrap_or("")
+            .to_string();
+        self.pending_char_commands
+            .push(CharCommand::AddToGang { var, gang });
+        self.next(t);
+    }
+
+    /// The kind of the entity the command at the variable declares, for
+    /// `DELETE_ITEM` (`GetEntityTypeOfCommand`: char_1 / car_2 /
+    /// object_3; the lights, sounds and the radio stations the engine
+    /// also frees are not tracked by the rebuild).
+    fn entity_kind_of(&self, var: u16) -> Option<CleanupKind> {
+        match self.header(var as usize).map(|h| h.kind)? {
+            // char_1: PLAYER_PED, CHAR_DEC, CHAR_DECSET_2D/3D, CREATE_CHAR.
+            5..=8 | 41 | 42 => Some(CleanupKind::Ped),
+            // car_2: CAR_DEC, CAR_DECSET*, PARKED_CAR_DECSET*, CREATE_CAR.
+            9..=13 | 43..=46 | 425..=428 => Some(CleanupKind::Car),
+            // object_3: OBJ_DEC, OBJ_DECSET*, CREATE_OBJ*.
+            14..=20 | 47..=52 => Some(CleanupKind::Object),
+            _ => None,
+        }
+    }
+
+    /// `Handle_DELETE_ITEM` (`ScriptThread.cpp:2812-2816`,
+    /// `DeallocOrDeleteItem`): deallocate the entity the command at the
+    /// variable (0x8) declared - a car, a character or an object.
+    fn op_delete_item(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        if let Some(kind) = self.entity_kind_of(var) {
+            self.pending_entity_commands
+                .push(EntityCommand::Delete { var, kind });
+        }
+        self.next(t);
+    }
+
+    /// `SCRCMD_GIVE_WEAPON` (`ScriptThread.cpp:2656-2681`): the
+    /// character at the variable (0x8) gains the weapon (0xA), or the
+    /// car gains it with 50 ammo (the engine's car ammo is always 50;
+    /// the rebuild's ped carries no ammo counter, so a character's ammo
+    /// is not tracked).
+    fn op_give_weapon(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let weapon = self.u16_at(off, 0xA).unwrap_or(0) as u8;
+        match self.entity_kind_of(var) {
+            Some(CleanupKind::Car) => {
+                self.pending_entity_commands
+                    .push(EntityCommand::GiveCarWeapon {
+                        var,
+                        weapon,
+                        ammo_clips: 50,
+                    })
+            }
+            Some(CleanupKind::Ped) => self
+                .pending_char_commands
+                .push(CharCommand::GivePedWeapon { var, weapon }),
+            _ => {}
+        }
+        self.next(t);
+    }
+
+    /// `Handle_CAR_IN_AREA` (`ScriptThread.cpp:2706-2734`): the car at
+    /// the variable (0x8) stands in the command's rectangle - centre
+    /// (0xC, 0x10), size (0x18, 0x1C).  The engine tests the car's
+    /// rotated sprite against the rectangle; the rebuild tests the car's
+    /// centre against the axis-aligned rectangle (a simplification).
+    fn op_car_in_area(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let cx = self.fix16_at(off, 0xC).unwrap_or(0.0);
+        let cy = self.fix16_at(off, 0x10).unwrap_or(0.0);
+        let half_w = self.fix16_at(off, 0x18).unwrap_or(0.0) / 2.0;
+        let half_h = self.fix16_at(off, 0x1C).unwrap_or(0.0) / 2.0;
+        let inside = self.entity(var).is_some_and(|e| {
+            e.kind == EntityKind::Car && (e.x - cx).abs() <= half_w && (e.y - cy).abs() <= half_h
+        });
+        self.threads[t].cond_result = inside as i32;
+        self.next(t);
+    }
+
+    /// The entity commands queued this tick; the renderer applies them.
+    pub fn take_entity_commands(&mut self) -> Vec<EntityCommand> {
+        std::mem::take(&mut self.pending_entity_commands)
     }
 
     /// Track a created object for the mission cleanup
@@ -3934,6 +4072,94 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// `ADD_CHAR_TO_GANG` resolves the gang name; `DELETE_ITEM`
+    /// classifies the entity the variable declares; `GIVE_WEAPON1`
+    /// routes a character to its ped and a car to its car weapon.
+    #[test]
+    fn gang_delete_and_weapon_commands_queue() {
+        let mut b = Builder::new();
+        // The declarations: a character at 50, a car at 60, an object at
+        // 70 (the entity kind DELETE_ITEM and GIVE_WEAPON classify by).
+        b.command(50, 8, -1, &[0u8; 4]); // CHAR_DECSET_3D
+        b.command(60, 426, -1, &[0u8; 4]); // PARKED_CAR_DECSET_3D
+        b.command(70, 16, -1, &[0u8; 4]); // OBJ_DECSET_3D
+        let two = |a: u16, b: u16| {
+            let mut o = Vec::with_capacity(4);
+            o.extend_from_slice(&a.to_le_bytes());
+            o.extend_from_slice(&b.to_le_bytes());
+            o
+        };
+        b.command(1, ADD_CHAR_TO_GANG, 2, &two(50, 1)); // char 50, gang string 1
+        b.command(2, DELETE_ITEM, 3, &70u16.to_le_bytes()); // object 70
+        b.command(3, GIVE_WEAPON1, 4, &two(50, 0)); // char 50, weapon 0
+        b.command(4, GIVE_WEAPON1, 5, &two(60, 15)); // car 60, weapon 15 (bomb)
+        b.command(5, LEVELEND, -1, &[]);
+        let (base_pointers, script_data) = b.build();
+        let mut vm = dispatch_vm_with(0, base_pointers, script_data);
+        run(&mut vm, 1, 20);
+        assert_eq!(
+            vm.take_char_commands(),
+            vec![
+                CharCommand::AddToGang {
+                    var: 50,
+                    gang: "testgang".to_string(),
+                },
+                CharCommand::GivePedWeapon { var: 50, weapon: 0 },
+            ]
+        );
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![
+                EntityCommand::Delete {
+                    var: 70,
+                    kind: CleanupKind::Object,
+                },
+                EntityCommand::GiveCarWeapon {
+                    var: 60,
+                    weapon: 15,
+                    ammo_clips: 50,
+                },
+            ]
+        );
+    }
+
+    /// `CAR_IN_AREA` (270) is true when the car at the variable stands
+    /// in the command's rectangle and false otherwise.
+    #[test]
+    fn car_in_area_checks_the_snapshot() {
+        let mut b = Builder::new();
+        // CAR_IN_AREA: var 60, centre (10, 20), size (8, 8) - the
+        // rectangle x [6, 14], y [16, 24].
+        let mut o = Vec::with_capacity(24);
+        o.extend_from_slice(&60u16.to_le_bytes());
+        o.extend_from_slice(&0u16.to_le_bytes());
+        o.extend_from_slice(&fix(10.0));
+        o.extend_from_slice(&fix(20.0));
+        o.extend_from_slice(&fix(2.0));
+        o.extend_from_slice(&fix(8.0));
+        o.extend_from_slice(&fix(8.0));
+        b.command(1, CAR_IN_AREA, 2, &o);
+        b.if_jump(2, 1, 4, 3); // is_or=1: jump to 4 when inside
+        b.set_counter(3, 100, 111, 5); // outside marker
+        b.set_counter(4, 101, 222, 5); // inside marker
+        b.command(5, LEVELEND, -1, &[]);
+        b.counter(100, -1);
+        b.counter(101, -1);
+        let (base_pointers, script_data) = b.build();
+
+        let run_with = |x: f32, y: f32| {
+            let mut vm = ScriptManager::new(base_pointers.clone(), script_data.clone());
+            let mut car = entity(60, EntityKind::Car);
+            car.x = x;
+            car.y = y;
+            vm.set_entities(vec![car]);
+            run(&mut vm, 1, 10);
+            (vm.read_counter(100), vm.read_counter(101))
+        };
+        assert_eq!(run_with(12.0, 22.0), (0, 222), "inside the rectangle");
+        assert_eq!(run_with(20.0, 20.0), (111, 0), "outside the rectangle");
     }
 
     /// `ARROW_COLOUR` (115) allocates lazily and sets the colour;

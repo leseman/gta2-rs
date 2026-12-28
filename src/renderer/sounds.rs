@@ -413,6 +413,69 @@ impl MapRenderer {
                         ped.threat_search = value;
                     }
                 }
+                CharCommand::AddToGang { var, gang } => {
+                    if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                        ped.gang = Some(gang);
+                    }
+                }
+                CharCommand::GivePedWeapon { var, weapon } => {
+                    if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                        ped.weapon = Some(weapon);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Apply the entity commands the VM queued this tick
+    /// (`DELETE_ITEM`, `GIVE_WEAPON` on a car).  A deleted car leaves
+    /// the world through [`MapRenderer::remove_car`] (the pool indices
+    /// shift, as everywhere else); a deleted ped or object leaves its
+    /// pool by its script variable.
+    pub(super) fn apply_entity_commands(&mut self, commands: Vec<crate::script::EntityCommand>) {
+        use crate::script::EntityCommand;
+        for command in commands {
+            match command {
+                EntityCommand::Delete { var, kind } => match kind {
+                    crate::script::CleanupKind::Car => {
+                        if let Some(index) = self
+                            .parked_cars
+                            .iter()
+                            .position(|c| c.var_index == var as usize)
+                        {
+                            self.remove_car(index);
+                        }
+                    }
+                    crate::script::CleanupKind::Ped => {
+                        self.peds.retain(|p| p.var_index != var as usize);
+                    }
+                    crate::script::CleanupKind::Object => {
+                        self.script_objects.retain(|o| o.var_index != var as usize);
+                    }
+                },
+                EntityCommand::GiveCarWeapon {
+                    var,
+                    weapon,
+                    ammo_clips,
+                } => {
+                    let Some(index) = self
+                        .parked_cars
+                        .iter()
+                        .position(|c| c.var_index == var as usize)
+                    else {
+                        continue;
+                    };
+                    let Some(kind) = crate::weapons::WeaponType::from_index(weapon) else {
+                        continue;
+                    };
+                    let slot = kind.index() as usize
+                        - crate::weapons::WeaponType::CarBomb.index() as usize;
+                    if slot < self.parked_cars[index].car_weapons.len() {
+                        let entry = self.parked_cars[index].car_weapons[slot]
+                            .get_or_insert_with(|| crate::weapons::Weapon::new(kind));
+                        entry.add_ammo_capped(ammo_clips);
+                    }
+                }
             }
         }
     }
@@ -452,6 +515,7 @@ impl MapRenderer {
         let arrow_commands = vm.take_arrow_commands();
         let creations = vm.take_creations();
         let char_commands = vm.take_char_commands();
+        let entity_commands = vm.take_entity_commands();
         for key in briefs {
             self.queue_brief_text(&key, -1);
         }
@@ -475,6 +539,9 @@ impl MapRenderer {
         }
         if !char_commands.is_empty() {
             self.apply_char_commands(char_commands);
+        }
+        if !entity_commands.is_empty() {
+            self.apply_entity_commands(entity_commands);
         }
     }
 

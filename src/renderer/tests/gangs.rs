@@ -1134,3 +1134,99 @@ fn score_wanted_respect_and_do_nothing_apply() {
     assert!(ped.flee_from.is_none() && ped.objective.is_none());
     assert_eq!(ped.objective_status, 0);
 }
+
+/// The gang/weapon/delete entity commands, applied by the renderer:
+/// `ADD_CHAR_TO_GANG` joins the ped to its gang, `GIVE_WEAPON` arms it
+/// (or the car), and `DELETE_ITEM` takes the entity out of its pool.
+#[test]
+fn the_entity_commands_apply() {
+    use crate::script::{CharCommand, CleanupKind, EntityCommand};
+    let gmp_data = std::fs::read(crate::test_data::data_file("wil.gmp")).unwrap();
+    let map = crate::map::parse_gmp(&gmp_data).expect("wil.gmp parses");
+    let mut renderer = test_renderer_with_sty();
+    // A script character, a car and an object, each under its variable.
+    renderer.set_script_chars(
+        &[crate::scr::ScrChar {
+            index: 4242,
+            x: 50.0,
+            y: 60.0,
+            z: 2.0,
+            rotation_deg: 0.0,
+            remap: 3,
+            occupation: 7,
+        }],
+        &map,
+    );
+    renderer.test_car(37);
+    renderer.parked_cars[0].var_index = 60;
+    renderer.set_script_objects(
+        &[crate::scr::ScrObject {
+            index: 70,
+            model: 163,
+            x: 55.0,
+            y: 65.0,
+            z: 2.0,
+            rotation_deg: 0.0,
+            param: 0,
+        }],
+        &map,
+    );
+    assert!(
+        renderer.script_objects.iter().any(|o| o.var_index == 70),
+        "the object was placed"
+    );
+
+    // The character joins its gang and is armed.
+    renderer.apply_char_commands(vec![
+        CharCommand::AddToGang {
+            var: 4242,
+            gang: "yakuzagang".to_string(),
+        },
+        CharCommand::GivePedWeapon {
+            var: 4242,
+            weapon: 0,
+        },
+    ]);
+    let ped = renderer.peds.iter().find(|p| p.var_index == 4242).unwrap();
+    assert_eq!(ped.gang.as_deref(), Some("yakuzagang"));
+    assert_eq!(ped.weapon, Some(0));
+
+    // The car is given its weapon (the bomb, slot 0).
+    renderer.apply_entity_commands(vec![EntityCommand::GiveCarWeapon {
+        var: 60,
+        weapon: 15,
+        ammo_clips: 50,
+    }]);
+    assert!(
+        renderer.parked_cars[0].car_weapons[0].is_some(),
+        "the car got its weapon"
+    );
+
+    // DELETE_ITEM takes each entity out of its pool.
+    renderer.apply_entity_commands(vec![
+        EntityCommand::Delete {
+            var: 70,
+            kind: CleanupKind::Object,
+        },
+        EntityCommand::Delete {
+            var: 60,
+            kind: CleanupKind::Car,
+        },
+        EntityCommand::Delete {
+            var: 4242,
+            kind: CleanupKind::Ped,
+        },
+    ]);
+    assert!(
+        renderer.script_objects.iter().all(|o| o.var_index != 70),
+        "the object is gone"
+    );
+    assert!(
+        renderer.parked_cars.iter().all(|c| c.var_index != 60),
+        "the car is gone"
+    );
+    assert!(
+        renderer.peds.iter().all(|p| p.var_index != 4242),
+        "the ped is gone"
+    );
+}
