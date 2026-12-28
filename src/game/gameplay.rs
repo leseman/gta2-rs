@@ -446,13 +446,28 @@ pub(super) fn load_map(
                 gmp_map
                     .zones
                     .iter()
-                    .map(|zone| crate::script::VMZone {
-                        zone_type: zone.zone_type,
-                        x: zone.x as i32,
-                        y: zone.y as i32,
-                        w: zone.w as i32,
-                        h: zone.h as i32,
-                        name: zone.name.clone(),
+                    .enumerate()
+                    .map(|(i, zone)| {
+                        let info = gmp_map
+                            .zone_info_indices
+                            .get(i)
+                            .and_then(|&idx| gmp_map.zone_infos.get(idx as usize));
+                        crate::script::VMZone {
+                            zone_type: zone.zone_type,
+                            x: zone.x as i32,
+                            y: zone.y as i32,
+                            w: zone.w as i32,
+                            h: zone.h as i32,
+                            name: zone.name.clone(),
+                            car_density: info.map_or(500, |i| i.car_density),
+                            good_car_ratio: info.map_or(300, |i| i.good_car_ratio),
+                            bad_car_ratio: info.map_or(300, |i| i.bad_car_ratio),
+                            police_car_ratio: info.map_or(100, |i| i.police_car_ratio),
+                            gang_car_ratio: info.map_or(0, |i| i.gang_car_ratio),
+                            ped_density: info.map_or(500, |i| i.ped_density),
+                            mugger_ratio: info.map_or(50, |i| i.mugger_ratio),
+                            car_thief_ratio: info.map_or(40, |i| i.car_thief_ratio),
+                        }
                     })
                     .collect(),
             );

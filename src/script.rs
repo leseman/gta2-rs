@@ -230,6 +230,20 @@ const SET_NO_COLLIDE: u16 = 173;
 const CLEAR_NO_COLLIDE: u16 = 174;
 /// `SCRCMD_SET_MODEL_WANTED` - the wanted car model (`none` for -1).
 const SET_MODEL_WANTED: u16 = 442;
+/// `SCRCMD_SET_CAR_DENSITY` - a zone's car density.
+const SET_CAR_DENSITY: u16 = 103;
+/// `SCRCMD_SET_GOOD_CAR` - a zone's good car ratio.
+const SET_GOOD_CAR: u16 = 104;
+/// `SCRCMD_SET_BAD_CAR` - a zone's bad car ratio.
+const SET_BAD_CAR: u16 = 105;
+/// `SCRCMD_SET_POLICE_CAR` - a zone's police car ratio.
+const SET_POLICE_CAR: u16 = 106;
+/// `SCRCMD_SET_PED_DENSITY` - a zone's ped density.
+const SET_PED_DENSITY: u16 = 107;
+/// `SCRCMD_SET_MUGGER` - a zone's mugger ratio.
+const SET_MUGGER: u16 = 108;
+/// `SCRCMD_SET_CARTHIEF` - a zone's car thief ratio.
+const SET_CARTHIEF: u16 = 109;
 /// `SCRCMD_CAR_SUNK` - the car is sunken (underwater).
 const CAR_SUNK: u16 = 190;
 /// Water level in tiles; a car is "sunk" if its z is below this.
@@ -514,6 +528,43 @@ pub struct VMZone {
     pub h: i32,
     /// The zone name (the level script refers to zones by this name).
     pub name: String,
+    /// `field_0_car_density` (`SET_CAR_DENSITY`, 103).
+    pub car_density: i16,
+    /// `field_2_goodcar_ratio` (`SET_GOOD_CAR`, 104).
+    pub good_car_ratio: i16,
+    /// `field_4_badcar_ratio` (`SET_BAD_CAR`, 105).
+    pub bad_car_ratio: i16,
+    /// `field_6_policecar_ratio` (`SET_POLICE_CAR`, 106).
+    pub police_car_ratio: i16,
+    /// `field_8_gangcar_ratio` (not scripted).
+    pub gang_car_ratio: i16,
+    /// `field_A_ped_density` (`SET_PED_DENSITY`, 107).
+    pub ped_density: i16,
+    /// `field_C_mugger_ratio` (per mille) (`SET_MUGGER`, 108).
+    pub mugger_ratio: i16,
+    /// `field_E_carthief_ratio` (per mille) (`SET_CARTHIEF`, 109).
+    pub car_thief_ratio: i16,
+}
+
+impl Default for VMZone {
+    fn default() -> Self {
+        Self {
+            zone_type: 0,
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            name: String::new(),
+            car_density: 500,
+            good_car_ratio: 300,
+            bad_car_ratio: 300,
+            police_car_ratio: 100,
+            gang_car_ratio: 0,
+            ped_density: 500,
+            mugger_ratio: 50,
+            car_thief_ratio: 40,
+        }
+    }
 }
 
 impl VMZone {
@@ -1800,6 +1851,13 @@ impl ScriptManager {
                 self.op_car_no_collide(t, off, hdr.kind == SET_NO_COLLIDE)
             }
             CHANGE_CAR_LOCK => self.op_change_car_lock(t, off),
+            SET_CAR_DENSITY => self.op_set_car_density(t, off),
+            SET_GOOD_CAR => self.op_set_good_car(t, off),
+            SET_BAD_CAR => self.op_set_bad_car(t, off),
+            SET_POLICE_CAR => self.op_set_police_car(t, off),
+            SET_PED_DENSITY => self.op_set_ped_density(t, off),
+            SET_MUGGER => self.op_set_mugger(t, off),
+            SET_CARTHIEF => self.op_set_carthief(t, off),
             DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
                 self.op_display_message(t, off)
             }
@@ -3053,6 +3111,91 @@ impl ScriptManager {
         let lock_type = self.i16_at(off, 0xA).unwrap_or(0);
         self.pending_entity_commands
             .push(EntityCommand::ChangeCarLock { var, lock_type });
+        self.next(t);
+    }
+
+    /// Read the zone string index (0x8) and value (0xC) from a `SET_*_ZONE`
+    /// command, resolve the zone via the string table, and return its index
+    /// in `self.zones` together with the value.
+    fn zone_value(&self, off: usize) -> Option<(usize, i16)> {
+        let zone_str_id = self.u16_at(off, 0x8)? as u16;
+        let value = self.i16_at(off, 0xC)?;
+        let zone_idx = self
+            .strings
+            .iter()
+            .find(|entry| entry.str_id as u16 == zone_str_id)?
+            .zone_idx as usize;
+        Some((zone_idx, value))
+    }
+
+    /// `Handle_SET_CAR_DENSITY` (`ScriptThread.cpp:2236`): a zone's car
+    /// density.
+    fn op_set_car_density(&mut self, t: usize, off: usize) {
+        if let Some((idx, value)) = self.zone_value(off) {
+            if let Some(zone) = self.zones.get_mut(idx) {
+                zone.car_density = value;
+            }
+        }
+        self.next(t);
+    }
+
+    /// `Handle_SET_GOOD_CAR`: a zone's good car ratio.
+    fn op_set_good_car(&mut self, t: usize, off: usize) {
+        if let Some((idx, value)) = self.zone_value(off) {
+            if let Some(zone) = self.zones.get_mut(idx) {
+                zone.good_car_ratio = value;
+            }
+        }
+        self.next(t);
+    }
+
+    /// `Handle_SET_BAD_CAR`: a zone's bad car ratio.
+    fn op_set_bad_car(&mut self, t: usize, off: usize) {
+        if let Some((idx, value)) = self.zone_value(off) {
+            if let Some(zone) = self.zones.get_mut(idx) {
+                zone.bad_car_ratio = value;
+            }
+        }
+        self.next(t);
+    }
+
+    /// `Handle_SET_POLICE_CAR`: a zone's police car ratio.
+    fn op_set_police_car(&mut self, t: usize, off: usize) {
+        if let Some((idx, value)) = self.zone_value(off) {
+            if let Some(zone) = self.zones.get_mut(idx) {
+                zone.police_car_ratio = value;
+            }
+        }
+        self.next(t);
+    }
+
+    /// `Handle_SET_PED_DENSITY`: a zone's ped density.
+    fn op_set_ped_density(&mut self, t: usize, off: usize) {
+        if let Some((idx, value)) = self.zone_value(off) {
+            if let Some(zone) = self.zones.get_mut(idx) {
+                zone.ped_density = value;
+            }
+        }
+        self.next(t);
+    }
+
+    /// `Handle_SET_MUGGER`: a zone's mugger ratio.
+    fn op_set_mugger(&mut self, t: usize, off: usize) {
+        if let Some((idx, value)) = self.zone_value(off) {
+            if let Some(zone) = self.zones.get_mut(idx) {
+                zone.mugger_ratio = value;
+            }
+        }
+        self.next(t);
+    }
+
+    /// `Handle_SET_CARTHIEF`: a zone's car thief ratio.
+    fn op_set_carthief(&mut self, t: usize, off: usize) {
+        if let Some((idx, value)) = self.zone_value(off) {
+            if let Some(zone) = self.zones.get_mut(idx) {
+                zone.car_thief_ratio = value;
+            }
+        }
         self.next(t);
     }
 
@@ -5436,6 +5579,66 @@ mod tests {
         assert_eq!(vm.read_counter(1), -3, "counter caches passed result");
     }
 
+    /// `SET_CAR_DENSITY` (103) sets a zone's car density via the string
+    /// table's zone index.
+    #[test]
+    fn set_car_density_sets_zone_field() {
+        let mut operands = [0u8; 6];
+        operands[0..2].copy_from_slice(&1u16.to_le_bytes()); // zone string id 1
+        operands[4..6].copy_from_slice(&250i16.to_le_bytes()); // value 250
+        let mut b = Builder::new();
+        b.command(1, SET_CAR_DENSITY, 2, &operands);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        vm.zones.push(crate::script::VMZone {
+            zone_type: crate::script::ZONE_NAVIGATION,
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 100,
+            name: "testzone".to_string(),
+            ..Default::default()
+        });
+        vm.set_strings(vec![crate::scr::ScrStringEntry {
+            str_id: 1,
+            zone_idx: 0,
+            kind: 17,
+            name: "testzone".to_string(),
+        }]);
+        run(&mut vm, 1, 10);
+        assert_eq!(vm.zones[0].car_density, 250, "car density set to 250");
+        assert_eq!(vm.zones[0].good_car_ratio, 300, "other fields untouched");
+    }
+
+    /// `SET_PED_DENSITY` (107) sets a zone's ped density.
+    #[test]
+    fn set_ped_density_sets_zone_field() {
+        let mut operands = [0u8; 6];
+        operands[0..2].copy_from_slice(&1u16.to_le_bytes()); // zone string id 1
+        operands[4..6].copy_from_slice(&100i16.to_le_bytes()); // value 100
+        let mut b = Builder::new();
+        b.command(1, SET_PED_DENSITY, 2, &operands);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        vm.zones.push(crate::script::VMZone {
+            zone_type: crate::script::ZONE_NAVIGATION,
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 100,
+            name: "testzone".to_string(),
+            ..Default::default()
+        });
+        vm.set_strings(vec![crate::scr::ScrStringEntry {
+            str_id: 1,
+            zone_idx: 0,
+            kind: 17,
+            name: "testzone".to_string(),
+        }]);
+        run(&mut vm, 1, 10);
+        assert_eq!(vm.zones[0].ped_density, 100, "ped density set to 100");
+    }
+
     /// `ADD_MULTIPLIER` (282) queues AddScoreMultiplier for the renderer.
     #[test]
     fn add_score_multiplier_queues() {
@@ -5625,6 +5828,7 @@ mod tests {
                     w: 4,
                     h: 4,
                     name: "yakuzagang".to_string(),
+                    ..Default::default()
                 },
                 VMZone {
                     zone_type: 1,
@@ -5633,6 +5837,7 @@ mod tests {
                     w: 20,
                     h: 20,
                     name: "downtown".to_string(),
+                    ..Default::default()
                 },
             ]);
             vm.set_view_bounds((0.0, 0.0, 20.0, 20.0));
