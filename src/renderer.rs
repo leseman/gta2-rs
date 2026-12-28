@@ -436,6 +436,10 @@ pub struct MapRenderer {
     /// The pool slots of the script arrows, by their arrow variable
     /// (`SCR_POINTER::mArrow` of the `ARROW_DEC` command).
     pub(in crate::renderer) script_arrow_slots: HashMap<u16, usize>,
+    /// The script variable of the player's ped (the `PLAYER_PED`
+    /// command index): the snapshot the VM checks reads the player
+    /// under it.
+    pub(in crate::renderer) player_var_index: usize,
     /// Whether the automatic gang arrows were placed for this level
     /// (`place_gang_phone` + `SetNewGangArrow` of the declaration pass).
     pub(in crate::renderer) gang_arrows_placed: bool,
@@ -902,6 +906,7 @@ impl MapRenderer {
             script_arrow_slots: HashMap::new(),
             gang_arrows_placed: false,
             arrow_check_info_phones: false,
+            player_var_index: usize::MAX,
             pending_phone_rings: Vec::new(),
             skid_marks: SkidMarks::new(),
             destroyed_cars: Vec::new(),
@@ -3150,6 +3155,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         script_arrow_slots: HashMap::new(),
         gang_arrows_placed: false,
         arrow_check_info_phones: false,
+        player_var_index: usize::MAX,
         pending_phone_rings: Vec::new(),
         skid_marks: SkidMarks::new(),
         destroyed_cars: Vec::new(),

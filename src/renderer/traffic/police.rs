@@ -743,6 +743,9 @@ impl MapRenderer {
                 fire_timer: 0,
                 var_index: usize::MAX,
                 occupation: 0,
+                objective: None,
+                objective_status: 0,
+                in_car_var: None,
             });
             spawned = true;
         }
@@ -1693,6 +1696,9 @@ impl MapRenderer {
             fire_timer: 0,
             var_index: usize::MAX,
             occupation: 0,
+            objective: None,
+            objective_status: 0,
+            in_car_var: None,
         });
         true
     }

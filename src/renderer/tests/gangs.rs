@@ -948,3 +948,75 @@ fn script_chars_spawn_and_resolve_for_arrows_and_cleanup() {
         "the other script ped stays"
     );
 }
+
+/// The entity snapshot the VM checks read, and the char commands the
+/// renderer applies: a ped's death and car ride show in the snapshot,
+/// `CHAR_INTO_CAR` spawns the ped in the car, and `SET_CHAR_OBJ1`
+/// stores the objective on the ped.
+#[test]
+fn the_snapshot_and_char_commands_track_the_script_peds() {
+    use crate::script::{CharCommand, CharObjective, EntityKind};
+    let gmp_data = std::fs::read(crate::test_data::data_file("wil.gmp")).unwrap();
+    let map = crate::map::parse_gmp(&gmp_data).expect("wil.gmp parses");
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_script_chars(
+        &[crate::scr::ScrChar {
+            index: 4242,
+            x: 50.0,
+            y: 60.0,
+            z: 2.0,
+            rotation_deg: 0.0,
+            remap: 3,
+            occupation: 7,
+        }],
+        &map,
+    );
+    renderer.test_car(37);
+    renderer.parked_cars[0].var_index = 60;
+    let snapshot = renderer.script_entity_snapshot();
+    let ped = snapshot.iter().find(|e| e.var == 4242).expect("the ped");
+    assert_eq!(ped.kind, EntityKind::Char);
+    assert!(!ped.dead && ped.in_car.is_none(), "alive and on foot");
+    let car = snapshot.iter().find(|e| e.var == 60).expect("the car");
+    assert_eq!(car.kind, EntityKind::Car);
+    assert!(!car.wrecked);
+    // CHAR_INTO_CAR: a new ped inside the car at the car's place.
+    renderer.apply_char_commands(vec![CharCommand::CharIntoCar {
+        char_var: 4244,
+        car_var: 60,
+        remap: 9,
+        occupation: 4,
+    }]);
+    let rider = renderer
+        .peds
+        .iter()
+        .find(|p| p.var_index == 4244)
+        .expect("the ped spawned in the car");
+    assert_eq!(rider.in_car_var, Some(60));
+    assert_eq!((rider.x, rider.y), (128.5, 128.5), "at the car");
+    let snapshot = renderer.script_entity_snapshot();
+    let rider = snapshot.iter().find(|e| e.var == 4244).expect("the rider");
+    assert_eq!(rider.in_car, Some(60));
+    assert_eq!(rider.car_model, 37);
+    // SET_CHAR_OBJ1 stores the objective and resets its pass state.
+    renderer.apply_char_commands(vec![CharCommand::SetObjective {
+        var: 4242,
+        objective: CharObjective {
+            id: 26,
+            target: None,
+            variant: 0,
+        },
+    }]);
+    let ped = renderer.peds.iter().find(|p| p.var_index == 4242).unwrap();
+    assert_eq!(ped.objective.map(|o| o.id), Some(26));
+    assert_eq!(ped.objective_status, 0);
+    // Death shows in the snapshot.
+    renderer
+        .peds
+        .iter_mut()
+        .find(|p| p.var_index == 4242)
+        .unwrap()
+        .health = 0;
+    let snapshot = renderer.script_entity_snapshot();
+    assert!(snapshot.iter().find(|e| e.var == 4242).unwrap().dead);
+}

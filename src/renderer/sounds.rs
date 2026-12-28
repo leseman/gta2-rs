@@ -169,6 +169,12 @@ impl MapRenderer {
         self.script_manager = Some(manager);
     }
 
+    /// The script variable of the player's ped (the `PLAYER_PED` command
+    /// index), under which the entity snapshot names the player.
+    pub fn set_player_var_index(&mut self, index: usize) {
+        self.player_var_index = index;
+    }
+
     /// Queue a brief by its GXT key (the `svmiss` refusal of a save on a
     /// job, shown when the game resumes).
     pub fn queue_brief(&mut self, key: &str) {
@@ -207,6 +213,146 @@ impl MapRenderer {
         self.script_manager.as_ref().map(|vm| vm.job_stats())
     }
 
+    /// The entity snapshot the VM's checks read (`SCR_POINTER`
+    /// resolved): every ped, car and object that carries a script
+    /// variable, and the player under its `PLAYER_PED` variable.  A
+    /// character's death is its health gone (the body still in the
+    /// world); a car is wrecked when its damage is destroyed (the
+    /// wrecked cars keep their variable in the destroyed pool).
+    pub(super) fn script_entity_snapshot(&self) -> Vec<crate::script::ScriptEntity> {
+        use crate::script::{EntityKind, ScriptEntity};
+        let car_model_of = |var: usize| {
+            self.parked_cars
+                .iter()
+                .chain(self.destroyed_cars.iter())
+                .find(|c| c.var_index == var)
+                .map(|c| c.model)
+                .unwrap_or(0)
+        };
+        let mut entities = Vec::new();
+        for car in self.parked_cars.iter().chain(self.destroyed_cars.iter()) {
+            if car.var_index == usize::MAX {
+                continue;
+            }
+            entities.push(ScriptEntity {
+                var: car.var_index as u16,
+                kind: EntityKind::Car,
+                x: car.x,
+                y: car.y,
+                z: car.z,
+                dead: false,
+                in_car: None,
+                car_model: car.model,
+                wrecked: car.damage.is_destroyed(),
+                objective_status: 0,
+            });
+        }
+        for ped in &self.peds {
+            if ped.var_index == usize::MAX {
+                continue;
+            }
+            entities.push(ScriptEntity {
+                var: ped.var_index as u16,
+                kind: EntityKind::Char,
+                x: ped.x,
+                y: ped.y,
+                z: ped.z,
+                dead: ped.health == 0,
+                in_car: ped.in_car_var.map(|v| v as u16),
+                car_model: ped.in_car_var.map_or(0, car_model_of),
+                wrecked: false,
+                objective_status: ped.objective_status,
+            });
+        }
+        if self.player_var_index != usize::MAX {
+            if let Some(player) = self.player.as_ref() {
+                let (in_car, car_model) = match player.car_index() {
+                    Some(index) => match self.parked_cars.get(index) {
+                        Some(car) => (Some(car.var_index as u16), car.model),
+                        None => (None, 0),
+                    },
+                    None => (None, 0),
+                };
+                entities.push(ScriptEntity {
+                    var: self.player_var_index as u16,
+                    kind: EntityKind::Char,
+                    x: player.x,
+                    y: player.y,
+                    z: player.z,
+                    dead: player.is_dead(),
+                    in_car,
+                    car_model,
+                    wrecked: false,
+                    objective_status: 0,
+                });
+            }
+        }
+        for object in &self.script_objects {
+            if object.var_index == usize::MAX {
+                continue;
+            }
+            entities.push(ScriptEntity {
+                var: object.var_index as u16,
+                kind: EntityKind::Object,
+                x: object.x,
+                y: object.y,
+                z: object.z,
+                dead: false,
+                in_car: None,
+                car_model: 0,
+                wrecked: false,
+                objective_status: 0,
+            });
+        }
+        entities
+    }
+
+    /// Apply the char commands the VM queued this tick
+    /// (`SET_CHAR_OBJ*` stores the objective on the ped - its pass
+    /// state resets to not finished; `CHAR_INTO_CAR` spawns the ped
+    /// inside the car).  An objective on the player's variable has no
+    /// ped to store on in the rebuild and is dropped.
+    pub(super) fn apply_char_commands(&mut self, commands: Vec<crate::script::CharCommand>) {
+        use crate::script::CharCommand;
+        for command in commands {
+            match command {
+                CharCommand::SetObjective { var, objective } => {
+                    if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                        ped.objective = Some(objective);
+                        ped.objective_status = 0;
+                    }
+                }
+                CharCommand::CharIntoCar {
+                    char_var,
+                    car_var,
+                    remap,
+                    occupation,
+                } => {
+                    let Some((x, y, z, rotation)) = self
+                        .parked_cars
+                        .iter()
+                        .find(|c| c.var_index == car_var as usize)
+                        .map(|c| (c.x, c.y, c.z, c.rotation))
+                    else {
+                        continue;
+                    };
+                    self.spawn_script_char(
+                        char_var as usize,
+                        x,
+                        y,
+                        z,
+                        rotation,
+                        remap as i16,
+                        occupation,
+                    );
+                    if let Some(ped) = self.peds.last_mut() {
+                        ped.in_car_var = Some(car_var as usize);
+                    }
+                }
+            }
+        }
+    }
+
     /// Step the script VM on the logic tick
     /// (`ScriptManager::ExecuteScriptThreads`): sync the gangs' respect,
     /// run the threads (with the player's death/arrest state for the
@@ -226,12 +372,14 @@ impl MapRenderer {
             (player.is_dead() && player.death_left == 2)
                 || (player.is_busted() && player.busted_left == 2)
         });
+        let entities = self.script_entity_snapshot();
         let Some(vm) = self.script_manager.as_mut() else {
             return;
         };
         for (name, respect) in &respects {
             vm.set_gang_respect(name, *respect);
         }
+        vm.set_entities(entities);
         vm.tick_with_player_down(player_down);
         let briefs = vm.take_briefs();
         let morphs = vm.take_phone_morphs();
@@ -239,6 +387,7 @@ impl MapRenderer {
         let cleanup = vm.take_cleanup();
         let arrow_commands = vm.take_arrow_commands();
         let creations = vm.take_creations();
+        let char_commands = vm.take_char_commands();
         for key in briefs {
             self.queue_brief_text(&key, -1);
         }
@@ -259,6 +408,9 @@ impl MapRenderer {
         }
         for creation in &creations {
             self.spawn_creation(creation, gmp_map);
+        }
+        if !char_commands.is_empty() {
+            self.apply_char_commands(char_commands);
         }
     }
 

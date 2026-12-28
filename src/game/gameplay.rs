@@ -434,6 +434,11 @@ pub(super) fn load_map(
                     }
                 }
             }
+            renderer.set_player_var_index(
+                scr.player_start()
+                    .map(|start| start.index)
+                    .unwrap_or(usize::MAX),
+            );
             renderer.set_script_manager(vm);
         }
     }

@@ -1405,6 +1405,7 @@ impl<'a> ScrFile<'a> {
             .find(|command| command.kind() == SCRCMD_PLAYER_PED)
             .and_then(|command| {
                 Some(ScrPlayerStart {
+                    index: command.index,
                     x: command.fix16(0x0C)?,
                     y: command.fix16(0x10)?,
                     z: command.fix16(0x14)?,
@@ -1451,6 +1452,9 @@ impl<'a> ScrFile<'a> {
 /// The player's spawn in a script (`SCR_PLAYER_PED`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrPlayerStart {
+    /// The index of the `PLAYER_PED` command: the variable the script
+    /// names the player's ped by (the snapshot the VM checks reads).
+    pub index: usize,
     /// The position in tiles.
     pub x: f32,
     pub y: f32,

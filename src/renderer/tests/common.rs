@@ -583,6 +583,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         script_arrow_slots: HashMap::new(),
         gang_arrows_placed: false,
         arrow_check_info_phones: false,
+        player_var_index: usize::MAX,
         pending_phone_rings: Vec::new(),
         skid_marks: crate::renderer::skid::SkidMarks::new(),
         destroyed_cars: Vec::new(),
@@ -843,6 +844,9 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         fire_timer: 0,
         var_index: usize::MAX,
         occupation: 0,
+        objective: None,
+        objective_status: 0,
+        in_car_var: None,
     }
 }
 

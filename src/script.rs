@@ -137,6 +137,26 @@ const CREATE_CHAR_3D: u16 = 42;
 const CREATE_CAR: [u16; 4] = [43, 44, 45, 46];
 /// `SCRCMD_CREATE_OBJ_2D` .. `SCRCMD_CREATE_OBJ_2D_STR`.
 const CREATE_OBJ: [u16; 6] = [47, 48, 49, 50, 51, 52];
+/// `SCRCMD_IS_CHAR_IN_CAR`.
+const IS_CHAR_IN_CAR: u16 = 121;
+/// `SCRCMD_IS_CHAR_IN_MODEL`.
+const IS_CHAR_IN_MODEL: u16 = 122;
+/// `SCRCMD_IS_CHAR_IN_ANY_CAR`.
+const IS_CHAR_IN_ANY_CAR: u16 = 123;
+/// `SCRCMD_HAS_CHAR_DIED`.
+const HAS_CHAR_DIED: u16 = 127;
+/// `SCRCMD_SET_CHAR_OBJ1` / `SCRCMD_SET_CHAR_OBJ2` / `SCRCMD_SET_CHAR_OBJ3`.
+const SET_CHAR_OBJ1: u16 = 131;
+const SET_CHAR_OBJ2: u16 = 132;
+const SET_CHAR_OBJ3: u16 = 133;
+/// `SCRCMD_IS_CHAR_OBJ_PASS`.
+const IS_CHAR_OBJ_PASS: u16 = 134;
+/// `SCRCMD_IS_CAR_WRECKED`.
+const IS_CAR_WRECKED: u16 = 154;
+/// `SCRCMD_CLEAR_BRIEFS`.
+const CLEAR_BRIEFS: u16 = 317;
+/// `SCRCMD_CHAR_INTO_CAR`.
+const CHAR_INTO_CAR: u16 = 330;
 /// The capacity of the mission cleanup list (`mEntries[50]`).
 const MAX_CLEANUP_ENTRIES: usize = 50;
 /// The capacity of the saved script counters (`mScriptCounter[300]`).
@@ -336,6 +356,77 @@ pub enum Creation {
     },
 }
 
+/// The kind of an entity in the snapshot the game syncs into the VM
+/// (`SCR_POINTER` handles, by their declaring command's kind).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityKind {
+    Char,
+    Car,
+    Object,
+}
+
+/// One entity of the snapshot (`SCR_POINTER` resolved): what the
+/// `CHECK_*` opcodes read.  The game rebuilds it every tick from the
+/// peds, cars and objects that carry a script variable (the player
+/// under its `PLAYER_PED` variable), like the gang respect sync.
+#[derive(Debug, Clone, Copy)]
+pub struct ScriptEntity {
+    /// The variable naming the entity.
+    pub var: u16,
+    pub kind: EntityKind,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// A char whose health is gone (`GetPedState() == dead_9`).
+    pub dead: bool,
+    /// The car a char sits in, by its variable.
+    pub in_car: Option<u16>,
+    /// The model of that car (0 on foot).
+    pub car_model: u16,
+    /// A car wrecked/despawned (`IS_CAR_WRECKED`).
+    pub wrecked: bool,
+    /// The objective pass state: 0 not finished, 1 passed, 2 failed.
+    pub objective_status: u8,
+}
+
+/// What a char objective aims at (`SCR_CHAR_OBJECTIVE` /
+/// `SCR_CHAR_OBJ3`): a second script variable, or fixed coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CharObjectiveTarget {
+    Var(u16),
+    Coord(f32, f32, f32),
+}
+
+/// One objective set on a char (`ScriptThread::SetCharObjective`, stored
+/// on the ped; the objective AI that honours it comes later).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CharObjective {
+    /// The objective id (`objectives_enum`).
+    pub id: i16,
+    pub target: Option<CharObjectiveTarget>,
+    /// The variant (`SET_CHAR_OBJ2::mVariant`, e.g. enter as passenger).
+    pub variant: u16,
+}
+
+/// One command the char opcodes ask the world to apply
+/// (`SET_CHAR_OBJ*`, `CHAR_INTO_CAR`): queued like the creations, the
+/// renderer applies them to its peds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CharCommand {
+    SetObjective {
+        var: u16,
+        objective: CharObjective,
+    },
+    /// Spawn the ped in the car (`Handle_CHAR_INTO_CAR` allocates a new
+    /// ped in the car under the char variable).
+    CharIntoCar {
+        char_var: u16,
+        car_var: u16,
+        remap: u8,
+        occupation: i16,
+    },
+}
+
 /// One script thread (`ScriptThread`, `ScriptThread.hpp:892-1177`).
 #[derive(Debug, Clone)]
 struct Thread {
@@ -467,6 +558,12 @@ pub struct ScriptManager {
     /// The entities the `CREATE_*` opcodes created this tick (Phase 5):
     /// the renderer spawns them.
     pending_creations: Vec<Creation>,
+    /// The entity snapshot synced by the game this tick (Phase 5): the
+    /// `CHECK_*` opcodes read it.
+    entities: Vec<ScriptEntity>,
+    /// The char commands queued this tick (`SET_CHAR_OBJ*`,
+    /// `CHAR_INTO_CAR`): the renderer applies them to its peds.
+    pending_char_commands: Vec<CharCommand>,
     /// The announcer voice lines queued this tick (`gRoot_sound.PlayVoice`):
     /// the renderer plays them through its vocal channel.
     pending_voices: Vec<u8>,
@@ -509,6 +606,8 @@ impl ScriptManager {
             dead_phone_vars: Vec::new(),
             pending_arrow_commands: Vec::new(),
             pending_creations: Vec::new(),
+            entities: Vec::new(),
+            pending_char_commands: Vec::new(),
             pending_voices: Vec::new(),
             rng_state: 1,
         }
@@ -1207,6 +1306,18 @@ impl ScriptManager {
             CREATE_CHAR_2D | CREATE_CHAR_3D => self.op_create_char(t, off),
             k if CREATE_CAR.contains(&k) => self.op_create_car(t, off),
             k if CREATE_OBJ.contains(&k) => self.op_create_obj(t, off),
+            // The char/car checks and commands (Phase 5).
+            HAS_CHAR_DIED => self.op_has_char_died(t, off),
+            IS_CHAR_IN_CAR => self.op_is_char_in_car(t, off),
+            IS_CHAR_IN_MODEL => self.op_is_char_in_model(t, off),
+            IS_CHAR_IN_ANY_CAR => self.op_is_char_in_any_car(t, off),
+            IS_CAR_WRECKED => self.op_is_car_wrecked(t, off),
+            IS_CHAR_OBJ_PASS => self.op_is_char_obj_pass(t, off),
+            SET_CHAR_OBJ1 => self.op_set_char_obj1(t, off),
+            SET_CHAR_OBJ2 => self.op_set_char_obj2(t, off),
+            SET_CHAR_OBJ3 => self.op_set_char_obj3(t, off),
+            CHAR_INTO_CAR => self.op_char_into_car(t, off),
+            CLEAR_BRIEFS => self.op_clear_briefs(t),
             DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
                 self.op_display_message(t, off)
             }
@@ -1793,6 +1904,166 @@ impl ScriptManager {
     /// renderer spawns them.
     pub fn take_creations(&mut self) -> Vec<Creation> {
         std::mem::take(&mut self.pending_creations)
+    }
+
+    /// Sync the entity snapshot the game built this tick
+    /// (`SCR_POINTER` handles resolved): the `CHECK_*` opcodes read it.
+    pub fn set_entities(&mut self, entities: Vec<ScriptEntity>) {
+        self.entities = entities;
+    }
+
+    /// The snapshot entry of the variable `var`.
+    fn entity(&self, var: u16) -> Option<&ScriptEntity> {
+        self.entities.iter().find(|e| e.var == var)
+    }
+
+    /// The char commands queued this tick; the renderer applies them.
+    pub fn take_char_commands(&mut self) -> Vec<CharCommand> {
+        std::mem::take(&mut self.pending_char_commands)
+    }
+
+    /// `Handle_HAS_CHAR_DIED` (`ScriptThread.cpp:2737-2750`): the char
+    /// at the variable (0x8) is dead.
+    fn op_has_char_died(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let died = self
+            .entity(var)
+            .is_some_and(|e| e.kind == EntityKind::Char && e.dead);
+        self.threads[t].cond_result = died as i32;
+        self.next(t);
+    }
+
+    /// `Handle_IS_CHAR_IN_CAR` (`ScriptThread.cpp:2753-2773`): the char
+    /// (0x8) sits in the car at the second variable (0xA).
+    fn op_is_char_in_car(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let car = self.u16_at(off, 0xA).unwrap_or(0);
+        let inside = self
+            .entity(var)
+            .is_some_and(|e| e.kind == EntityKind::Char && e.in_car == Some(car));
+        self.threads[t].cond_result = inside as i32;
+        self.next(t);
+    }
+
+    /// `Handle_IS_CHAR_IN_MODEL` (`ScriptThread.cpp:2776-2792`): the
+    /// char (0x8) sits in a car of the model `mSigned2` (0xA).
+    fn op_is_char_in_model(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let model = self.i16_at(off, 0xA).unwrap_or(0);
+        let inside = self.entity(var).is_some_and(|e| {
+            e.kind == EntityKind::Char && e.in_car.is_some() && e.car_model as i16 == model
+        });
+        self.threads[t].cond_result = inside as i32;
+        self.next(t);
+    }
+
+    /// `Handle_IS_CHAR_IN_ANY_CAR` (`ScriptThread.cpp:2795-2809`): the
+    /// char (0x8) sits in some car.
+    fn op_is_char_in_any_car(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let inside = self
+            .entity(var)
+            .is_some_and(|e| e.kind == EntityKind::Char && e.in_car.is_some());
+        self.threads[t].cond_result = inside as i32;
+        self.next(t);
+    }
+
+    /// `SCRCMD_IS_CAR_WRECKED` (`ScriptThread.cpp:4718-4728`): the car
+    /// at the variable (0x8) is wrecked or gone (despawned/despawning
+    /// counts, like the engine).
+    fn op_is_car_wrecked(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let wrecked = match self.entity(var) {
+            Some(e) => e.kind == EntityKind::Car && e.wrecked,
+            None => true,
+        };
+        self.threads[t].cond_result = wrecked as i32;
+        self.next(t);
+    }
+
+    /// `Handle_IS_CHAR_OBJ_PASS` (`ScriptThread.cpp:2611-2632`): the
+    /// char's objective passed (`objective_status == passed_1`).
+    fn op_is_char_obj_pass(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let passed = self
+            .entity(var)
+            .is_some_and(|e| e.kind == EntityKind::Char && e.objective_status == 1);
+        self.threads[t].cond_result = passed as i32;
+        self.next(t);
+    }
+
+    /// `Handle_SET_CHAR_OBJ1` (`ScriptThread.cpp:2602-2608`): set the
+    /// char's objective (the variable at 0x8, the objective at 0xA).
+    fn op_set_char_obj1(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let objective = CharObjective {
+            id: self.i16_at(off, 0xA).unwrap_or(0),
+            target: None,
+            variant: 0,
+        };
+        self.pending_char_commands
+            .push(CharCommand::SetObjective { var, objective });
+        self.next(t);
+    }
+
+    /// `Handle_SET_CHAR_OBJ2` (`ScriptThread.cpp:3047-3101`): set the
+    /// char's objective with a second variable as its target (0xC) and
+    /// a variant (0xE); what the target names (a ped, a car, an object)
+    /// follows from the objective id, as in the engine's switch.
+    fn op_set_char_obj2(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let objective = CharObjective {
+            id: self.i16_at(off, 0xA).unwrap_or(0),
+            target: Some(CharObjectiveTarget::Var(self.u16_at(off, 0xC).unwrap_or(0))),
+            variant: self.u16_at(off, 0xE).unwrap_or(0),
+        };
+        self.pending_char_commands
+            .push(CharCommand::SetObjective { var, objective });
+        self.next(t);
+    }
+
+    /// `Handle_SET_CHAR_OBJ3` (`ScriptThread.cpp:3104-3119`): set the
+    /// char's objective with fixed coordinates (`mPos` at 0xC).
+    fn op_set_char_obj3(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let objective = CharObjective {
+            id: self.i16_at(off, 0xA).unwrap_or(0),
+            target: Some(CharObjectiveTarget::Coord(
+                self.fix16_at(off, 0xC).unwrap_or(0.0),
+                self.fix16_at(off, 0x10).unwrap_or(0.0),
+                self.fix16_at(off, 0x14).unwrap_or(0.0),
+            )),
+            variant: 0,
+        };
+        self.pending_char_commands
+            .push(CharCommand::SetObjective { var, objective });
+        self.next(t);
+    }
+
+    /// `Handle_CHAR_INTO_CAR` (`ScriptThread.cpp:6030-6067`): allocate
+    /// a new ped in the car (the char variable at 0x8, the remap at 0xC,
+    /// the occupation at 0xE, the car variable at 0x10); outside the
+    /// level-start block the ped joins the cleanup list.
+    fn op_char_into_car(&mut self, t: usize, off: usize) {
+        let char_var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_char_commands.push(CharCommand::CharIntoCar {
+            char_var,
+            car_var: self.u16_at(off, 0x10).unwrap_or(0),
+            remap: self.u8_at(off, 0xC).unwrap_or(0),
+            occupation: self.i16_at(off, 0xE).unwrap_or(0),
+        });
+        if !self.threads[t].in_level_start {
+            self.push_cleanup(char_var, CleanupKind::Ped, false);
+        }
+        self.next(t);
+    }
+
+    /// `Handle_CLEAR_BRIEFS` (`ScriptThread.cpp:5752-5757`): clear the
+    /// queued briefs of the normal and now priorities (the rebuild's
+    /// single brief channel goes with them).
+    fn op_clear_briefs(&mut self, t: usize) {
+        self.pending_briefs.clear();
+        self.next(t);
     }
 
     /// Track a created object for the mission cleanup
@@ -3207,6 +3478,176 @@ mod tests {
                 forced: false,
             }],
             "the pickup model is not tracked"
+        );
+    }
+
+    // --- the char/car checks and commands (Phase 5) ------------------------
+
+    fn entity(var: u16, kind: EntityKind) -> ScriptEntity {
+        ScriptEntity {
+            var,
+            kind,
+            x: 0.0,
+            y: 0.0,
+            z: 2.0,
+            dead: false,
+            in_car: None,
+            car_model: 0,
+            wrecked: false,
+            objective_status: 0,
+        }
+    }
+
+    /// The `CHECK_*` opcodes read the synced snapshot: died, in car (in
+    /// that car, in any car, in a model), car wrecked (a missing car
+    /// counts), objective passed.
+    #[test]
+    fn the_checks_read_the_entity_snapshot() {
+        let check = |idx: usize,
+                     kind: u16,
+                     operands: &[u8],
+                     marker: usize,
+                     next: usize,
+                     b: &mut Builder| {
+            b.command(idx, kind, (idx + 1) as i16, operands);
+            b.if_jump(idx + 1, 1, (idx + 2) as u16, next as i16);
+            b.set_counter(idx + 2, marker, 1, next as i16);
+        };
+        let two = |a: u16, b2: u16| {
+            let mut o = Vec::with_capacity(4);
+            o.extend_from_slice(&a.to_le_bytes());
+            o.extend_from_slice(&b2.to_le_bytes());
+            o
+        };
+        let build = || {
+            let mut b = Builder::new();
+            check(1, HAS_CHAR_DIED, &50u16.to_le_bytes(), 100, 4, &mut b);
+            check(4, IS_CHAR_IN_CAR, &two(50, 60), 101, 7, &mut b);
+            check(7, IS_CHAR_IN_ANY_CAR, &50u16.to_le_bytes(), 102, 10, &mut b);
+            check(10, IS_CHAR_IN_MODEL, &two(50, 37), 103, 13, &mut b);
+            check(13, IS_CAR_WRECKED, &60u16.to_le_bytes(), 104, 16, &mut b);
+            check(16, IS_CAR_WRECKED, &61u16.to_le_bytes(), 105, 19, &mut b);
+            check(19, IS_CHAR_OBJ_PASS, &50u16.to_le_bytes(), 106, 22, &mut b);
+            b.command(22, LEVELEND, -1, &[]);
+            for marker in 100..=106 {
+                b.counter(marker, -1);
+            }
+            vm_from(b)
+        };
+        // Snapshot A: everything true (car 61 absent = despawned, counts).
+        let mut vm = build();
+        let mut char_a = entity(50, EntityKind::Char);
+        char_a.dead = true;
+        char_a.in_car = Some(60);
+        char_a.car_model = 37;
+        char_a.objective_status = 1;
+        let mut car60 = entity(60, EntityKind::Car);
+        car60.wrecked = true;
+        vm.set_entities(vec![char_a, car60]);
+        run(&mut vm, 1, 40);
+        for marker in 100..=106 {
+            assert_eq!(vm.read_counter(marker), 1, "marker {marker} in snapshot A");
+        }
+        // Snapshot B: everything false.
+        let mut vm = build();
+        let car61 = entity(61, EntityKind::Car);
+        vm.set_entities(vec![
+            entity(50, EntityKind::Char),
+            entity(60, EntityKind::Car),
+            car61,
+        ]);
+        run(&mut vm, 1, 40);
+        for marker in 100..=106 {
+            assert_eq!(vm.read_counter(marker), 0, "marker {marker} in snapshot B");
+        }
+    }
+
+    /// `SET_CHAR_OBJ1/2/3` queue the objective, `CHAR_INTO_CAR` queues
+    /// the ped spawn in the car (and tracks it), `CLEAR_BRIEFS` drops
+    /// the queued briefs.
+    #[test]
+    fn char_commands_queue_objectives_and_the_car_ped() {
+        let mut b = Builder::new();
+        b.command(1, DISPLAY_BRIEF, 2, &2353u16.to_le_bytes());
+        b.command(2, CLEAR_BRIEFS, 3, &[]);
+        // SET_CHAR_OBJ1: var 50, objective 26.
+        let mut obj1 = Vec::with_capacity(4);
+        obj1.extend_from_slice(&50u16.to_le_bytes());
+        obj1.extend_from_slice(&26i16.to_le_bytes());
+        b.command(3, SET_CHAR_OBJ1, 4, &obj1);
+        // SET_CHAR_OBJ2: var 50, objective 35, target var 60, variant 1.
+        let mut obj2 = Vec::with_capacity(8);
+        obj2.extend_from_slice(&50u16.to_le_bytes());
+        obj2.extend_from_slice(&35i16.to_le_bytes());
+        obj2.extend_from_slice(&60u16.to_le_bytes());
+        obj2.extend_from_slice(&1u16.to_le_bytes());
+        b.command(4, SET_CHAR_OBJ2, 5, &obj2);
+        // SET_CHAR_OBJ3: var 50, objective 16, pos (1, 2, 3).
+        let mut obj3 = Vec::with_capacity(16);
+        obj3.extend_from_slice(&50u16.to_le_bytes());
+        obj3.extend_from_slice(&16i16.to_le_bytes());
+        obj3.extend_from_slice(&fix(1.0));
+        obj3.extend_from_slice(&fix(2.0));
+        obj3.extend_from_slice(&fix(3.0));
+        b.command(5, SET_CHAR_OBJ3, 6, &obj3);
+        // CHAR_INTO_CAR: char var 50, remap 9, occupation 4, car var 60.
+        let mut into = vec![0u8; 10];
+        into[0..2].copy_from_slice(&50u16.to_le_bytes());
+        into[4] = 9;
+        into[6..8].copy_from_slice(&4i16.to_le_bytes());
+        into[8..10].copy_from_slice(&60u16.to_le_bytes());
+        b.command(6, CHAR_INTO_CAR, 7, &into);
+        b.command(7, FINISH_MISSION, 8, &[]);
+        b.command(8, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 20);
+        assert!(
+            vm.take_briefs().is_empty(),
+            "CLEAR_BRIEFS dropped the brief"
+        );
+        assert_eq!(
+            vm.take_char_commands(),
+            vec![
+                CharCommand::SetObjective {
+                    var: 50,
+                    objective: CharObjective {
+                        id: 26,
+                        target: None,
+                        variant: 0,
+                    },
+                },
+                CharCommand::SetObjective {
+                    var: 50,
+                    objective: CharObjective {
+                        id: 35,
+                        target: Some(CharObjectiveTarget::Var(60)),
+                        variant: 1,
+                    },
+                },
+                CharCommand::SetObjective {
+                    var: 50,
+                    objective: CharObjective {
+                        id: 16,
+                        target: Some(CharObjectiveTarget::Coord(1.0, 2.0, 3.0)),
+                        variant: 0,
+                    },
+                },
+                CharCommand::CharIntoCar {
+                    char_var: 50,
+                    car_var: 60,
+                    remap: 9,
+                    occupation: 4,
+                },
+            ]
+        );
+        assert_eq!(
+            vm.take_cleanup(),
+            vec![CleanupEntry {
+                var: 50,
+                kind: CleanupKind::Ped,
+                forced: false,
+            }],
+            "the car ped is tracked"
         );
     }
 

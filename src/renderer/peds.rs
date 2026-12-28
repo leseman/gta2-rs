@@ -1246,6 +1246,18 @@ pub(super) struct Ped {
     /// it selects comes with the char objectives.
     #[allow(dead_code)]
     pub(super) occupation: i16,
+    /// The objective the script set on the ped (`SET_CHAR_OBJ1/2/3`):
+    /// stored, not yet honoured by the ped's behaviour (the objective
+    /// AI comes with the char commands of Phase 5).
+    pub(super) objective: Option<crate::script::CharObjective>,
+    /// The pass state of the objective (`Ped::mObjectiveStatus`):
+    /// 0 = not finished, 1 = passed, 2 = failed - read by
+    /// `IS_CHAR_OBJ_PASS`/`IS_CHAR_OBJ_FAIL` through the snapshot.
+    pub(super) objective_status: u8,
+    /// The car the ped sits in, by its script variable
+    /// (`CHAR_INTO_CAR`): the ped rides with the car and is not drawn
+    /// standing.  `None` on foot.
+    pub(super) in_car_var: Option<usize>,
 }
 
 /// The animation frames of one ped sprite set and remap.
@@ -5023,6 +5035,9 @@ impl MapRenderer {
             fire_timer: 0,
             var_index: usize::MAX,
             occupation: 0,
+            objective: None,
+            objective_status: 0,
+            in_car_var: None,
         });
     }
 
@@ -5170,6 +5185,9 @@ impl MapRenderer {
             fire_timer: 0,
             var_index: usize::MAX,
             occupation: 0,
+            objective: None,
+            objective_status: 0,
+            in_car_var: None,
         });
     }
 
@@ -5379,6 +5397,9 @@ impl MapRenderer {
             fire_timer: 0,
             var_index,
             occupation,
+            objective: None,
+            objective_status: 0,
+            in_car_var: None,
         });
     }
 
@@ -5444,6 +5465,9 @@ impl MapRenderer {
             fire_timer: 0,
             var_index: usize::MAX,
             occupation: 0,
+            objective: None,
+            objective_status: 0,
+            in_car_var: None,
         });
         for i in 0..ELVIS_FOLLOWERS {
             self.peds.push(Ped {
@@ -5496,6 +5520,9 @@ impl MapRenderer {
                 fire_timer: 0,
                 var_index: usize::MAX,
                 occupation: 0,
+                objective: None,
+                objective_status: 0,
+                in_car_var: None,
             });
         }
     }
@@ -5644,6 +5671,11 @@ impl MapRenderer {
         for index in 0..self.peds.len() {
             let (px, py, pz, on_fire, graphic, remap) = {
                 let ped = &self.peds[index];
+                // A ped sitting in a car (`CHAR_INTO_CAR`) is inside it,
+                // not drawn standing where the car stands.
+                if ped.in_car_var.is_some() {
+                    continue;
+                }
                 (
                     ped.x,
                     ped.y,
