@@ -169,9 +169,49 @@ impl MapRenderer {
         self.script_manager = Some(manager);
     }
 
+    /// Queue a brief by its GXT key (the `svmiss` refusal of a save on a
+    /// job, shown when the game resumes).
+    pub fn queue_brief(&mut self, key: &str) {
+        self.queue_brief_text(key, -1);
+    }
+
+    /// Whether a mission runs now (`ScriptManager::IsOnMission`): the save
+    /// is refused while one does (`Handle_DO_SAVE_GAME`: the `svmiss` brief).
+    pub fn is_on_mission(&self) -> bool {
+        self.script_manager
+            .as_ref()
+            .is_some_and(|vm| vm.is_on_mission())
+    }
+
+    /// The saved script counters and the dead phones of the VM, for a save
+    /// (`SaveScriptCounters` + the phone save bits).
+    pub fn script_save_state(&self) -> (Vec<(u16, i16)>, Vec<u16>) {
+        self.script_manager
+            .as_ref()
+            .map(|vm| (vm.save_counters(), vm.dead_phones()))
+            .unwrap_or_default()
+    }
+
+    /// Restore the saved script state into the VM (`LoadScriptCounters` +
+    /// `RestoreAnsweredPhones`): the counters read back and the dead phones
+    /// morph to the dead phone (drained on the next `execute_scripts`).
+    pub fn restore_script_state(&mut self, counters: &[(u16, i16)], dead_phones: &[u16]) {
+        if let Some(vm) = self.script_manager.as_mut() {
+            vm.load_counters(counters);
+            vm.restore_dead_phones(dead_phones);
+        }
+    }
+
+    /// The job statistics of the pause screen (`Hud::DrawPauseSection`).
+    pub fn job_stats(&self) -> Option<crate::script::JobStats> {
+        self.script_manager.as_ref().map(|vm| vm.job_stats())
+    }
+
     /// Step the script VM on the logic tick
     /// (`ScriptManager::ExecuteScriptThreads`): sync the gangs' respect,
-    /// run the threads, queue the briefs, morph the phones.
+    /// run the threads (with the player's death/arrest state for the
+    /// mission failure), queue the briefs and voices, morph the phones,
+    /// and apply a finished mission's cleanup.
     pub(super) fn execute_scripts(&mut self) {
         let respects: Vec<(String, i32)> = self
             .gangs
@@ -179,23 +219,38 @@ impl MapRenderer {
             .iter()
             .map(|gang| (gang.name.clone(), gang.respect as i32))
             .collect();
+        // The wasted/busted player at the death countdown of 2
+        // (`IsWastedOrBustedNotObjective54` / `IsBustedObjective54`): the
+        // mission failure trigger.
+        let player_down = self.player.as_ref().is_some_and(|player| {
+            (player.is_dead() && player.death_left == 2)
+                || (player.is_busted() && player.busted_left == 2)
+        });
         let Some(vm) = self.script_manager.as_mut() else {
             return;
         };
         for (name, respect) in &respects {
             vm.set_gang_respect(name, *respect);
         }
-        vm.tick();
+        vm.tick_with_player_down(player_down);
         let briefs = vm.take_briefs();
         let morphs = vm.take_phone_morphs();
+        let voices = vm.take_voices();
+        let cleanup = vm.take_cleanup();
         for key in briefs {
             self.queue_brief_text(&key, -1);
+        }
+        for line in voices {
+            self.play_voice_line(line);
         }
         for (var_index, morph) in morphs {
             let target = phone_morph_target(var_index, morph, self);
             if let Some((var, model)) = target {
                 self.morph_script_object(var, model);
             }
+        }
+        if !cleanup.is_empty() {
+            self.apply_mission_cleanup(&cleanup);
         }
     }
 
@@ -218,7 +273,7 @@ impl MapRenderer {
             let dx = object.x - px;
             let dy = object.y - py;
             let dist2 = dx * dx + dy * dy;
-            if dist2 <= 15.0 * 15.0 && (tick as usize + i) % 130 == 0 {
+            if dist2 <= 15.0 * 15.0 && (tick as usize + i).is_multiple_of(130) {
                 self.pending_phone_rings.push((object.x, object.y));
             }
             if dist2 <= 0.5 * 0.5 && (pz - object.z).abs() < 1.0 {

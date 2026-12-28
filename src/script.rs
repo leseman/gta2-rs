@@ -104,6 +104,24 @@ const CHECK_PHONETIMER: u16 = 228;
 const STOP_PHONE_RING: u16 = 229;
 /// `SCRCMD_SET_PHONE_DEAD`.
 const SET_PHONE_DEAD: u16 = 245;
+/// `SCRCMD_STORE_CAR_INFO`.
+const STORE_CAR_INFO: u16 = 128;
+/// `SCRCMD_CHAR_INVINCIBLE` (shares `SCRCMD_SET_CHAR_FLAGS` with 384/385/432).
+const CHAR_INVINCIBLE: u16 = 363;
+const SET_STAY_IN_CAR: u16 = 384;
+const SET_USE_CAR_WEAPON: u16 = 385;
+/// `SCRCMD_FINISH_MISSION`.
+const FINISH_MISSION: u16 = 391;
+/// `SCRCMD_DEATH_ARR_STATE`.
+const DEATH_ARR_STATE: u16 = 432;
+/// `SCRCMD_CHECK_DEATH_ARR`.
+const CHECK_DEATH_ARR: u16 = 443;
+/// `SCRCMD_FORCE_CLEANUP`.
+const FORCE_CLEANUP: u16 = 444;
+/// The capacity of the mission cleanup list (`mEntries[50]`).
+const MAX_CLEANUP_ENTRIES: usize = 50;
+/// The capacity of the saved script counters (`mScriptCounter[300]`).
+const MAX_SAVED_COUNTERS: usize = 300;
 
 /// The header of a command (`SCR_CMD_HEADER`, `ScriptThread.hpp:32-38`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,6 +174,53 @@ pub enum PhoneMorph {
     Stopped,
     /// Dead (`174`): `SET_PHONE_DEAD`.
     Dead,
+}
+
+/// The job statistics of the pause screen (`Hud::DrawPauseSection`):
+/// the passed counters and the totals the declaration pass bound.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct JobStats {
+    /// `mFinishScore` (the `pscore` section: "Target Score: %d").
+    pub finish_score: i32,
+    /// `*mPassedFlag` (the `pmiss` section: passed / total missions).
+    pub passed: i32,
+    /// `mTotalMissions`.
+    pub total_missions: i32,
+    /// `*m1/2/3PassedFlag` (the `pgmiss` sections, per gang slot).
+    pub gang_passed: [i32; 3],
+    /// `mGang1/2/3MissionsTotal`.
+    pub gang_totals: [i32; 3],
+    /// `*mSecretsPassed` (the `psec` section).
+    pub secrets_passed: i32,
+    /// `mTotalSecrets`.
+    pub total_secrets: i32,
+}
+
+/// The kind of an entity in the mission cleanup list
+/// (`cleanup_entry_type`, `MissionCleanupList.hpp:9-57`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanupKind {
+    /// `car_1`.
+    Car,
+    /// `object_2`.
+    Object,
+    /// `ped_3`.
+    Ped,
+}
+
+/// One tracked entity of the mission cleanup list
+/// (`MissionCleanupEntry`): the variable index of the entity - the
+/// base-pointer index of its declaring command, which the renderer
+/// resolves back to the car or object - and whether the push was forced
+/// (`FORCE_CLEANUP` bypasses the pickup filter of the auto-push).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CleanupEntry {
+    /// The variable index of the entity.
+    pub var: u16,
+    /// The kind of the entity.
+    pub kind: CleanupKind,
+    /// Pushed by `FORCE_CLEANUP` (the pickup models are tracked too).
+    pub forced: bool,
 }
 
 /// One script thread (`ScriptThread`, `ScriptThread.hpp:892-1177`).
@@ -241,13 +306,11 @@ pub struct ScriptManager {
     /// `mFinishScore`.
     finish_score: i32,
     /// `mDeathArrState` / `mGang1/2/3DeathBase` / `mDeathArrestFlag` - the
-    /// failure on death or arrest (`MissionFailOnDeathOrArrest`); the state
-    /// and the flag are written and read there (Phase 3), the bases are
-    /// bound here.
-    #[allow(dead_code)]
+    /// failure on death or arrest (`MissionFailOnDeathOrArrest`): the state
+    /// arms the check, the bases form the failure message id, the flag
+    /// latches the failure for `CHECK_DEATH_ARR`.
     death_arr_state: u8,
     death_bases: [i16; 3],
-    #[allow(dead_code)]
     death_arrest_flag: bool,
     // The dispatch data of the phone missions (Phase 2).  The game feeds
     // these to the VM: the string table resolves the gang and mission names
@@ -271,6 +334,27 @@ pub struct ScriptManager {
     /// The phone morphs the opcodes queued this tick (`PoolGiveAndMarkDone`
     /// / `PoolGiveAndQueueObjectType` on a phone object).
     pending_phone_morphs: Vec<(u16, PhoneMorph)>,
+    /// The mission cleanup list (`gMiss2_25C`): the entities the missions
+    /// spawned at runtime, destroyed by `FINISH_MISSION`
+    /// (`MissionCleanUp`, `ScriptManager.cpp:38-110`).
+    cleanup_entries: Vec<CleanupEntry>,
+    /// The cleanup requests `FINISH_MISSION` drained for the renderer.
+    pending_cleanup: Vec<CleanupEntry>,
+    /// The stored car variable (`gStoredCar`/`gStoredCarId` of the engine,
+    /// as a script variable index - the rebuild resolves it to the parked
+    /// car by its variable).
+    stored_car_var: Option<u16>,
+    /// The variables of the phones killed for good (`SET_PHONE_DEAD`): the
+    /// save bits of the engine (`mCarAndScriptData.mFlags`), kept as the
+    /// variable list in declaration order.
+    dead_phone_vars: Vec<u16>,
+    /// The announcer voice lines queued this tick (`gRoot_sound.PlayVoice`):
+    /// the renderer plays them through its vocal channel.
+    pending_voices: Vec<u8>,
+    /// The state of the little RNG (`gRng`, `ScriptManager.cpp`): the
+    /// failure brief picks `get_uint8(5)`.  A fixed-seed LCG is enough -
+    /// the engine's stream is not part of the save.
+    rng_state: u32,
 }
 
 impl ScriptManager {
@@ -300,6 +384,12 @@ impl ScriptManager {
             missions: HashMap::new(),
             phone_triggers: Vec::new(),
             pending_phone_morphs: Vec::new(),
+            cleanup_entries: Vec::new(),
+            pending_cleanup: Vec::new(),
+            stored_car_var: None,
+            dead_phone_vars: Vec::new(),
+            pending_voices: Vec::new(),
+            rng_state: 1,
         }
     }
 
@@ -664,6 +754,84 @@ impl ScriptManager {
         (self.total_missions, self.total_secrets, self.gang_totals)
     }
 
+    /// The job statistics of the pause screen (`Hud::DrawPauseSection`,
+    /// `Hud.cpp:3355-3437`): the passed counters and the totals the
+    /// declaration pass bound, read live from the script data.
+    pub fn job_stats(&self) -> JobStats {
+        let read = |slot: Option<usize>| slot.map_or(0, |off| self.read_s32(off));
+        JobStats {
+            finish_score: self.finish_score,
+            passed: read(self.passed_flags[0]),
+            total_missions: self.total_missions,
+            gang_passed: [
+                read(self.passed_flags[1]),
+                read(self.passed_flags[2]),
+                read(self.passed_flags[3]),
+            ],
+            gang_totals: self.gang_totals,
+            secrets_passed: read(self.secrets_passed),
+            total_secrets: self.total_secrets,
+        }
+    }
+
+    /// The saved script counters (`ScriptManager::SaveScriptCounters`,
+    /// `ScriptManager.cpp:276-304`): for every `COUNTER_SAVE` (275) /
+    /// `COUNTER_SET_SAVE` (276) command, its key (`mCmdThis`) and its
+    /// current value (the `s32` at its slot, kept as `s16`).  At most 300
+    /// (the engine's array - a script with more would overflow it there).
+    pub fn save_counters(&self) -> Vec<(u16, i16)> {
+        let mut saved = Vec::with_capacity(MAX_SAVED_COUNTERS);
+        for idx in 1..BASE_POINTERS {
+            if saved.len() >= MAX_SAVED_COUNTERS {
+                break;
+            }
+            let Some(hdr) = self.header(idx) else {
+                continue;
+            };
+            if hdr.kind == 275 || hdr.kind == 276 {
+                saved.push((hdr.cmd_this as u16, self.read_counter(idx) as i16));
+            }
+        }
+        saved
+    }
+
+    /// Restore the saved script counters (`LoadScriptCounters`): every
+    /// saved pair whose key is a command of this script reads back into
+    /// that command's counter slot.
+    pub fn load_counters(&mut self, pairs: &[(u16, i16)]) {
+        if pairs.is_empty() {
+            return;
+        }
+        for idx in 1..BASE_POINTERS {
+            let Some(hdr) = self.header(idx) else {
+                continue;
+            };
+            if let Some(&(_, value)) = pairs.iter().find(|&&(key, _)| key == hdr.cmd_this as u16) {
+                self.write_counter(idx, value as i32);
+            }
+        }
+    }
+
+    /// The variables of the phones killed for good (`SET_PHONE_DEAD`), in
+    /// the order they died - the save bits of the engine
+    /// (`mCarAndScriptData.mFlags` over `mPhoneIds`), kept as the list.
+    pub fn dead_phones(&self) -> Vec<u16> {
+        self.dead_phone_vars.clone()
+    }
+
+    /// Restore the phones killed for good (`RestoreAnsweredPhones`,
+    /// `ScriptManager.cpp:320-332`): each morphs to the dead phone and its
+    /// trigger is removed.
+    pub fn restore_dead_phones(&mut self, vars: &[u16]) {
+        for &var in vars {
+            self.phone_triggers.retain(|tr| tr.obj_var != var);
+            self.queue_morph(var, PhoneMorph::Dead);
+            if !self.dead_phone_vars.contains(&var) {
+                self.dead_phone_vars.push(var);
+            }
+        }
+    }
+
     // --- the threads -------------------------------------------------------
 
     /// Take a free thread slot (`Pool::Allocate`).
@@ -702,12 +870,24 @@ impl ScriptManager {
     /// step every live thread once; a thread that reached the end of the
     /// script (or was stopped) is freed.
     pub fn tick(&mut self) {
+        self.tick_inner(false);
+    }
+
+    /// One frame with the player's state
+    /// (`ScriptManager::ExecuteScriptThreads`): `player_down` is the local
+    /// player wasted or busted at the death countdown of 2 - the trigger of
+    /// `MissionFailOnDeathOrArrest`.
+    pub fn tick_with_player_down(&mut self, player_down: bool) {
+        self.tick_inner(player_down);
+    }
+
+    fn tick_inner(&mut self, player_down: bool) {
         let mut freed = Vec::new();
         for t in 0..MAX_THREADS {
             if !self.threads[t].active {
                 continue;
             }
-            if self.pool_update(t) {
+            if self.pool_update(t, player_down) {
                 freed.push(t);
             }
         }
@@ -717,9 +897,78 @@ impl ScriptManager {
         }
     }
 
+    /// The failure of the mission on the death or the arrest of the player
+    /// (`ScriptThread::MissionFailOnDeathOrArrest_510860`,
+    /// `ScriptThread.cpp:130-186`), checked on every `PoolUpdate` before the
+    /// opcode runs: with the death/arrest state armed and the mission flag
+    /// standing at 1, a wasted or busted player unwinds the thread to
+    /// GOSUB depth 2 and one more frame, shows the failure brief (the gang
+    /// death base plus a roll of 0..5, or 8001 without a gang mission) and
+    /// the `mfail` message, plays the fail voice, clears the flag and
+    /// latches `mDeathArrestFlag` (tested by `CHECK_DEATH_ARR`).
+    ///
+    /// The objective-54 split of the engine (a ped whose objective is
+    /// `call_police_car_54` adds 5 to the message) is not modelled: the
+    /// rebuild's player has no script objective, so the message offset is
+    /// always 0.  The player graphic reset of the engine is not modelled
+    /// either (the rebuild's player sprite set is fixed).
+    fn mission_fail_check(&mut self, t: usize, player_down: bool) {
+        if self.death_arr_state == 0 || !player_down {
+            return;
+        }
+        let Some(flag_off) = self.mission_flag else {
+            return;
+        };
+        if self.read_s32(flag_off) != 1 {
+            return;
+        }
+        // The unwind: discard the frames down to depth 2, then pop one
+        // more (Handle_RETURN).
+        while self.threads[t].gosub.len() > 2 {
+            self.threads[t].gosub.pop();
+        }
+        match self.threads[t].gosub.pop() {
+            None => self.end_cmd(t),
+            Some(frame) => {
+                self.threads[t].cond_result = frame.cond_result;
+                self.jump_to_cmd(t, frame.return_cmd);
+            }
+        }
+        // The failure message id.
+        let roll = self.rng_below(5);
+        let gang = (0..3).find(|&g| self.gang_flags[g].is_some_and(|off| self.read_s32(off) == 1));
+        let msg_id = match gang {
+            Some(g) => self.death_bases[g] as i32 + roll,
+            None => 8001,
+        };
+        self.pending_briefs.clear();
+        self.push_brief(msg_id);
+        self.pending_briefs.push("mfail".to_string());
+        self.pending_voices.push(23);
+        self.write_s32_at(flag_off, 0);
+        self.death_arrest_flag = true;
+    }
+
+    /// `gRng.get_uint8(n)` (`ScriptManager.cpp`): the engine's stream is not
+    /// part of the save, so a small LCG of this VM is enough.
+    fn rng_below(&mut self, n: u32) -> i32 {
+        self.rng_state = self
+            .rng_state
+            .wrapping_mul(1_103_515_245)
+            .wrapping_add(12_345);
+        ((self.rng_state >> 16) % n) as i32
+    }
+
+    /// Write the `s32` at the raw script-data offset `off`.
+    fn write_s32_at(&mut self, off: usize, value: i32) {
+        if off + 4 <= self.script_data.len() {
+            self.script_data[off..off + 4].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+
     /// `ScriptThread::PoolUpdate` (`ScriptThread.cpp:7670-7731`): one
     /// frame of a thread.  Returns whether the thread is done (freed).
-    fn pool_update(&mut self, t: usize) -> bool {
+    fn pool_update(&mut self, t: usize, player_down: bool) -> bool {
         if self.threads[t].stopped {
             return true;
         }
@@ -729,7 +978,7 @@ impl ScriptManager {
             self.end_cmd(t);
             return true;
         };
-        // MissionFailOnDeathOrArrest comes with the missions (Phase 3).
+        self.mission_fail_check(t, player_down);
         if hdr.kind == START_EXEC {
             // The EXEC region runs to completion in one frame
             // (`do { PreExecOpCode(); } while (mExecFlag > 0)`); the bound
@@ -815,6 +1064,14 @@ impl ScriptManager {
             CHECK_PHONETIMER => self.op_check_phonetimer(t, off),
             STOP_PHONE_RING => self.op_stop_phone_ring(t, off),
             SET_PHONE_DEAD => self.op_set_phone_dead(t, off),
+            // The end of a mission (Phase 3).
+            FINISH_MISSION => self.op_finish_mission(t),
+            FORCE_CLEANUP => self.op_force_cleanup(t, off),
+            STORE_CAR_INFO => self.op_store_car_info(t, off),
+            CHAR_INVINCIBLE | SET_STAY_IN_CAR | SET_USE_CAR_WEAPON | DEATH_ARR_STATE => {
+                self.op_set_char_flags(t, off, hdr.kind)
+            }
+            CHECK_DEATH_ARR => self.op_check_death_arr(t),
             DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
                 self.op_display_message(t, off)
             }
@@ -940,13 +1197,60 @@ impl ScriptManager {
     /// `Handle_DISPLAY_MESSAGE` (`ScriptThread.cpp:2420-2567`): the text is
     /// the numeric GXT id at `mUnsigned1` (0x8).  The message overlay (117)
     /// and the three brief priorities (118/279/321) all go through the
-    /// rebuild's single brief channel for now; the voice lines the special
-    /// ids trigger come with the sound work.
+    /// rebuild's single brief channel for now.
+    ///
+    /// The voice of the text: the second operand (`mUnsigned2` at 0xA) is
+    /// the type - 1 plays `jobcomplete_22`, 2 plays `jobfail_23` - and the
+    /// special ids play their lines (the race lines 5501-5510, the time
+    /// lines 5000/5015 and the taunts 5031/5032/5050-5063).
     fn op_display_message(&mut self, t: usize, off: usize) {
-        if let Some(id) = self.u16_at(off, 0x8) {
-            self.push_brief(id as i32);
+        let id = self.u16_at(off, 0x8).unwrap_or(0);
+        let voice = match self.u8_at(off, 0xA).unwrap_or(0) {
+            1 => Some(22),
+            2 => Some(23),
+            _ => match id {
+                5501 => Some(33),
+                5502 => Some(34),
+                5503 => Some(35),
+                5504 => Some(36),
+                5505 => Some(37),
+                5506 => Some(38),
+                5507 => Some(39),
+                5508 => Some(40),
+                5509 => Some(41),
+                5510 => Some(42),
+                5000 => Some(43),
+                5015 => Some(44),
+                5031 => Some(45),
+                5032 => Some(46),
+                5050 => Some(47),
+                5051 => Some(48),
+                5052 => Some(49),
+                5053 => Some(50),
+                5054 => Some(51),
+                5055 => Some(52),
+                5056 => Some(53),
+                5057 => Some(54),
+                5058 => Some(55),
+                5059 => Some(56),
+                5060 => Some(57),
+                5061 => Some(58),
+                5062 => Some(59),
+                5063 => Some(60),
+                _ => None,
+            },
+        };
+        if let Some(line) = voice {
+            self.pending_voices.push(line);
         }
+        self.push_brief(id as i32);
         self.next(t);
+    }
+
+    /// The announcer voice lines queued this tick
+    /// (`gRoot_sound.PlayVoice`); the renderer plays them.
+    pub fn take_voices(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.pending_voices)
     }
 
     /// The respect the phone commands gate on: the player's respect for the
@@ -1159,6 +1463,95 @@ impl ScriptManager {
         let obj_var = self.u16_at(off, 0x8).unwrap_or(0);
         self.queue_morph(obj_var, PhoneMorph::Dead);
         self.phone_triggers.retain(|tr| tr.obj_var != obj_var);
+        if !self.dead_phone_vars.contains(&obj_var) {
+            self.dead_phone_vars.push(obj_var);
+        }
+        self.next(t);
+    }
+
+    /// `Handle_FINISH_MISSION` (`ScriptThread.cpp:6462-6467`): the mission
+    /// cleanup - the stored car first, then every tracked entity.
+    /// `MissionCleanUp` does not reset the mission flag or the death state;
+    /// the script manages those itself.
+    fn op_finish_mission(&mut self, t: usize) {
+        let mut drained = Vec::new();
+        if let Some(var) = self.stored_car_var.take() {
+            drained.push(CleanupEntry {
+                var,
+                kind: CleanupKind::Car,
+                forced: true,
+            });
+        }
+        drained.extend(std::mem::take(&mut self.cleanup_entries));
+        self.pending_cleanup.extend(drained);
+        self.next(t);
+    }
+
+    /// Take the cleanup requests `FINISH_MISSION` drained
+    /// (`MissionCleanUp`): the renderer removes the entities.
+    pub fn take_cleanup(&mut self) -> Vec<CleanupEntry> {
+        std::mem::take(&mut self.pending_cleanup)
+    }
+
+    /// Track an entity for the mission cleanup
+    /// (`MissionCleanupList::push_type_*`): the list holds 50 entries; a
+    /// full list silently drops the push.
+    fn push_cleanup(&mut self, var: u16, kind: CleanupKind, forced: bool) {
+        if self.cleanup_entries.len() < MAX_CLEANUP_ENTRIES {
+            self.cleanup_entries
+                .push(CleanupEntry { var, kind, forced });
+        }
+    }
+
+    /// `Handle_FORCE_CLEANUP` (`ScriptThread.cpp:6883-6897`): push the
+    /// entity the command names onto the cleanup list - an object
+    /// (forced, bypassing the pickup filter) or a sound object.
+    fn op_force_cleanup(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        if let Some(hdr) = self.header(var as usize) {
+            match hdr.kind {
+                // `GetEntityTypeOfCommand` object_3: the OBJ_DEC* and
+                // CREATE_OBJ_* families.
+                15..=20 | 47..=52 => self.push_cleanup(var, CleanupKind::Object, true),
+                // sound_10: SOUND, SOUND_DECSET, CREATE_SOUND.
+                326..=328 => self.push_cleanup(var, CleanupKind::Object, false),
+                _ => {}
+            }
+        }
+        self.next(t);
+    }
+
+    /// `Handle_STORE_CAR_INFO` (`ScriptManager.cpp:152-222`): the car the
+    /// script stores for the mission cleanup (`gStoredCar`).  The engine
+    /// copies the char's current car into the second pointer and marks it
+    /// `mission_car_8`; the rebuild has no char-to-car handles in the VM
+    /// yet, so it keeps the car variable the command names.
+    fn op_store_car_info(&mut self, t: usize, off: usize) {
+        self.stored_car_var = self.u16_at(off, 0xA);
+        self.next(t);
+    }
+
+    /// `SCRCMD_SET_CHAR_FLAGS` (`ScriptThread.cpp:6261-6310`): the char
+    /// flags share one handler.  `DEATH_ARR_STATE` (432) writes the global
+    /// death/arrest enable; the ped flags (363/384/385) need ped handles
+    /// the VM does not have yet.
+    ///
+    /// The engine gates every case on the ped pointer resolving non-null -
+    /// including 432.  The rebuild applies 432 ungated (the scripts name
+    /// the player, whose ped always resolves in the engine; the VM has no
+    /// ped handles to test).
+    fn op_set_char_flags(&mut self, t: usize, off: usize, kind: u16) {
+        if kind == DEATH_ARR_STATE {
+            self.death_arr_state = self.u8_at(off, 0xA).unwrap_or(0);
+        }
+        self.next(t);
+    }
+
+    /// `Handle_CHECK_DEATH_ARR` (`ScriptThread.cpp:6869-6881`): the
+    /// condition is the latched failure flag (not cleared by the check -
+    /// the phone dispatch clears it on the next launch).
+    fn op_check_death_arr(&mut self, t: usize) {
+        self.threads[t].cond_result = self.death_arrest_flag as i32;
         self.next(t);
     }
 
@@ -1167,6 +1560,8 @@ impl ScriptManager {
     /// `Handle_LEVELSTART` (`ScriptThread.cpp:1731-1737`).
     fn op_level_start(&mut self, t: usize) {
         self.threads[t].in_level_start = true;
+        // "Respect is everything" (`voice_line::respectis_24`).
+        self.pending_voices.push(24);
         self.next(t);
     }
 
@@ -2015,5 +2410,181 @@ mod tests {
         vm.set_gang_respect("testgang", respect);
         vm.add_mission("test_mission", test_mission(200, 1000, 1, 777));
         vm
+    }
+
+    /// The mission failure on the death of the player
+    /// (`MissionFailOnDeathOrArrest`): with the death state armed and the
+    /// mission flag standing, the thread unwinds, the failure brief shows
+    /// (the gang death base plus the roll), the fail voice plays, the flag
+    /// clears and `CHECK_DEATH_ARR` latches.
+    #[test]
+    fn the_mission_fails_on_the_death_of_the_player() {
+        // Layout: declarations at 1-5, the thread path at 10-21, the counter
+        // storages at 100-103 (the mission flag, the gang1 flag, the
+        // not-failed marker, the mission body's counter).
+        let build = || {
+            let mut b = Builder::new();
+            // 1: DECLARE_MISSION (240): the flag counter is 100 (@0xA).
+            let mut decl = vec![0u8; 4];
+            decl[2..4].copy_from_slice(&100u16.to_le_bytes());
+            b.command(1, 240, 2, &decl);
+            // 3: DEC_GANG_1_FLAG (429): the gang flag counter is 101.
+            let mut gdecl = vec![0u8; 4];
+            gdecl[2..4].copy_from_slice(&101u16.to_le_bytes());
+            b.command(3, 429, 4, &gdecl);
+            // 5: DEC_DEATH_BASE_1 (435): the death base is @0xC.
+            let mut base = vec![0u8; 6];
+            base[4..6].copy_from_slice(&8000u16.to_le_bytes());
+            b.command(5, 435, 6, &base);
+            // 10: DEATH_ARR_STATE (432): status 1 @0xA, varname 100 @0x8.
+            let mut state = vec![0u8; 4];
+            state[0..2].copy_from_slice(&100u16.to_le_bytes());
+            state[2] = 1;
+            b.command(10, 432, 11, &state);
+            // 11: the mission flag on (counter 100 := 1).
+            b.set_counter(11, 100, 1, 12);
+            // 12: the gang1 flag on (counter 101 := 1).
+            b.set_counter(12, 101, 1, 13);
+            // 13: GOSUB 20 (return at 14).
+            b.command(13, GOSUB, 14, &20u16.to_le_bytes());
+            // 14: CHECK_DEATH_ARR (443).
+            b.command(14, CHECK_DEATH_ARR, 15, &[]);
+            // 15: IF_JUMP is_or=1 -> 17 when the failure latched.
+            b.if_jump(15, 1, 17, 16);
+            // 16: the not-failed marker (counter 102 := 55).
+            b.set_counter(16, 102, 55, 17);
+            b.command(17, LEVELEND, -1, &[]);
+            // 20: inside the mission: counter 103 := 66, then RETURN.
+            b.set_counter(20, 103, 66, 21);
+            b.command(21, RETURN, -1, &[]);
+            // The counter storages.
+            b.counter(100, -1);
+            b.counter(101, -1);
+            b.counter(102, -1);
+            b.counter(103, -1);
+            let (base_pointers, script_data) = b.build();
+            ScriptManager::new(base_pointers, script_data)
+        };
+
+        // Without the death: the thread runs through; the marker is set.
+        let mut vm = build();
+        vm.declaration_pass();
+        run(&mut vm, 10, 50);
+        assert_eq!(vm.read_counter(102), 55, "no failure without the death");
+        assert_eq!(vm.read_counter(103), 66, "the mission body ran");
+
+        // With the death (from the third frame): the mission fails.
+        let mut vm = build();
+        vm.declaration_pass();
+        if let Some(t) = vm.allocate_thread() {
+            vm.init_thread(t, 0, 10);
+        }
+        vm.tick_with_player_down(false); // 432 arms the state
+        vm.tick_with_player_down(false); // the mission flag goes on
+        vm.tick_with_player_down(false); // the gang flag goes on
+        vm.tick_with_player_down(true); // the player is down: the failure
+        assert!(!vm.is_on_mission(), "the mission flag is cleared");
+        // The failure brief: the gang1 death base (8000) plus the first
+        // roll of the VM's RNG (3), then the "mfail" message.
+        assert_eq!(
+            vm.take_briefs(),
+            vec!["8003".to_string(), "mfail".to_string()],
+            "the failure briefs"
+        );
+        assert_eq!(vm.take_voices(), vec![23], "the fail voice");
+        // CHECK_DEATH_ARR reads the latched flag.
+        run(&mut vm, 14, 10);
+        assert_eq!(vm.read_counter(102), 0, "CHECK_DEATH_ARR saw the failure");
+    }
+
+    /// `FORCE_CLEANUP` (444) tracks the named object (forced: pickup models
+    /// too) and `FINISH_MISSION` (391) drains the list with the stored car
+    /// first.
+    #[test]
+    fn finish_mission_drains_the_cleanup_list() {
+        let mut b = Builder::new();
+        // 1: FORCE_CLEANUP of the object at variable 10 (an OBJ_DECSET).
+        b.command(1, FORCE_CLEANUP, 2, &10u16.to_le_bytes());
+        // 2: STORE_CAR_INFO: the stored car variable is @0xA (11).
+        let mut operands = vec![0u8; 4];
+        operands[2..4].copy_from_slice(&11u16.to_le_bytes());
+        b.command(2, STORE_CAR_INFO, 3, &operands);
+        // 3: FINISH_MISSION.
+        b.command(3, FINISH_MISSION, 4, &[]);
+        b.command(4, LEVELEND, -1, &[]);
+        b.command(10, 16, -1, &[]); // OBJ_DECSET_3D (the object)
+        b.command(11, 10, -1, &[]); // CAR_DECSET_2D (the car)
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_cleanup(),
+            vec![
+                CleanupEntry {
+                    var: 11,
+                    kind: CleanupKind::Car,
+                    forced: true,
+                },
+                CleanupEntry {
+                    var: 10,
+                    kind: CleanupKind::Object,
+                    forced: true,
+                },
+            ],
+            "the stored car first, then the forced cleanup"
+        );
+        assert!(vm.take_cleanup().is_empty(), "the list is drained");
+    }
+
+    /// The saved counters round-trip: a `COUNTER_SAVE` command's counter is
+    /// saved by its `mCmdThis` key and restored into a fresh VM.
+    #[test]
+    fn the_saved_counters_round_trip() {
+        let build = || {
+            let mut b = Builder::new();
+            // 1: the saved counter itself (kind 275, its slot is the value).
+            b.command(1, 275, 2, &0i32.to_le_bytes());
+            // 2: counter 1 := 42.
+            b.set_counter(2, 1, 42, 3);
+            b.command(3, LEVELEND, -1, &[]);
+            vm_from(b)
+        };
+        let mut vm = build();
+        run(&mut vm, 1, 10);
+        let saved = vm.save_counters();
+        assert_eq!(saved, vec![(1, 42)]);
+
+        let mut restored = build();
+        assert_eq!(restored.read_counter(1), 0);
+        restored.load_counters(&saved);
+        assert_eq!(restored.read_counter(1), 42, "the counter reads back");
+    }
+
+    /// `RestoreAnsweredPhones`: a restored dead phone loses its trigger and
+    /// morphs dead.
+    #[test]
+    fn restored_dead_phones_morph_dead() {
+        let mut b = Builder::new();
+        // 1: THREAD_DECLARE4 for the phone at variable 10, start 5.
+        let mut operands = vec![0u8; 12];
+        operands[6..8].copy_from_slice(&5u16.to_le_bytes());
+        operands[10..12].copy_from_slice(&10u16.to_le_bytes());
+        b.command(1, THREAD_DECLARE4, 2, &operands);
+        b.command(2, LEVELEND, -1, &[]);
+        b.command(10, 15, -1, &[]);
+        let (base_pointers, script_data) = b.build();
+        let mut vm = ScriptManager::new(base_pointers, script_data);
+        vm.declaration_pass();
+        assert!(vm.has_phone_trigger(10));
+        vm.restore_dead_phones(&[10]);
+        assert!(!vm.has_phone_trigger(10), "the trigger is removed");
+        assert_eq!(vm.dead_phones(), vec![10]);
+        assert!(
+            vm.take_phone_morphs().contains(&(10, PhoneMorph::Dead)),
+            "the phone morphs dead"
+        );
+        assert!(
+            vm.take_phone_morphs().is_empty(),
+            "the morph is drained once"
+        );
     }
 }

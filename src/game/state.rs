@@ -218,6 +218,8 @@ pub(super) enum Screen {
     OverwriteConfirm,
     SaveDeleteConfirm,
     Briefs,
+    /// The job statistics of the pause menu (`Hud_PauseScreen`).
+    Stats,
     /// The map of the area, opened from the pause menu.
     ///
     /// The original game has no map screen; this is an addition of the

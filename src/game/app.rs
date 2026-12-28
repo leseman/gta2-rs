@@ -1097,6 +1097,7 @@ impl GameApp {
             Screen::OverwriteConfirm => self.show_overwrite_confirm(ui),
             Screen::SaveDeleteConfirm => self.show_save_delete_confirm(ui),
             Screen::Briefs => self.show_briefs(ui),
+            Screen::Stats => self.show_stats(ui),
             Screen::AreaMap => self.show_area_map(ui),
             Screen::DeleteConfirm => self.show_delete_confirm(ui),
             Screen::Credits => self.show_credits(ui, ctx),

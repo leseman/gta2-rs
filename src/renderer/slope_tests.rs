@@ -85,6 +85,7 @@ fn ste_car(x: f32, y: f32, z: f32, rotation: f32) -> ParkedCarSprite {
         on_crane_hook: None,
         gang_icon: None,
         crash_cooldown: 0,
+        var_index: usize::MAX,
         last_speed: 0.0,
     }
 }

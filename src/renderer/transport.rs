@@ -921,6 +921,7 @@ impl MapRenderer {
             on_crane_hook: None,
             gang_icon: None,
             crash_cooldown: 0,
+            var_index: usize::MAX,
             last_speed: 0.0,
         });
         index
@@ -1794,6 +1795,7 @@ impl MapRenderer {
             on_crane_hook: None,
             gang_icon: None,
             crash_cooldown: 0,
+            var_index: usize::MAX,
             last_speed: 0.0,
         });
         self.transport.bus = Bus {

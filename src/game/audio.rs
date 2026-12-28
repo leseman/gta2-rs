@@ -406,6 +406,7 @@ pub(super) fn music_track(screen: Screen, movie_playing: bool, game_active: bool
         | Screen::OverwriteConfirm
         | Screen::SaveDeleteConfirm
         | Screen::Briefs
+        | Screen::Stats
         | Screen::AreaMap => MusicTrack::Menu,
     }
 }

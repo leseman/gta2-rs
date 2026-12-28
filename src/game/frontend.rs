@@ -260,6 +260,10 @@ impl super::app::GameApp {
                 left: "2_league.tga",
                 right: "2.tga",
             }),
+            Screen::Stats => Some(FrontendBackground::Two {
+                left: "2_league.tga",
+                right: "2.tga",
+            }),
             Screen::AreaSelect => Some(FrontendBackground::Two {
                 // The screen has three rows: the area, the bonus stage and
                 // the way back.  The area shows the picture of its city and

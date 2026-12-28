@@ -1021,6 +1021,7 @@ impl MapRenderer {
             on_crane_hook: None,
             gang_icon: None,
             crash_cooldown: 0,
+            var_index: usize::MAX,
             last_speed: 0.0,
         });
     }
@@ -1581,6 +1582,7 @@ impl MapRenderer {
             on_crane_hook: None,
             gang_icon: None,
             crash_cooldown: 0,
+            var_index: usize::MAX,
             last_speed: 0.0,
         });
         Some(self.parked_cars.len() - 1)

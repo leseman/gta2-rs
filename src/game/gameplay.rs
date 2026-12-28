@@ -554,6 +554,24 @@ impl GameApp {
 
     /// Write the current player progress into a save slot.
     pub(super) fn write_save_slot(&mut self, slot: usize) {
+        // The engine refuses the save while a job runs
+        // (`Handle_DO_SAVE_GAME`: the `svmiss` brief, no save).
+        if self
+            .map_renderer
+            .as_ref()
+            .is_some_and(|renderer| renderer.is_on_mission())
+        {
+            if let Some(renderer) = self.map_renderer.as_mut() {
+                renderer.queue_brief("svmiss");
+            }
+            self.status = "Cannot save while on a job".to_string();
+            return;
+        }
+        let (script_counters, dead_phones) = self
+            .map_renderer
+            .as_ref()
+            .map(|renderer| renderer.script_save_state())
+            .unwrap_or_default();
         let (health, armour, score, clock, weapons, current_weapon) =
             if let Some(renderer) = self.map_renderer.as_ref() {
                 let clock = renderer.clock;
@@ -587,6 +605,8 @@ impl GameApp {
             clock,
             weapons,
             current_weapon,
+            script_counters,
+            dead_phones,
         };
 
         if let Err(e) = save::write_slot(&self.save_root, slot, &save) {
@@ -715,6 +735,10 @@ impl GameApp {
                         player.weapons = restore_weapons(&save);
                         player.set_in_car(false, None);
                     }
+                    // The saved script counters read back and the dead
+                    // phones morph dead (`LoadScriptCounters` +
+                    // `RestoreAnsweredPhones`).
+                    renderer.restore_script_state(&save.script_counters, &save.dead_phones);
                 }
             }
         }

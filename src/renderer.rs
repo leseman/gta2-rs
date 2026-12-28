@@ -1219,6 +1219,45 @@ impl MapRenderer {
         }
     }
 
+    /// Apply the mission cleanup (`MissionCleanupList::MissionCleanUp`):
+    /// remove the tracked objects and cars by their script variables.  A
+    /// pickup-model object survives unless its entry was forced
+    /// (`FORCE_CLEANUP`); ped entries resolve to nothing yet (the rebuild
+    /// spawns no script-created peds - the `CREATE_CHAR` family is Phase 5).
+    pub(in crate::renderer) fn apply_mission_cleanup(
+        &mut self,
+        entries: &[crate::script::CleanupEntry],
+    ) {
+        use crate::script::CleanupKind;
+        // Objects first (by variable index; the pickup ranges survive an
+        // unforced entry, as the engine's push filter keeps them out).
+        self.script_objects.retain(|object| {
+            !entries.iter().any(|entry| {
+                entry.kind == CleanupKind::Object
+                    && entry.var as usize == object.var_index
+                    && (entry.forced
+                        || !((64..=108).contains(&object.model)
+                            || (200..=244).contains(&object.model)))
+            })
+        });
+        // Cars by variable index, highest pool index first so the removals
+        // do not shift the ones still to go.
+        let mut cars: Vec<usize> = entries
+            .iter()
+            .filter(|entry| entry.kind == CleanupKind::Car)
+            .filter_map(|entry| {
+                self.parked_cars
+                    .iter()
+                    .position(|car| car.var_index == entry.var as usize)
+            })
+            .collect();
+        cars.sort_unstable_by(|a, b| b.cmp(a));
+        cars.dedup();
+        for index in cars {
+            self.remove_car(index);
+        }
+    }
+
     /// Morph the script object at the variable `var_index` to the model
     /// `new_model` (`Object::PoolGiveAndQueueObjectType` /
     /// `PoolGiveAndMarkDone`: the phone answers, stops ringing or dies).
@@ -1427,6 +1466,7 @@ impl MapRenderer {
             on_crane_hook: None,
             gang_icon: None,
             crash_cooldown: 0,
+            var_index: usize::MAX,
             // The car stands still: it has no speed yet.
             last_speed: 0.0,
         })
@@ -1476,6 +1516,8 @@ impl MapRenderer {
         // (`ScriptThread::SCRCMD_CAR_DECSET_503BC0` calls
         // `Car::SetCarRemap`, which reaches the trailer of the cab).
         let trailer = crate::scr::ScrCar {
+            // The trailer is spawned by the cab's command, not named by one.
+            index: usize::MAX,
             model: car.trailer_id as u16,
             x: place.x,
             y: place.y,
@@ -1564,6 +1606,7 @@ impl MapRenderer {
             on_crane_hook: None,
             gang_icon: None,
             crash_cooldown: 0,
+            var_index: usize::MAX,
             last_speed: 0.0,
         });
     }

@@ -599,6 +599,11 @@ pub(super) struct ParkedCarSprite {
     /// damage it until the cooldown runs down.  It counts down in the
     /// service that drives the car (the player, the traffic or nobody).
     pub(super) crash_cooldown: u32,
+    /// The variable index of the car: the base-pointer index of the command
+    /// that declares it (`SCR_CAR_DATA_DEC`), the index the script names it
+    /// by - the mission cleanup and the stored car resolve by it.
+    /// `usize::MAX` for a car the script does not name (a traffic car).
+    pub(super) var_index: usize,
     /// The flags of the car (`car_flags.hpp`).
     ///
     /// The level script sets them (`ScriptThread.cpp:5679`): a car of the

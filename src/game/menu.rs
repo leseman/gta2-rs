@@ -672,7 +672,7 @@ impl GameApp {
             MenuEntry::new("Resume game"),
             MenuEntry::new("Play"),
             MenuEntry::new("Map"),
-            MenuEntry::disabled("Stats"),
+            MenuEntry::new("Stats"),
             MenuEntry::new("Briefs"),
             MenuEntry::new("Options"),
             MenuEntry::new("Quit game"),
@@ -683,6 +683,7 @@ impl GameApp {
             // The map of the area is an addition of the rebuild: the
             // original game leaves the entry greyed out.
             MenuNav::Select(PAUSE_MAP_ROW) => self.menu_open(Screen::AreaMap),
+            MenuNav::Select(3) => self.menu_open(Screen::Stats),
             MenuNav::Select(4) => self.menu_open(Screen::Briefs),
             MenuNav::Select(5) => self.menu_open(Screen::OptionsMenu),
             MenuNav::Select(6) => self.menu_open(Screen::QuitConfirm),
@@ -759,6 +760,119 @@ impl GameApp {
                     }
                 });
         }
+
+        // Back at the bottom, like the other menus.
+        let mut back = false;
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+            let response = self.draw_centered_label(ui, "BACK", false, true, scale);
+            if response.clicked() {
+                back = true;
+            }
+            ui.add_space(16.0);
+        });
+        if back || ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter))
+        {
+            self.play_sfx_id(SfxId::MenuBack);
+            self.menu_back();
+        }
+    }
+
+    /// Stats screen: the jobs passed, under the pause menu's Stats entry
+    /// (`Hud_PauseScreen::DrawPause`, `Hud.cpp:3320-3467` - the engine
+    /// cycles the sections on a 45-frame timer; the rebuild lists them).
+    ///
+    /// The sections: the target score (`pscore`), the jobs passed per
+    /// gang (`pgmiss`, with the gang names of the pool), the total jobs
+    /// (`pmiss`), the kill frenzies (`psec`) and the collected tokens
+    /// (`pbon`, of 50).  The gang name stands in for the engine's
+    /// arrow-colour text.
+    pub(super) fn show_stats(&mut self, ui: &mut egui::Ui) {
+        let labels = vec!["STATS".to_string(), "BACK".to_string()];
+        let scale = self.menu_font_scale(ui, &labels, 2, 0.0);
+
+        ui.add_space(MENU_TOP_SPACE);
+        self.draw_centered_label(ui, "STATS", false, true, scale);
+        ui.add_space(MENU_TITLE_SPACE);
+
+        // The GXT template of a key, with its %s and %d placeholders filled.
+        let format = |template: String, gang: Option<&str>, numbers: &[i32]| {
+            let mut text = template;
+            if let Some(gang) = gang {
+                text = text.replacen("%s", gang, 1);
+            }
+            for number in numbers {
+                text = text.replacen("%d", &number.to_string(), 1);
+            }
+            text
+        };
+        let stats = self.map_renderer.as_ref().and_then(|r| r.job_stats());
+        let gang_names: Vec<String> = self
+            .map_renderer
+            .as_ref()
+            .map(|r| {
+                r.gangs()
+                    .all()
+                    .iter()
+                    .map(|gang| gang.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let lines: Vec<String> = match &stats {
+            Some(stats) => {
+                let mut lines = vec![format(
+                    self.gxt
+                        .get("pscore")
+                        .unwrap_or("Target Score: %d")
+                        .to_string(),
+                    None,
+                    &[stats.finish_score],
+                )];
+                for (i, name) in gang_names.iter().take(3).enumerate() {
+                    lines.push(format(
+                        self.gxt
+                            .get("pgmiss")
+                            .unwrap_or("%s Jobs Passed: %d/%d")
+                            .to_string(),
+                        Some(name),
+                        &[stats.gang_passed[i], stats.gang_totals[i]],
+                    ));
+                }
+                lines.push(format(
+                    self.gxt
+                        .get("pmiss")
+                        .unwrap_or("Total Jobs Passed: %d/%d")
+                        .to_string(),
+                    None,
+                    &[stats.passed, stats.total_missions],
+                ));
+                lines.push(format(
+                    self.gxt
+                        .get("psec")
+                        .unwrap_or("Kill Frenzies Passed: %d/%d")
+                        .to_string(),
+                    None,
+                    &[stats.secrets_passed, stats.total_secrets],
+                ));
+                // The collected secret tokens are not tracked by the rebuild
+                // yet (the 50 of the engine's hardcoded total).
+                lines.push(format(
+                    self.gxt
+                        .get("pbon")
+                        .unwrap_or("Collected: %d/%d")
+                        .to_string(),
+                    None,
+                    &[0, 50],
+                ));
+                lines
+            }
+            None => vec!["No jobs yet.".to_string()],
+        };
+        ui.vertical_centered(|ui| {
+            for line in &lines {
+                ui.label(line);
+                ui.add_space(4.0);
+            }
+        });
 
         // Back at the bottom, like the other menus.
         let mut back = false;

@@ -74,6 +74,15 @@ pub struct SaveGame {
     /// Index of the weapon in the hands (-1 = unarmed).
     #[serde(default = "minus_one")]
     pub current_weapon: i16,
+
+    /// The saved script counters (`COUNTER_SAVE` / `COUNTER_SET_SAVE` pairs
+    /// of command index and value, `ScriptManager::SaveScriptCounters`).
+    #[serde(default)]
+    pub script_counters: Vec<(u16, i16)>,
+    /// The variables of the phones killed for good (`SET_PHONE_DEAD` - the
+    /// save bits of the engine, kept as the variable list).
+    #[serde(default)]
+    pub dead_phones: Vec<u16>,
 }
 
 fn minus_one() -> i16 {
@@ -243,6 +252,8 @@ mod tests {
                 },
             ],
             current_weapon: 3,
+            script_counters: vec![(12, 7)],
+            dead_phones: vec![101, 202],
         }
     }
 
@@ -292,6 +303,8 @@ mod tests {
         assert_eq!(read.play, SavedPlayMode::Area(0));
         assert_eq!(read.weapons, save.weapons);
         assert_eq!(read.current_weapon, 3);
+        assert_eq!(read.script_counters, save.script_counters);
+        assert_eq!(read.dead_phones, save.dead_phones);
         assert_eq!(read.title(), save.title());
 
         // Empty slots read as None.

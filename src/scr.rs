@@ -335,6 +335,7 @@ impl<'a> ScrCommand<'a> {
             _ => return None,
         }
         Some(ScrCar {
+            index: self.index,
             model: self.u16_at(0x1C)?,
             x: self.fix16(0x0C)?,
             y: self.fix16(0x10)?,
@@ -682,6 +683,10 @@ pub struct ScrObject {
 /// A parked car placed by a script command (`SCR_CAR_DATA_DEC`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrCar {
+    /// The index of the declaring command in the base-pointer table: the
+    /// variable the script names the car by (the mission cleanup and the
+    /// stored car resolve by it).
+    pub index: usize,
     /// The car model ID.
     pub model: u16,
     /// The position in tiles.

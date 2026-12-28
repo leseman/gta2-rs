@@ -946,6 +946,7 @@ impl MapRenderer {
             on_crane_hook: None,
             gang_icon,
             crash_cooldown: 0,
+            var_index: usize::MAX,
             // The car stands still when it appears: it has no speed yet.
             last_speed: 0.0,
         });

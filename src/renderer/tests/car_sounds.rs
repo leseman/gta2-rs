@@ -653,6 +653,7 @@ fn the_script_can_give_a_car_an_alarm() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer_with_sty();
     let cars = vec![crate::scr::ScrCar {
+        index: 0,
         model: 13,
         x: 128.0,
         y: 128.0,

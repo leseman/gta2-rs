@@ -26,6 +26,8 @@ fn weapons_round_trip_through_save() {
         clock: 0.0,
         weapons: saved,
         current_weapon: current,
+        script_counters: Vec::new(),
+        dead_phones: Vec::new(),
     };
 
     let restored = restore_weapons(&save);

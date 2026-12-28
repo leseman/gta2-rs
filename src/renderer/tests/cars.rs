@@ -437,6 +437,7 @@ fn a_car_of_the_script_pulls_its_trailer() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer_with_sty();
     let cars = vec![crate::scr::ScrCar {
+        index: 0,
         // The truck cab (`TRUKCAB1`, 63) with the container (`TRUKCONT`,
         // 65) behind it.
         model: 63,
@@ -483,6 +484,7 @@ fn a_parked_ambulance_keeps_its_own_palette() {
     let mut renderer = test_renderer_with_sty();
     let cars = vec![
         crate::scr::ScrCar {
+            index: 0,
             model: crate::cars::models::MEDICAR,
             x: 128.0,
             y: 128.0,
@@ -493,6 +495,7 @@ fn a_parked_ambulance_keeps_its_own_palette() {
             alarm: false,
         },
         crate::scr::ScrCar {
+            index: 0,
             model: crate::cars::models::TANK,
             x: 130.0,
             y: 128.0,
@@ -503,6 +506,7 @@ fn a_parked_ambulance_keeps_its_own_palette() {
             alarm: false,
         },
         crate::scr::ScrCar {
+            index: 0,
             model: 13,
             x: 132.0,
             y: 128.0,
@@ -560,6 +564,7 @@ fn a_car_of_the_script_with_a_trailer_id_of_minus_two_is_a_small_car() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer_with_sty();
     let cars = vec![crate::scr::ScrCar {
+        index: 0,
         model: 13,
         x: 128.0,
         y: 128.0,
@@ -602,6 +607,7 @@ fn the_flatbed_carries_its_cargo_on_its_own_picture() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer_with_sty();
     let cars = vec![crate::scr::ScrCar {
+        index: 0,
         // The flatbed (`TRUKTRNS`, 66) with the container (`TRUKCONT`, 65).
         model: 66,
         x: 128.0,
@@ -635,6 +641,7 @@ fn a_car_of_the_script_without_a_trailer_pulls_nothing() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer_with_sty();
     let cars = vec![crate::scr::ScrCar {
+        index: 0,
         model: 63,
         x: 128.0,
         y: 128.0,
