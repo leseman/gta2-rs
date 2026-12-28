@@ -250,6 +250,22 @@ const CAR_SUNK: u16 = 190;
 const WATER_LEVEL: f32 = 2.0;
 /// `SCRCMD_EXPLODE_NO_RING2` - creates an explosion without ringing sound.
 const EXPLODE_NO_RING2: u16 = 406;
+/// `SCRCMD_EXPLODE` - creates an explosion at a position.
+const EXPLODE: u16 = 142;
+/// `SCRCMD_EXPLODE_BUILDING` - creates a building explosion at a position.
+const EXPLODE_BUILDING: u16 = 143;
+/// `SCRCMD_EXPLODE_ITEM` - creates an item explosion at a position.
+const EXPLODE_ITEM: u16 = 144;
+/// `SCRCMD_EXPLODE_LARGE1` - creates a large explosion at a position.
+const EXPLODE_LARGE1: u16 = 398;
+/// `SCRCMD_EXPLODE_LARGE2` - creates a large explosion at a position.
+const EXPLODE_LARGE2: u16 = 399;
+/// `SCRCMD_EXPLODE_SMALL1` - creates a small explosion at a position.
+const EXPLODE_SMALL1: u16 = 403;
+/// `SCRCMD_EXPLODE_SMALL2` - creates a small explosion at a position.
+const EXPLODE_SMALL2: u16 = 404;
+/// `SCRCMD_EXPLODE_NO_RING1` - creates an explosion without ringing sound.
+const EXPLODE_NO_RING1: u16 = 405;
 /// `SCRCMD_BONUS_DECLARE` - has no engine handler (steps over with
 /// `default: Next`).  Declared explicitly so it does not show as skipped
 /// in the opcode-gap report.
@@ -1801,6 +1817,8 @@ impl ScriptManager {
             CHECK_CAR_BOTH => self.op_check_car_both(t, off),
             CAR_SUNK => self.op_car_sunk(t, off),
             EXPLODE_NO_RING2 => self.op_explode_no_ring(t, off),
+            EXPLODE | EXPLODE_BUILDING | EXPLODE_ITEM | EXPLODE_LARGE1 | EXPLODE_LARGE2
+            | EXPLODE_SMALL1 | EXPLODE_SMALL2 | EXPLODE_NO_RING1 => self.op_explode(t, off),
             OPEN_DOOR => self.op_open_door(t, off),
             CLOSE_DOOR => self.op_close_door(t, off),
             SET_DOOR_AUTO => self.op_set_door_auto(t, off),
@@ -2608,6 +2626,21 @@ impl ScriptManager {
     /// `Handle_EXPLODE_NO_RING2` - creates an explosion at the command's
     /// position (`SCR_EXPLODE::mPos` @0x8) without ringing sound.
     fn op_explode_no_ring(&mut self, t: usize, off: usize) {
+        let x = self.fix16_at(off, 0x8).unwrap_or(0.0);
+        let y = self.fix16_at(off, 0xC).unwrap_or(0.0);
+        let z = self.fix16_at(off, 0x10).unwrap_or(0.0);
+        self.pending_entity_commands
+            .push(EntityCommand::Explode { x, y, z });
+        self.next(t);
+    }
+
+    /// `Handle_EXPLODE` / `EXPLODE_BUILDING` / `EXPLODE_ITEM` /
+    /// `EXPLODE_LARGE*` / `EXPLODE_SMALL*` / `EXPLODE_NO_RING1`:
+    /// creates an explosion at the command's position (`SCR_EXPLODE::mPos`
+    /// @0x8).  The rebuild's `spawn_explosion` plays the explosion sound and
+    /// sprite regardless of type - the distinction (ringing vs silent,
+    /// size) is a documented simplification.
+    fn op_explode(&mut self, t: usize, off: usize) {
         let x = self.fix16_at(off, 0x8).unwrap_or(0.0);
         let y = self.fix16_at(off, 0xC).unwrap_or(0.0);
         let z = self.fix16_at(off, 0x10).unwrap_or(0.0);
@@ -5507,6 +5540,30 @@ mod tests {
                 x: 10.5,
                 y: 20.25,
                 z: 3.0,
+            }]
+        );
+    }
+
+    /// `EXPLODE` (142) and its kin queue an Explode command for the
+    /// renderer, keyed by the position at 0x8/0xC/0x10.
+    #[test]
+    fn explode_queues_explode_command() {
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let mut o = Vec::with_capacity(12);
+        o.extend_from_slice(&fix(5.0));
+        o.extend_from_slice(&fix(6.25));
+        o.extend_from_slice(&fix(1.0));
+        let mut b = Builder::new();
+        b.command(1, EXPLODE, 2, &o);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![EntityCommand::Explode {
+                x: 5.0,
+                y: 6.25,
+                z: 1.0,
             }]
         );
     }
