@@ -220,6 +220,10 @@ const SET_NO_COLLIDE: u16 = 173;
 const CLEAR_NO_COLLIDE: u16 = 174;
 /// `SCRCMD_SET_MODEL_WANTED` - the wanted car model (`none` for -1).
 const SET_MODEL_WANTED: u16 = 442;
+/// `SCRCMD_CAR_SUNK` - the car is sunken (underwater).
+const CAR_SUNK: u16 = 190;
+/// Water level in tiles; a car is "sunk" if its z is below this.
+const WATER_LEVEL: f32 = 2.0;
 /// `SCRCMD_CHECK_CAR_MODEL` - the car's model matches.
 const CHECK_CAR_MODEL: u16 = 157;
 /// `SCRCMD_CHECK_CAR_REMAP` - the car's remap palette matches.
@@ -1623,6 +1627,7 @@ impl ScriptManager {
             CHECK_CAR_MODEL => self.op_check_car_model(t, off),
             CHECK_CAR_REMAP => self.op_check_car_remap(t, off),
             CHECK_CAR_BOTH => self.op_check_car_both(t, off),
+            CAR_SUNK => self.op_car_sunk(t, off),
             IS_CHAR_OBJ_PASS => self.op_is_char_obj_pass(t, off),
             SET_CHAR_OBJ1 => self.op_set_char_obj1(t, off),
             SET_CHAR_OBJ2 => self.op_set_char_obj2(t, off),
@@ -2395,6 +2400,18 @@ impl ScriptManager {
             e.kind == EntityKind::Car && e.car_model == model && e.car_remap == remap
         });
         self.threads[t].cond_result = matches as i32;
+        self.next(t);
+    }
+
+    /// `Handle_CAR_SUNK` (`ScriptThread.cpp`): the car at the variable is
+    /// sunken (underwater). The rebuild checks if the car's z is below
+    /// water level.
+    fn op_car_sunk(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let sunk = self
+            .entity(var)
+            .is_some_and(|e| e.kind == EntityKind::Car && e.z < WATER_LEVEL);
+        self.threads[t].cond_result = sunk as i32;
         self.next(t);
     }
 
@@ -5068,6 +5085,31 @@ mod tests {
         assert_eq!(run_with(37, 9, 37, 5, 37, 5), (1, 0, 0, 1, 0, 1));
         // model doesn't match, remap matches, both doesn't match.
         assert_eq!(run_with(99, 5, 37, 5, 37, 5), (0, 1, 1, 0, 0, 1));
+    }
+
+    /// `SCRCMD_CAR_SUNK` (190): the car at the variable is sunken if its z
+    /// is below water level.
+    #[test]
+    fn car_sunk_reads_snapshot() {
+        let mut b = Builder::new();
+        b.command(1, CAR_SUNK, 2, &60u16.to_le_bytes());
+        b.if_jump(2, 1, 4, 3);
+        b.set_counter(3, 100, 1, 5);
+        b.set_counter(4, 101, 1, 5);
+        b.command(5, LEVELEND, -1, &[]);
+        b.counter(100, -1);
+        b.counter(101, -1);
+        let (base_pointers, script_data) = b.build();
+        let run_with = |sunk: bool| {
+            let mut vm = ScriptManager::new(base_pointers.clone(), script_data.clone());
+            let mut car = entity(60, EntityKind::Car);
+            car.z = if sunk { 1.0 } else { 3.0 };
+            vm.set_entities(vec![car]);
+            run(&mut vm, 1, 10);
+            (vm.read_counter(100), vm.read_counter(101))
+        };
+        assert_eq!(run_with(true), (0, 1), "sunken car is sunk");
+        assert_eq!(run_with(false), (1, 0), "non-sunken car is not sunk");
     }
 
     /// `ADD_MULTIPLIER` (282) queues AddScoreMultiplier for the renderer.
