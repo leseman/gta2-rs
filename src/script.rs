@@ -236,6 +236,10 @@ const CAR_SUNK: u16 = 190;
 const WATER_LEVEL: f32 = 2.0;
 /// `SCRCMD_EXPLODE_NO_RING2` - creates an explosion without ringing sound.
 const EXPLODE_NO_RING2: u16 = 406;
+/// `SCRCMD_BONUS_DECLARE` - has no engine handler (steps over with
+/// `default: Next`).  Declared explicitly so it does not show as skipped
+/// in the opcode-gap report.
+const BONUS_DECLARE: u16 = 401;
 /// `SCRCMD_OPEN_DOOR` - opens the door at the variable.
 const OPEN_DOOR: u16 = 177;
 /// `SCRCMD_CLOSE_DOOR` - closes the door at the variable.
@@ -1755,6 +1759,7 @@ impl ScriptManager {
                 self.op_start_bonus(t, off)
             }
             CHECK_BONUS1 | CHECK_BONUS2 | CHECK_BONUS3 => self.op_check_bonus(t, off),
+            BONUS_DECLARE => self.next(t),
             IS_CHAR_OBJ_PASS => self.op_is_char_obj_pass(t, off),
             SET_CHAR_OBJ1 => self.op_set_char_obj1(t, off),
             SET_CHAR_OBJ2 => self.op_set_char_obj2(t, off),
