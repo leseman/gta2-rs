@@ -225,6 +225,9 @@ impl MapRenderer {
         // (`Hud_GangRespectBars::DrawGangRespectBars_5CFA70`).
         self.draw_gang_respect_bars(ui);
 
+        // The guidance arrows (`Hud_Arrow_7C_Array::DrawArrows`).
+        self.draw_hud_arrows(ui);
+
         // The wanted level as cop heads at the top centre of the screen
         // (`Hud_CopHead_C_Array::DrawWantedLevel`, `Hud.cpp:552`).
         self.draw_cop_heads(&painter, screen);

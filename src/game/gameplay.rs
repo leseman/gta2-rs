@@ -401,6 +401,10 @@ pub(super) fn load_map(
     renderer.set_parked_cars(&parked_cars, &gmp_map);
     renderer.set_script_sounds(&script_sounds);
     renderer.set_gangs(gangs);
+    // The automatic gang arrows of the level (`place_gang_phone` for the
+    // placed phones, `SetNewGangArrow` for the info phones): both the
+    // objects and the gangs are in now.
+    renderer.place_automatic_arrows(&gmp_map);
     // The script VM (`ScriptManager`): it runs the level script and the
     // missions from here (`set_script_manager` runs the declaration pass
     // and starts the level thread at `LEVELSTART`).  The mission scripts

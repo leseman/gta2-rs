@@ -86,6 +86,12 @@ pub const TRAFFIC_LIGHT_ZONE_TYPE: u8 = 2;
 /// and `bil` fourteen.
 pub const GANG_ZONE_TYPE: u8 = 14;
 
+/// The type of the zones that block the gang arrows
+/// (`gmp_zone_type::Arrow_Blocker_5`): standing in one hides the gang
+/// phone arrows (`Hud_Arrow::CheckVisibility` treats the player as in no
+/// gang's territory).
+pub const ARROW_BLOCKER_ZONE_TYPE: u8 = 5;
+
 /// The type of the platform zones of the train stations
 /// (`gmp_zone_type::railway_station_platform`).
 ///

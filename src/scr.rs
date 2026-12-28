@@ -418,6 +418,9 @@ impl<'a> ScrCommand<'a> {
             arrow_colour: *self.bytes.get(0x0E)?,
             // `mKillRespectChange`: the respect a kill of a member gives.
             kill_respect: self.i8_at(0x0F)?,
+            // `mPos`: the position of the gang's info phone
+            // (`Gang::SetInfoPhonePos`).
+            info_phone: (self.fix16(0x10)?, self.fix16(0x14)?, self.fix16(0x18)?),
             // `mCarModel` and `mCarRemap`: the car of the gang and its
             // remap (255 is the car's own palette).
             car_model: self.u16_at(0x1C)?,
@@ -885,7 +888,7 @@ pub struct ScrZoneSet {
 }
 
 /// The info of a gang that a script command sets (`SCR_SET_GANG_INFO`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrGangInfo {
     /// The index of the string with the name of the gang.
     pub name: u16,
@@ -898,6 +901,11 @@ pub struct ScrGangInfo {
     pub arrow_colour: u8,
     /// The respect a kill of a member gives (`Gang::mKillRespectChange`).
     pub kill_respect: i8,
+    /// The position of the gang's info phone (`SCR_SET_GANG_INFO::mPos`,
+    /// `Gang::mInfoPhoneX/Y/Z`): where the gang's HUD arrow points.  A
+    /// height of 255.0 means "snap to the ground" (the engine resolves it
+    /// at load).
+    pub info_phone: (f32, f32, f32),
     /// The car of the gang (`Gang::mGangCarModel`).
     pub car_model: u16,
     /// The remap of the cars of the gang (`Gang::mGangCarRemap`); 255 gives

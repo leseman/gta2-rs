@@ -227,40 +227,36 @@ impl MapRenderer {
         }
     }
 
-    /// Draw one of the figures of the HUD (a user sprite) at (x, y).
-    ///
-    /// The figures are the user sprites of the style file of the city
-    /// (`sprite_types_enum::user_6`), the same the weapon icons of the HUD
-    /// come from.  A figure that is not in the style file is skipped: the
-    /// HUD of the city is drawn without it.
-    fn draw_user_sprite(&mut self, painter: &egui::Painter, index: usize, x: f32, y: f32) {
+    /// The texture and pixel size of one figure of the HUD (a user
+    /// sprite), decoded and uploaded once and cached in
+    /// [`Self::hud_figures`].  `None` when the figure is not in the style
+    /// file: the HUD of the city is drawn without it.
+    fn hud_figure_texture(
+        &mut self,
+        painter: &egui::Painter,
+        index: usize,
+    ) -> Option<(egui::TextureId, f32, f32)> {
         while index >= self.hud_figures.len() {
             self.hud_figures.push(None);
         }
         if self.hud_figures[index].is_none() {
-            let Some(bases) = self.sty_file.sprite_graphic_bases() else {
-                return;
-            };
-            let Some(sprite) = self.sty_file.parse_sprite(
+            let bases = self.sty_file.sprite_graphic_bases()?;
+            let sprite = self.sty_file.parse_sprite(
                 &self.pal_data,
                 bases[4] as usize + index,
                 crate::sty::SpritePalette::Own,
-            ) else {
-                return;
-            };
+            )?;
             self.hud_figures[index] = Some(WeaponIcon {
                 sprite,
                 texture: None,
             });
         }
-        let Some(figure) = self.hud_figures[index].as_mut() else {
-            return;
-        };
+        let figure = self.hud_figures[index].as_mut()?;
         if figure.texture.is_none() {
             let width = figure.sprite.width as usize;
             let height = figure.sprite.height as usize;
             if width == 0 || height == 0 {
-                return;
+                return None;
             }
             let image =
                 egui::ColorImage::from_rgba_unmultiplied([width, height], &figure.sprite.pixels);
@@ -270,15 +266,70 @@ impl MapRenderer {
                 egui::TextureOptions::NEAREST,
             ));
         }
-        let Some(texture) = figure.texture.as_ref().map(|t| t.id()) else {
+        let texture = figure.texture.as_ref().map(|t| t.id())?;
+        Some((
+            texture,
+            figure.sprite.width as f32,
+            figure.sprite.height as f32,
+        ))
+    }
+
+    /// Draw one of the figures of the HUD (a user sprite) at (x, y).
+    ///
+    /// The figures are the user sprites of the style file of the city
+    /// (`sprite_types_enum::user_6`), the same the weapon icons of the HUD
+    /// come from.  A figure that is not in the style file is skipped: the
+    /// HUD of the city is drawn without it.
+    fn draw_user_sprite(&mut self, painter: &egui::Painter, index: usize, x: f32, y: f32) {
+        let Some((texture, width, height)) = self.hud_figure_texture(painter, index) else {
             return;
         };
         painter.image(
             texture,
-            gang_figure_rect(x, y, figure.sprite.width, figure.sprite.height),
+            gang_figure_rect(x, y, width as u16, height as u16),
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             egui::Color32::WHITE,
         );
+    }
+
+    /// Draw one figure of the HUD rotated about its centre by
+    /// `rotation_deg` degrees clockwise on the screen (the guidance
+    /// arrows of `Hud_Arrow::DrawArrow`, whose sprite points up at
+    /// rotation 0): the corners of the sprite's rectangle turn with the
+    /// angle, the texture rides on them.
+    pub(super) fn draw_user_sprite_rotated(
+        &mut self,
+        painter: &egui::Painter,
+        index: usize,
+        center: egui::Pos2,
+        rotation_deg: f32,
+    ) {
+        let Some((texture, width, height)) = self.hud_figure_texture(painter, index) else {
+            return;
+        };
+        let (sin, cos) = rotation_deg.to_radians().sin_cos();
+        let corners = [
+            (-width / 2.0, -height / 2.0),
+            (width / 2.0, -height / 2.0),
+            (width / 2.0, height / 2.0),
+            (-width / 2.0, height / 2.0),
+        ];
+        let uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        let mut mesh = egui::Mesh::with_texture(texture);
+        for (i, &(cx, cy)) in corners.iter().enumerate() {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: egui::pos2(
+                    center.x + cx * cos - cy * sin,
+                    center.y + cx * sin + cy * cos,
+                ),
+                uv: egui::pos2(uvs[i].0, uvs[i].1),
+                color: egui::Color32::WHITE,
+            });
+        }
+        let tri = super::mesh::quad_triangle_indices(0);
+        mesh.add_triangle(tri[0], tri[1], tri[2]);
+        mesh.add_triangle(tri[3], tri[4], tri[5]);
+        painter.add(egui::Shape::mesh(mesh));
     }
 }
 

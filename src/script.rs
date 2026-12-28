@@ -118,6 +118,18 @@ const DEATH_ARR_STATE: u16 = 432;
 const CHECK_DEATH_ARR: u16 = 443;
 /// `SCRCMD_FORCE_CLEANUP`.
 const FORCE_CLEANUP: u16 = 444;
+/// `SCRCMD_POINT_ARROW_AT` - aim the arrow at an entity.
+const POINT_ARROW_AT: u16 = 113;
+/// `SCRCMD_POINT_ARROW_3D` - aim the arrow at fixed coordinates.
+const POINT_ARROW_3D: u16 = 114;
+/// `SCRCMD_ARROW_COLOUR`.
+const ARROW_COLOUR: u16 = 115;
+/// `SCRCMD_REMOVE_ARROW`.
+const REMOVE_ARROW: u16 = 116;
+/// `SCRCMD_LEVEL_END_ARROW1` (POINT_ARROW_AT with the colour forced to 5).
+const LEVEL_END_ARROW1: u16 = 440;
+/// `SCRCMD_LEVEL_END_ARROW2` (POINT_ARROW_3D with the colour forced to 5).
+const LEVEL_END_ARROW2: u16 = 441;
 /// The capacity of the mission cleanup list (`mEntries[50]`).
 const MAX_CLEANUP_ENTRIES: usize = 50;
 /// The capacity of the saved script counters (`mScriptCounter[300]`).
@@ -221,6 +233,53 @@ pub struct CleanupEntry {
     pub kind: CleanupKind,
     /// Pushed by `FORCE_CLEANUP` (the pickup models are tracked too).
     pub forced: bool,
+}
+
+/// What a script arrow points at (`ArrowTrace`, `ScriptThread::
+/// Handle_POINT_ARROW_AT`): a fixed coordinate, or a script variable the
+/// renderer resolves to the entity's position each tick - a car or an
+/// object by its variable, a ped by its variable (the rebuild spawns no
+/// script peds yet, so ped targets resolve when Phase 5 does).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ArrowTarget {
+    /// Fixed coordinates in tiles (`POINT_ARROW_3D`, a crane's position,
+    /// a conveyor's rectangle).
+    Coord(f32, f32, f32),
+    /// The car at the variable (the declaring command's index).
+    Car(u16),
+    /// The object at the variable.
+    Object(u16),
+    /// The ped at the variable.
+    Ped(u16),
+}
+
+/// One command the script arrow opcodes ask the HUD to apply
+/// (`Hud_Arrow_7C_Array::AllocArrow` and friends): the VM queues them
+/// (data-oriented, like the cleanup list), the renderer owns the
+/// 17-arrow pool and applies them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ArrowCommand {
+    /// Lazily allocate the arrow of the variable (`AllocArrow` when the
+    /// script slot at the variable is still null).
+    Ensure(u16),
+    /// Aim the arrow at the target (the primary trace).
+    Point {
+        /// The arrow variable (an `ARROW_DEC` command index).
+        var: u16,
+        /// What it points at.
+        target: ArrowTarget,
+    },
+    /// Set the arrow colour (`SetArrowColour`).
+    Colour {
+        /// The arrow variable.
+        var: u16,
+        /// The colour code (1 yellow, 2 red, 3 green, 4 default, 5 the
+        /// level-end flash).
+        colour: u16,
+    },
+    /// Clear both targets of the arrow (`REMOVE_ARROW`): the slot stays
+    /// allocated, as in the engine.
+    Remove(u16),
 }
 
 /// One script thread (`ScriptThread`, `ScriptThread.hpp:892-1177`).
@@ -348,6 +407,9 @@ pub struct ScriptManager {
     /// save bits of the engine (`mCarAndScriptData.mFlags`), kept as the
     /// variable list in declaration order.
     dead_phone_vars: Vec<u16>,
+    /// The script arrow commands queued this tick (Phase 4): the HUD
+    /// arrow opcodes applied by the renderer.
+    pending_arrow_commands: Vec<ArrowCommand>,
     /// The announcer voice lines queued this tick (`gRoot_sound.PlayVoice`):
     /// the renderer plays them through its vocal channel.
     pending_voices: Vec<u8>,
@@ -388,6 +450,7 @@ impl ScriptManager {
             pending_cleanup: Vec::new(),
             stored_car_var: None,
             dead_phone_vars: Vec::new(),
+            pending_arrow_commands: Vec::new(),
             pending_voices: Vec::new(),
             rng_state: 1,
         }
@@ -580,6 +643,11 @@ impl ScriptManager {
     fn s32_at(&self, cmd_off: usize, delta: usize) -> Option<i32> {
         let d = self.script_data.get(cmd_off + delta..cmd_off + delta + 4)?;
         Some(i32::from_le_bytes([d[0], d[1], d[2], d[3]]))
+    }
+
+    /// The `Fix16` (16.14 fixed point) at `cmd_off + delta`, in tiles.
+    fn fix16_at(&self, cmd_off: usize, delta: usize) -> Option<f32> {
+        self.s32_at(cmd_off, delta).map(|raw| raw as f32 / 16384.0)
     }
 
     /// The byte offset of the counter `s32` of the command at the
@@ -1072,6 +1140,11 @@ impl ScriptManager {
                 self.op_set_char_flags(t, off, hdr.kind)
             }
             CHECK_DEATH_ARR => self.op_check_death_arr(t),
+            // The guidance arrows (Phase 4).
+            POINT_ARROW_3D | LEVEL_END_ARROW2 => self.op_point_arrow_3d(t, off, hdr.kind),
+            POINT_ARROW_AT | LEVEL_END_ARROW1 => self.op_point_arrow_at(t, off, hdr.kind),
+            ARROW_COLOUR => self.op_arrow_colour(t, off),
+            REMOVE_ARROW => self.op_remove_arrow(t, off),
             DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
                 self.op_display_message(t, off)
             }
@@ -1552,6 +1625,103 @@ impl ScriptManager {
     /// the phone dispatch clears it on the next launch).
     fn op_check_death_arr(&mut self, t: usize) {
         self.threads[t].cond_result = self.death_arrest_flag as i32;
+        self.next(t);
+    }
+
+    /// The script arrow commands queued this tick (`Hud_Arrow_7C_Array`):
+    /// the renderer applies them to its arrow pool.
+    pub fn take_arrow_commands(&mut self) -> Vec<ArrowCommand> {
+        std::mem::take(&mut self.pending_arrow_commands)
+    }
+
+    /// `Handle_POINT_ARROW_3D` (`ScriptThread.cpp:2275-2291`), shared with
+    /// `LEVEL_END_ARROW2` (441): aim the arrow at the fixed coordinates
+    /// (the `Fix16_Vec` at 0x8, the arrow variable at 0x14); the level-end
+    /// form then forces the colour to 5 (the flashing arrow).
+    fn op_point_arrow_3d(&mut self, t: usize, off: usize, kind: u16) {
+        let var = self.u16_at(off, 0x14).unwrap_or(0);
+        let x = self.fix16_at(off, 0x8).unwrap_or(0.0);
+        let y = self.fix16_at(off, 0xC).unwrap_or(0.0);
+        let z = self.fix16_at(off, 0x10).unwrap_or(0.0);
+        self.pending_arrow_commands.push(ArrowCommand::Ensure(var));
+        self.pending_arrow_commands.push(ArrowCommand::Point {
+            var,
+            target: ArrowTarget::Coord(x, y, z),
+        });
+        if kind == LEVEL_END_ARROW2 {
+            self.pending_arrow_commands
+                .push(ArrowCommand::Colour { var, colour: 5 });
+        }
+        self.next(t);
+    }
+
+    /// `Handle_POINT_ARROW_AT` (`ScriptThread.cpp:2294-2355`), shared with
+    /// `LEVEL_END_ARROW1` (440): aim the arrow at the entity the target
+    /// variable names (at 0x8; the arrow variable at 0xC), classified by
+    /// the kind of its declaring command (`GetEntityTypeOfCommand`): a car,
+    /// a char (not the local player - its variable is the `PLAYER_PED`
+    /// command 5), an object, or the fixed position of a crane/conveyor.
+    /// The level-end form forces the colour to 5 after.
+    fn op_point_arrow_at(&mut self, t: usize, off: usize, kind: u16) {
+        let target_var = self.u16_at(off, 0x8).unwrap_or(0);
+        let var = self.u16_at(off, 0xC).unwrap_or(0);
+        self.pending_arrow_commands.push(ArrowCommand::Ensure(var));
+        let target_off = self.base_pointer(target_var as usize);
+        let target_kind = self.header(target_var as usize).map(|h| h.kind);
+        let target = match (target_kind, target_off) {
+            // char_1, except the player's own ped (the engine sets no
+            // target for the local player).
+            (Some(5), _) => None,
+            (Some(6..=8 | 41 | 42), _) => Some(ArrowTarget::Ped(target_var)),
+            // car_2.
+            (Some(9..=13 | 43..=46 | 425..=428), _) => Some(ArrowTarget::Car(target_var)),
+            // object_3.
+            (Some(14..=20 | 47..=52), _) => Some(ArrowTarget::Object(target_var)),
+            // crane_4: the target declaration's position (`mPos` at 0x10,
+            // read as SCR_CRANE_TARGET_DEC whatever the variant, like the
+            // engine), at the height 1.
+            (Some(36..=39), Some(toff)) => {
+                let x = self.fix16_at(toff, 0x10).unwrap_or(0.0);
+                let y = self.fix16_at(toff, 0x14).unwrap_or(0.0);
+                Some(ArrowTarget::Coord(x, y, 1.0))
+            }
+            // conveyor_5: the rectangle's position (`mRect.mPos` at 0xC).
+            (Some(25..=27), Some(toff)) => {
+                let x = self.fix16_at(toff, 0xC).unwrap_or(0.0);
+                let y = self.fix16_at(toff, 0x10).unwrap_or(0.0);
+                let z = self.fix16_at(toff, 0x14).unwrap_or(0.0);
+                Some(ArrowTarget::Coord(x, y, z))
+            }
+            _ => None,
+        };
+        if let Some(target) = target {
+            self.pending_arrow_commands
+                .push(ArrowCommand::Point { var, target });
+        }
+        if kind == LEVEL_END_ARROW1 {
+            self.pending_arrow_commands
+                .push(ArrowCommand::Colour { var, colour: 5 });
+        }
+        self.next(t);
+    }
+
+    /// `Handle_ARROW_COLOUR` (`ScriptThread.cpp:2358-2368`): the arrow
+    /// variable is `mIndex` at 0x8, the colour `mUnsigned2` at 0xA.  The
+    /// arrow is allocated lazily even with no target yet.
+    fn op_arrow_colour(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let colour = self.u16_at(off, 0xA).unwrap_or(0);
+        self.pending_arrow_commands.push(ArrowCommand::Ensure(var));
+        self.pending_arrow_commands
+            .push(ArrowCommand::Colour { var, colour });
+        self.next(t);
+    }
+
+    /// `Handle_REMOVE_ARROW` (`ScriptThread.cpp:2371-2381`): clear both
+    /// targets of the arrow at the variable (0x8).  The allocation stays.
+    fn op_remove_arrow(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_arrow_commands.push(ArrowCommand::Remove(var));
         self.next(t);
     }
 
@@ -2585,6 +2755,175 @@ mod tests {
         assert!(
             vm.take_phone_morphs().is_empty(),
             "the morph is drained once"
+        );
+    }
+
+    /// `POINT_ARROW_3D` (114) aims at fixed coordinates and
+    /// `LEVEL_END_ARROW2` (441) forces the colour 5 after.
+    #[test]
+    fn point_arrow_3d_and_level_end_arrow2() {
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let operands = |var: u16| {
+            let mut o = Vec::with_capacity(14);
+            o.extend_from_slice(&fix(10.5));
+            o.extend_from_slice(&fix(20.25));
+            o.extend_from_slice(&fix(3.0));
+            o.extend_from_slice(&var.to_le_bytes());
+            o
+        };
+        let mut b = Builder::new();
+        b.command(1, 114, 2, &operands(50));
+        b.command(2, 441, 3, &operands(51));
+        b.command(3, LEVELEND, -1, &[]);
+        b.command(50, 23, -1, &[0u8; 4]); // ARROW_DEC
+        b.command(51, 23, -1, &[0u8; 4]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_arrow_commands(),
+            vec![
+                ArrowCommand::Ensure(50),
+                ArrowCommand::Point {
+                    var: 50,
+                    target: ArrowTarget::Coord(10.5, 20.25, 3.0),
+                },
+                ArrowCommand::Ensure(51),
+                ArrowCommand::Point {
+                    var: 51,
+                    target: ArrowTarget::Coord(10.5, 20.25, 3.0),
+                },
+                ArrowCommand::Colour { var: 51, colour: 5 },
+            ]
+        );
+    }
+
+    /// `POINT_ARROW_AT` (113) classifies its target by the kind of the
+    /// target's command: an object, a car, a char - but not the player's
+    /// own ped (`PLAYER_PED`, 5), which gets no target; the level-end
+    /// form (440) forces the colour 5.
+    #[test]
+    fn point_arrow_at_classifies_its_target() {
+        let operands = |target: u16, arrow: u16| {
+            let mut o = Vec::with_capacity(6);
+            o.extend_from_slice(&target.to_le_bytes());
+            o.extend_from_slice(&0u16.to_le_bytes());
+            o.extend_from_slice(&arrow.to_le_bytes());
+            o
+        };
+        let mut b = Builder::new();
+        b.command(1, 113, 2, &operands(60, 70)); // object -> arrow 70
+        b.command(2, 113, 3, &operands(61, 71)); // car -> arrow 71
+        b.command(3, 113, 4, &operands(62, 72)); // char -> arrow 72
+        b.command(4, 113, 5, &operands(63, 73)); // the player: no target
+        b.command(5, 440, 6, &operands(60, 74)); // level end -> arrow 74
+        b.command(6, LEVELEND, -1, &[]);
+        b.command(60, 16, -1, &[0u8; 4]); // OBJ_DECSET_3D
+        b.command(61, 426, -1, &[0u8; 4]); // PARKED_CAR_DECSET_3D
+        b.command(62, 8, -1, &[0u8; 4]); // CHAR_DECSET_3D
+        b.command(63, 5, -1, &[0u8; 4]); // PLAYER_PED
+        for var in 70..=74 {
+            b.command(var, 23, -1, &[0u8; 4]); // ARROW_DEC
+        }
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 20);
+        assert_eq!(
+            vm.take_arrow_commands(),
+            vec![
+                ArrowCommand::Ensure(70),
+                ArrowCommand::Point {
+                    var: 70,
+                    target: ArrowTarget::Object(60),
+                },
+                ArrowCommand::Ensure(71),
+                ArrowCommand::Point {
+                    var: 71,
+                    target: ArrowTarget::Car(61),
+                },
+                ArrowCommand::Ensure(72),
+                ArrowCommand::Point {
+                    var: 72,
+                    target: ArrowTarget::Ped(62),
+                },
+                ArrowCommand::Ensure(73),
+                ArrowCommand::Ensure(74),
+                ArrowCommand::Point {
+                    var: 74,
+                    target: ArrowTarget::Object(60),
+                },
+                ArrowCommand::Colour { var: 74, colour: 5 },
+            ]
+        );
+    }
+
+    /// A crane target aims at the crane declaration's position (height
+    /// 1), a conveyor at its rectangle's position.
+    #[test]
+    fn point_arrow_at_a_crane_and_a_conveyor() {
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let operands = |target: u16, arrow: u16| {
+            let mut o = Vec::with_capacity(6);
+            o.extend_from_slice(&target.to_le_bytes());
+            o.extend_from_slice(&0u16.to_le_bytes());
+            o.extend_from_slice(&arrow.to_le_bytes());
+            o
+        };
+        let mut b = Builder::new();
+        b.command(1, 113, 2, &operands(60, 70));
+        b.command(2, 113, 3, &operands(61, 71));
+        b.command(3, LEVELEND, -1, &[]);
+        // 60: CRANE_TARGET_DEC (38): mPos at 0x10 (operand offset 8).
+        let mut crane = vec![0u8; 16];
+        crane[8..12].copy_from_slice(&fix(30.0));
+        crane[12..16].copy_from_slice(&fix(40.0));
+        b.command(60, 38, -1, &crane);
+        // 61: CONVEYOR_DECSET1 (26): mRect.mPos at 0xC (operand offset 4).
+        let mut conveyor = vec![0u8; 16];
+        conveyor[4..8].copy_from_slice(&fix(5.0));
+        conveyor[8..12].copy_from_slice(&fix(6.0));
+        conveyor[12..16].copy_from_slice(&fix(2.0));
+        b.command(61, 26, -1, &conveyor);
+        b.command(70, 23, -1, &[0u8; 4]);
+        b.command(71, 23, -1, &[0u8; 4]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_arrow_commands(),
+            vec![
+                ArrowCommand::Ensure(70),
+                ArrowCommand::Point {
+                    var: 70,
+                    target: ArrowTarget::Coord(30.0, 40.0, 1.0),
+                },
+                ArrowCommand::Ensure(71),
+                ArrowCommand::Point {
+                    var: 71,
+                    target: ArrowTarget::Coord(5.0, 6.0, 2.0),
+                },
+            ]
+        );
+    }
+
+    /// `ARROW_COLOUR` (115) allocates lazily and sets the colour;
+    /// `REMOVE_ARROW` (116) clears the targets only.
+    #[test]
+    fn arrow_colour_and_remove_arrow() {
+        let mut b = Builder::new();
+        let mut colour_operands = Vec::with_capacity(4);
+        colour_operands.extend_from_slice(&70u16.to_le_bytes());
+        colour_operands.extend_from_slice(&3u16.to_le_bytes());
+        b.command(1, 115, 2, &colour_operands);
+        b.command(2, 116, 3, &70u16.to_le_bytes());
+        b.command(3, LEVELEND, -1, &[]);
+        b.command(70, 23, -1, &[0u8; 4]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_arrow_commands(),
+            vec![
+                ArrowCommand::Ensure(70),
+                ArrowCommand::Colour { var: 70, colour: 3 },
+                ArrowCommand::Remove(70),
+            ]
         );
     }
 }

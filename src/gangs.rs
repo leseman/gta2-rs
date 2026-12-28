@@ -29,7 +29,7 @@ use crate::map::{GmpMap, GmpZone, GANG_ZONE_TYPE};
 use crate::scr::{ScrGangInfo, ScrGangKillReaction};
 
 /// One gang of the level (`Gang`, reG2 `Source/Gang.hpp`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Gang {
     /// The name of the gang: the name of its zone of the map
     /// (`Gang::mName`, `Map_0x370::AllocZones_4DFCA0`).
@@ -58,6 +58,11 @@ pub struct Gang {
     /// in a reaction therefore neither loses respect for its killed
     /// members nor gains any for the kills of the others.
     pub kill_affects_respect: bool,
+    /// The position of the gang's info phone (`Gang::mInfoPhoneX/Y/Z`): the
+    /// place the gang's HUD arrow points (`Hud_Arrow` info-phone target).
+    /// A height of 255.0 still means "snap to the ground" (resolved when
+    /// the arrow is drawn).
+    pub info_phone: (f32, f32, f32),
     /// The car of the gang (`Gang::mGangCarModel`).
     pub car_model: u16,
     /// The remap of the cars of the gang (`Gang::mGangCarRemap`); 255 gives
@@ -160,6 +165,7 @@ impl Gangs {
                 arrow_colour: 0,
                 kill_respect: 0,
                 kill_affects_respect: false,
+                info_phone: (0.0, 0.0, 0.0),
                 car_model: 0,
                 car_remap: 0,
                 respect: 0,
@@ -179,6 +185,7 @@ impl Gangs {
             gang.weapons = info.weapons;
             gang.arrow_colour = info.arrow_colour;
             gang.kill_respect = info.kill_respect;
+            gang.info_phone = info.info_phone;
             gang.car_model = info.car_model;
             gang.car_remap = info.car_remap;
         }
@@ -445,6 +452,7 @@ mod tests {
             arrow_colour: 4,
             kill_respect: 1,
             kill_affects_respect: true,
+            info_phone: (0.0, 0.0, 0.0),
             car_model: 41,
             car_remap: 3,
             respect: 0,
@@ -470,6 +478,7 @@ mod tests {
             arrow_colour: 3,
             kill_respect: 0,
             kill_affects_respect: true,
+            info_phone: (0.0, 0.0, 0.0),
             car_model: 70,
             car_remap: 0,
             respect: 0,
@@ -490,6 +499,7 @@ mod tests {
                 arrow_colour: 2,
                 kill_respect: 1,
                 kill_affects_respect: true,
+                info_phone: (0.0, 0.0, 0.0),
                 car_model: 37,
                 car_remap: 15,
                 respect: 0,
@@ -503,6 +513,7 @@ mod tests {
                 arrow_colour: 3,
                 kill_respect: 0,
                 kill_affects_respect: true,
+                info_phone: (0.0, 0.0, 0.0),
                 car_model: 70,
                 car_remap: 0,
                 respect: 0,
@@ -550,6 +561,7 @@ mod tests {
                 arrow_colour: 2,
                 kill_respect: 1,
                 kill_affects_respect: true,
+                info_phone: (0.0, 0.0, 0.0),
                 car_model: 37,
                 car_remap: 15,
                 respect: 0,
@@ -562,6 +574,7 @@ mod tests {
                 arrow_colour: 4,
                 kill_respect: 1,
                 kill_affects_respect: true,
+                info_phone: (0.0, 0.0, 0.0),
                 car_model: 41,
                 car_remap: 3,
                 respect: 95,
@@ -594,6 +607,7 @@ mod tests {
             arrow_colour: 2,
             kill_respect: 1,
             kill_affects_respect: false,
+            info_phone: (0.0, 0.0, 0.0),
             car_model: 37,
             car_remap: 15,
             respect: 10,
@@ -609,6 +623,7 @@ mod tests {
                 arrow_colour: 4,
                 kill_respect: 1,
                 kill_affects_respect: true,
+                info_phone: (0.0, 0.0, 0.0),
                 car_model: 41,
                 car_remap: 3,
                 respect: 20,

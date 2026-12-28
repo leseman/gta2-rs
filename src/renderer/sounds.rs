@@ -237,6 +237,7 @@ impl MapRenderer {
         let morphs = vm.take_phone_morphs();
         let voices = vm.take_voices();
         let cleanup = vm.take_cleanup();
+        let arrow_commands = vm.take_arrow_commands();
         for key in briefs {
             self.queue_brief_text(&key, -1);
         }
@@ -251,6 +252,9 @@ impl MapRenderer {
         }
         if !cleanup.is_empty() {
             self.apply_mission_cleanup(&cleanup);
+        }
+        if !arrow_commands.is_empty() {
+            self.apply_arrow_commands(arrow_commands);
         }
     }
 

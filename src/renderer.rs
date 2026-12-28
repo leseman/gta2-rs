@@ -47,6 +47,7 @@ pub(in crate::renderer) use eframe::egui;
 pub(in crate::renderer) use std::collections::HashMap;
 pub(in crate::renderer) use std::sync::Arc;
 
+mod arrows;
 mod camera;
 mod car;
 mod car_collision;
@@ -429,6 +430,18 @@ pub struct MapRenderer {
     /// (`set_script_manager`), stepped on the logic tick
     /// (`execute_scripts`).
     pub(in crate::renderer) script_manager: Option<crate::script::ScriptManager>,
+    /// The guidance arrows of the HUD (`Hud_Arrow_7C_Array`): the pool of
+    /// 17, serviced on the tick and drawn by `draw_hud_arrows`.
+    pub(in crate::renderer) hud_arrows: Vec<arrows::HudArrow>,
+    /// The pool slots of the script arrows, by their arrow variable
+    /// (`SCR_POINTER::mArrow` of the `ARROW_DEC` command).
+    pub(in crate::renderer) script_arrow_slots: HashMap<u16, usize>,
+    /// Whether the automatic gang arrows were placed for this level
+    /// (`place_gang_phone` + `SetNewGangArrow` of the declaration pass).
+    pub(in crate::renderer) gang_arrows_placed: bool,
+    /// A phone target died this tick: run the info-phone orphan sweep
+    /// (`mArrows.mCheckInfoPhones`).
+    pub(in crate::renderer) arrow_check_info_phones: bool,
     /// The places of the ringing phones since `take_phone_ring` was called:
     /// the ring every 130 frames of a ringing phone within earshot
     /// (`sound_obj.cpp:5474-5490`).
@@ -885,6 +898,10 @@ impl MapRenderer {
             script_objects: Vec::new(),
             parked_cars: Vec::new(),
             script_manager: None,
+            hud_arrows: arrows::fresh_hud_arrows(),
+            script_arrow_slots: HashMap::new(),
+            gang_arrows_placed: false,
+            arrow_check_info_phones: false,
             pending_phone_rings: Vec::new(),
             skid_marks: SkidMarks::new(),
             destroyed_cars: Vec::new(),
@@ -1147,6 +1164,12 @@ impl MapRenderer {
     /// "snap to the ground" (`Char::kFp255_6F7570`).
     pub fn set_script_objects(&mut self, objects: &[crate::scr::ScrObject], gmp_map: &GmpMap) {
         self.script_objects.clear();
+        // A new level's objects: the arrow pool starts fresh and the
+        // automatic gang arrows are placed again for them.
+        self.hud_arrows = arrows::fresh_hud_arrows();
+        self.script_arrow_slots.clear();
+        self.gang_arrows_placed = false;
+        self.arrow_check_info_phones = false;
         if self.sty_file.sprite_graphic_bases().is_none() {
             return;
         }
@@ -2709,6 +2732,9 @@ impl MapRenderer {
             // (`ScriptManager::ExecuteScriptThreads`, `Game::UpdateGame`).
             self.service_phones();
             self.execute_scripts();
+            // The guidance arrows (`Hud::UpdateHUD` services them after
+            // the script threads ran).
+            self.service_hud_arrows(gmp_map);
             // The skid marks get older and the old ones go away
             // (`Object::UpdateAnimation_5257D0`).
             self.age_skid_marks();
@@ -2984,6 +3010,10 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         script_objects: Vec::new(),
         parked_cars: Vec::new(),
         script_manager: None,
+        hud_arrows: arrows::fresh_hud_arrows(),
+        script_arrow_slots: HashMap::new(),
+        gang_arrows_placed: false,
+        arrow_check_info_phones: false,
         pending_phone_rings: Vec::new(),
         skid_marks: SkidMarks::new(),
         destroyed_cars: Vec::new(),

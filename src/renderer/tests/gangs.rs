@@ -17,6 +17,7 @@ fn yakuza() -> Gang {
         arrow_colour: 2,
         kill_respect: 1,
         kill_affects_respect: true,
+        info_phone: (0.0, 0.0, 0.0),
         car_model: 37,
         car_remap: 15,
         respect: 0,
@@ -59,6 +60,7 @@ fn a_member_of_a_gang_carries_the_weapon_of_its_respect() {
         arrow_colour: 4,
         kill_respect: 1,
         kill_affects_respect: true,
+        info_phone: (0.0, 0.0, 0.0),
         car_model: 41,
         car_remap: 3,
         respect: -60,
@@ -201,6 +203,7 @@ fn the_bars_of_respect_are_drawn_on_the_top_left() {
             arrow_colour: 3,
             kill_respect: 0,
             kill_affects_respect: true,
+            info_phone: (0.0, 0.0, 0.0),
             car_model: 70,
             car_remap: 0,
             respect: 0,
@@ -664,4 +667,194 @@ fn walking_into_a_ringing_phone_answers_it() {
         }
     }
     panic!("the phone thread queued its brief");
+}
+
+/// A renderer over wil with its gangs and script objects in, the player
+/// standing at (`px`, `py`), a small screen (a couple of tiles of view,
+/// so no other gang's phone is on screen) and the camera centred on the
+/// player: the fixture of the arrow tests.
+fn arrow_fixture(px: f32, py: f32, pz: f32) -> (MapRenderer, crate::map::GmpMap) {
+    let scr_data = std::fs::read(crate::test_data::data_file("wil.scr")).unwrap();
+    let gmp_data = std::fs::read(crate::test_data::data_file("wil.gmp")).unwrap();
+    let scr = crate::scr::ScrFile::parse(&scr_data).expect("wil.scr parses");
+    let map = crate::map::parse_gmp(&gmp_data).expect("wil.gmp parses");
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_script_objects(&scr.objects(), &map);
+    let gangs = Gangs::of_level(
+        &map.zones,
+        &scr.gangs(),
+        &scr.gang_kill_reactions(),
+        &scr.strings(),
+    );
+    renderer.set_gangs(gangs);
+    renderer.place_automatic_arrows(&map);
+    renderer.set_player(px, py, pz, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect =
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(320.0, 240.0));
+    (renderer, map)
+}
+
+/// Tick the world a few times with the camera kept on the player, so the
+/// arrows service against a known view.
+fn tick_arrows(renderer: &mut MapRenderer, map: &crate::map::GmpMap, ticks: usize) {
+    let (px, py) = renderer.player().map(|p| (p.x, p.y)).unwrap_or((0.0, 0.0));
+    for _ in 0..ticks {
+        renderer.camera.center_x = px;
+        renderer.camera.center_y = py;
+        renderer.update_world(map, 1.0 / 30.0);
+    }
+}
+
+/// The gang phone arrow of the yellow phones shows only with the respect
+/// the colour needs (40) and inside the gang's territory
+/// (`Hud_Arrow::CheckVisibility`, `place_gang_phone`).
+#[test]
+fn gang_phone_arrow_gates_on_the_respect_of_the_gang() {
+    // A yellow phone of wil and its gang.
+    let scr_data = std::fs::read(crate::test_data::data_file("wil.scr")).unwrap();
+    let scr = crate::scr::ScrFile::parse(&scr_data).expect("wil.scr parses");
+    let yellow = scr
+        .objects()
+        .iter()
+        .find(|o| o.model == 178)
+        .copied()
+        .expect("wil has a yellow phone");
+    let (mut renderer, map) = arrow_fixture(yellow.x, yellow.y, yellow.z);
+    let gang_name = renderer
+        .gangs
+        .at(&map, yellow.x as i32, yellow.y as i32)
+        .expect("the phone stands in a gang zone")
+        .name
+        .clone();
+    let gang_idx = renderer
+        .gangs
+        .all()
+        .iter()
+        .position(|g| g.name == gang_name)
+        .unwrap();
+    let arrow_idx = renderer
+        .hud_arrows
+        .iter()
+        .position(|a| a.gang_of() == Some(gang_idx) && a.colour_of() == 1)
+        .expect("the yellow phone got its arrow");
+    // The respect starts at 0: the yellow arrow (needs 40) stays hidden.
+    tick_arrows(&mut renderer, &map, 5);
+    assert!(
+        !renderer.hud_arrows[arrow_idx].is_visible(),
+        "no respect, no yellow arrow"
+    );
+    renderer.gangs.by_name_mut(&gang_name).unwrap().respect = 40;
+    tick_arrows(&mut renderer, &map, 5);
+    assert!(
+        renderer.hud_arrows[arrow_idx].is_visible(),
+        "40 of respect shows the yellow arrow"
+    );
+}
+
+/// When every phone of a gang dies (model 174), the gang's info-phone
+/// arrow is orphaned and cleared with them
+/// (`ClearOrphanInfoPhoneArrows`).
+#[test]
+fn a_dead_gang_phone_takes_its_info_phone_arrow_with_it() {
+    // The first gang of wil with a kill-respect change and a phone.
+    let scr_data = std::fs::read(crate::test_data::data_file("wil.scr")).unwrap();
+    let gmp_data = std::fs::read(crate::test_data::data_file("wil.gmp")).unwrap();
+    let scr = crate::scr::ScrFile::parse(&scr_data).expect("wil.scr parses");
+    let map = crate::map::parse_gmp(&gmp_data).expect("wil.gmp parses");
+    let gangs = Gangs::of_level(
+        &map.zones,
+        &scr.gangs(),
+        &scr.gang_kill_reactions(),
+        &scr.strings(),
+    );
+    let objects = scr.objects();
+    let (gang_idx, gang_name, at) = gangs
+        .all()
+        .iter()
+        .enumerate()
+        .find_map(|(i, gang)| {
+            if gang.kill_respect == 0 {
+                return None;
+            }
+            let phone = objects.iter().find(|o| {
+                (176..=181).contains(&o.model)
+                    && gangs
+                        .at(&map, o.x as i32, o.y as i32)
+                        .is_some_and(|g| g.name == gang.name)
+            })?;
+            Some((i, gang.name.clone(), (phone.x, phone.y, phone.z)))
+        })
+        .expect("a wil gang with an info phone and a phone");
+    let (mut renderer, map) = arrow_fixture(at.0, at.1, at.2);
+    let info_idx = renderer
+        .hud_arrows
+        .iter()
+        .position(|a| a.gang_of() == Some(gang_idx) && a.current_is_info_phone())
+        .expect("the gang got its info-phone arrow");
+    assert!(
+        renderer.hud_arrows[info_idx].has_target(),
+        "the info arrow aims at the info phone"
+    );
+    // Every phone of the gang dies.
+    let vars: Vec<usize> = renderer
+        .script_objects
+        .iter()
+        .filter(|o| {
+            (176..=181).contains(&o.model)
+                && renderer
+                    .gangs
+                    .at(&map, o.x as i32, o.y as i32)
+                    .is_some_and(|g| g.name == gang_name)
+        })
+        .map(|o| o.var_index)
+        .collect();
+    assert!(!vars.is_empty(), "the gang has phones");
+    for object in renderer.script_objects.iter_mut() {
+        if vars.contains(&object.var_index) {
+            object.model = 174;
+        }
+    }
+    tick_arrows(&mut renderer, &map, 5);
+    assert!(
+        !renderer.hud_arrows[info_idx].has_target(),
+        "the orphaned info arrow is cleared"
+    );
+}
+
+/// A script arrow points around the player: off screen it rides the
+/// ring at the slot's minimum radius, and `REMOVE_ARROW` clears it (the
+/// slot stays allocated).
+#[test]
+fn a_script_arrow_rings_around_the_player_until_removed() {
+    use crate::script::{ArrowCommand, ArrowTarget};
+    let gmp_data = std::fs::read(crate::test_data::data_file("wil.gmp")).unwrap();
+    let map = crate::map::parse_gmp(&gmp_data).expect("wil.gmp parses");
+    let mut renderer = test_renderer();
+    renderer.set_player(100.0, 100.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect =
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+    renderer.apply_arrow_commands(vec![
+        ArrowCommand::Ensure(300),
+        ArrowCommand::Point {
+            var: 300,
+            target: ArrowTarget::Coord(140.0, 100.0, 2.0),
+        },
+    ]);
+    tick_arrows(&mut renderer, &map, 40);
+    let slot = renderer.script_arrow_slots[&300];
+    let arrow = &renderer.hud_arrows[slot];
+    assert!(arrow.has_target() && arrow.is_visible(), "the arrow shows");
+    let (x, y) = arrow.screen_pos_of();
+    let offset = ((x - 400.0).powi(2) + (y - 300.0).powi(2)).sqrt();
+    assert!(
+        (20.0..=120.0).contains(&offset),
+        "off screen the arrow rides the ring ({offset} px from the centre)"
+    );
+    assert!(x > 400.0, "east of the player, toward the target");
+    renderer.apply_arrow_commands(vec![ArrowCommand::Remove(300)]);
+    tick_arrows(&mut renderer, &map, 2);
+    assert!(
+        !renderer.hud_arrows[slot].has_target(),
+        "REMOVE_ARROW clears the targets"
+    );
 }

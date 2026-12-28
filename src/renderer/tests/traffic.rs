@@ -686,6 +686,7 @@ fn traffic_model_selection_includes_police_and_gang_ratios() {
         arrow_colour: 0,
         kill_respect: 1,
         kill_affects_respect: true,
+        info_phone: (0.0, 0.0, 0.0),
         car_model: 70,
         car_remap: 2,
         respect: 0,
