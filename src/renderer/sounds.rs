@@ -246,6 +246,7 @@ impl MapRenderer {
                 car_model: car.model,
                 model: car.model,
                 wrecked: car.damage.is_destroyed(),
+                horn_emitting: car.horn.is_emitting(),
                 objective_status: 0,
             });
         }
@@ -266,6 +267,7 @@ impl MapRenderer {
                 car_model: ped.in_car_var.map_or(0, car_model_of),
                 model: 0,
                 wrecked: false,
+                horn_emitting: false,
                 objective_status: ped.objective_status,
             });
         }
@@ -291,6 +293,7 @@ impl MapRenderer {
                     car_model,
                     model: 0,
                     wrecked: false,
+                    horn_emitting: false,
                     objective_status: 0,
                 });
             }
@@ -311,6 +314,7 @@ impl MapRenderer {
                 car_model: 0,
                 model: object.model,
                 wrecked: false,
+                horn_emitting: false,
                 objective_status: 0,
             });
         }

@@ -210,6 +210,8 @@ const IS_CHAR_STUNNED: u16 = 125;
 /// reads `mBf21C.bBusted`; the rebuild has no separate arrest state for
 /// script peds, so it is mapped to the char being dead (incapacitated).
 const IS_CHAR_ARRESTED: u16 = 355;
+/// `SCRCMD_IS_CHAR_HORN` - the character's car horn is sounding.
+const IS_CHAR_HORN: u16 = 243;
 /// `SCRCMD_ADD_MULTIPLIER` - add to the player's score multiplier.
 const ADD_MULTIPLIER: u16 = 282;
 /// `SCRCMD_PED_GRAPHIC` - set the ped's graphic type and remap palette.
@@ -509,6 +511,8 @@ pub struct ScriptEntity {
     pub model: u16,
     /// A car wrecked/despawned (`IS_CAR_WRECKED`).
     pub wrecked: bool,
+    /// A car whose horn is currently sounding (`IS_CHAR_HORN`).
+    pub horn_emitting: bool,
     /// The objective pass state: 0 not finished, 1 passed, 2 failed.
     pub objective_status: u8,
 }
@@ -1625,6 +1629,7 @@ impl ScriptManager {
             IS_ITEM_ONSCREEN => self.op_is_item_onscreen(t, off),
             IS_CHAR_STUNNED => self.op_is_char_stunned(t, off),
             IS_CHAR_ARRESTED => self.op_is_char_arrested(t, off),
+            IS_CHAR_HORN => self.op_is_char_horn(t, off),
             CAR_BULLETPROOF | CAR_ROCKETPROOF | CAR_FLAMEPROOF => {
                 self.op_car_resistance(t, off, hdr.kind)
             }
@@ -2792,6 +2797,20 @@ impl ScriptManager {
             .entity(var)
             .is_some_and(|e| e.kind == EntityKind::Char && e.dead);
         self.threads[t].cond_result = arrested as i32;
+        self.next(t);
+    }
+
+    /// `Handle_IS_CHAR_HORN` (`ScriptThread.cpp:4127-4138`): the character
+    /// at the variable (0x8) is in a car whose horn is sounding.  The
+    /// snapshot carries the horn state of cars.
+    fn op_is_char_horn(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let honking = self
+            .entity(var)
+            .and_then(|e| e.in_car)
+            .and_then(|car_var| self.entity(car_var))
+            .is_some_and(|e| e.kind == EntityKind::Car && e.horn_emitting);
+        self.threads[t].cond_result = honking as i32;
         self.next(t);
     }
 
@@ -4306,6 +4325,7 @@ mod tests {
             z: 2.0,
             dead: false,
             stunned: false,
+            horn_emitting: false,
             in_car: None,
             car_model: 0,
             model: 0,
@@ -4853,6 +4873,32 @@ mod tests {
         };
         assert_eq!(run_with(true), (0, 222), "a dead char counts as arrested");
         assert_eq!(run_with(false), (111, 0), "a healthy char is not arrested");
+    }
+
+    /// `IS_CHAR_HORN` (243) is true when the char's car horn is sounding.
+    #[test]
+    fn is_char_horn_reads_the_snapshot() {
+        let mut b = Builder::new();
+        b.command(1, IS_CHAR_HORN, 2, &50u16.to_le_bytes());
+        b.if_jump(2, 1, 4, 3);
+        b.set_counter(3, 100, 111, 5); // false marker
+        b.set_counter(4, 101, 222, 5); // true marker
+        b.command(5, LEVELEND, -1, &[]);
+        b.counter(100, -1);
+        b.counter(101, -1);
+        let (base_pointers, script_data) = b.build();
+        let run_with = |horn: bool| {
+            let mut vm = ScriptManager::new(base_pointers.clone(), script_data.clone());
+            let mut car = entity(60, EntityKind::Car);
+            car.horn_emitting = horn;
+            let mut ped = entity(50, EntityKind::Char);
+            ped.in_car = Some(60);
+            vm.set_entities(vec![car, ped]);
+            run(&mut vm, 1, 10);
+            (vm.read_counter(100), vm.read_counter(101))
+        };
+        assert_eq!(run_with(true), (0, 222), "the char's car horn is sounding");
+        assert_eq!(run_with(false), (111, 0), "the char's car horn is silent");
     }
 
     /// `ADD_MULTIPLIER` (282) queues AddScoreMultiplier for the renderer.
