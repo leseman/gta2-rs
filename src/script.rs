@@ -270,6 +270,10 @@ const EXPLODE_NO_RING1: u16 = 405;
 /// `default: Next`).  Declared explicitly so it does not show as skipped
 /// in the opcode-gap report.
 const BONUS_DECLARE: u16 = 401;
+/// `SCRCMD_LIGHT_DECSET2` - creates a light when a thread runs it.
+const LIGHT_DECSET2: u16 = 301;
+/// `SCRCMD_CREATE_LIGHT1` - creates a light when a thread runs it.
+const CREATE_LIGHT1: u16 = 219;
 /// `SCRCMD_OPEN_DOOR` - opens the door at the variable.
 const OPEN_DOOR: u16 = 177;
 /// `SCRCMD_CLOSE_DOOR` - closes the door at the variable.
@@ -764,6 +768,14 @@ pub enum EntityCommand {
     /// `EXPLODE_NO_RING2`: creates an explosion at the given position
     /// without ringing sound.
     Explode { x: f32, y: f32, z: f32 },
+    /// `LIGHT_DECSET2`/`CREATE_LIGHT1`: creates a light (`CreateLight`),
+    /// stored by the engine in the pointer at the variable (`mLightIdx`).
+    /// The light's own `index` carries that variable for the runtime
+    /// opcodes.
+    CreateLight {
+        var: u16,
+        light: crate::scr::ScrLight,
+    },
 }
 
 /// How a script door behaves (`door_open_type` / `door_close_type`).
@@ -1898,6 +1910,7 @@ impl ScriptManager {
             }
             CHECK_BONUS1 | CHECK_BONUS2 | CHECK_BONUS3 => self.op_check_bonus(t, off),
             BONUS_DECLARE => self.next(t),
+            LIGHT_DECSET2 | CREATE_LIGHT1 => self.op_create_light(t, off, hdr.kind),
             IS_CHAR_OBJ_PASS => self.op_is_char_obj_pass(t, off),
             SET_CHAR_OBJ1 => self.op_set_char_obj1(t, off),
             SET_CHAR_OBJ2 => self.op_set_char_obj2(t, off),
@@ -2715,6 +2728,30 @@ impl ScriptManager {
         let z = self.fix16_at(off, 0x10).unwrap_or(0.0);
         self.pending_entity_commands
             .push(EntityCommand::Explode { x, y, z });
+        self.next(t);
+    }
+
+    /// `SCRCMD_CREATE_LIGHT` (`ScriptThread.cpp:5200-5206`): create the
+    /// light of the command (`SCR_CREATE_LIGHT`) and store it in the
+    /// pointer at `mLightIdx` (0x8).  Queued for the renderer, which
+    /// spawns the light.
+    fn op_create_light(&mut self, t: usize, off: usize, kind: u16) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let light = crate::scr::ScrLight {
+            kind,
+            index: var as usize,
+            x: self.fix16_at(off, 0xC).unwrap_or(0.0),
+            y: self.fix16_at(off, 0x10).unwrap_or(0.0),
+            z: self.fix16_at(off, 0x14).unwrap_or(0.0),
+            argb: self.s32_at(off, 0x18).unwrap_or(0) as u32,
+            radius: self.fix16_at(off, 0x1C).unwrap_or(0.0),
+            intensity: self.u8_at(off, 0x20).unwrap_or(0),
+            on_time: self.u8_at(off, 0x21).unwrap_or(0),
+            off_time: self.u8_at(off, 0x22).unwrap_or(0),
+            shape: self.u8_at(off, 0x23).unwrap_or(0),
+        };
+        self.pending_entity_commands
+            .push(EntityCommand::CreateLight { var, light });
         self.next(t);
     }
 
@@ -5609,6 +5646,50 @@ mod tests {
                 x: 10.5,
                 y: 20.25,
                 z: 3.0,
+            }]
+        );
+    }
+
+    /// `LIGHT_DECSET2` (301) queues a CreateLight command for the
+    /// renderer: the light variable at 0x8 and the `SCR_CREATE_LIGHT`
+    /// fields behind it.
+    #[test]
+    fn light_decset2_queues_create_light() {
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let mut o = Vec::with_capacity(28);
+        o.extend_from_slice(&60u16.to_le_bytes()); // mLightIdx @0x8
+        o.extend_from_slice(&0u16.to_le_bytes()); // unused @0xA
+        o.extend_from_slice(&fix(10.5)); // x @0xC
+        o.extend_from_slice(&fix(20.25)); // y @0x10
+        o.extend_from_slice(&fix(3.0)); // z @0x14
+        o.extend_from_slice(&0x00FF8040u32.to_le_bytes()); // argb @0x18
+        o.extend_from_slice(&fix(4.5)); // radius @0x1C
+        o.push(200); // intensity @0x20
+        o.push(10); // on time @0x21
+        o.push(20); // off time @0x22
+        o.push(1); // shape @0x23
+        let mut b = Builder::new();
+        b.command(1, LIGHT_DECSET2, 2, &o);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![EntityCommand::CreateLight {
+                var: 60,
+                light: crate::scr::ScrLight {
+                    kind: LIGHT_DECSET2,
+                    index: 60,
+                    x: 10.5,
+                    y: 20.25,
+                    z: 3.0,
+                    argb: 0x00FF8040,
+                    radius: 4.5,
+                    intensity: 200,
+                    on_time: 10,
+                    off_time: 20,
+                    shape: 1,
+                },
             }]
         );
     }

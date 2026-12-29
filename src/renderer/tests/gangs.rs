@@ -1453,3 +1453,65 @@ fn script_doors_are_placed() {
     }]);
     assert!(renderer.doors[0].open, "OPEN_DOOR opens the placed door");
 }
+
+/// The lights the level script declares in the declaration pass join the
+/// static lights (and their grid), and a `LIGHT_DECSET2` the VM queues at
+/// runtime spawns another one.
+#[test]
+fn script_lights_are_placed_and_spawned() {
+    use crate::scr::ScrLight;
+    use crate::script::EntityCommand;
+    let light = |x: f32, y: f32| ScrLight {
+        kind: crate::scr::SCRCMD_CREATE_LIGHT2,
+        index: 0,
+        x,
+        y,
+        z: 2.0,
+        argb: 0x00FF8040,
+        radius: 5.0,
+        intensity: 255,
+        on_time: 0,
+        off_time: 0,
+        shape: 0,
+    };
+    let mut renderer = test_renderer_with_sty();
+    let before = renderer.lights.len();
+    renderer.set_script_lights(&[light(10.0, 20.0)]);
+    assert_eq!(
+        renderer.lights.len(),
+        before + 1,
+        "the declared light is placed"
+    );
+    let placed = &renderer.lights[before];
+    assert_eq!(
+        placed.color,
+        [1.0, 128.0 / 255.0, 64.0 / 255.0],
+        "the argb colour is scaled to channels"
+    );
+    assert_eq!(placed.intensity, 1.0, "the intensity is scaled to 0..1");
+    assert!(
+        renderer
+            .light_grid
+            .query(10.0, 20.0)
+            .contains(&(before as u32)),
+        "the grid finds the placed light at its place"
+    );
+
+    // A light created by a mission thread (`LIGHT_DECSET2`) joins them.
+    renderer.apply_entity_commands(vec![EntityCommand::CreateLight {
+        var: 60,
+        light: light(30.0, 40.0),
+    }]);
+    assert_eq!(
+        renderer.lights.len(),
+        before + 2,
+        "the created light is spawned"
+    );
+    assert!(
+        renderer
+            .light_grid
+            .query(30.0, 40.0)
+            .contains(&((before + 1) as u32)),
+        "the grid finds the spawned light at its place"
+    );
+}

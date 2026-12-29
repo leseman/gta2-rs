@@ -204,6 +204,23 @@ pub(super) fn load_map(
         .and_then(ScrFile::parse)
         .map(|scr| scr.doors())
         .unwrap_or_default();
+    // The lights the level declares in the declaration pass (`LIGHT_DEC` /
+    // `CREATE_LIGHT2`): the engine creates them while it reads the script
+    // (`ExecOpCode_5061C0`).  The runtime kinds (`LIGHT_DECSET2` /
+    // `CREATE_LIGHT1`) are created by the VM's threads instead.
+    let script_lights: Vec<crate::scr::ScrLight> = scr_data
+        .as_deref()
+        .and_then(ScrFile::parse)
+        .map(|scr| {
+            scr.lights()
+                .into_iter()
+                .filter(|light| {
+                    light.kind == crate::scr::SCRCMD_LIGHT_DEC
+                        || light.kind == crate::scr::SCRCMD_CREATE_LIGHT2
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     // The sound objects the level places (`SOUND` / `CREATE_SOUND`): the
     // engine turns them into objects that play their sound for as long as the
     // level (`sound_obj::ProcessEffectOnlyObject_41E850`).
@@ -396,6 +413,7 @@ pub(super) fn load_map(
     renderer.set_script_objects(&script_objects, &gmp_map);
     renderer.set_script_chars(&script_chars, &gmp_map);
     renderer.set_script_doors(&script_doors);
+    renderer.set_script_lights(&script_lights);
     // The cranes of the level, their conveyor belts, the generators and the
     // power-ups (`CranePool::NewCrane` and the generator declarations of
     // `ScriptThread::ExecOpCode_5061C0`).

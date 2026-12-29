@@ -861,6 +861,28 @@ pub(in crate::renderer) fn upload_sprite(
     Some(ctx.load_texture(name, image, egui::TextureOptions::NEAREST))
 }
 
+/// The renderer's static light of a script light (`SCR_CREATE_LIGHT`):
+/// the colour channels and the intensity scaled from bytes, the radius
+/// already in tiles.  The flashing shape has no field in the static
+/// light (the blink times are carried, as for the GMP lights).
+fn map_light_of(light: &crate::scr::ScrLight) -> MapLight {
+    MapLight {
+        color: [
+            ((light.argb >> 16) & 0xFF) as f32 / 255.0,
+            ((light.argb >> 8) & 0xFF) as f32 / 255.0,
+            (light.argb & 0xFF) as f32 / 255.0,
+        ],
+        x: light.x,
+        y: light.y,
+        z: light.z,
+        radius: light.radius.max(0.0),
+        intensity: light.intensity as f32 / 255.0,
+        on_time: light.on_time,
+        off_time: light.off_time,
+        jitter: 0,
+    }
+}
+
 impl MapRenderer {
     pub fn new(
         sty_file: StyFile,
@@ -1206,6 +1228,26 @@ impl MapRenderer {
     /// base pointer index of the declaration.
     pub fn set_script_doors(&mut self, doors: &[crate::scr::ScrDoor]) {
         self.doors = doors.iter().map(crate::script::Door::declared).collect();
+    }
+
+    /// Place the lights the level script declares in its declaration pass
+    /// (`LIGHT_DEC` / `CREATE_LIGHT2`: `ScriptThread::CreateLight` in
+    /// `ExecOpCode_5061C0`): they join the static lights of the map, after
+    /// `set_lighting` has put the GMP lights in (the game calls this
+    /// after that).
+    pub fn set_script_lights(&mut self, lights: &[crate::scr::ScrLight]) {
+        for light in lights {
+            self.lights.push(map_light_of(light));
+        }
+        self.light_grid = LightGrid::new(&self.lights);
+    }
+
+    /// Spawn one script light at runtime (`LIGHT_DECSET2` /
+    /// `CREATE_LIGHT1` executed by a mission thread): the light joins the
+    /// static lights and the grid is rebuilt round it.
+    pub(super) fn spawn_script_light(&mut self, light: &crate::scr::ScrLight) {
+        self.lights.push(map_light_of(light));
+        self.light_grid = LightGrid::new(&self.lights);
     }
 
     /// Build the sprite of one script object (`SCRCMD_OBJ_DECSET` /

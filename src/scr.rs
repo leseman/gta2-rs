@@ -85,6 +85,16 @@ pub const SCRCMD_DOOR_DECLARE_D1: u16 = 378;
 pub const SCRCMD_DOOR_DECLARE_D2: u16 = 379;
 /// `SCRCMD_DOOR_DECLARE_D3` - a double door with an open target.
 pub const SCRCMD_DOOR_DECLARE_D3: u16 = 380;
+/// `SCRCMD_LIGHT_DEC` - a light declared in the level.
+pub const SCRCMD_LIGHT_DEC: u16 = 217;
+/// `SCRCMD_LIGHT_DECSET1` - a light placed in the level.
+pub const SCRCMD_LIGHT_DECSET1: u16 = 218;
+/// `SCRCMD_CREATE_LIGHT1` - a light created by a thread.
+pub const SCRCMD_CREATE_LIGHT1: u16 = 219;
+/// `SCRCMD_LIGHT_DECSET2` - a light created by a thread.
+pub const SCRCMD_LIGHT_DECSET2: u16 = 301;
+/// `SCRCMD_CREATE_LIGHT2` - a light declared in the level.
+pub const SCRCMD_CREATE_LIGHT2: u16 = 302;
 /// `SCRCMD_GIVE_CAR_ALARM` - the car of the command gets an alarm.
 ///
 /// `ScriptManager.hpp:347`: the opcode is 310.  The command names the car
@@ -648,6 +658,37 @@ impl<'a> ScrCommand<'a> {
         })
     }
 
+    /// The light this command declares or creates (`SCR_CREATE_LIGHT`,
+    /// `ScriptThread.hpp:697`): the position at 0x0C, the colour at 0x18,
+    /// the radius at 0x1C, the intensity at 0x20 and the blink timing and
+    /// shape at 0x21-0x23.  `LIGHT_DEC` (217) and `CREATE_LIGHT2` (302)
+    /// create their light in the declaration pass; `CREATE_LIGHT1` (219)
+    /// and `LIGHT_DECSET2` (301) create it when a thread runs them.
+    /// `LIGHT_DECSET1` (218) has no engine handler at all (the declaration
+    /// pass steps over it and the thread dispatch has no case for it), so
+    /// the engine never creates those lights - the data is parsed here,
+    /// but the rebuild does not place them.
+    pub fn light(&self) -> Option<ScrLight> {
+        match self.kind() {
+            SCRCMD_LIGHT_DEC | SCRCMD_LIGHT_DECSET1 | SCRCMD_CREATE_LIGHT1
+            | SCRCMD_LIGHT_DECSET2 | SCRCMD_CREATE_LIGHT2 => {}
+            _ => return None,
+        }
+        Some(ScrLight {
+            kind: self.kind(),
+            index: self.index,
+            x: self.fix16(0x0C)?,
+            y: self.fix16(0x10)?,
+            z: self.fix16(0x14)?,
+            argb: self.u32_at(0x18)?,
+            radius: self.fix16(0x1C)?,
+            intensity: *self.bytes.get(0x20)?,
+            on_time: *self.bytes.get(0x21)?,
+            off_time: *self.bytes.get(0x22)?,
+            shape: *self.bytes.get(0x23)?,
+        })
+    }
+
     /// The crusher this command places (`SCR_CRUSHER_BASIC`,
     /// `ScriptThread.hpp:438`): the position at 0x0C.
     pub fn crusher(&self) -> Option<ScrCrusher> {
@@ -957,6 +998,40 @@ pub struct ScrDoor {
     /// The open target: the script car or char index for the `one_car` /
     /// `one_char_on_foot` open types, the car model for `one_model`.
     pub open_target: u16,
+}
+
+/// A light the level script declares or creates (`SCR_CREATE_LIGHT`).
+///
+/// `ScriptThread::CreateLight` creates the engine's `Light` from the
+/// command: its position, its `0x00RRGGBB` colour, its radius in tiles and
+/// its intensity; a nonzero on-time arms the flashing
+/// (`SetFlashing(light, on, off, shape)`).  Which opcodes create the light
+/// immediately (the declaration pass) and which when a thread runs them
+/// is on [`ScrCommand::light`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrLight {
+    /// The opcode of the declaration (217, 218, 219, 301 or 302).
+    pub kind: u16,
+    /// The index of the base pointer the command sits at.  For the runtime
+    /// opcodes the pointer variable the engine stores the light in is the
+    /// `mLightIdx` operand at 0x08, which the VM reads itself.
+    pub index: usize,
+    /// The position of the light in tiles.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// The colour of the light (`0x00RRGGBB`).
+    pub argb: u32,
+    /// The radius of the light in tiles.
+    pub radius: f32,
+    /// The intensity of the light, 0..255.
+    pub intensity: u8,
+    /// The on and off times of the flashing; a zero on-time means the
+    /// light does not flash.
+    pub on_time: u8,
+    pub off_time: u8,
+    /// The shape of the flashing.
+    pub shape: u8,
 }
 
 /// A crusher the level script places (`SCR_CRUSHER_BASIC`).
@@ -1490,6 +1565,15 @@ impl<'a> ScrFile<'a> {
         self.commands()
             .iter()
             .filter_map(|command| command.door())
+            .collect()
+    }
+
+    /// The lights the script declares or creates (`LIGHT_DEC`,
+    /// `LIGHT_DECSET1`/`2`, `CREATE_LIGHT1`/`2`).
+    pub fn lights(&self) -> Vec<ScrLight> {
+        self.commands()
+            .iter()
+            .filter_map(|command| command.light())
             .collect()
     }
 
@@ -2438,6 +2522,43 @@ mod tests {
         assert!(!single.double, "an S1 is a single door");
     }
 
+    /// `SCRCMD_CREATE_LIGHT2` (302) carries `SCR_CREATE_LIGHT`: the
+    /// position, colour, radius, intensity and blink timing decode from
+    /// their offsets.
+    #[test]
+    fn a_create_light2_declares_a_light() {
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let mut bytes = vec![0u8; 0x24];
+        bytes[0x0C..0x10].copy_from_slice(&fix(10.5));
+        bytes[0x10..0x14].copy_from_slice(&fix(20.25));
+        bytes[0x14..0x18].copy_from_slice(&fix(3.0));
+        bytes[0x18..0x1C].copy_from_slice(&0x00FF8040u32.to_le_bytes()); // argb
+        bytes[0x1C..0x20].copy_from_slice(&fix(4.5)); // radius
+        bytes[0x20] = 200; // intensity
+        bytes[0x21] = 10; // on time
+        bytes[0x22] = 20; // off time
+        bytes[0x23] = 1; // shape
+        let command = ScrCommand {
+            index: 7,
+            offset: 0,
+            header: ScrHeader {
+                cmd_this: 7,
+                kind: SCRCMD_CREATE_LIGHT2,
+                cmd_next: 0,
+                return_value: 0,
+            },
+            bytes: &bytes,
+        };
+        let light = command.light().expect("a light");
+        assert_eq!(light.kind, SCRCMD_CREATE_LIGHT2);
+        assert_eq!(light.index, 7);
+        assert_eq!((light.x, light.y, light.z), (10.5, 20.25, 3.0));
+        assert_eq!(light.argb, 0x00FF8040);
+        assert_eq!(light.radius, 4.5);
+        assert_eq!(light.intensity, 200);
+        assert_eq!((light.on_time, light.off_time, light.shape), (10, 20, 1));
+    }
+
     /// The level scripts place the objects, the phones, the powerups and the
     /// secret tokens.
     #[test]
@@ -2482,6 +2603,31 @@ mod tests {
                 doors.iter().filter(|d| d.double).count(),
                 doubles,
                 "{name}: double doors"
+            );
+        }
+    }
+
+    /// The level scripts declare and create their lights: `LIGHT_DECSET1`
+    /// (218) and `LIGHT_DECSET2` (301) place most of them, and the engine
+    /// creates only the declaration-pass kinds (`LIGHT_DEC` /
+    /// `CREATE_LIGHT2`) while it reads the script - wil is the level with
+    /// two of those.
+    #[test]
+    fn the_level_scripts_declare_their_lights() {
+        // (script, all light commands, declaration-pass lights)
+        let cases = [("wil", 4usize, 2usize), ("ste", 32, 0), ("bil", 0, 0)];
+        for (name, total, declared) in cases {
+            let data = std::fs::read(base().join(format!("{name}.scr"))).unwrap();
+            let scr = ScrFile::parse(&data).unwrap();
+            let lights = scr.lights();
+            assert_eq!(lights.len(), total, "{name}: light commands");
+            assert_eq!(
+                lights
+                    .iter()
+                    .filter(|l| { l.kind == SCRCMD_LIGHT_DEC || l.kind == SCRCMD_CREATE_LIGHT2 })
+                    .count(),
+                declared,
+                "{name}: declaration-pass lights"
             );
         }
     }

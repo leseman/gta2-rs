@@ -547,6 +547,9 @@ impl MapRenderer {
                 EntityCommand::Explode { x, y, z } => {
                     self.spawn_explosion(x, y, z);
                 }
+                EntityCommand::CreateLight { light, .. } => {
+                    self.spawn_script_light(&light);
+                }
                 EntityCommand::Door { var, kind } => {
                     if let Some(door) = self.doors.iter_mut().find(|d| d.var == var) {
                         match kind {
