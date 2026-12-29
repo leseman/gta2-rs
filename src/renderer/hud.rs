@@ -116,14 +116,18 @@ fn parse_brief_runs(text: &str) -> Vec<BriefRun> {
             if !current.is_empty() {
                 runs.push(BriefRun {
                     text: current.clone(),
-                    color: if highlight { BRIEF_COLOR_HIGHLIGHT } else { color },
+                    color: if highlight {
+                        BRIEF_COLOR_HIGHLIGHT
+                    } else {
+                        color
+                    },
                 });
                 current.clear();
             }
 
             match chars.peek() {
-                Some(&'W') | Some(&'w') | Some(&'B') | Some(&'b')
-                | Some(&'C') | Some(&'c') | Some(&'G') | Some(&'g') => {
+                Some(&'W') | Some(&'w') | Some(&'B') | Some(&'b') | Some(&'C') | Some(&'c')
+                | Some(&'G') | Some(&'g') => {
                     color = brief_color_for(chars.next().unwrap().to_ascii_uppercase());
                 }
                 Some(&'#') => {
@@ -143,7 +147,11 @@ fn parse_brief_runs(text: &str) -> Vec<BriefRun> {
     if !current.is_empty() {
         runs.push(BriefRun {
             text: current,
-            color: if highlight { BRIEF_COLOR_HIGHLIGHT } else { color },
+            color: if highlight {
+                BRIEF_COLOR_HIGHLIGHT
+            } else {
+                color
+            },
         });
     }
 
@@ -297,7 +305,8 @@ impl MapRenderer {
         // (the default) shows a brief for BRIEF_TEXT_TICKS ticks.  Slower
         // speeds show it longer, faster speeds shorter.  Clamped so a brief
         // never flashes away instantly or stays forever.
-        let ticks = (BRIEF_TEXT_TICKS as u32 * 3 / self.text_speed).clamp(30, BRIEF_TEXT_TICKS as u32 * 2) as u8;
+        let ticks = (BRIEF_TEXT_TICKS as u32 * 3 / self.text_speed)
+            .clamp(30, BRIEF_TEXT_TICKS as u32 * 2) as u8;
         self.brief_timer = ticks;
         self.brief_gap_timer = BRIEF_GAP_TICKS;
     }

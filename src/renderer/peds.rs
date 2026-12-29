@@ -4416,7 +4416,7 @@ impl MapRenderer {
             }
             self.play_voice_line(5);
         }
-        
+
         // Process ped killed bonus event.
         if let Some(script_manager) = self.script_manager.as_mut() {
             script_manager.process_bonus_event(0); // 0 = ped_killed

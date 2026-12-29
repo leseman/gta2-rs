@@ -41,17 +41,31 @@ pub const SCRCMD_PLAYER_PED: u16 = 5;
 pub const SCRCMD_CHAR_DECSET_2D: u16 = 7;
 /// `SCRCMD_CHAR_DECSET_3D` - a character placed in the level.
 pub const SCRCMD_CHAR_DECSET_3D: u16 = 8;
+/// `SCRCMD_OBJ_DECSET_2D` - an object placed in the level.
+pub const SCRCMD_OBJ_DECSET_2D: u16 = 15;
 /// `SCRCMD_OBJ_DECSET_3D` - an object placed in the level.
 pub const SCRCMD_OBJ_DECSET_3D: u16 = 16;
+/// `SCRCMD_OBJ_DECSET_2D_INT` - an object with an extra integer.
+pub const SCRCMD_OBJ_DECSET_2D_INT: u16 = 17;
 /// `SCRCMD_OBJ_DECSET_3D_INT` - an object with an extra integer.
 pub const SCRCMD_OBJ_DECSET_3D_INT: u16 = 18;
+/// `SCRCMD_OBJ_DECSET_2D_STR` - an object with an extra string.
+pub const SCRCMD_OBJ_DECSET_2D_STR: u16 = 19;
 /// `SCRCMD_OBJ_DECSET_3D_STR` - an object with an extra string.
 pub const SCRCMD_OBJ_DECSET_3D_STR: u16 = 20;
 /// `SCRCMD_SET_AMBIENT` - the ambient light level.
 pub const SCRCMD_SET_AMBIENT: u16 = 226;
 /// `SCRCMD_SET_SHADING_LEV` - the face shading level.
 pub const SCRCMD_SET_SHADING_LEV: u16 = 373;
-/// `SCRCMD_PARKED_CAR_DECSET_3D` - a parked car placed in the level.
+/// `SCRCMD_CAR_DECSET_2D` - a car placed in the level.
+pub const SCRCMD_CAR_DECSET_2D: u16 = 10;
+/// `SCRCMD_CAR_DECSET_3D` - a car placed in the level.
+pub const SCRCMD_CAR_DECSET_3D: u16 = 11;
+/// `SCRCMD_CAR_DECSET_2D_STR` - a car with a string name.
+pub const SCRCMD_CAR_DECSET_2D_STR: u16 = 12;
+/// `SCRCMD_CAR_DECSET_3D_STR` - a car with a string name.
+pub const SCRCMD_CAR_DECSET_3D_STR: u16 = 13;
+/// `SCRCMD_PARKED_CAR_DECSET_2D` - a parked car placed in the level.
 pub const SCRCMD_PARKED_CAR_DECSET_2D: u16 = 425;
 /// `SCRCMD_PARKED_CAR_DECSET_3D` - a parked car placed in the level.
 pub const SCRCMD_PARKED_CAR_DECSET_3D: u16 = 426;
@@ -298,14 +312,20 @@ impl<'a> ScrCommand<'a> {
 
     /// The object this command places (`SCR_OBJ_DATA`).
     ///
-    /// `SCRCMD_OBJ_DECSET_3D` and its `INT`/`STR` variants all start with
-    /// the same data: the position (`Fix16`, 16.14 fixed point), the object
-    /// model, the rotation in degrees and the parameter (the shop type of a
-    /// shop, the item parameter of a pickup).  `ScriptThread::
-    /// SCRCMD_OBJ_DECSET_5038D0` reads them.
+    /// `SCRCMD_OBJ_DECSET_2D`/`3D` and their `INT`/`STR` variants all start
+    /// with the same data (`SCR_OBJ_DATA`): the position (`Fix16`, 16.14
+    /// fixed point), the object model, the rotation in degrees and the
+    /// parameter (the shop type of a shop, the item parameter of a pickup).
+    /// The engine reads them with `SCRCMD_OBJ_DECSET_2D_3D` (the plain
+    /// variants) and `SCRCMD_OBJ_DECSET` (the `INT`/`STR` variants).
     pub fn object(&self) -> Option<ScrObject> {
         match self.kind() {
-            SCRCMD_OBJ_DECSET_3D | SCRCMD_OBJ_DECSET_3D_INT | SCRCMD_OBJ_DECSET_3D_STR => {}
+            SCRCMD_OBJ_DECSET_2D
+            | SCRCMD_OBJ_DECSET_3D
+            | SCRCMD_OBJ_DECSET_2D_INT
+            | SCRCMD_OBJ_DECSET_3D_INT
+            | SCRCMD_OBJ_DECSET_2D_STR
+            | SCRCMD_OBJ_DECSET_3D_STR => {}
             _ => return None,
         }
         Some(ScrObject {
@@ -321,10 +341,12 @@ impl<'a> ScrCommand<'a> {
 
     /// The parked car this command places (`SCR_CAR_DATA_DEC`).
     ///
-    /// `SCRCMD_PARKED_CAR_DECSET_3D` and its `2D`/`STR` variants all start
-    /// with the same data: the position (`Fix16`, 16.14 fixed point), the
-    /// car model, the rotation in degrees and the remap palette.
-    /// `ScriptThread::SCRCMD_PARKED_CAR_DECSET_503F80` reads them.
+    /// `SCRCMD_CAR_DECSET_2D`/`3D`, their `STR` variants and the
+    /// `SCRCMD_PARKED_CAR_DECSET_*` family all start with the same data
+    /// (`SCR_CAR_DATA_DEC`): the position (`Fix16`, 16.14 fixed point), the
+    /// car model, the rotation in degrees and the remap palette.  The
+    /// engine reads the two families with `SCRCMD_CAR_DECSET` and
+    /// `SCRCMD_PARKED_CAR_DECSET_503F80`.
     ///
     /// The rotation field holds degrees: the engine turns it into an `Ang16`
     /// with `rotation.ConvertAndMultiply(&kDegreesToAng16_6F8044, &rot)`,
@@ -332,7 +354,11 @@ impl<'a> ScrCommand<'a> {
     /// degree.
     pub fn car(&self) -> Option<ScrCar> {
         match self.kind() {
-            SCRCMD_PARKED_CAR_DECSET_2D
+            SCRCMD_CAR_DECSET_2D
+            | SCRCMD_CAR_DECSET_3D
+            | SCRCMD_CAR_DECSET_2D_STR
+            | SCRCMD_CAR_DECSET_3D_STR
+            | SCRCMD_PARKED_CAR_DECSET_2D
             | SCRCMD_PARKED_CAR_DECSET_3D
             | SCRCMD_PARKED_CAR_DECSET_2D_STR
             | SCRCMD_PARKED_CAR_DECSET_3D_STR => {}
@@ -2175,12 +2201,76 @@ mod tests {
         assert_eq!(car.trailer_id, 3);
     }
 
+    /// `SCRCMD_OBJ_DECSET_2D` (15) carries the same `SCR_OBJ_DATA` as the
+    /// 3D variants: the position, the model, the rotation and the parameter
+    /// are read from the same offsets (the engine shares the handler).
+    #[test]
+    fn an_obj_decset_2d_places_an_object() {
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let mut bytes = vec![0u8; 0x20];
+        bytes[0x0C..0x10].copy_from_slice(&fix(10.5));
+        bytes[0x10..0x14].copy_from_slice(&fix(20.25));
+        bytes[0x14..0x18].copy_from_slice(&fix(3.0));
+        bytes[0x18..0x1A].copy_from_slice(&42u16.to_le_bytes()); // object model
+        bytes[0x1A..0x1C].copy_from_slice(&90u16.to_le_bytes()); // rotation
+        bytes[0x1C] = 7; // parameter
+        let command = ScrCommand {
+            index: 0,
+            offset: 0,
+            header: ScrHeader {
+                cmd_this: 0,
+                kind: SCRCMD_OBJ_DECSET_2D,
+                cmd_next: 0,
+                return_value: 0,
+            },
+            bytes: &bytes,
+        };
+        let object = command.object().expect("an object");
+        assert_eq!(object.model, 42);
+        assert_eq!((object.x, object.y, object.z), (10.5, 20.25, 3.0));
+        assert_eq!(object.rotation_deg, 90.0);
+        assert_eq!(object.param, 7);
+    }
+
+    /// `SCRCMD_CAR_DECSET_2D` (10) carries the same `SCR_CAR_DATA_DEC` as
+    /// the parked-car family: the model, remap, rotation and trailer id
+    /// are read from the same offsets (the engine shares the handler).
+    #[test]
+    fn a_car_decset_2d_places_a_car() {
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let mut bytes = vec![0u8; 0x20];
+        bytes[0x0C..0x10].copy_from_slice(&fix(1.5));
+        bytes[0x10..0x14].copy_from_slice(&fix(2.5));
+        bytes[0x14..0x18].copy_from_slice(&fix(0.0));
+        bytes[0x18..0x1A].copy_from_slice(&180u16.to_le_bytes()); // rotation
+        bytes[0x1A] = 5; // remap
+        bytes[0x1C..0x1E].copy_from_slice(&37i16.to_le_bytes()); // car model
+        bytes[0x1E..0x20].copy_from_slice(&(-1i16).to_le_bytes()); // trailer id
+        let command = ScrCommand {
+            index: 0,
+            offset: 0,
+            header: ScrHeader {
+                cmd_this: 0,
+                kind: SCRCMD_CAR_DECSET_2D,
+                cmd_next: 0,
+                return_value: 0,
+            },
+            bytes: &bytes,
+        };
+        let car = command.car().expect("a car");
+        assert_eq!(car.model, 37);
+        assert_eq!((car.x, car.y, car.z), (1.5, 2.5, 0.0));
+        assert_eq!(car.rotation_deg, 180.0);
+        assert_eq!(car.remap, 5);
+        assert_eq!(car.trailer_id, -1);
+    }
+
     /// The level scripts place the objects, the phones, the powerups and the
     /// secret tokens.
     #[test]
     fn the_level_scripts_place_their_objects() {
         // (script, objects, health powerups, secret tokens)
-        let cases = [("wil", 273usize, 2usize, 49usize), ("ste", 129, 1, 5)];
+        let cases = [("wil", 273usize, 2usize, 49usize), ("ste", 188, 1, 50)];
         for (name, objects, health, tokens) in cases {
             let data = std::fs::read(base().join(format!("{name}.scr")))
                 .unwrap_or_else(|e| panic!("{name}.scr: {e}"));

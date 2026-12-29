@@ -1343,7 +1343,7 @@ impl MapRenderer {
             }
         }
         self.spawn_explosion(x, y, z);
-        
+
         // Process car destroyed bonus event.
         if let Some(script_manager) = self.script_manager.as_mut() {
             script_manager.process_bonus_event(1); // 1 = car_destroyed
