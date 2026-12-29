@@ -71,13 +71,12 @@ pub(super) const BRIEF_TEXT_TICKS: u8 = 150;
 /// follow each other immediately.
 pub(super) const BRIEF_GAP_TICKS: u8 = 30;
 
-/// The colors used by `#` codes in brief text (`#W` white, `#B` blue,
-/// `#C` cyan, `#G` green), and the light-blue highlight color toggled by a
-/// lone `#`.
+/// The brief's plain color (white) and its light-blue highlight color,
+/// toggled by each `#` in the text.  The `#W`/`#B`/`#C`/`#G` letter codes
+/// are the credits roll's (`game/credits.rs`); in mission briefs the
+/// engine's `DrawString` treats `#` only as a palette swap and never
+/// consumes the character after it (`Draw.cpp:416`).
 pub(super) const BRIEF_COLOR_WHITE: egui::Color32 = egui::Color32::WHITE;
-pub(super) const BRIEF_COLOR_BLUE: egui::Color32 = egui::Color32::from_rgb(0, 150, 255);
-pub(super) const BRIEF_COLOR_CYAN: egui::Color32 = egui::Color32::from_rgb(0, 255, 255);
-pub(super) const BRIEF_COLOR_GREEN: egui::Color32 = egui::Color32::from_rgb(0, 255, 0);
 pub(super) const BRIEF_COLOR_HIGHLIGHT: egui::Color32 = egui::Color32::from_rgb(135, 206, 250);
 
 /// One segment of brief text with a single color.
@@ -87,58 +86,30 @@ struct BriefRun {
     color: egui::Color32,
 }
 
-/// The color a `#` code switches to (`#W` white, `#B` blue, `#C` cyan,
-/// `#G` green).
-fn brief_color_for(code: char) -> egui::Color32 {
-    match code {
-        'W' => BRIEF_COLOR_WHITE,
-        'B' => BRIEF_COLOR_BLUE,
-        'C' => BRIEF_COLOR_CYAN,
-        'G' => BRIEF_COLOR_GREEN,
-        _ => BRIEF_COLOR_WHITE,
-    }
-}
-
-/// Parse brief text into colored runs, handling `#W`/`#B`/`#C`/`#G` color
-/// codes and lone `#` highlight toggles.  A `#` followed by W/B/C/G sets
-/// the color; a lone `#` toggles the light-blue highlight on/off.  Any
-/// other `#` is passed through literally.
+/// Parse brief text into colored runs.  Each `#` toggles the light-blue
+/// highlight on or off and is not drawn itself; the character after it is
+/// ordinary text (`#colour#` is a highlighted "colour", the engine's
+/// reading in `DrawString`).
 fn parse_brief_runs(text: &str) -> Vec<BriefRun> {
     let mut runs: Vec<BriefRun> = Vec::new();
-    let mut color = BRIEF_COLOR_WHITE;
     let mut highlight = false;
     let mut current = String::new();
-    let mut chars = text.chars().peekable();
 
-    while let Some(ch) = chars.next() {
+    for ch in text.chars() {
         if ch == '#' {
-            // Flush the current run before the code takes effect.
+            // Flush the current run before the toggle takes effect.
             if !current.is_empty() {
                 runs.push(BriefRun {
                     text: current.clone(),
                     color: if highlight {
                         BRIEF_COLOR_HIGHLIGHT
                     } else {
-                        color
+                        BRIEF_COLOR_WHITE
                     },
                 });
                 current.clear();
             }
-
-            match chars.peek() {
-                Some(&'W') | Some(&'w') | Some(&'B') | Some(&'b') | Some(&'C') | Some(&'c')
-                | Some(&'G') | Some(&'g') => {
-                    color = brief_color_for(chars.next().unwrap().to_ascii_uppercase());
-                }
-                Some(&'#') => {
-                    highlight = !highlight;
-                    chars.next();
-                }
-                _ => {
-                    // Unknown code: consume the # but don't add it to text.
-                    // The letter after # will be processed in the next iteration.
-                }
-            }
+            highlight = !highlight;
         } else {
             current.push(ch);
         }
@@ -150,7 +121,7 @@ fn parse_brief_runs(text: &str) -> Vec<BriefRun> {
             color: if highlight {
                 BRIEF_COLOR_HIGHLIGHT
             } else {
-                color
+                BRIEF_COLOR_WHITE
             },
         });
     }
@@ -381,9 +352,9 @@ impl MapRenderer {
         // `Hud.cpp:2355`: the text at x = 64, its lines above the bottom
         // edge of the 640x480 frame - `480 - line_spacing * num_lines`).
         //
-        // The text is wrapped to fit the screen width, and `#W`/`#B`/`#C`/
-        // `#G`/`#` color codes are honoured.  A leading `D` mission-type
-        // code is stripped from each line.
+        // The text is wrapped to fit the screen width, and each `#`
+        // toggles the light-blue highlight (`DrawString`'s palette swap).
+        // A leading `D` mission-type code is stripped from each line.
         if self.brief_timer > 0 && !self.brief_text.is_empty() {
             let clean = strip_mission_codes(&self.brief_text);
             let runs = parse_brief_runs(&clean);
@@ -704,5 +675,50 @@ impl MapRenderer {
             1.0,
             colour,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(runs: &[BriefRun]) -> Vec<(&str, egui::Color32)> {
+        runs.iter().map(|r| (r.text.as_str(), r.color)).collect()
+    }
+
+    /// A `#` toggles the light-blue highlight; the character after it is
+    /// ordinary text (the engine's `DrawString` palette swap), so
+    /// `#colour#` is one highlighted word, `c` included.
+    #[test]
+    fn hash_toggles_the_highlight_without_eating_a_letter() {
+        let runs = parse_brief_runs("get the #colour# car");
+        assert_eq!(
+            texts(&runs),
+            vec![
+                ("get the ", BRIEF_COLOR_WHITE),
+                ("colour", BRIEF_COLOR_HIGHLIGHT),
+                (" car", BRIEF_COLOR_WHITE),
+            ]
+        );
+        // Two toggles in a row cancel out, and a trailing `#` draws nothing.
+        let runs = parse_brief_runs("##plain#");
+        assert_eq!(texts(&runs), vec![("plain", BRIEF_COLOR_WHITE)],);
+    }
+
+    /// Plain text is one white run; an unclosed highlight runs to the end.
+    #[test]
+    fn plain_and_unclosed_brief_text() {
+        assert_eq!(
+            texts(&parse_brief_runs("steal the car")),
+            vec![("steal the car", BRIEF_COLOR_WHITE)]
+        );
+        assert_eq!(
+            texts(&parse_brief_runs("now #drive")),
+            vec![
+                ("now ", BRIEF_COLOR_WHITE),
+                ("drive", BRIEF_COLOR_HIGHLIGHT),
+            ]
+        );
+        assert!(parse_brief_runs("").is_empty());
     }
 }
