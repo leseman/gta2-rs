@@ -1199,6 +1199,15 @@ impl MapRenderer {
         }
     }
 
+    /// Place the doors the level script declares (`DOOR_DECLARE_D1_S1` /
+    /// `D2_S2`): the engine registers one door of its door pool per
+    /// declaration, closed and automatic.  The door commands
+    /// (`SET_DOOR_MANUAL`, `OPEN_DOOR`, ...) then operate on them by the
+    /// base pointer index of the declaration.
+    pub fn set_script_doors(&mut self, doors: &[crate::scr::ScrDoor]) {
+        self.doors = doors.iter().map(crate::script::Door::declared).collect();
+    }
+
     /// Build the sprite of one script object (`SCRCMD_OBJ_DECSET` /
     /// `SCRCMD_CREATE_OBJ`): its decoded frames and its height (255 snaps
     /// to the ground).  `None` when the model has no picture.

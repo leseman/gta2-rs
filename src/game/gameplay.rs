@@ -198,6 +198,12 @@ pub(super) fn load_map(
         .and_then(ScrFile::parse)
         .map(|scr| scr.chars())
         .unwrap_or_default();
+    // The doors the level declares (`DOOR_DECLARE_D1_S1` / `D2_S2`).
+    let script_doors: Vec<crate::scr::ScrDoor> = scr_data
+        .as_deref()
+        .and_then(ScrFile::parse)
+        .map(|scr| scr.doors())
+        .unwrap_or_default();
     // The sound objects the level places (`SOUND` / `CREATE_SOUND`): the
     // engine turns them into objects that play their sound for as long as the
     // level (`sound_obj::ProcessEffectOnlyObject_41E850`).
@@ -389,6 +395,7 @@ pub(super) fn load_map(
     renderer.set_map_objects(&gmp_map.map_objects);
     renderer.set_script_objects(&script_objects, &gmp_map);
     renderer.set_script_chars(&script_chars, &gmp_map);
+    renderer.set_script_doors(&script_doors);
     // The cranes of the level, their conveyor belts, the generators and the
     // power-ups (`CranePool::NewCrane` and the generator declarations of
     // `ScriptThread::ExecOpCode_5061C0`).

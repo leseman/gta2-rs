@@ -73,6 +73,18 @@ pub const SCRCMD_PARKED_CAR_DECSET_3D: u16 = 426;
 pub const SCRCMD_PARKED_CAR_DECSET_2D_STR: u16 = 427;
 /// `SCRCMD_PARKED_CAR_DECSET_3D_STR` - a parked car with a string name.
 pub const SCRCMD_PARKED_CAR_DECSET_3D_STR: u16 = 428;
+/// `SCRCMD_DOOR_DECLARE_S1` - a single door placed in the level.
+pub const SCRCMD_DOOR_DECLARE_S1: u16 = 375;
+/// `SCRCMD_DOOR_DECLARE_S2` - a single door with an open target.
+pub const SCRCMD_DOOR_DECLARE_S2: u16 = 376;
+/// `SCRCMD_DOOR_DECLARE_S3` - a single door with an open target.
+pub const SCRCMD_DOOR_DECLARE_S3: u16 = 377;
+/// `SCRCMD_DOOR_DECLARE_D1` - a double door placed in the level.
+pub const SCRCMD_DOOR_DECLARE_D1: u16 = 378;
+/// `SCRCMD_DOOR_DECLARE_D2` - a double door with an open target.
+pub const SCRCMD_DOOR_DECLARE_D2: u16 = 379;
+/// `SCRCMD_DOOR_DECLARE_D3` - a double door with an open target.
+pub const SCRCMD_DOOR_DECLARE_D3: u16 = 380;
 /// `SCRCMD_GIVE_CAR_ALARM` - the car of the command gets an alarm.
 ///
 /// `ScriptManager.hpp:347`: the opcode is 310.  The command names the car
@@ -594,6 +606,48 @@ impl<'a> ScrCommand<'a> {
         })
     }
 
+    /// The door this command declares (`SCR_DOOR_DATA_DEC`,
+    /// `ScriptThread.hpp:459`): the block position at 0x0C, the face at
+    /// 0x0F, the graphics id at 0x10, the open and close types at 0x11 and
+    /// 0x12, the close delay at 0x13, the trigger rectangle at 0x14, the
+    /// flip and reversed flags at 0x28 and 0x29 and the open target at
+    /// 0x2A.  The `S` opcodes declare a single door, the `D` opcodes a
+    /// double door (`ScriptThread::SCRCMD_DOOR_DECLARE_D1_S1` /
+    /// `SCRCMD_DOOR_DECLARE_D2_S2` register them in the door pool).
+    pub fn door(&self) -> Option<ScrDoor> {
+        match self.kind() {
+            SCRCMD_DOOR_DECLARE_S1
+            | SCRCMD_DOOR_DECLARE_S2
+            | SCRCMD_DOOR_DECLARE_S3
+            | SCRCMD_DOOR_DECLARE_D1
+            | SCRCMD_DOOR_DECLARE_D2
+            | SCRCMD_DOOR_DECLARE_D3 => {}
+            _ => return None,
+        }
+        let kind = self.kind();
+        Some(ScrDoor {
+            kind,
+            index: self.index,
+            double: kind >= SCRCMD_DOOR_DECLARE_D1,
+            x: *self.bytes.get(0x0C)?,
+            y: *self.bytes.get(0x0D)?,
+            z: *self.bytes.get(0x0E)?,
+            face: *self.bytes.get(0x0F)?,
+            gr_id: *self.bytes.get(0x10)?,
+            open_type: *self.bytes.get(0x11)?,
+            close_type: *self.bytes.get(0x12)?,
+            close_delay: *self.bytes.get(0x13)?,
+            check_x: self.fix16(0x14)?,
+            check_y: self.fix16(0x18)?,
+            check_z: self.fix16(0x1C)?,
+            check_w: self.fix16(0x20)?,
+            check_h: self.fix16(0x24)?,
+            flip: *self.bytes.get(0x28)?,
+            reversed: *self.bytes.get(0x29)?,
+            open_target: self.u16_at(0x2A)?,
+        })
+    }
+
     /// The crusher this command places (`SCR_CRUSHER_BASIC`,
     /// `ScriptThread.hpp:438`): the position at 0x0C.
     pub fn crusher(&self) -> Option<ScrCrusher> {
@@ -852,6 +906,57 @@ pub struct ScrCraneTarget {
     pub rotation_deg: f32,
     /// Whether this is the second target (`mHomeCranetype` 1).
     pub second: bool,
+}
+
+/// A door the level script declares (`SCR_DOOR_DATA_DEC`).
+///
+/// `ScriptThread::SCRCMD_DOOR_DECLARE_D1_S1` / `SCRCMD_DOOR_DECLARE_D2_S2`
+/// register one door of the door pool per declaration (`mDoor` at 0x08 is
+/// filled by the engine), at the block position of the command, with the
+/// open and close rules of the command.  The script commands
+/// (`OPEN_DOOR`, `SET_DOOR_MANUAL`, ...) address the door by the base
+/// pointer index of its declaration.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrDoor {
+    /// The opcode of the declaration (375-380).
+    pub kind: u16,
+    /// The index of the base pointer the declaration sits at: the variable
+    /// the door commands name.
+    pub index: usize,
+    /// Whether the declaration is a double door (the `D` opcodes).
+    pub double: bool,
+    /// The tile the door stands in.
+    pub x: u8,
+    pub y: u8,
+    pub z: u8,
+    /// The face of the door.
+    pub face: u8,
+    /// The graphics id: the index of the door animation info
+    /// (`SET_DOOR_INFO` registers it).
+    pub gr_id: u8,
+    /// `SCR_DOOR_OPENTYPES`: 0 any player, 1 any car, 2 one car, 3 one
+    /// model, 4 one char on foot, 5 none, 6 any player or one car.
+    pub open_type: u8,
+    /// `SCR_DOOR_CLOSETYPES`: 0 never, 1 after the close delay, 2 when the
+    /// doorway is clear, 3 when the open rule fails.
+    pub close_type: u8,
+    /// The close delay in ticks when the close type uses one.
+    pub close_delay: u8,
+    /// The trigger rectangle round the door, in tiles: where a car or a
+    /// ped can open it.  A zero width and height means the engine does not
+    /// check a rectangle (`RegisterSingleDoorNoCheck`).
+    pub check_x: f32,
+    pub check_y: f32,
+    pub check_z: f32,
+    pub check_w: f32,
+    pub check_h: f32,
+    /// Whether the door is flipped.
+    pub flip: u8,
+    /// Whether the door is reversed.
+    pub reversed: u8,
+    /// The open target: the script car or char index for the `one_car` /
+    /// `one_char_on_foot` open types, the car model for `one_model`.
+    pub open_target: u16,
 }
 
 /// A crusher the level script places (`SCR_CRUSHER_BASIC`).
@@ -1377,6 +1482,14 @@ impl<'a> ScrFile<'a> {
         self.commands()
             .iter()
             .filter_map(|command| command.crusher())
+            .collect()
+    }
+
+    /// The doors the script declares (`DOOR_DECLARE_D1_S1` / `D2_S2`).
+    pub fn doors(&self) -> Vec<ScrDoor> {
+        self.commands()
+            .iter()
+            .filter_map(|command| command.door())
             .collect()
     }
 
@@ -2265,6 +2378,66 @@ mod tests {
         assert_eq!(car.trailer_id, -1);
     }
 
+    /// `SCRCMD_DOOR_DECLARE_D1` (378) carries `SCR_DOOR_DATA_DEC`: the block
+    /// position, face, graphics id, open/close rules, trigger rectangle,
+    /// flip flags and open target decode from their offsets; the `D`
+    /// opcodes are double doors, the `S` opcodes single ones.
+    #[test]
+    fn a_door_declare_places_a_door() {
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let mut bytes = vec![0u8; 0x2C];
+        bytes[0x0C] = 100; // block x
+        bytes[0x0D] = 120; // block y
+        bytes[0x0E] = 2; // block z
+        bytes[0x0F] = 1; // face
+        bytes[0x10] = 3; // graphics id
+        bytes[0x11] = 2; // open type: one car
+        bytes[0x12] = 1; // close type: time delay
+        bytes[0x13] = 50; // close delay
+        bytes[0x14..0x18].copy_from_slice(&fix(99.5)); // check x
+        bytes[0x18..0x1C].copy_from_slice(&fix(119.5)); // check y
+        bytes[0x1C..0x20].copy_from_slice(&fix(2.0)); // check z
+        bytes[0x20..0x24].copy_from_slice(&fix(2.0)); // check width
+        bytes[0x24..0x28].copy_from_slice(&fix(1.0)); // check height
+        bytes[0x28] = 1; // flip
+        bytes[0x2A..0x2C].copy_from_slice(&77u16.to_le_bytes()); // open target
+        let command = |kind: u16| ScrCommand {
+            index: 9,
+            offset: 0,
+            header: ScrHeader {
+                cmd_this: 9,
+                kind,
+                cmd_next: 0,
+                return_value: 0,
+            },
+            bytes: &bytes,
+        };
+        let door = command(SCRCMD_DOOR_DECLARE_D1).door().expect("a door");
+        assert_eq!(door.index, 9);
+        assert!(door.double, "a D1 is a double door");
+        assert_eq!((door.x, door.y, door.z), (100, 120, 2));
+        assert_eq!(door.face, 1);
+        assert_eq!(door.gr_id, 3);
+        assert_eq!(door.open_type, 2);
+        assert_eq!(door.close_type, 1);
+        assert_eq!(door.close_delay, 50);
+        assert_eq!(
+            (
+                door.check_x,
+                door.check_y,
+                door.check_z,
+                door.check_w,
+                door.check_h
+            ),
+            (99.5, 119.5, 2.0, 2.0, 1.0)
+        );
+        assert_eq!(door.flip, 1);
+        assert_eq!(door.reversed, 0);
+        assert_eq!(door.open_target, 77);
+        let single = command(SCRCMD_DOOR_DECLARE_S1).door().expect("a door");
+        assert!(!single.double, "an S1 is a single door");
+    }
+
     /// The level scripts place the objects, the phones, the powerups and the
     /// secret tokens.
     #[test]
@@ -2286,6 +2459,29 @@ mod tests {
                 placed.iter().filter(|o| o.model == 266).count(),
                 tokens,
                 "{name}: secret tokens"
+            );
+        }
+    }
+
+    /// The level scripts declare their doors (`DOOR_DECLARE_S1` /
+    /// `DOOR_DECLARE_D1`): the engine registers one door per declaration.
+    #[test]
+    fn the_level_scripts_declare_their_doors() {
+        // (script, single doors, double doors)
+        let cases = [("wil", 4usize, 16usize), ("ste", 0, 8), ("bil", 0, 21)];
+        for (name, singles, doubles) in cases {
+            let data = std::fs::read(base().join(format!("{name}.scr"))).unwrap();
+            let scr = ScrFile::parse(&data).unwrap();
+            let doors = scr.doors();
+            assert_eq!(
+                doors.iter().filter(|d| !d.double).count(),
+                singles,
+                "{name}: single doors"
+            );
+            assert_eq!(
+                doors.iter().filter(|d| d.double).count(),
+                doubles,
+                "{name}: double doors"
             );
         }
     }

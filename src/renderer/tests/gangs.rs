@@ -1408,3 +1408,48 @@ fn door_commands_apply_to_doors() {
     }]);
     assert!(!renderer.doors[0].manual, "the door is automatic again");
 }
+
+/// The doors the level script declares (`DOOR_DECLARE_*`) are placed by
+/// the renderer, closed and automatic, named by their declaration index -
+/// the variable the door commands address.
+#[test]
+fn script_doors_are_placed() {
+    use crate::scr::ScrDoor;
+    use crate::script::DoorKind;
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_script_doors(&[ScrDoor {
+        kind: crate::scr::SCRCMD_DOOR_DECLARE_D1,
+        index: 42,
+        double: true,
+        x: 100,
+        y: 120,
+        z: 2,
+        face: 1,
+        gr_id: 3,
+        open_type: 0,
+        close_type: 1,
+        close_delay: 50,
+        check_x: 99.5,
+        check_y: 119.5,
+        check_z: 2.0,
+        check_w: 2.0,
+        check_h: 1.0,
+        flip: 0,
+        reversed: 0,
+        open_target: 0,
+    }]);
+    assert_eq!(renderer.doors.len(), 1);
+    let door = &renderer.doors[0];
+    assert_eq!(door.var, 42, "the door is named by its declaration index");
+    assert!(door.double, "a D1 is a double door");
+    assert_eq!((door.x, door.y, door.z), (100, 120, 2));
+    assert!(!door.open, "the door starts closed");
+    assert!(!door.manual, "the door starts automatic");
+
+    // The door commands of the scripts find it by that variable.
+    renderer.apply_entity_commands(vec![crate::script::EntityCommand::Door {
+        var: 42,
+        kind: DoorKind::Open,
+    }]);
+    assert!(renderer.doors[0].open, "OPEN_DOOR opens the placed door");
+}

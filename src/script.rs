@@ -781,26 +781,75 @@ pub enum DoorKind {
     Update,
 }
 
-/// A script door tracked by the renderer: its open/closed and auto/manual
-/// state, named by its variable.  A door starts closed and automatic
-/// (`door_state::closed_1`, `mbAuto = true`) like the engine.
+/// A script door tracked by the renderer: its declaration (from
+/// `DOOR_DECLARE_*`, synced at level load) and its open/closed and
+/// auto/manual state, named by its variable.  A door starts closed and
+/// automatic (`door_state::closed_1`, `mbAuto = true`) like the engine.
+/// The door's tile animation (the open/close graphics) is not drawn yet -
+/// the state tracking the door commands drive is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Door {
-    /// The variable naming the door.
+    /// The variable naming the door (the base pointer index of its
+    /// declaration).
     pub var: u16,
     /// Whether the door is currently open.
     pub open: bool,
     /// Whether the door is manual (only opens when scripted) or automatic.
     pub manual: bool,
+    /// Whether the declaration is a double door (the `D` opcodes).
+    pub double: bool,
+    /// The tile the door stands in.
+    pub x: u8,
+    pub y: u8,
+    pub z: u8,
+    /// The face of the door.
+    pub face: u8,
+    /// The graphics id of the door.
+    pub gr_id: u8,
+    /// `SCR_DOOR_OPENTYPES` of the declaration.
+    pub open_type: u8,
+    /// `SCR_DOOR_CLOSETYPES` of the declaration.
+    pub close_type: u8,
+    /// The open target of the declaration (a script car/char index, or a
+    /// car model for the `one_model` open type).
+    pub open_target: u16,
 }
 
 impl Door {
-    /// A new door: closed and automatic.
+    /// A new door: closed and automatic, without declaration data.
     pub fn new(var: u16) -> Self {
         Self {
             var,
             open: false,
             manual: false,
+            double: false,
+            x: 0,
+            y: 0,
+            z: 0,
+            face: 0,
+            gr_id: 0,
+            open_type: 0,
+            close_type: 0,
+            open_target: 0,
+        }
+    }
+
+    /// The door of a declaration (`ScrDoor`), closed and automatic like
+    /// the engine's freshly registered door.
+    pub fn declared(door: &crate::scr::ScrDoor) -> Self {
+        Self {
+            var: door.index as u16,
+            open: false,
+            manual: false,
+            double: door.double,
+            x: door.x,
+            y: door.y,
+            z: door.z,
+            face: door.face,
+            gr_id: door.gr_id,
+            open_type: door.open_type,
+            close_type: door.close_type,
+            open_target: door.open_target,
         }
     }
 }
