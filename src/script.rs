@@ -232,6 +232,12 @@ const DISABLE_CRANE: u16 = 249;
 const CREATE_SOUND: u16 = 328;
 /// `SCRCMD_SET_FAV_CAR` - the car model a gang member favours.
 const SET_FAV_CAR: u16 = 408;
+/// `SCRCMD_SET_AMBIENT` - the ambient light level of the level.
+const SET_AMBIENT: u16 = 226;
+/// `SCRCMD_MAKE_MUGGERS` - half of the spawned peds become muggers.
+const MAKE_MUGGERS: u16 = 365;
+/// `SCRCMD_CHANGE_POLICE` - the maximum wanted stars the police answer to.
+const CHANGE_POLICE: u16 = 418;
 /// `SCRCMD_DELETE_ITEM` - the entity at the variable is deallocated.
 const DELETE_ITEM: u16 = 140;
 /// `SCRCMD_GIVE_WEAPON1` - give a weapon (full ammo) to a char or car.
@@ -997,6 +1003,16 @@ pub enum EntityCommand {
     /// `crane_bp` is bound to the script variable `car_var` (the engine
     /// leaves the car on the hook).
     GetCarFromCrane { crane_bp: usize, car_var: u16 },
+    /// `SET_AMBIENT` (226): the ambient light level of the level (0..1).
+    /// The engine fades over `mTime` ticks; the rebuild sets it at once
+    /// (documented simplification).
+    SetAmbient { level: f32 },
+    /// `MAKE_MUGGERS` (365): half of the spawned peds become muggers
+    /// (`PedManager::mMakeAllMuggers`).
+    MakeMuggers { on: bool },
+    /// `CHANGE_POLICE` (418): the maximum wanted stars the police answer
+    /// to (`Police::mMaxWantedStars`).
+    ChangePolice { max_stars: u8 },
 }
 
 /// How a script door behaves (`door_open_type` / `door_close_type`).
@@ -2314,6 +2330,9 @@ impl ScriptManager {
             ENABLE_CRANE | DISABLE_CRANE => self.op_crane_switch(t, off, hdr.kind == ENABLE_CRANE),
             CREATE_SOUND => self.op_create_sound(t, off),
             SET_FAV_CAR => self.op_set_fav_car(t, off),
+            SET_AMBIENT => self.op_set_ambient(t, off),
+            MAKE_MUGGERS => self.op_make_muggers(t, off),
+            CHANGE_POLICE => self.op_change_police(t, off),
             DELETE_ITEM => self.op_delete_item(t, off),
             GIVE_WEAPON1 | GIVE_WEAPON2 => self.op_give_weapon(t, off),
             CAR_IN_AREA => self.op_car_in_area(t, off),
@@ -3762,6 +3781,38 @@ impl ScriptManager {
         let model = self.u16_at(off, 0xC).unwrap_or(0);
         self.pending_char_commands
             .push(CharCommand::SetFavCar { var, model });
+        self.next(t);
+    }
+
+    /// `Handle_SET_AMBIENT` (`ScriptThread.cpp:7179`,
+    /// `MapRenderer::SetAmbientLevel`): the ambient light level of the
+    /// level (`mLevel`, Fix16 at 0x8, 0..1).  The engine fades over
+    /// `mTime` ticks (0xC); the rebuild sets it at once (documented
+    /// simplification).
+    fn op_set_ambient(&mut self, t: usize, off: usize) {
+        let level = self.fix16_at(off, 0x8).unwrap_or(0.0).clamp(0.0, 1.0);
+        self.pending_entity_commands
+            .push(EntityCommand::SetAmbient { level });
+        self.next(t);
+    }
+
+    /// `Handle_MAKE_MUGGERS` (`ScriptThread.cpp:6313-6323`): half of the
+    /// spawned peds become muggers (`PedManager::mMakeAllMuggers`) while
+    /// `mStatus` (0xA) is 1.
+    fn op_make_muggers(&mut self, t: usize, off: usize) {
+        let on = self.u8_at(off, 0xA).unwrap_or(0) == 1;
+        self.pending_entity_commands
+            .push(EntityCommand::MakeMuggers { on });
+        self.next(t);
+    }
+
+    /// `Handle_CHANGE_POLICE` (`ScriptThread.cpp:6503`,
+    /// `Handle_DECLARE_POLICE`): the maximum wanted stars the police
+    /// answer to (`Police::mMaxWantedStars`, `mWantedLevel` at 0xA).
+    fn op_change_police(&mut self, t: usize, off: usize) {
+        let max_stars = self.u16_at(off, 0xA).unwrap_or(6) as u8;
+        self.pending_entity_commands
+            .push(EntityCommand::ChangePolice { max_stars });
         self.next(t);
     }
 
@@ -6966,6 +7017,63 @@ mod tests {
         assert_eq!(
             vm.take_char_commands(),
             vec![CharCommand::SetFavCar { var: 60, model: 37 }]
+        );
+    }
+
+    /// `SET_AMBIENT` (226) queues the ambient level (the Fix16 at 0x8 over
+    /// 16384, clamped to 0..1).
+    #[test]
+    fn set_ambient_queues_the_level() {
+        let mut o = Vec::with_capacity(6);
+        o.extend_from_slice(&((0.5f32 * 16384.0) as i32).to_le_bytes()); // level @0x8
+        o.extend_from_slice(&10u16.to_le_bytes()); // mTime @0xC (unused)
+        let mut b = Builder::new();
+        b.command(1, SET_AMBIENT, 2, &o);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![EntityCommand::SetAmbient { level: 0.5 }]
+        );
+    }
+
+    /// `MAKE_MUGGERS` (365) queues the flag from `mStatus` (0xA): 1 turns
+    /// it on, anything else off.
+    #[test]
+    fn make_muggers_queues_the_flag() {
+        let queue_one = |status: u8| -> EntityCommand {
+            let mut o = Vec::with_capacity(3);
+            o.extend_from_slice(&0u16.to_le_bytes()); // varname @0x8
+            o.push(status); // mStatus @0xA
+            let mut b = Builder::new();
+            b.command(1, MAKE_MUGGERS, 2, &o);
+            b.command(2, LEVELEND, -1, &[]);
+            let mut vm = vm_from(b);
+            run(&mut vm, 1, 10);
+            let mut commands = vm.take_entity_commands();
+            assert_eq!(commands.len(), 1, "exactly one command queued");
+            commands.pop().expect("the command")
+        };
+        assert_eq!(queue_one(1), EntityCommand::MakeMuggers { on: true });
+        assert_eq!(queue_one(0), EntityCommand::MakeMuggers { on: false });
+    }
+
+    /// `CHANGE_POLICE` (418) queues the maximum wanted stars from
+    /// `mWantedLevel` (0xA).
+    #[test]
+    fn change_police_queues_the_cap() {
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&0u16.to_le_bytes()); // unused @0x8
+        o.extend_from_slice(&3u16.to_le_bytes()); // mWantedLevel @0xA
+        let mut b = Builder::new();
+        b.command(1, CHANGE_POLICE, 2, &o);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![EntityCommand::ChangePolice { max_stars: 3 }]
         );
     }
 

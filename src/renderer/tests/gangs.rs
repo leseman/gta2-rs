@@ -1974,3 +1974,55 @@ fn the_get_car_from_crane_applies() {
         "the car stays on the hook"
     );
 }
+
+/// `SET_AMBIENT` (226) sets the ambient light level of the level.
+#[test]
+fn the_set_ambient_applies() {
+    use crate::script::EntityCommand;
+    let mut renderer = test_renderer_with_sty();
+    renderer.apply_entity_commands(vec![EntityCommand::SetAmbient { level: 0.7 }]);
+    assert!(
+        (renderer.ambient - 0.7).abs() < 0.001,
+        "the ambient is set at once"
+    );
+}
+
+/// `MAKE_MUGGERS` (365) sets the flag and half of the spawned peds become
+/// muggers, whatever the zone's ratios say.
+#[test]
+fn the_make_muggers_applies() {
+    use crate::script::EntityCommand;
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.apply_entity_commands(vec![EntityCommand::MakeMuggers { on: true }]);
+    assert!(renderer.make_all_muggers, "the flag is set");
+    let mut muggers = 0;
+    for _ in 0..200 {
+        if renderer.choose_ped_kind(&map, 128.5, 128.5) == PedKind::Mugger {
+            muggers += 1;
+        }
+    }
+    assert!(
+        muggers > 50,
+        "about half of the peds are muggers: {muggers}/200"
+    );
+}
+
+/// `CHANGE_POLICE` (418) caps the wanted stars the police answer to, and
+/// the wanted level follows at once.
+#[test]
+fn the_change_police_applies() {
+    use crate::script::EntityCommand;
+    let mut renderer = test_renderer_with_sty();
+    // The player is at the maximum wanted level.
+    renderer.wanted_points = 12000;
+    renderer.wanted_level = renderer.wanted_star_count();
+    assert_eq!(renderer.wanted_star_count(), 6, "six stars at 12000 points");
+    renderer.apply_entity_commands(vec![EntityCommand::ChangePolice { max_stars: 3 }]);
+    assert_eq!(renderer.max_wanted_stars, 3, "the cap is set");
+    assert_eq!(renderer.wanted_star_count(), 3, "the star count is capped");
+    assert_eq!(
+        renderer.wanted_level, 3,
+        "the wanted level is capped at once"
+    );
+}

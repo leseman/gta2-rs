@@ -645,6 +645,8 @@ pub(super) fn bare_renderer() -> MapRenderer {
         wanted_level: 0,
         wanted_points: 0,
         wanted_cooldown: 0,
+        max_wanted_stars: 6,
+        make_all_muggers: false,
         recent_crime: 0,
         kill_score_mult: 1,
         kill_chain: 0,

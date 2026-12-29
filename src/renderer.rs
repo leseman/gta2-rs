@@ -486,6 +486,13 @@ pub struct MapRenderer {
     /// (30 s) the wanted level is cleared again - the engine's cool-down of
     /// the first star (`Police.cpp:584`, `mWantedTimer >= 900`).
     pub(in crate::renderer) wanted_cooldown: u32,
+    /// The maximum wanted stars the police answer to
+    /// (`Police::mMaxWantedStars`, `CHANGE_POLICE`): the star count is
+    /// capped at it.  6 (all of them) by default.
+    pub(in crate::renderer) max_wanted_stars: u8,
+    /// Whether half of the spawned peds become muggers
+    /// (`PedManager::mMakeAllMuggers`, `MAKE_MUGGERS`).
+    pub(in crate::renderer) make_all_muggers: bool,
     /// The recent crime timer (`Ped::mRecentCrimeTimer`, `Ped.hpp:1001`):
     /// the ticks left of the crime the player has just committed.  While it
     /// runs, a cop in sight engages the player even below the first star
@@ -987,6 +994,8 @@ impl MapRenderer {
             wanted_level: 0,
             wanted_points: 0,
             wanted_cooldown: 0,
+            max_wanted_stars: 6,
+            make_all_muggers: false,
             recent_crime: 0,
             kill_score_mult: 1,
             kill_chain: 0,
@@ -1094,7 +1103,7 @@ impl MapRenderer {
     /// the SWAT, 8000 the FBI and 12000 the army.
     pub fn wanted_star_count(&self) -> u8 {
         let points = self.wanted_points;
-        if points < 600 {
+        let stars = if points < 600 {
             0
         } else if points < 1600 {
             1
@@ -1108,7 +1117,10 @@ impl MapRenderer {
             5
         } else {
             6
-        }
+        };
+        // `CHANGE_POLICE` caps the stars the police answer to
+        // (`Police::mMaxWantedStars`).
+        stars.min(self.max_wanted_stars)
     }
 
     /// Add the wanted points of a crime (`Ped::add_wanted_points`,
@@ -3269,6 +3281,8 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         wanted_level: 0,
         wanted_points: 0,
         wanted_cooldown: 0,
+        max_wanted_stars: 6,
+        make_all_muggers: false,
         recent_crime: 0,
         kill_score_mult: 1,
         kill_chain: 0,

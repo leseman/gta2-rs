@@ -5376,6 +5376,9 @@ impl MapRenderer {
             return;
         }
         if matches!(kind, PedKind::Mugger | PedKind::CarThief | PedKind::Cop)
+            // `MAKE_MUGGERS` turns the ped over after this check, so the
+            // one-alive cap does not bind the muggers it makes.
+            && !(self.make_all_muggers && kind == PedKind::Mugger)
             && self.peds.iter().any(|ped| ped.kind == kind)
         {
             // The engine deallocates the new ped when the one of this kind
@@ -6215,6 +6218,14 @@ impl MapRenderer {
     /// (`GetZoneAtPosOfType(..., gmp_zone_type::Gang_14)`); everywhere else it
     /// is the ordinary dummy.
     pub(super) fn choose_ped_kind(&mut self, map: &GmpMap, x: f32, y: f32) -> PedKind {
+        // `PedManager::mMakeAllMuggers` (`MAKE_MUGGERS`): half of the
+        // spawned peds become muggers whatever the zone's ratios say
+        // (`Char_Pool.cpp:458`, `!gRng.get_int(2)`).  The engine turns the
+        // ped over after the one-alive check, so the cap does not apply -
+        // the spawn rule below lifts it for these muggers.
+        if self.make_all_muggers && self.ped_rng.int(2) == 0 {
+            return PedKind::Mugger;
+        }
         let zone = map.zone_info_at(x.floor() as i32, y.floor() as i32);
         let rng_val = self.ped_rng.int(1000) as i32;
         let mugger = zone.mugger_ratio.max(0) as i32;

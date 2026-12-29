@@ -755,6 +755,18 @@ impl MapRenderer {
                         }
                     }
                 }
+                EntityCommand::SetAmbient { level } => {
+                    self.ambient = level;
+                }
+                EntityCommand::MakeMuggers { on } => {
+                    self.make_all_muggers = on;
+                }
+                EntityCommand::ChangePolice { max_stars } => {
+                    self.max_wanted_stars = max_stars;
+                    // The cap takes effect at once: the wanted level is
+                    // recomputed under it.
+                    self.wanted_level = self.wanted_star_count();
+                }
                 EntityCommand::Door { var, kind } => {
                     if let Some(door) = self.doors.iter_mut().find(|d| d.var == var) {
                         match kind {
