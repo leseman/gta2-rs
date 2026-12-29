@@ -1718,7 +1718,14 @@ impl MapRenderer {
             on_crane_hook: None,
             gang_icon: None,
             crash_cooldown: 0,
-            var_index: usize::MAX,
+            // `SCR_CAR_DATA_DEC::mCarIdx` (0x8) - the variable the script
+            // names the car by.  The entity snapshot and the car-by-variable
+            // opcodes (`IS_CAR_WRECKED`, `CHANGE_CAR_LOCK`, the cleanup)
+            // resolve it; leaving it at `usize::MAX` made every script car
+            // invisible to the VM (the tutorial's "Pyromaniac" brief fired on
+            // an intact car because `IS_CAR_WRECKED` fell through to its
+            // missing-car default).
+            var_index: car.index,
             // The car stands still: it has no speed yet.
             last_speed: 0.0,
         })

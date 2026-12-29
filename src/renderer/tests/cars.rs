@@ -474,6 +474,45 @@ fn a_car_of_the_script_pulls_its_trailer() {
     );
 }
 
+/// A car of the script is named by its variable: `build_parked_car` binds
+/// `var_index` to `ScrCar::index` (`SCR_CAR_DATA_DEC::mCarIdx`), so the
+/// entity snapshot and the car-by-variable opcodes (`IS_CAR_WRECKED`,
+/// `CHANGE_CAR_LOCK`, the cleanup) resolve it.  It used to stay
+/// `usize::MAX`, the snapshot skipped the car and `IS_CAR_WRECKED` fell
+/// through to its missing-car default - the tutorial's "Pyromaniac" brief
+/// fired on an intact starting car.
+#[test]
+fn a_script_car_is_named_by_its_variable_in_the_snapshot() {
+    use crate::script::EntityKind;
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_parked_cars(
+        &[crate::scr::ScrCar {
+            index: 1373,
+            model: crate::cars::models::MEDICAR,
+            x: 128.0,
+            y: 128.0,
+            z: 2.0,
+            rotation_deg: 0.0,
+            remap: 0,
+            trailer_id: -1,
+            alarm: false,
+        }],
+        &map,
+    );
+    assert_eq!(
+        renderer.parked_cars[0].var_index, 1373,
+        "the car carries its script variable"
+    );
+    let snapshot = renderer.script_entity_snapshot();
+    let car = snapshot
+        .iter()
+        .find(|e| e.var == 1373)
+        .expect("the car is in the entity snapshot");
+    assert_eq!(car.kind, EntityKind::Car);
+    assert!(!car.wrecked, "an intact car is not wrecked");
+}
+
 /// A parked car of the script keeps its own palette when it has no
 /// remaps - the ambulance and the tank (`Car::SetCarRemap_43A780` does
 /// nothing without `has_remaps`, and a script remap of -1 keeps the own
