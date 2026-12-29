@@ -1737,3 +1737,110 @@ fn the_patrol_objective_walks_the_route() {
         "the route loops back to its first point"
     );
 }
+
+/// `SET_CHAR_OBJ_FOLLOW` (315) stores the objective and the offset point
+/// on the ped, and the follow-car objective (56) walks the ped at the
+/// point `distance` out of the car at `angle` off its facing - and fails
+/// when the car is gone.
+#[test]
+fn the_follow_car_objective_walks_the_offset_point() {
+    use crate::script::{CharCommand, CharObjectiveTarget};
+    let map = pavement_field_map();
+    let mut renderer = test_renderer_with_sty();
+    let mut ped = test_ped(10.0, 10.0, 2.0, 0.0);
+    ped.var_index = 60;
+    renderer.peds.push(ped);
+    let mut car = test_car(12.0, 12.0, 0.5, 0.5);
+    car.var_index = 61;
+    car.rotation = 0.0;
+    renderer.parked_cars.push(car);
+
+    // The command: objective 56 on car 61, 90 degrees off, 1 tile out.
+    renderer.apply_char_commands(vec![CharCommand::SetFollowCar {
+        var: 60,
+        objective: 56,
+        car_var: 61,
+        angle: 90,
+        distance: 1.0,
+    }]);
+    let ped = &renderer.peds[0];
+    assert_eq!(
+        ped.objective.map(|o| o.id),
+        Some(56),
+        "the objective is set"
+    );
+    assert_eq!(
+        ped.objective.as_ref().and_then(|o| o.target),
+        Some(CharObjectiveTarget::Var(61)),
+        "the target is the car"
+    );
+    assert_eq!(ped.follow_car, Some((90.0, 1.0)), "the offset is stored");
+
+    // The objective walks at the offset point: 90 degrees off a car facing
+    // 0 (south, +y), the point is a tile east of it (13, 12).
+    let targets: Vec<(usize, f32, f32, f32, bool)> = Vec::new();
+    let objects: Vec<(usize, f32, f32)> = Vec::new();
+    let parked = &renderer.parked_cars;
+    let ped = &mut renderer.peds[0];
+    let outcome = crate::renderer::peds::tick_script_objective(
+        ped,
+        &map,
+        parked,
+        &targets,
+        &objects,
+        usize::MAX,
+        None,
+        false,
+    );
+    assert!(outcome.handled, "the follow objective is handled");
+    assert_eq!(ped.state, 3, "the ped walks after the car");
+    assert!(
+        ped.angle > 0.0,
+        "the ped turns towards the offset point east of it"
+    );
+
+    // The car gone: the objective fails.
+    renderer.parked_cars.clear();
+    let parked = &renderer.parked_cars;
+    let ped = &mut renderer.peds[0];
+    let outcome = crate::renderer::peds::tick_script_objective(
+        ped,
+        &map,
+        parked,
+        &targets,
+        &objects,
+        usize::MAX,
+        None,
+        false,
+    );
+    assert!(outcome.handled, "the follow objective is handled");
+    assert_eq!(ped.objective_status, 2, "the car gone fails the objective");
+}
+
+/// The driving orders store their values on the ped: `CHAR_DRIVE_AGGR`
+/// (306), `CHAR_DRIVE_SPEED` (307) and `SET_CHAR_OCCUPATION` (410).
+#[test]
+fn the_driving_orders_store_on_the_ped() {
+    use crate::script::CharCommand;
+    let mut renderer = test_renderer_with_sty();
+    let mut ped = test_ped(10.0, 20.0, 2.0, 0.0);
+    ped.var_index = 60;
+    renderer.peds.push(ped);
+
+    renderer.apply_char_commands(vec![
+        CharCommand::SetDriveAggressive { var: 60, on: true },
+        CharCommand::SetRunSpeed {
+            var: 60,
+            speed: 1.25,
+        },
+        CharCommand::SetOccupation {
+            var: 60,
+            occupation: 39,
+        },
+    ]);
+
+    let ped = &renderer.peds[0];
+    assert!(ped.drive_aggressive, "the ped drives aggressively");
+    assert_eq!(ped.run_speed, 1.25, "the run speed is stored");
+    assert_eq!(ped.occupation, 39, "the occupation is stored");
+}

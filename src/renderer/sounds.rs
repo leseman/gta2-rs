@@ -594,6 +594,38 @@ impl MapRenderer {
                         }
                     }
                 }
+                CharCommand::SetDriveAggressive { var, on } => {
+                    if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                        ped.drive_aggressive = on;
+                    }
+                }
+                CharCommand::SetRunSpeed { var, speed } => {
+                    if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                        ped.run_speed = speed;
+                    }
+                }
+                CharCommand::SetOccupation { var, occupation } => {
+                    if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                        ped.occupation = occupation;
+                    }
+                }
+                CharCommand::SetFollowCar {
+                    var,
+                    objective,
+                    car_var,
+                    angle,
+                    distance,
+                } => {
+                    if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                        ped.objective = Some(crate::script::CharObjective {
+                            id: objective,
+                            target: Some(crate::script::CharObjectiveTarget::Var(car_var)),
+                            variant: 0,
+                        });
+                        ped.objective_status = 0;
+                        ped.follow_car = Some((angle as f32, distance));
+                    }
+                }
             }
         }
     }

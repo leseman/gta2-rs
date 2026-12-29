@@ -1427,6 +1427,9 @@ impl MapRenderer {
             group_leader: false,
             patrol: Vec::new(),
             patrol_index: 0,
+            drive_aggressive: false,
+            run_speed: 0.8,
+            follow_car: None,
         });
     }
 

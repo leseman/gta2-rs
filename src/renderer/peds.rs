@@ -1270,6 +1270,24 @@ pub(super) struct Ped {
     /// of the one the ped walks to next (the route loops).
     pub(super) patrol: Vec<(f32, f32, f32)>,
     pub(super) patrol_index: usize,
+    /// Whether the ped drives its car aggressively
+    /// (`Ped::mBf21C.bDriveAggressively`, `CHAR_DRIVE_AGGR`).  The engine
+    /// reads it in the car AI of a driven car; the rebuild has no
+    /// script-driven car AI, so the flag is stored (documented
+    /// simplification).
+    #[allow(dead_code)]
+    pub(super) drive_aggressive: bool,
+    /// The ped's run speed in tiles per tick (`Ped::mRunSpeed`, 0.8 by
+    /// default, `CHAR_DRIVE_SPEED`).  The engine uses it as the driver's
+    /// maximum speed in the car AI; stored like the aggression flag.
+    #[allow(dead_code)]
+    pub(super) run_speed: f32,
+    /// The offset point of the car the ped follows on foot
+    /// (`SET_CHAR_OBJ_FOLLOW`, `Ped::mFollowCarOffsetAngle`/`
+    /// mFollowCarOffsetDistance`): the angle in degrees off the car's
+    /// facing and the distance in tiles.  Read by the follow-car objective
+    /// (56).
+    pub(super) follow_car: Option<(f32, f32)>,
     /// The threat reaction the script set (`SET_THREAT_REACT`,
     /// `Ped::mThreatReaction`): stored; the behaviour it selects comes
     /// with the threat AI.
@@ -2394,6 +2412,31 @@ pub(super) fn tick_script_objective(
                 if ped.in_car_var == Some(car_var as usize) {
                     outcome.handled = true;
                 }
+            }
+        }
+        // follow_car_on_foot_with_offset_56: walk after the car, keeping
+        // the offset point `FollowCarOnFootWithOffset` computes - the
+        // distance out of the car at the angle off its facing; fails when
+        // the car is gone (the engine fails it on the despawn).
+        56 => {
+            if let Some(crate::script::CharObjectiveTarget::Var(car_var)) = objective.target {
+                match parked_cars.iter().find(|c| c.var_index == car_var as usize) {
+                    Some(car) => {
+                        let (angle_deg, dist) = ped.follow_car.unwrap_or((0.0, 1.0));
+                        // The engine: `ang = car_rotation - offset_angle`,
+                        // then the point at `sin`/`cos` of it - the same
+                        // convention as the walk (0 degrees = +y, south).
+                        let ang = (car.rotation - angle_deg).to_radians();
+                        let tx = car.x + ang.sin() * dist;
+                        let ty = car.y + ang.cos() * dist;
+                        step_ped_toward(ped, map, parked_cars, tx, ty, 3);
+                    }
+                    None => {
+                        stand(ped);
+                        ped.objective_status = 2;
+                    }
+                }
+                outcome.handled = true;
             }
         }
         // destroy_object_58: walk to the object; passes when it is gone.
@@ -5516,6 +5559,9 @@ impl MapRenderer {
             group_leader: false,
             patrol: Vec::new(),
             patrol_index: 0,
+            drive_aggressive: false,
+            run_speed: 0.8,
+            follow_car: None,
         });
     }
 
@@ -5672,6 +5718,9 @@ impl MapRenderer {
             group_leader: false,
             patrol: Vec::new(),
             patrol_index: 0,
+            drive_aggressive: false,
+            run_speed: 0.8,
+            follow_car: None,
         });
     }
 
@@ -5890,6 +5939,9 @@ impl MapRenderer {
             group_leader: false,
             patrol: Vec::new(),
             patrol_index: 0,
+            drive_aggressive: false,
+            run_speed: 0.8,
+            follow_car: None,
         });
     }
 
@@ -5976,6 +6028,9 @@ impl MapRenderer {
                 group_leader: false,
                 patrol: Vec::new(),
                 patrol_index: 0,
+                drive_aggressive: false,
+                run_speed: 0.8,
+                follow_car: None,
             });
         }
     }
@@ -6051,6 +6106,9 @@ impl MapRenderer {
             group_leader: false,
             patrol: Vec::new(),
             patrol_index: 0,
+            drive_aggressive: false,
+            run_speed: 0.8,
+            follow_car: None,
         });
         for i in 0..ELVIS_FOLLOWERS {
             self.peds.push(Ped {
@@ -6112,6 +6170,9 @@ impl MapRenderer {
                 group_leader: false,
                 patrol: Vec::new(),
                 patrol_index: 0,
+                drive_aggressive: false,
+                run_speed: 0.8,
+                follow_car: None,
             });
         }
     }

@@ -198,6 +198,18 @@ const DESTROY_GROUP: u16 = 419;
 const CHECK_NUM_ALIVE: u16 = 234;
 /// `SCRCMD_ADD_PATROL_POINT` - a waypoint of a character's patrol route.
 const ADD_PATROL_POINT: u16 = 205;
+/// `SCRCMD_SET_CHAR_SHOOT` - shares the threat handler, which has no case
+/// for it: the engine steps over it (an explicit no-op keeps it out of the
+/// opcode-gap report).
+const SET_CHAR_SHOOT: u16 = 238;
+/// `SCRCMD_CHAR_DRIVE_AGGR` - the character drives its car aggressively.
+const CHAR_DRIVE_AGGR: u16 = 306;
+/// `SCRCMD_CHAR_DRIVE_SPEED` - the character's run speed.
+const CHAR_DRIVE_SPEED: u16 = 307;
+/// `SCRCMD_SET_CHAR_OBJ_FOLLOW` - follow a car on foot with an offset.
+const SET_CHAR_OBJ_FOLLOW: u16 = 315;
+/// `SCRCMD_SET_CHAR_OCCUPATION` - the character's occupation.
+const SET_CHAR_OCCUPATION: u16 = 410;
 /// `SCRCMD_DELETE_ITEM` - the entity at the variable is deallocated.
 const DELETE_ITEM: u16 = 140;
 /// `SCRCMD_GIVE_WEAPON1` - give a weapon (full ammo) to a char or car.
@@ -859,6 +871,39 @@ pub enum CharCommand {
         x: f32,
         y: f32,
         z: f32,
+    },
+    /// `CHAR_DRIVE_AGGR` (306): the ped drives its car aggressively
+    /// (`Ped::mBf21C.bDriveAggressively`).  The engine reads it in the
+    /// car AI of a driven car; the rebuild has no script-driven car AI,
+    /// so the flag is stored on the ped.
+    SetDriveAggressive {
+        var: u16,
+        on: bool,
+    },
+    /// `CHAR_DRIVE_SPEED` (307): the ped's run speed in tiles per tick
+    /// (`Ped::mRunSpeed`, 0.8 by default).  The engine uses it as the
+    /// driver's maximum speed in the car AI; stored like the aggression
+    /// flag.
+    SetRunSpeed {
+        var: u16,
+        speed: f32,
+    },
+    /// `SET_CHAR_OCCUPATION` (410): the ped's occupation
+    /// (`Ped::set_occupation`).
+    SetOccupation {
+        var: u16,
+        occupation: i16,
+    },
+    /// `SET_CHAR_OBJ_FOLLOW` (315): the ped follows the car at `car_var`
+    /// on foot, keeping the point `distance` tiles from the car at
+    /// `angle` degrees off its facing (`FollowCarOnFootWithOffset`); the
+    /// objective id comes from the command (56 in the shipped missions).
+    SetFollowCar {
+        var: u16,
+        objective: i16,
+        car_var: u16,
+        angle: u16,
+        distance: f32,
     },
 }
 
@@ -2197,6 +2242,11 @@ impl ScriptManager {
             DESTROY_GROUP => self.op_destroy_group(t, off),
             CHECK_NUM_ALIVE => self.op_check_num_alive(t, off),
             ADD_PATROL_POINT => self.op_add_patrol_point(t, off),
+            SET_CHAR_SHOOT => self.next(t),
+            CHAR_DRIVE_AGGR => self.op_set_drive_aggressive(t, off),
+            CHAR_DRIVE_SPEED => self.op_set_run_speed(t, off),
+            SET_CHAR_OBJ_FOLLOW => self.op_set_char_obj_follow(t, off),
+            SET_CHAR_OCCUPATION => self.op_set_char_occupation(t, off),
             DELETE_ITEM => self.op_delete_item(t, off),
             GIVE_WEAPON1 | GIVE_WEAPON2 => self.op_give_weapon(t, off),
             CAR_IN_AREA => self.op_car_in_area(t, off),
@@ -3512,6 +3562,55 @@ impl ScriptManager {
                 y: tile(0x10),
                 z: tile(0x14),
             });
+        self.next(t);
+    }
+
+    /// `Handle_CHAR_DRIVE_AGGR` (`ScriptThread.cpp:5632-5640`): the
+    /// character at the variable (0x8) drives its car aggressively
+    /// (`mStatus` at 0xA).
+    fn op_set_drive_aggressive(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let on = self.u8_at(off, 0xA).unwrap_or(0) != 0;
+        self.pending_char_commands
+            .push(CharCommand::SetDriveAggressive { var, on });
+        self.next(t);
+    }
+
+    /// `SCRCMD_SET_SPEED` (`ScriptThread.cpp:5642-5656`, the
+    /// `CHAR_DRIVE_SPEED` branch): the character's run speed (`mValue`,
+    /// Fix16 at 0xA).
+    fn op_set_run_speed(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let speed = self.fix16_at(off, 0xA).unwrap_or(0.8);
+        self.pending_char_commands
+            .push(CharCommand::SetRunSpeed { var, speed });
+        self.next(t);
+    }
+
+    /// `Handle_SET_CHAR_OCCUPATION` (`ScriptThread.cpp:2604-2612`): the
+    /// character at the variable (0x8) takes the occupation (`mU32` at
+    /// 0xC).
+    fn op_set_char_occupation(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let occupation = self.i16_at(off, 0xC).unwrap_or(0);
+        self.pending_char_commands
+            .push(CharCommand::SetOccupation { var, occupation });
+        self.next(t);
+    }
+
+    /// `Handle_SET_CHAR_OBJ_FOLLOW` (`ScriptThread.cpp:3122-3155`): the
+    /// character's objective (as `SET_CHAR_OBJ*`, the id at 0xA), then the
+    /// car it follows (0xC) and the offset point it keeps - the angle in
+    /// degrees (0xE) and the distance (Fix16 at 0x10).
+    fn op_set_char_obj_follow(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_char_commands.push(CharCommand::SetFollowCar {
+            var,
+            objective: self.i16_at(off, 0xA).unwrap_or(0),
+            car_var: self.u16_at(off, 0xC).unwrap_or(0),
+            angle: self.u16_at(off, 0xE).unwrap_or(0),
+            distance: self.fix16_at(off, 0x10).unwrap_or(1.0),
+        });
         self.next(t);
     }
 
@@ -6406,6 +6505,83 @@ mod tests {
             queue_one(DESTROY_GROUP, &o),
             CharCommand::DestroyGroup { var: 60 }
         );
+    }
+
+    /// The driving-orders group queues its CharCommands with the operands
+    /// the engine reads: `CHAR_DRIVE_AGGR` (ped @0x8, status @0xA),
+    /// `CHAR_DRIVE_SPEED` (ped @0x8, Fix16 speed @0xA), `SET_CHAR_OCCUPATION`
+    /// (ped @0x8, occupation @0xC) and `SET_CHAR_OBJ_FOLLOW` (char @0x8,
+    /// objective @0xA, car @0xC, angle degrees @0xE, Fix16 distance @0x10).
+    #[test]
+    fn driving_orders_queue_the_engine_operands() {
+        let queue_one = |kind: u16, operands: &[u8]| -> CharCommand {
+            let mut b = Builder::new();
+            b.command(1, kind, 2, operands);
+            b.command(2, LEVELEND, -1, &[]);
+            let mut vm = vm_from(b);
+            run(&mut vm, 1, 10);
+            let mut commands = vm.take_char_commands();
+            assert_eq!(commands.len(), 1, "exactly one command queued");
+            commands.pop().expect("the command")
+        };
+        let mut o = Vec::with_capacity(3);
+        o.extend_from_slice(&60u16.to_le_bytes());
+        o.push(1); // status
+        assert_eq!(
+            queue_one(CHAR_DRIVE_AGGR, &o),
+            CharCommand::SetDriveAggressive { var: 60, on: true }
+        );
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let mut o = Vec::with_capacity(6);
+        o.extend_from_slice(&60u16.to_le_bytes());
+        o.extend_from_slice(&fix(1.25));
+        assert_eq!(
+            queue_one(CHAR_DRIVE_SPEED, &o),
+            CharCommand::SetRunSpeed {
+                var: 60,
+                speed: 1.25
+            }
+        );
+        let mut o = Vec::with_capacity(6);
+        o.extend_from_slice(&60u16.to_le_bytes());
+        o.extend_from_slice(&0u16.to_le_bytes());
+        o.extend_from_slice(&39i16.to_le_bytes());
+        assert_eq!(
+            queue_one(SET_CHAR_OCCUPATION, &o),
+            CharCommand::SetOccupation {
+                var: 60,
+                occupation: 39
+            }
+        );
+        let mut o = Vec::with_capacity(12);
+        o.extend_from_slice(&60u16.to_le_bytes()); // char @0x8
+        o.extend_from_slice(&56i16.to_le_bytes()); // objective @0xA
+        o.extend_from_slice(&61u16.to_le_bytes()); // car @0xC
+        o.extend_from_slice(&270u16.to_le_bytes()); // angle @0xE
+        o.extend_from_slice(&fix(1.0)); // distance @0x10
+        assert_eq!(
+            queue_one(SET_CHAR_OBJ_FOLLOW, &o),
+            CharCommand::SetFollowCar {
+                var: 60,
+                objective: 56,
+                car_var: 61,
+                angle: 270,
+                distance: 1.0,
+            }
+        );
+    }
+
+    /// `SET_CHAR_SHOOT` (238) has no case in the engine's shared threat
+    /// handler: it steps over the command (an explicit no-op).
+    #[test]
+    fn set_char_shoot_steps_over() {
+        let mut b = Builder::new();
+        b.command(1, SET_CHAR_SHOOT, 2, &60u16.to_le_bytes());
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert!(vm.take_char_commands().is_empty(), "nothing is queued");
+        assert_eq!(vm.read_counter(100), 0);
     }
 
     /// `ADD_PATROL_POINT` (205) truncates the Fix16 coordinates to whole
