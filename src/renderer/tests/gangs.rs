@@ -2027,3 +2027,38 @@ fn the_change_police_applies() {
         "the wanted level is capped at once"
     );
 }
+
+/// `GIVE_WEAPON` on the player's variable arms the player through
+/// `PlayerWeapons` - the player is not in `self.peds`, so a lookup that
+/// only searched the peds dropped it (the tutorial's "there is a pistol
+/// inside" never armed the player).
+#[test]
+fn give_weapon_on_the_player_arms_the_player() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.player = Some(crate::renderer::player::Player::new(
+        128.5,
+        128.5,
+        2.0,
+        0.0,
+        jumping_player_sprites(),
+    ));
+    renderer.player_var_index = 50;
+    renderer.apply_char_commands(vec![crate::script::CharCommand::GivePedWeapon {
+        var: 50,
+        weapon: 0,
+        ammo: 10,
+    }]);
+    let player = renderer.player.as_ref().unwrap();
+    assert_eq!(
+        player.weapons.current_kind(),
+        Some(crate::weapons::WeaponType::Pistol),
+        "the player carries the pistol the command named"
+    );
+    assert!(
+        player
+            .weapons
+            .current()
+            .is_some_and(|weapon| weapon.has_ammo()),
+        "the pistol has the ammo the command named"
+    );
+}
