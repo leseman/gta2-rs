@@ -208,6 +208,22 @@ const IS_CHAR_IN_GANG: u16 = 232;
 const IS_CHAR_IN_ZONE: u16 = 242;
 /// `SCRCMD_IS_ITEM_ONSCREEN` - the item is in a player's view.
 const IS_ITEM_ONSCREEN: u16 = 160;
+/// `SCRCMD_ONSCREEN_ACCURACY` - the item is in a player's view (the same
+/// `IsOnScreen` handler with the other accuracy flag).
+const ONSCREEN_ACCURACY: u16 = 356;
+/// `SCRCMD_DELAY_HERE` - wait here for the operand ticks.
+const DELAY_HERE: u16 = 161;
+/// `SCRCMD_DELAY` - wait, reporting true while the delay runs.
+const DELAY: u16 = 162;
+/// `SCRCMD_CHECK_RESPECT_GREATER` - the player's respect for a gang is
+/// over the target.
+const CHECK_RESPECT_GREATER: u16 = 198;
+/// `SCRCMD_CHECK_RESPECT_LESS` - the player's respect for a gang is under
+/// the target.
+const CHECK_RESPECT_LESS: u16 = 199;
+/// `SCRCMD_CHECK_RESPECT_IS` - the player's respect for a gang equals the
+/// target.
+const CHECK_RESPECT_IS: u16 = 231;
 /// `SCRCMD_IS_CHAR_STUNNED` - the character is lying down or nearly dead.
 const IS_CHAR_STUNNED: u16 = 125;
 /// `SCRCMD_CHAR_ARRESTED` - the character is busted/arrested.  The engine
@@ -1433,6 +1449,15 @@ impl ScriptManager {
         self.script_data.get(cmd_off + delta).copied()
     }
 
+    /// Write the `i16` operand at `cmd_off + delta` (the delay storage of
+    /// `DELAY`/`DELAY_HERE` lives in the command's own `mSigned1`).
+    fn write_i16_at(&mut self, cmd_off: usize, delta: usize, value: i16) {
+        if cmd_off + delta + 2 <= self.script_data.len() {
+            self.script_data[cmd_off + delta..cmd_off + delta + 2]
+                .copy_from_slice(&value.to_le_bytes());
+        }
+    }
+
     /// The `s32` at `cmd_off + delta`.
     fn s32_at(&self, cmd_off: usize, delta: usize) -> Option<i32> {
         let d = self.script_data.get(cmd_off + delta..cmd_off + delta + 4)?;
@@ -2112,7 +2137,12 @@ impl ScriptManager {
             CHECK_SCORE => self.op_check_score(t, off),
             IS_CHAR_IN_GANG => self.op_is_char_in_gang(t, off),
             IS_CHAR_IN_ZONE => self.op_is_char_in_zone(t, off),
-            IS_ITEM_ONSCREEN => self.op_is_item_onscreen(t, off),
+            IS_ITEM_ONSCREEN | ONSCREEN_ACCURACY => self.op_is_item_onscreen(t, off),
+            DELAY_HERE => self.op_delay_here(t, off),
+            DELAY => self.op_delay(t, off),
+            CHECK_RESPECT_GREATER | CHECK_RESPECT_LESS | CHECK_RESPECT_IS => {
+                self.op_check_respect(t, off, hdr.kind)
+            }
             IS_CHAR_STUNNED => self.op_is_char_stunned(t, off),
             IS_CHAR_ARRESTED => self.op_is_char_arrested(t, off),
             IS_CHAR_HORN => self.op_is_char_horn(t, off),
@@ -3623,6 +3653,73 @@ impl ScriptManager {
             _ => false,
         };
         self.threads[t].cond_result = on_screen as i32;
+        self.next(t);
+    }
+
+    /// `Handle_DELAY_HERE` (`ScriptThread.cpp:3346-3363`): wait on this
+    /// command for the operand ticks.  The countdown lives in the
+    /// command's own `mSigned1` (0x8, the `mIndex` union): -1 arms it from
+    /// `mUnsigned2` (0xA), each further tick decrements it, and reaching
+    /// zero resets it to -1 and steps on.  Until then the thread stays.
+    fn op_delay_here(&mut self, t: usize, off: usize) {
+        let stored = self.i16_at(off, 0x8).unwrap_or(-1);
+        if stored == -1 {
+            let duration = self.i16_at(off, 0xA).unwrap_or(0);
+            self.write_i16_at(off, 0x8, duration);
+        } else {
+            let left = stored - 1;
+            if left == 0 {
+                self.write_i16_at(off, 0x8, -1);
+                self.next(t);
+            } else {
+                self.write_i16_at(off, 0x8, left);
+            }
+        }
+    }
+
+    /// `Handle_DELAY` (`ScriptThread.cpp:3366-3390`): like `DELAY_HERE`
+    /// but the thread always steps on; the condition reports true while
+    /// the delay runs (including the arming tick) and false on the tick
+    /// it reaches zero, so a loop on the condition waits the delay out.
+    fn op_delay(&mut self, t: usize, off: usize) {
+        let stored = self.i16_at(off, 0x8).unwrap_or(-1);
+        let delaying = if stored == -1 {
+            let duration = self.i16_at(off, 0xA).unwrap_or(0);
+            self.write_i16_at(off, 0x8, duration);
+            true
+        } else {
+            let left = stored - 1;
+            if left == 0 {
+                self.write_i16_at(off, 0x8, -1);
+                false
+            } else {
+                self.write_i16_at(off, 0x8, left);
+                true
+            }
+        };
+        self.threads[t].cond_result = delaying as i32;
+        self.next(t);
+    }
+
+    /// `RespectOperator` (`ScriptThread.cpp:3520-3575`): the player's
+    /// respect for the gang named at 0xC, over 20, compared against the
+    /// target at 0xA (the char at 0x8 is the player whose respect the
+    /// game syncs).  `IS` (231) equals, `LESS` (199) under, `GREATER`
+    /// (198) over.
+    fn op_check_respect(&mut self, t: usize, off: usize, kind: u16) {
+        let gang = self
+            .u16_at(off, 0xC)
+            .and_then(|id| self.find_string(id))
+            .unwrap_or("")
+            .to_string();
+        let target = self.i16_at(off, 0xA).unwrap_or(0) as i32;
+        let respect = self.gang_respect_of(&gang) / 20;
+        let cond = match kind {
+            CHECK_RESPECT_IS => respect == target,
+            CHECK_RESPECT_LESS => respect < target,
+            _ => respect > target,
+        };
+        self.threads[t].cond_result = cond as i32;
         self.next(t);
     }
 
@@ -6074,6 +6171,122 @@ mod tests {
             vm.tick();
         }
         assert_eq!(vm.read_counter(100), 1, "the re-enabled trigger fires");
+    }
+
+    /// `DELAY_HERE` (161) holds the thread on its command for the operand
+    /// ticks, then steps on (and resets its storage to -1).
+    #[test]
+    fn delay_here_waits_on_the_command() {
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&(-1i16).to_le_bytes()); // storage @0x8
+        o.extend_from_slice(&2i16.to_le_bytes()); // duration @0xA
+        let mut b = Builder::new();
+        b.command(1, DELAY_HERE, 2, &o);
+        b.set_counter(2, 100, 7, 3);
+        b.command(3, LEVELEND, -1, &[]);
+        b.counter(100, -1);
+        let mut vm = vm_from(b);
+        let t = vm.allocate_thread().expect("a thread slot");
+        vm.init_thread(t, 0, 1);
+        vm.tick();
+        vm.tick();
+        vm.tick();
+        assert_eq!(vm.read_counter(100), 0, "still waiting after three ticks");
+        vm.tick();
+        vm.tick();
+        assert_eq!(
+            vm.read_counter(100),
+            7,
+            "the delay elapsed and the thread moved on"
+        );
+        let off = vm.base_pointer(1).expect("the delay command");
+        assert_eq!(
+            i16::from_le_bytes([vm.script_data[off + 8], vm.script_data[off + 9]]),
+            -1,
+            "the delay storage resets to -1"
+        );
+    }
+
+    /// `DELAY` (162) always steps on but reports true while the delay
+    /// runs and false when it elapses, so a loop on the condition waits
+    /// the delay out (the engine's idiom).
+    #[test]
+    fn delay_reports_true_until_it_elapses() {
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&(-1i16).to_le_bytes());
+        o.extend_from_slice(&1i16.to_le_bytes());
+        let mut b = Builder::new();
+        b.command(1, DELAY, 2, &o);
+        b.if_jump(2, 1, 1, 3);
+        b.set_counter(3, 100, 7, 4);
+        b.command(4, LEVELEND, -1, &[]);
+        b.counter(100, -1);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 12);
+        assert_eq!(vm.read_counter(100), 7, "the loop left on the false tick");
+    }
+
+    /// `CHECK_RESPECT_GREATER`/`LESS`/`IS` (198/199/231) compare the
+    /// player's respect for the named gang, over 20, against the target.
+    #[test]
+    fn check_respect_compares_the_synced_respect() {
+        let run_with = |kind: u16, respect: i32, target: i16| {
+            let mut o = Vec::with_capacity(6);
+            o.extend_from_slice(&50u16.to_le_bytes()); // char @0x8
+            o.extend_from_slice(&target.to_le_bytes()); // target @0xA
+            o.extend_from_slice(&1u16.to_le_bytes()); // gang string id @0xC
+            let mut b = Builder::new();
+            b.command(1, kind, 2, &o);
+            // is_or=1: jump to 4 on true, fall through to 3 on false.
+            b.if_jump(2, 1, 4, 3);
+            b.set_counter(3, 100, 1, 5);
+            b.set_counter(4, 101, 1, 5);
+            b.command(5, LEVELEND, -1, &[]);
+            b.counter(100, -1);
+            b.counter(101, -1);
+            let mut vm = vm_from(b);
+            vm.set_strings(vec![crate::scr::ScrStringEntry {
+                str_id: 1,
+                zone_idx: 0,
+                kind: 17,
+                name: "testgang".to_string(),
+            }]);
+            vm.set_gang_respect("testgang", respect);
+            run(&mut vm, 1, 10);
+            (vm.read_counter(100), vm.read_counter(101))
+        };
+        // Respect 100 is 5 over 20: greater than 3, less than 9, is 5.
+        assert_eq!(run_with(CHECK_RESPECT_GREATER, 100, 3), (0, 1));
+        assert_eq!(run_with(CHECK_RESPECT_GREATER, 40, 3), (1, 0));
+        assert_eq!(run_with(CHECK_RESPECT_LESS, 100, 9), (0, 1));
+        assert_eq!(run_with(CHECK_RESPECT_IS, 100, 5), (0, 1));
+        assert_eq!(run_with(CHECK_RESPECT_IS, 100, 4), (1, 0));
+    }
+
+    /// `ONSCREEN_ACCURACY` (356) is the `IsOnScreen` check like
+    /// `IS_ITEM_ONSCREEN` (160), against the synced view bounds.
+    #[test]
+    fn onscreen_accuracy_reads_the_view_bounds() {
+        let run_case = |x: f32, y: f32| {
+            let mut b = Builder::new();
+            b.command(1, ONSCREEN_ACCURACY, 2, &60u16.to_le_bytes());
+            b.if_jump(2, 1, 4, 3);
+            b.set_counter(3, 100, 1, 5);
+            b.set_counter(4, 101, 1, 5);
+            b.command(5, LEVELEND, -1, &[]);
+            b.counter(100, -1);
+            b.counter(101, -1);
+            let mut vm = vm_from(b);
+            let mut chr = entity(60, EntityKind::Char);
+            chr.x = x;
+            chr.y = y;
+            vm.set_entities(vec![chr]);
+            vm.set_view_bounds((0.0, 0.0, 10.0, 10.0));
+            run(&mut vm, 1, 10);
+            (vm.read_counter(100), vm.read_counter(101))
+        };
+        assert_eq!(run_case(5.0, 5.0), (0, 1), "inside the view is on screen");
+        assert_eq!(run_case(50.0, 5.0), (1, 0), "outside the view is not");
     }
 
     /// `EXPLODE` (142) and its kin queue an Explode command for the
