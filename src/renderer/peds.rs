@@ -1288,6 +1288,12 @@ pub(super) struct Ped {
     /// facing and the distance in tiles.  Read by the follow-car objective
     /// (56).
     pub(super) follow_car: Option<(f32, f32)>,
+    /// Whether the ped has spotted the player right now
+    /// (`Ped::mBf21C.bSpottedPlayer`): `SPOTTED_PLAYER` reads it through
+    /// the snapshot.  The engine sets it in the threat search
+    /// (`FindBestTargetPed_Mode5`); the rebuild sets it from the chase
+    /// AI's line-of-sight check and clears it on death.
+    pub(super) spotted_player: bool,
     /// The threat reaction the script set (`SET_THREAT_REACT`,
     /// `Ped::mThreatReaction`): stored; the behaviour it selects comes
     /// with the threat AI.
@@ -3466,6 +3472,10 @@ pub(super) fn tick_ped_chase_player(
                 crate::map::collision_level(ped.z),
             )
     };
+    // The spotted-player flag (`Ped::mBf21C.bSpottedPlayer`, read by
+    // `SPOTTED_PLAYER`): the engine's threat search sets it when its
+    // line-of-sight check finds the player - the same check as above.
+    ped.spotted_player = sees_player;
     // The grudge of a fight-back expires when the player is unseen for
     // `FIGHT_GIVEUP_TICKS` ticks or dead.
     if ped.fight_back {
@@ -3982,6 +3992,8 @@ impl Ped {
         self.dead_timer = PED_BODY_TIME;
         self.shoved = None;
         self.electrocuted = 0;
+        // A dead ped has spotted nothing (`Ped::mBf21C.bSpottedPlayer`).
+        self.spotted_player = false;
         match (death, fall) {
             (PedDeath::Killed, Some(front)) => {
                 if !front {
@@ -5562,6 +5574,7 @@ impl MapRenderer {
             drive_aggressive: false,
             run_speed: 0.8,
             follow_car: None,
+            spotted_player: false,
         });
     }
 
@@ -5721,6 +5734,7 @@ impl MapRenderer {
             drive_aggressive: false,
             run_speed: 0.8,
             follow_car: None,
+            spotted_player: false,
         });
     }
 
@@ -5942,6 +5956,7 @@ impl MapRenderer {
             drive_aggressive: false,
             run_speed: 0.8,
             follow_car: None,
+            spotted_player: false,
         });
     }
 
@@ -6031,6 +6046,7 @@ impl MapRenderer {
                 drive_aggressive: false,
                 run_speed: 0.8,
                 follow_car: None,
+                spotted_player: false,
             });
         }
     }
@@ -6109,6 +6125,7 @@ impl MapRenderer {
             drive_aggressive: false,
             run_speed: 0.8,
             follow_car: None,
+            spotted_player: false,
         });
         for i in 0..ELVIS_FOLLOWERS {
             self.peds.push(Ped {
@@ -6173,6 +6190,7 @@ impl MapRenderer {
                 drive_aggressive: false,
                 run_speed: 0.8,
                 follow_car: None,
+                spotted_player: false,
             });
         }
     }

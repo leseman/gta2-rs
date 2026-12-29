@@ -2777,6 +2777,52 @@ fn a_fighting_ped_crosses_the_field_after_the_player() {
     );
 }
 
+/// The chase AI sets the spotted-player flag (`Ped::mBf21C.bSpottedPlayer`,
+/// read by `SPOTTED_PLAYER`) when its line-of-sight check finds the
+/// player, the snapshot carries it, and death clears it.
+#[test]
+fn the_chase_ai_spots_the_player() {
+    let map = pavement_field_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 130.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.camera.center_x = 128.5;
+    renderer.camera.center_y = 130.5;
+    renderer.camera.zoom = 0.01;
+    // A fighter four tiles north of the player: within the sight range
+    // (`GANG_ATTACK_RANGE`), with a clear line.
+    let mut ped = test_ped(128.5, 126.5, 2.0, 0.0);
+    ped.kind = PedKind::Gang;
+    ped.fight_back = true;
+    ped.var_index = 4242;
+    renderer.peds.push(ped);
+
+    for _ in 0..5 {
+        renderer.tick_peds(&map);
+    }
+    let ped = renderer
+        .peds
+        .iter()
+        .find(|p| p.var_index == 4242)
+        .expect("the fighter is still there");
+    assert!(ped.spotted_player, "the fighter sees the player");
+    let snapshot = renderer.script_entity_snapshot();
+    let entry = snapshot
+        .iter()
+        .find(|e| e.var == 4242)
+        .expect("the fighter in the snapshot");
+    assert!(entry.spotted_player, "the snapshot carries the flag");
+
+    // Death clears the flag.
+    let ped = renderer
+        .peds
+        .iter_mut()
+        .find(|p| p.var_index == 4242)
+        .expect("the fighter");
+    ped.take_damage(1000, PedDeath::Killed, None, &mut renderer.ped_rng);
+    assert!(!ped.spotted_player, "death clears the spotted flag");
+}
+
 /// A fleeing ped can leave the pavement: a car (or a shot) on the
 /// pavement blocks it, and a ped that could only ever step on the
 /// pavement would be stuck against it, jittering in place.  The flee

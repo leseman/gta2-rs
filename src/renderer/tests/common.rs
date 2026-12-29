@@ -861,6 +861,7 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         drive_aggressive: false,
         run_speed: 0.8,
         follow_car: None,
+        spotted_player: false,
     }
 }
 

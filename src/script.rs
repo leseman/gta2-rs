@@ -210,6 +210,17 @@ const CHAR_DRIVE_SPEED: u16 = 307;
 const SET_CHAR_OBJ_FOLLOW: u16 = 315;
 /// `SCRCMD_SET_CHAR_OCCUPATION` - the character's occupation.
 const SET_CHAR_OCCUPATION: u16 = 410;
+/// `SCRCMD_SPOTTED_PLAYER` - the character has spotted the player.
+const SPOTTED_PLAYER: u16 = 251;
+/// `SCRCMD_LOC_SECOND_CHAR` - the first character stands in the rectangle
+/// around the second.
+const LOC_SECOND_CHAR: u16 = 367;
+/// `SCRCMD_LOC_SEC_CHAR_CAR` - the first character sits in a car inside
+/// the rectangle around the second.
+const LOC_SEC_CHAR_CAR: u16 = 381;
+/// `SCRCMD_LOC_SEC_CHAR_ANY` - the first character stands inside the
+/// rectangle around the second, however it stands.
+const LOC_SEC_CHAR_ANY: u16 = 382;
 /// `SCRCMD_DELETE_ITEM` - the entity at the variable is deallocated.
 const DELETE_ITEM: u16 = 140;
 /// `SCRCMD_GIVE_WEAPON1` - give a weapon (full ammo) to a char or car.
@@ -736,6 +747,11 @@ pub struct ScriptEntity {
     /// `IS_GROUP_IN_CAR` reads it (a char out of a group falls back to its
     /// own car).
     pub group_all_in_car: bool,
+    /// A char whose threat search sees the player right now
+    /// (`Ped::mBf21C.bSpottedPlayer`): `SPOTTED_PLAYER` reads it.  The
+    /// rebuild sets it from the chase AI's line-of-sight check (the
+    /// engine's `FindBestTargetPed_Mode5` search).
+    pub spotted_player: bool,
 }
 
 /// What a char objective aims at (`SCR_CHAR_OBJECTIVE` /
@@ -2247,6 +2263,10 @@ impl ScriptManager {
             CHAR_DRIVE_SPEED => self.op_set_run_speed(t, off),
             SET_CHAR_OBJ_FOLLOW => self.op_set_char_obj_follow(t, off),
             SET_CHAR_OCCUPATION => self.op_set_char_occupation(t, off),
+            SPOTTED_PLAYER => self.op_spotted_player(t, off),
+            LOC_SECOND_CHAR | LOC_SEC_CHAR_CAR | LOC_SEC_CHAR_ANY => {
+                self.op_loc_sec_char(t, off, hdr.kind)
+            }
             DELETE_ITEM => self.op_delete_item(t, off),
             GIVE_WEAPON1 | GIVE_WEAPON2 => self.op_give_weapon(t, off),
             CAR_IN_AREA => self.op_car_in_area(t, off),
@@ -3595,6 +3615,50 @@ impl ScriptManager {
         let occupation = self.i16_at(off, 0xC).unwrap_or(0);
         self.pending_char_commands
             .push(CharCommand::SetOccupation { var, occupation });
+        self.next(t);
+    }
+
+    /// `Handle_SPOTTED_PLAYER` (`ScriptThread.cpp:4319-4331`): the
+    /// character at the variable (0x8) has spotted the player
+    /// (`HasSpottedPlayer`).  The rebuild's threat search sets the flag
+    /// from its line-of-sight check.
+    fn op_spotted_player(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let spotted = self
+            .entity(var)
+            .is_some_and(|e| e.kind == EntityKind::Char && e.spotted_player);
+        self.threads[t].cond_result = spotted as i32;
+        self.next(t);
+    }
+
+    /// `LocSecChar` (`ScriptThread.cpp:6328-6377`): the first character
+    /// (0x8) stands inside the rectangle around the second (0xA) - the
+    /// centre is the second character's place, the ranges (0xC/0x10,
+    /// Fix16) the full width and height.  `LOC_SECOND_CHAR` (367) then
+    /// asks the first to exist (the engine's `HasGameObject`),
+    /// `LOC_SEC_CHAR_CAR` (381) that it sits in a car, and
+    /// `LOC_SEC_CHAR_ANY` (382) nothing more.  The engine also matches the
+    /// height level (`testZ.ToUInt8() == centerZ.ToUInt8`); like the
+    /// locate-char checks the rebuild drops the level match.
+    fn op_loc_sec_char(&mut self, t: usize, off: usize, kind: u16) {
+        let char1 = self.u16_at(off, 0x8).unwrap_or(0);
+        let char2 = self.u16_at(off, 0xA).unwrap_or(0);
+        let half_w = self.fix16_at(off, 0xC).unwrap_or(0.0) / 2.0;
+        let half_h = self.fix16_at(off, 0x10).unwrap_or(0.0) / 2.0;
+        let in_rect = match (self.entity(char1), self.entity(char2)) {
+            (Some(e1), Some(e2)) => (e1.x - e2.x).abs() <= half_w && (e1.y - e2.y).abs() <= half_h,
+            _ => false,
+        };
+        let state_ok = match kind {
+            LOC_SEC_CHAR_CAR => self
+                .entity(char1)
+                .is_some_and(|e| e.kind == EntityKind::Char && e.in_car.is_some()),
+            // LOC_SECOND_CHAR: the engine asks `HasGameObject` - a
+            // resolved character always has one; LOC_SEC_CHAR_ANY asks
+            // nothing more.
+            _ => true,
+        };
+        self.threads[t].cond_result = (in_rect && state_ok) as i32;
         self.next(t);
     }
 
@@ -5556,6 +5620,7 @@ mod tests {
             objective_status: 0,
             group_count: 0,
             group_all_in_car: false,
+            spotted_player: false,
         }
     }
 
@@ -6582,6 +6647,101 @@ mod tests {
         run(&mut vm, 1, 10);
         assert!(vm.take_char_commands().is_empty(), "nothing is queued");
         assert_eq!(vm.read_counter(100), 0);
+    }
+
+    /// `SPOTTED_PLAYER` (251) reads the character's spotted-player flag
+    /// from the snapshot.
+    #[test]
+    fn spotted_player_reads_the_flag() {
+        let run_with = |spotted: bool| {
+            let mut b = Builder::new();
+            b.command(1, SPOTTED_PLAYER, 2, &60u16.to_le_bytes());
+            // is_or=1: jump to 4 on true, fall through to 3 on false.
+            b.if_jump(2, 1, 4, 3);
+            b.set_counter(3, 100, 1, 5);
+            b.set_counter(4, 101, 1, 5);
+            b.command(5, LEVELEND, -1, &[]);
+            b.counter(100, -1);
+            b.counter(101, -1);
+            let mut vm = vm_from(b);
+            let mut chr = entity(60, EntityKind::Char);
+            chr.spotted_player = spotted;
+            vm.set_entities(vec![chr]);
+            run(&mut vm, 1, 10);
+            (vm.read_counter(100), vm.read_counter(101))
+        };
+        assert_eq!(run_with(true), (0, 1), "the flag set is true");
+        assert_eq!(run_with(false), (1, 0), "the flag clear is false");
+    }
+
+    /// `LOC_SECOND_CHAR`/`LOC_SEC_CHAR_CAR`/`LOC_SEC_CHAR_ANY`
+    /// (367/381/382): the first character (0x8) stands inside the
+    /// rectangle around the second (0xA) - the centre, the ranges (0xC/
+    /// 0x10, full width and height, halved).  `_CAR` additionally asks the
+    /// first to sit in a car.
+    #[test]
+    fn loc_sec_char_checks_the_rectangle_around_the_second_char() {
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let run_with = |kind: u16, x1: f32, y1: f32, in_car: bool| {
+            let mut o = Vec::with_capacity(12);
+            o.extend_from_slice(&60u16.to_le_bytes()); // char1 @0x8
+            o.extend_from_slice(&61u16.to_le_bytes()); // char2 @0xA
+            o.extend_from_slice(&fix(4.0)); // full width @0xC
+            o.extend_from_slice(&fix(4.0)); // full height @0x10
+            let mut b = Builder::new();
+            b.command(1, kind, 2, &o);
+            b.if_jump(2, 1, 4, 3);
+            b.set_counter(3, 100, 1, 5);
+            b.set_counter(4, 101, 1, 5);
+            b.command(5, LEVELEND, -1, &[]);
+            b.counter(100, -1);
+            b.counter(101, -1);
+            let mut vm = vm_from(b);
+            let mut c1 = entity(60, EntityKind::Char);
+            c1.x = x1;
+            c1.y = y1;
+            if in_car {
+                c1.in_car = Some(70);
+            }
+            let mut c2 = entity(61, EntityKind::Char);
+            c2.x = 10.0;
+            c2.y = 10.0;
+            vm.set_entities(vec![c1, c2]);
+            run(&mut vm, 1, 10);
+            (vm.read_counter(100), vm.read_counter(101))
+        };
+        // Inside the 4x4 rectangle around (10, 10): (11.5, 10) is in.
+        assert_eq!(run_with(LOC_SECOND_CHAR, 11.5, 10.0, false), (0, 1));
+        // Outside: (20, 10) is out.
+        assert_eq!(run_with(LOC_SECOND_CHAR, 20.0, 10.0, false), (1, 0));
+        // _CAR: inside but on foot is false, in a car is true.
+        assert_eq!(run_with(LOC_SEC_CHAR_CAR, 11.5, 10.0, false), (1, 0));
+        assert_eq!(run_with(LOC_SEC_CHAR_CAR, 11.5, 10.0, true), (0, 1));
+        // _ANY: inside is true regardless of the car.
+        assert_eq!(run_with(LOC_SEC_CHAR_ANY, 11.5, 10.0, false), (0, 1));
+        // A missing centre character is never in the rectangle.
+        let mut b = Builder::new();
+        let mut o = Vec::with_capacity(12);
+        o.extend_from_slice(&60u16.to_le_bytes());
+        o.extend_from_slice(&61u16.to_le_bytes());
+        o.extend_from_slice(&fix(4.0));
+        o.extend_from_slice(&fix(4.0));
+        b.command(1, LOC_SEC_CHAR_ANY, 2, &o);
+        b.if_jump(2, 1, 4, 3);
+        b.set_counter(3, 100, 1, 5);
+        b.set_counter(4, 101, 1, 5);
+        b.command(5, LEVELEND, -1, &[]);
+        b.counter(100, -1);
+        b.counter(101, -1);
+        let mut vm = vm_from(b);
+        let c1 = entity(60, EntityKind::Char);
+        vm.set_entities(vec![c1]);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            (vm.read_counter(100), vm.read_counter(101)),
+            (1, 0),
+            "a missing centre fails the check"
+        );
     }
 
     /// `ADD_PATROL_POINT` (205) truncates the Fix16 coordinates to whole

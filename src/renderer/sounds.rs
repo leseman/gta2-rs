@@ -266,6 +266,7 @@ impl MapRenderer {
                 objective_status: 0,
                 group_count: 0,
                 group_all_in_car: false,
+                spotted_player: false,
             });
         }
         for ped in &self.peds {
@@ -290,6 +291,7 @@ impl MapRenderer {
                 objective_status: ped.objective_status,
                 group_count: group_facts.get(&ped.group).map_or(0, |(count, _)| *count),
                 group_all_in_car: group_facts.get(&ped.group).map_or(false, |(_, all)| *all),
+                spotted_player: ped.spotted_player,
             });
         }
         if self.player_var_index != usize::MAX {
@@ -319,6 +321,7 @@ impl MapRenderer {
                     objective_status: 0,
                     group_count: 0,
                     group_all_in_car: false,
+                    spotted_player: false,
                 });
             }
         }
@@ -343,6 +346,7 @@ impl MapRenderer {
                 objective_status: 0,
                 group_count: 0,
                 group_all_in_car: false,
+                spotted_player: false,
             });
         }
         entities

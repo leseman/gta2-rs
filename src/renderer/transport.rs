@@ -1430,6 +1430,7 @@ impl MapRenderer {
             drive_aggressive: false,
             run_speed: 0.8,
             follow_car: None,
+            spotted_player: false,
         });
     }
 
