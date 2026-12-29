@@ -628,6 +628,10 @@ impl MapRenderer {
             vm.set_view_bounds(bounds);
         }
         vm.set_entities(entities);
+        // The thread triggers (`THREAD_DECLARE2`/`3`/`5`): a char boarding
+        // its car or walking into its area spawns the declared thread
+        // before the tick steps it.
+        vm.service_thread_triggers();
         vm.tick_with_player_down(player_down);
         let briefs = vm.take_briefs();
         let morphs = vm.take_phone_morphs();

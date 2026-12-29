@@ -94,6 +94,10 @@ const PHONE_TEMPLATE: u16 = 263;
 const DO_EASY_PHONE: u16 = 329;
 /// `SCRCMD_THREAD_DECLARE4` - the phone thread trigger.
 const THREAD_DECLARE4: u16 = 213;
+/// `SCRCMD_ENABLE_THREAD` - arm the thread trigger at the variable.
+const ENABLE_THREAD: u16 = 215;
+/// `SCRCMD_DISABLE_THREAD` - disarm the thread trigger at the variable.
+const DISABLE_THREAD: u16 = 216;
 /// `SCRCMD_ANSWER_PHONE`.
 const ANSWER_PHONE: u16 = 168;
 /// `SCRCMD_CHECK_PHONE`.
@@ -365,6 +369,52 @@ struct PhoneTrigger {
     cmd: u16,
     /// The start command of a `THREAD_DECLARE4` (`mThreadStartCmd`).
     start_cmd: Option<u16>,
+}
+
+/// A thread trigger of the other declarations: `THREAD_DECLARE2` (211)
+/// spawns its thread when its char boards its car (`AddCarThread` /
+/// `TriggerCarThread`), `THREAD_DECLARE3` (212) and `THREAD_DECLARE5`
+/// (214) when its char walks into their rectangle on foot, and
+/// `CHAR_AREA_ANY_MEANS` (434) when it arrives however it stands
+/// (`CarThreadTriggers`, `Car.cpp:330`).  Firing disarms the trigger
+/// (`fired_0`); `ENABLE_THREAD` (215) re-arms it, `DISABLE_THREAD` (216)
+/// disarms it without firing.
+#[derive(Debug, Clone, Copy)]
+struct ThreadTrigger {
+    /// The command index of the declaration.
+    cmd: u16,
+    /// The command the spawned thread starts at (`mThreadStartCmd`).
+    start_cmd: u16,
+    /// What fires the trigger.
+    kind: ThreadTriggerKind,
+    /// Whether the trigger is armed (`car_thread_trigger_state::armed_1`).
+    armed: bool,
+}
+
+/// What fires a [`ThreadTrigger`], by its declaration's fields.
+#[derive(Debug, Clone, Copy)]
+enum ThreadTriggerKind {
+    /// `THREAD_DECLARE2`: the char at `char_var` boards the car at
+    /// `car_var`.
+    CarEnter { char_var: u16, car_var: u16 },
+    /// `THREAD_DECLARE3`/`THREAD_DECLARE5`: the char at `char_var` stands
+    /// on foot inside the rectangle (centre and half extents, in tiles).
+    AreaOnFoot {
+        char_var: u16,
+        x: f32,
+        y: f32,
+        half_w: f32,
+        half_h: f32,
+    },
+    /// `CHAR_AREA_ANY_MEANS`: the char at `char_var` is inside the
+    /// rectangle however it stands.
+    AreaAnyMeans {
+        char_var: u16,
+        x: f32,
+        y: f32,
+        half_w: f32,
+        half_h: f32,
+    },
 }
 
 /// What a phone opcode asks the world to do with a phone object
@@ -1030,6 +1080,11 @@ pub struct ScriptManager {
     /// The phone triggers (`mPhoneTriggers[20]`, `ScriptManager.hpp:705-707`):
     /// answered phones in the world.
     phone_triggers: Vec<PhoneTrigger>,
+    /// The thread triggers of `THREAD_DECLARE2`/`3`/`5` and
+    /// `CHAR_AREA_ANY_MEANS` (`mCarTriggers` / `CarThreadTriggers`),
+    /// registered by the declaration pass and serviced against the entity
+    /// snapshot every tick.
+    thread_triggers: Vec<ThreadTrigger>,
     /// The phone morphs the opcodes queued this tick (`PoolGiveAndMarkDone`
     /// / `PoolGiveAndQueueObjectType` on a phone object).
     pending_phone_morphs: Vec<(u16, PhoneMorph)>,
@@ -1121,6 +1176,7 @@ impl ScriptManager {
             pending_briefs: Vec::new(),
             missions: HashMap::new(),
             phone_triggers: Vec::new(),
+            thread_triggers: Vec::new(),
             pending_phone_morphs: Vec::new(),
             cleanup_entries: Vec::new(),
             pending_cleanup: Vec::new(),
@@ -1537,7 +1593,121 @@ impl ScriptManager {
                     // ringing definition.
                     self.queue_morph(obj_var, PhoneMorph::Ringing);
                 }
+                // THREAD_DECLARE2 (211), THREAD_DECLARE3 (212),
+                // THREAD_DECLARE5 (214) and CHAR_AREA_ANY_MEANS (434):
+                // the car/area thread triggers
+                // (`Handle_THREAD_DECLARE2` -> `AddCarThread`,
+                // `Handle_THREAD_DECLARE3`/`5` -> `AddThreadTrigger`).
+                // The engine registers each only when its char resolves;
+                // the VM has no entity handles at declaration time, so it
+                // registers by variable (like the phone trigger above)
+                // and the tick service checks the snapshot.
+                211 | 212 | 214 | 434 => {
+                    if let Some(trigger) = self.declaration_trigger(idx) {
+                        self.thread_triggers.push(trigger);
+                    }
+                }
                 _ => {}
+            }
+        }
+    }
+
+    /// The thread trigger the declaration at `idx` registers
+    /// (`Handle_THREAD_DECLARE2`/`3`/`5`, `CHAR_AREA_ANY_MEANS`): its start
+    /// command at 0xE and its kind's fields (`SCR_THREAD` /
+    /// `SCR_CHAR_AREA_ANY`).  Armed, as the engine registers it.
+    fn declaration_trigger(&self, idx: usize) -> Option<ThreadTrigger> {
+        let hdr = self.header(idx)?;
+        let off = self.base_pointer(idx)?;
+        let start_cmd = self.u16_at(off, 0xE)?;
+        let kind = match hdr.kind {
+            211 => ThreadTriggerKind::CarEnter {
+                char_var: self.u16_at(off, 0x10)?,
+                car_var: self.u16_at(off, 0x12)?,
+            },
+            212 => ThreadTriggerKind::AreaOnFoot {
+                char_var: self.u16_at(off, 0x10)?,
+                // The engine builds the rectangle from the tile: its
+                // centre (+0.5) with half-tile extents.
+                x: self.u8_at(off, 0x12)? as f32 + 0.5,
+                y: self.u8_at(off, 0x13)? as f32 + 0.5,
+                half_w: 0.25,
+                half_h: 0.25,
+            },
+            214 => ThreadTriggerKind::AreaOnFoot {
+                char_var: self.u16_at(off, 0x24)?,
+                x: self.fix16_at(off, 0x10)?,
+                y: self.fix16_at(off, 0x14)?,
+                half_w: self.fix16_at(off, 0x1C)? / 2.0,
+                half_h: self.fix16_at(off, 0x20)? / 2.0,
+            },
+            434 => ThreadTriggerKind::AreaAnyMeans {
+                char_var: self.u16_at(off, 0x24)?,
+                x: self.fix16_at(off, 0x10)?,
+                y: self.fix16_at(off, 0x14)?,
+                half_w: self.fix16_at(off, 0x1C)? / 2.0,
+                half_h: self.fix16_at(off, 0x20)? / 2.0,
+            },
+            _ => return None,
+        };
+        Some(ThreadTrigger {
+            cmd: idx as u16,
+            start_cmd,
+            kind,
+            armed: true,
+        })
+    }
+
+    /// Service the thread triggers against the entity snapshot
+    /// (`CarThreadTriggers::CheckThreadTrigger` on the touch points, and
+    /// `TriggerCarThread` when a char boards its car): an armed trigger
+    /// whose char meets its condition fires - it disarms and its thread
+    /// spawns (`SpawnThread(start, 0)`).  The height level of an area
+    /// trigger is not matched, the locate-char simplification.
+    pub fn service_thread_triggers(&mut self) {
+        let inside = |x: f32, y: f32, cx: f32, cy: f32, hw: f32, hh: f32| {
+            (x - cx).abs() <= hw && (y - cy).abs() <= hh
+        };
+        let mut fired: Vec<(u16, u16)> = Vec::new();
+        for trigger in &self.thread_triggers {
+            if !trigger.armed {
+                continue;
+            }
+            let hit = match trigger.kind {
+                ThreadTriggerKind::CarEnter { char_var, car_var } => self
+                    .entity(char_var)
+                    .is_some_and(|e| e.kind == EntityKind::Char && e.in_car == Some(car_var)),
+                ThreadTriggerKind::AreaOnFoot {
+                    char_var,
+                    x,
+                    y,
+                    half_w,
+                    half_h,
+                } => self.entity(char_var).is_some_and(|e| {
+                    e.kind == EntityKind::Char
+                        && e.in_car.is_none()
+                        && inside(e.x, e.y, x, y, half_w, half_h)
+                }),
+                ThreadTriggerKind::AreaAnyMeans {
+                    char_var,
+                    x,
+                    y,
+                    half_w,
+                    half_h,
+                } => self.entity(char_var).is_some_and(|e| {
+                    e.kind == EntityKind::Char && inside(e.x, e.y, x, y, half_w, half_h)
+                }),
+            };
+            if hit {
+                fired.push((trigger.cmd, trigger.start_cmd));
+            }
+        }
+        for (cmd, start_cmd) in fired {
+            if let Some(trigger) = self.thread_triggers.iter_mut().find(|t| t.cmd == cmd) {
+                trigger.armed = false;
+            }
+            if let Some(t) = self.allocate_thread() {
+                self.init_thread(t, 0, start_cmd);
             }
         }
     }
@@ -1911,6 +2081,8 @@ impl ScriptManager {
             CHECK_BONUS1 | CHECK_BONUS2 | CHECK_BONUS3 => self.op_check_bonus(t, off),
             BONUS_DECLARE => self.next(t),
             LIGHT_DECSET2 | CREATE_LIGHT1 => self.op_create_light(t, off, hdr.kind),
+            ENABLE_THREAD => self.op_enable_thread(t, off),
+            DISABLE_THREAD => self.op_disable_thread(t, off),
             IS_CHAR_OBJ_PASS => self.op_is_char_obj_pass(t, off),
             SET_CHAR_OBJ1 => self.op_set_char_obj1(t, off),
             SET_CHAR_OBJ2 => self.op_set_char_obj2(t, off),
@@ -2752,6 +2924,66 @@ impl ScriptManager {
         };
         self.pending_entity_commands
             .push(EntityCommand::CreateLight { var, light });
+        self.next(t);
+    }
+
+    /// `Handle_ENABLE_THREAD` (`ScriptThread.cpp:3449`): arm the thread
+    /// trigger of the declaration at the variable (0x8) - re-register it
+    /// if the declaration pass never added it (the char did not resolve
+    /// then), re-arm it if it fired or was disabled.  For a phone
+    /// declaration (213) the phone trigger is re-registered (and the
+    /// phone re-rung) when it is not there.
+    fn op_enable_thread(&mut self, t: usize, off: usize) {
+        let decl = self.u16_at(off, 0x8).unwrap_or(0) as usize;
+        match self.header(decl).map(|h| h.kind) {
+            Some(211) | Some(212) | Some(214) | Some(434) => {
+                if let Some(trigger) = self
+                    .thread_triggers
+                    .iter_mut()
+                    .find(|t| t.cmd as usize == decl)
+                {
+                    trigger.armed = true;
+                } else if let Some(trigger) = self.declaration_trigger(decl) {
+                    self.thread_triggers.push(trigger);
+                }
+            }
+            Some(213) => {
+                if !self.phone_triggers.iter().any(|tr| tr.cmd as usize == decl) {
+                    if let Some(off) = self.base_pointer(decl) {
+                        let start_cmd = self.u16_at(off, 0xE);
+                        let obj_var = self.u16_at(off, 0x12).unwrap_or(0);
+                        self.phone_triggers.push(PhoneTrigger {
+                            obj_var,
+                            cmd: decl as u16,
+                            start_cmd,
+                        });
+                        self.queue_morph(obj_var, PhoneMorph::Ringing);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.next(t);
+    }
+
+    /// `Handle_DISABLE_THREAD` (`ScriptThread.cpp:3442`): disarm the
+    /// thread trigger of the declaration at the variable (0x8) without
+    /// firing it - for a phone declaration (213) the phone trigger is
+    /// removed (the engine also marks the phone done, which the rebuild
+    /// does not model here).
+    fn op_disable_thread(&mut self, t: usize, off: usize) {
+        let decl = self.u16_at(off, 0x8).unwrap_or(0);
+        match self.header(decl as usize).map(|h| h.kind) {
+            Some(211) | Some(212) | Some(214) | Some(434) => {
+                if let Some(trigger) = self.thread_triggers.iter_mut().find(|t| t.cmd == decl) {
+                    trigger.armed = false;
+                }
+            }
+            Some(213) => {
+                self.phone_triggers.retain(|tr| tr.cmd != decl);
+            }
+            _ => {}
+        }
         self.next(t);
     }
 
@@ -5692,6 +5924,156 @@ mod tests {
                 },
             }]
         );
+    }
+
+    /// The operands of a `THREAD_DECLARE5` (214) at start command 20 for
+    /// the char at variable 60, over the rectangle centred (10, 10) with
+    /// size 4x4.
+    fn declare5_operands() -> Vec<u8> {
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let mut o = vec![0u8; 30];
+        o[6..8].copy_from_slice(&20u16.to_le_bytes()); // start @0xE
+        o[8..12].copy_from_slice(&fix(10.0)); // x @0x10
+        o[12..16].copy_from_slice(&fix(10.0)); // y @0x14
+        o[20..24].copy_from_slice(&fix(4.0)); // w @0x1C
+        o[24..28].copy_from_slice(&fix(4.0)); // h @0x20
+        o[28..30].copy_from_slice(&60u16.to_le_bytes()); // char @0x24
+        o
+    }
+
+    /// `THREAD_DECLARE2` (211) registers a car thread trigger: it fires
+    /// once, when its char boards its car, and spawns its thread.
+    #[test]
+    fn thread_declare2_fires_when_the_char_boards_its_car() {
+        let mut o = vec![0u8; 12];
+        o[6..8].copy_from_slice(&20u16.to_le_bytes()); // start @0xE
+        o[8..10].copy_from_slice(&60u16.to_le_bytes()); // char @0x10
+        o[10..12].copy_from_slice(&61u16.to_le_bytes()); // car @0x12
+        let mut b = Builder::new();
+        b.command(1, LEVELSTART, 2, &[]);
+        b.command(2, LEVELEND, -1, &[]);
+        b.command(10, 211, -1, &o);
+        b.inc_dec(20, 100, true, 21);
+        b.command(21, LEVELEND, -1, &[]);
+        b.counter(100, -1);
+        let mut vm = vm_from(b);
+        vm.start_level();
+        let mut chr = entity(60, EntityKind::Char);
+        vm.set_entities(vec![chr]);
+        vm.service_thread_triggers();
+        for _ in 0..5 {
+            vm.tick();
+        }
+        assert_eq!(vm.read_counter(100), 0, "on foot the trigger does not fire");
+        chr.in_car = Some(61);
+        vm.set_entities(vec![chr]);
+        vm.service_thread_triggers();
+        for _ in 0..5 {
+            vm.tick();
+        }
+        assert_eq!(vm.read_counter(100), 1, "boarding the car fires the thread");
+        vm.service_thread_triggers();
+        for _ in 0..5 {
+            vm.tick();
+        }
+        assert_eq!(
+            vm.read_counter(100),
+            1,
+            "a fired trigger does not fire again"
+        );
+    }
+
+    /// `THREAD_DECLARE5` (214) registers an area trigger: it fires when
+    /// its char stands on foot inside the rectangle - not outside it, and
+    /// not in a car.
+    #[test]
+    fn thread_declare5_fires_when_the_char_enters_on_foot() {
+        let mut b = Builder::new();
+        b.command(1, LEVELSTART, 2, &[]);
+        b.command(2, LEVELEND, -1, &[]);
+        b.command(10, 214, -1, &declare5_operands());
+        b.inc_dec(20, 100, true, 21);
+        b.command(21, LEVELEND, -1, &[]);
+        b.counter(100, -1);
+        let mut vm = vm_from(b);
+        vm.start_level();
+        let mut chr = entity(60, EntityKind::Char);
+        chr.x = 100.0;
+        chr.y = 100.0;
+        vm.set_entities(vec![chr]);
+        vm.service_thread_triggers();
+        for _ in 0..5 {
+            vm.tick();
+        }
+        assert_eq!(
+            vm.read_counter(100),
+            0,
+            "outside the rectangle nothing fires"
+        );
+        chr.x = 11.0;
+        chr.y = 11.0;
+        chr.in_car = Some(61);
+        vm.set_entities(vec![chr]);
+        vm.service_thread_triggers();
+        for _ in 0..5 {
+            vm.tick();
+        }
+        assert_eq!(
+            vm.read_counter(100),
+            0,
+            "in a car the on-foot trigger does not fire"
+        );
+        chr.in_car = None;
+        vm.set_entities(vec![chr]);
+        vm.service_thread_triggers();
+        for _ in 0..5 {
+            vm.tick();
+        }
+        assert_eq!(
+            vm.read_counter(100),
+            1,
+            "on foot inside the rectangle it fires"
+        );
+    }
+
+    /// `DISABLE_THREAD` (216) disarms a trigger without firing it, until
+    /// `ENABLE_THREAD` (215) arms it again.
+    #[test]
+    fn disable_and_enable_thread_disarm_and_rearm_a_trigger() {
+        let mut b = Builder::new();
+        b.command(1, LEVELSTART, 2, &[]);
+        b.command(2, DISABLE_THREAD, 3, &10u16.to_le_bytes());
+        b.command(3, LEVELEND, -1, &[]);
+        b.command(4, ENABLE_THREAD, 5, &10u16.to_le_bytes());
+        b.command(5, LEVELEND, -1, &[]);
+        b.command(10, 214, -1, &declare5_operands());
+        b.inc_dec(20, 100, true, 21);
+        b.command(21, LEVELEND, -1, &[]);
+        b.counter(100, -1);
+        let mut vm = vm_from(b);
+        vm.start_level();
+        for _ in 0..5 {
+            vm.tick();
+        }
+        let mut chr = entity(60, EntityKind::Char);
+        chr.x = 11.0;
+        chr.y = 11.0;
+        vm.set_entities(vec![chr]);
+        vm.service_thread_triggers();
+        for _ in 0..5 {
+            vm.tick();
+        }
+        assert_eq!(
+            vm.read_counter(100),
+            0,
+            "the disabled trigger does not fire"
+        );
+        run(&mut vm, 4, 10);
+        vm.service_thread_triggers();
+        for _ in 0..5 {
+            vm.tick();
+        }
+        assert_eq!(vm.read_counter(100), 1, "the re-enabled trigger fires");
     }
 
     /// `EXPLODE` (142) and its kin queue an Explode command for the
