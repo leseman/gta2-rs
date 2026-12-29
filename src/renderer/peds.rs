@@ -1294,6 +1294,11 @@ pub(super) struct Ped {
     /// (`FindBestTargetPed_Mode5`); the rebuild sets it from the chase
     /// AI's line-of-sight check and clears it on death.
     pub(super) spotted_player: bool,
+    /// The car model the ped favours (`Ped::mGangCarModel`,
+    /// `SET_FAV_CAR`).  The engine spawns the gang member's car with it;
+    /// the rebuild has no gang-car spawn, so the model is stored.
+    #[allow(dead_code)]
+    pub(super) gang_car_model: u16,
     /// The threat reaction the script set (`SET_THREAT_REACT`,
     /// `Ped::mThreatReaction`): stored; the behaviour it selects comes
     /// with the threat AI.
@@ -5575,6 +5580,7 @@ impl MapRenderer {
             run_speed: 0.8,
             follow_car: None,
             spotted_player: false,
+            gang_car_model: 0,
         });
     }
 
@@ -5735,6 +5741,7 @@ impl MapRenderer {
             run_speed: 0.8,
             follow_car: None,
             spotted_player: false,
+            gang_car_model: 0,
         });
     }
 
@@ -5957,6 +5964,7 @@ impl MapRenderer {
             run_speed: 0.8,
             follow_car: None,
             spotted_player: false,
+            gang_car_model: 0,
         });
     }
 
@@ -6047,6 +6055,7 @@ impl MapRenderer {
                 run_speed: 0.8,
                 follow_car: None,
                 spotted_player: false,
+                gang_car_model: 0,
             });
         }
     }
@@ -6126,6 +6135,7 @@ impl MapRenderer {
             run_speed: 0.8,
             follow_car: None,
             spotted_player: false,
+            gang_car_model: 0,
         });
         for i in 0..ELVIS_FOLLOWERS {
             self.peds.push(Ped {
@@ -6191,6 +6201,7 @@ impl MapRenderer {
                 run_speed: 0.8,
                 follow_car: None,
                 spotted_player: false,
+                gang_car_model: 0,
             });
         }
     }

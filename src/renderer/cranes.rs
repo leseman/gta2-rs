@@ -151,6 +151,11 @@ const ANGLE_EPS: f32 = 0.05;
 
 /// A crane of the level script (`Crane`, reG2 `Source/Cranes.hpp:12`).
 pub(super) struct Crane {
+    /// The base pointer index of the declaration that created it
+    /// (`CRANE_TARGET_DEC` / `CRANE_BASIC_DEC`): the runtime crane
+    /// commands (`ENABLE_CRANE` / `DISABLE_CRANE` / `GET_CAR_FROM_CRANE`)
+    /// name the crane by it.
+    pub(super) decl_index: usize,
     /// The position of the rotor in tiles.
     pub(super) x: f32,
     pub(super) y: f32,
@@ -478,6 +483,7 @@ impl MapRenderer {
                 .home_crane
                 .and_then(|bp| crane_by_bp.iter().find(|(b, _)| *b == bp).map(|(_, p)| *p));
             self.cranes.push(Crane {
+                decl_index: declaration.index,
                 x: declaration.x,
                 y: declaration.y,
                 ground_z,

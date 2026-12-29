@@ -221,6 +221,17 @@ const LOC_SEC_CHAR_CAR: u16 = 381;
 /// `SCRCMD_LOC_SEC_CHAR_ANY` - the first character stands inside the
 /// rectangle around the second, however it stands.
 const LOC_SEC_CHAR_ANY: u16 = 382;
+/// `SCRCMD_GET_CAR_FROM_CRANE` - takes the car on the crane's hook.
+const GET_CAR_FROM_CRANE: u16 = 188;
+/// `SCRCMD_ENABLE_CRANE` / `SCRCMD_DISABLE_CRANE` - the crane of the
+/// declaration starts/stops working.
+const ENABLE_CRANE: u16 = 248;
+const DISABLE_CRANE: u16 = 249;
+/// `SCRCMD_CREATE_SOUND` - creates a sound object at runtime (the
+/// `SOUND_DECSET` handler).
+const CREATE_SOUND: u16 = 328;
+/// `SCRCMD_SET_FAV_CAR` - the car model a gang member favours.
+const SET_FAV_CAR: u16 = 408;
 /// `SCRCMD_DELETE_ITEM` - the entity at the variable is deallocated.
 const DELETE_ITEM: u16 = 140;
 /// `SCRCMD_GIVE_WEAPON1` - give a weapon (full ammo) to a char or car.
@@ -921,6 +932,14 @@ pub enum CharCommand {
         angle: u16,
         distance: f32,
     },
+    /// `SET_FAV_CAR` (408): the car model the ped favours
+    /// (`Ped::mGangCarModel`).  The engine uses it to spawn the gang
+    /// member's car; the rebuild has no gang-car spawn, so the model is
+    /// stored on the ped.
+    SetFavCar {
+        var: u16,
+        model: u16,
+    },
 }
 
 /// One command the entity opcodes ask the world to apply
@@ -966,6 +985,18 @@ pub enum EntityCommand {
         var: u16,
         light: crate::scr::ScrLight,
     },
+    /// `CREATE_SOUND` (328, the `SOUND_DECSET` handler): creates a sound
+    /// object at runtime; the renderer adds it to the level's script
+    /// sounds.  The engine stores the object in the pointer at the
+    /// variable, which the rebuild's sounds are not addressable by.
+    CreateSound { sound: crate::sounds::SoundObject },
+    /// `ENABLE_CRANE`/`DISABLE_CRANE`: the crane of the declaration at
+    /// `bp` starts/stops working (`Crane::mDisabled`).
+    CraneSwitch { bp: usize, enabled: bool },
+    /// `GET_CAR_FROM_CRANE` (188): the car on the hook of the crane at
+    /// `crane_bp` is bound to the script variable `car_var` (the engine
+    /// leaves the car on the hook).
+    GetCarFromCrane { crane_bp: usize, car_var: u16 },
 }
 
 /// How a script door behaves (`door_open_type` / `door_close_type`).
@@ -1262,6 +1293,10 @@ pub struct ScriptManager {
     /// `START_BONUS*` allocates them, `CHECK_BONUS*` reads their state.
     /// Without game-event hooks every rule stays `in_progress`.
     bonuses: Vec<BonusState>,
+    /// The declaration base pointers of the cranes that carry a car on
+    /// their hook, synced by the game every tick: `GET_CAR_FROM_CRANE`
+    /// reads it for its condition.
+    hooked_crane_bps: Vec<usize>,
     /// The char commands queued this tick (`SET_CHAR_OBJ*`,
     /// `CHAR_INTO_CAR`): the renderer applies them to its peds.
     pending_char_commands: Vec<CharCommand>,
@@ -1328,6 +1363,7 @@ impl ScriptManager {
             zones: Vec::new(),
             view_bounds: None,
             bonuses: Vec::new(),
+            hooked_crane_bps: Vec::new(),
             pending_char_commands: Vec::new(),
             pending_entity_commands: Vec::new(),
             log_skipped: false,
@@ -1389,6 +1425,13 @@ impl ScriptManager {
     /// so `IS_ITEM_ONSCREEN` reads it.
     pub fn set_view_bounds(&mut self, bounds: (f32, f32, f32, f32)) {
         self.view_bounds = Some(bounds);
+    }
+
+    /// The declaration base pointers of the cranes carrying a car on their
+    /// hook, synced by the game every tick: `GET_CAR_FROM_CRANE` reads it
+    /// for its condition.
+    pub fn set_hooked_crane_bps(&mut self, bps: Vec<usize>) {
+        self.hooked_crane_bps = bps;
     }
 
     /// Process a bonus event (`BonusTracker::ProcessBonusEvent`).  The
@@ -2267,6 +2310,10 @@ impl ScriptManager {
             LOC_SECOND_CHAR | LOC_SEC_CHAR_CAR | LOC_SEC_CHAR_ANY => {
                 self.op_loc_sec_char(t, off, hdr.kind)
             }
+            GET_CAR_FROM_CRANE => self.op_get_car_from_crane(t, off),
+            ENABLE_CRANE | DISABLE_CRANE => self.op_crane_switch(t, off, hdr.kind == ENABLE_CRANE),
+            CREATE_SOUND => self.op_create_sound(t, off),
+            SET_FAV_CAR => self.op_set_fav_car(t, off),
             DELETE_ITEM => self.op_delete_item(t, off),
             GIVE_WEAPON1 | GIVE_WEAPON2 => self.op_give_weapon(t, off),
             CAR_IN_AREA => self.op_car_in_area(t, off),
@@ -3659,6 +3706,62 @@ impl ScriptManager {
             _ => true,
         };
         self.threads[t].cond_result = (in_rect && state_ok) as i32;
+        self.next(t);
+    }
+
+    /// `Handle_GET_CAR_FROM_CRANE` (`ScriptThread.cpp:3723-3751`): the car
+    /// on the hook of the crane at the variable (0xA) is bound to the car
+    /// variable (0x8); the condition is whether the crane carries a car
+    /// (the game syncs the hooked cranes every tick).  The engine leaves
+    /// the car on the hook.
+    fn op_get_car_from_crane(&mut self, t: usize, off: usize) {
+        let car_var = self.u16_at(off, 0x8).unwrap_or(0);
+        let crane_bp = self.u16_at(off, 0xA).unwrap_or(0) as usize;
+        let hooked = self.hooked_crane_bps.contains(&crane_bp);
+        if hooked {
+            self.pending_entity_commands
+                .push(EntityCommand::GetCarFromCrane { crane_bp, car_var });
+        }
+        self.threads[t].cond_result = hooked as i32;
+        self.next(t);
+    }
+
+    /// `SCRCMD_ENABLE_DISABLE_CRANE`
+    /// (`ScriptThread.cpp:SCRCMD_ENABLE_DISABLE_CRANE`): the crane of the
+    /// declaration at the variable (0x8) starts (`ENABLE_CRANE`) or stops
+    /// (`DISABLE_CRANE`) working (`Crane::mDisabled`).
+    fn op_crane_switch(&mut self, t: usize, off: usize, enabled: bool) {
+        let bp = self.u16_at(off, 0x8).unwrap_or(0) as usize;
+        self.pending_entity_commands
+            .push(EntityCommand::CraneSwitch { bp, enabled });
+        self.next(t);
+    }
+
+    /// `Handle_CREATE_SOUND` (`ScriptThread.cpp:5922-5927`, the
+    /// `SOUND_DECSET` handler): creates a sound object at runtime - the
+    /// position (Fix16 at 0xC), the sound id (0x18) and the play type
+    /// (0x19; nonzero = `PLAY_INSTANT`).
+    fn op_create_sound(&mut self, t: usize, off: usize) {
+        let sound = crate::sounds::SoundObject {
+            kind: self.u8_at(off, 0x18).unwrap_or(0),
+            x: self.fix16_at(off, 0xC).unwrap_or(0.0),
+            y: self.fix16_at(off, 0x10).unwrap_or(0.0),
+            z: self.fix16_at(off, 0x14).unwrap_or(0.0),
+            instant: self.u8_at(off, 0x19).unwrap_or(0) != 0,
+        };
+        self.pending_entity_commands
+            .push(EntityCommand::CreateSound { sound });
+        self.next(t);
+    }
+
+    /// `Handle_SET_FAV_CAR` (`ScriptThread.cpp:6519-6531`): the car model
+    /// the character at the variable (0x8) favours (`mFavouriteCar` at
+    /// 0xC) - `Ped::mGangCarModel`.
+    fn op_set_fav_car(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let model = self.u16_at(off, 0xC).unwrap_or(0);
+        self.pending_char_commands
+            .push(CharCommand::SetFavCar { var, model });
         self.next(t);
     }
 
@@ -6741,6 +6844,128 @@ mod tests {
             (vm.read_counter(100), vm.read_counter(101)),
             (1, 0),
             "a missing centre fails the check"
+        );
+    }
+
+    /// `CREATE_SOUND` (328) queues a CreateSound command with the position,
+    /// the sound id and the play type the command carries.
+    #[test]
+    fn create_sound_queues_the_sound() {
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let mut o = Vec::with_capacity(20);
+        o.extend_from_slice(&60u16.to_le_bytes()); // var @0x8
+        o.extend_from_slice(&0u16.to_le_bytes()); // unused @0xA
+        o.extend_from_slice(&fix(10.5)); // x @0xC
+        o.extend_from_slice(&fix(20.25)); // y @0x10
+        o.extend_from_slice(&fix(3.0)); // z @0x14
+        o.push(7); // sound id @0x18
+        o.push(1); // play type @0x19 (instant)
+        let mut b = Builder::new();
+        b.command(1, CREATE_SOUND, 2, &o);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![EntityCommand::CreateSound {
+                sound: crate::sounds::SoundObject {
+                    kind: 7,
+                    x: 10.5,
+                    y: 20.25,
+                    z: 3.0,
+                    instant: true,
+                },
+            }]
+        );
+    }
+
+    /// `ENABLE_CRANE`/`DISABLE_CRANE` (248/249) queue a CraneSwitch command
+    /// for the declaration at the variable (0x8).
+    #[test]
+    fn crane_switches_queue_the_declaration() {
+        let queue_one = |kind: u16| -> EntityCommand {
+            let mut b = Builder::new();
+            b.command(1, kind, 2, &42u16.to_le_bytes());
+            b.command(2, LEVELEND, -1, &[]);
+            let mut vm = vm_from(b);
+            run(&mut vm, 1, 10);
+            let mut commands = vm.take_entity_commands();
+            assert_eq!(commands.len(), 1, "exactly one command queued");
+            commands.pop().expect("the command")
+        };
+        assert_eq!(
+            queue_one(ENABLE_CRANE),
+            EntityCommand::CraneSwitch {
+                bp: 42,
+                enabled: true
+            }
+        );
+        assert_eq!(
+            queue_one(DISABLE_CRANE),
+            EntityCommand::CraneSwitch {
+                bp: 42,
+                enabled: false
+            }
+        );
+    }
+
+    /// `GET_CAR_FROM_CRANE` (188): the condition reads the synced hooked
+    /// cranes; a hooked crane also queues the bind of its car to the car
+    /// variable, an empty hook queues nothing.
+    #[test]
+    fn get_car_from_crane_reads_the_hooked_cranes() {
+        let run_with = |hooked: bool| {
+            let mut o = Vec::with_capacity(4);
+            o.extend_from_slice(&60u16.to_le_bytes()); // car var @0x8
+            o.extend_from_slice(&42u16.to_le_bytes()); // crane bp @0xA
+            let mut b = Builder::new();
+            b.command(1, GET_CAR_FROM_CRANE, 2, &o);
+            b.if_jump(2, 1, 4, 3);
+            b.set_counter(3, 100, 1, 5);
+            b.set_counter(4, 101, 1, 5);
+            b.command(5, LEVELEND, -1, &[]);
+            b.counter(100, -1);
+            b.counter(101, -1);
+            let mut vm = vm_from(b);
+            vm.set_hooked_crane_bps(if hooked { vec![42] } else { vec![] });
+            run(&mut vm, 1, 10);
+            (
+                vm.read_counter(100),
+                vm.read_counter(101),
+                vm.take_entity_commands(),
+            )
+        };
+        // Hooked: the check is true and the car binds to variable 60.
+        assert_eq!(
+            run_with(true),
+            (
+                0,
+                1,
+                vec![EntityCommand::GetCarFromCrane {
+                    crane_bp: 42,
+                    car_var: 60
+                }]
+            )
+        );
+        // Not hooked: the check is false and nothing is queued.
+        assert_eq!(run_with(false), (1, 0, vec![]));
+    }
+
+    /// `SET_FAV_CAR` (408) queues the car model the character favours.
+    #[test]
+    fn set_fav_car_queues_the_model() {
+        let mut o = Vec::with_capacity(6);
+        o.extend_from_slice(&60u16.to_le_bytes()); // ped @0x8
+        o.extend_from_slice(&0u16.to_le_bytes()); // unused @0xA
+        o.extend_from_slice(&37u16.to_le_bytes()); // model @0xC
+        let mut b = Builder::new();
+        b.command(1, SET_FAV_CAR, 2, &o);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_char_commands(),
+            vec![CharCommand::SetFavCar { var: 60, model: 37 }]
         );
     }
 

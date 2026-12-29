@@ -756,6 +756,7 @@ impl MapRenderer {
                 run_speed: 0.8,
                 follow_car: None,
                 spotted_player: false,
+                gang_car_model: 0,
             });
             spawned = true;
         }
@@ -1719,6 +1720,7 @@ impl MapRenderer {
             run_speed: 0.8,
             follow_car: None,
             spotted_player: false,
+            gang_car_model: 0,
         });
         true
     }

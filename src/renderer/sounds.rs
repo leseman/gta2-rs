@@ -70,6 +70,13 @@ impl ScriptSounds {
         self.delays = [0; DELAYED_KINDS.len()];
     }
 
+    /// Adds one sound object the script creates at runtime
+    /// (`CREATE_SOUND`, `Handle_SOUND_DECSET`).
+    pub(super) fn add(&mut self, object: crate::sounds::SoundObject) {
+        self.objects.push(object);
+        self.played.push(false);
+    }
+
     /// The sounds of the objects of the level of this tick.
     ///
     /// The engine queues the sound of every object of the level on every
@@ -630,6 +637,11 @@ impl MapRenderer {
                         ped.follow_car = Some((angle as f32, distance));
                     }
                 }
+                CharCommand::SetFavCar { var, model } => {
+                    if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                        ped.gang_car_model = model;
+                    }
+                }
             }
         }
     }
@@ -721,6 +733,28 @@ impl MapRenderer {
                 EntityCommand::CreateLight { light, .. } => {
                     self.spawn_script_light(&light);
                 }
+                EntityCommand::CreateSound { sound } => {
+                    self.script_sounds.add(sound);
+                }
+                EntityCommand::CraneSwitch { bp, enabled } => {
+                    if let Some(crane) = self.cranes.iter_mut().find(|c| c.decl_index == bp) {
+                        crane.disabled = !enabled;
+                    }
+                }
+                EntityCommand::GetCarFromCrane { crane_bp, car_var } => {
+                    // The car on the hook of the crane (the engine leaves
+                    // it there) is bound to the script variable.
+                    if let Some(car_index) = self
+                        .cranes
+                        .iter()
+                        .find(|c| c.decl_index == crane_bp)
+                        .and_then(|c| c.hooked)
+                    {
+                        if let Some(car) = self.parked_cars.get_mut(car_index) {
+                            car.var_index = car_var as usize;
+                        }
+                    }
+                }
                 EntityCommand::Door { var, kind } => {
                     if let Some(door) = self.doors.iter_mut().find(|d| d.var == var) {
                         match kind {
@@ -798,6 +832,14 @@ impl MapRenderer {
         if let Some(bounds) = view_bounds {
             vm.set_view_bounds(bounds);
         }
+        // The cranes carrying a car on their hook (`GET_CAR_FROM_CRANE`).
+        let hooked_crane_bps: Vec<usize> = self
+            .cranes
+            .iter()
+            .filter(|crane| crane.hooked.is_some())
+            .map(|crane| crane.decl_index)
+            .collect();
+        vm.set_hooked_crane_bps(hooked_crane_bps);
         vm.set_entities(entities);
         // The thread triggers (`THREAD_DECLARE2`/`3`/`5`): a char boarding
         // its car or walking into its area spawns the declared thread

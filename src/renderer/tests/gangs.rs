@@ -1844,3 +1844,133 @@ fn the_driving_orders_store_on_the_ped() {
     assert_eq!(ped.run_speed, 1.25, "the run speed is stored");
     assert_eq!(ped.occupation, 39, "the occupation is stored");
 }
+
+/// `SET_FAV_CAR` (408) stores the car model on the ped.
+#[test]
+fn the_set_fav_car_applies() {
+    use crate::script::CharCommand;
+    let mut renderer = test_renderer_with_sty();
+    let mut ped = test_ped(10.0, 20.0, 2.0, 0.0);
+    ped.var_index = 60;
+    renderer.peds.push(ped);
+
+    renderer.apply_char_commands(vec![CharCommand::SetFavCar { var: 60, model: 37 }]);
+
+    assert_eq!(renderer.peds[0].gang_car_model, 37, "the model is stored");
+}
+
+/// `CREATE_SOUND` (328) adds the sound object to the level's script
+/// sounds, where it plays for a player near it.
+#[test]
+fn the_create_sound_applies() {
+    use crate::script::EntityCommand;
+    use crate::sounds::SoundObject;
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), Some(&map));
+    renderer.apply_entity_commands(vec![EntityCommand::CreateSound {
+        sound: SoundObject {
+            kind: 3,
+            x: 132.5,
+            y: 128.5,
+            z: 2.0,
+            instant: false,
+        },
+    }]);
+    renderer.update_world(&map, 1.0 / 30.0);
+    assert_eq!(
+        renderer.script_sounds().len(),
+        1,
+        "the created sound plays for the nearby player"
+    );
+}
+
+/// `ENABLE_CRANE`/`DISABLE_CRANE` (248/249) switch the crane of the
+/// declaration on and off.
+#[test]
+fn the_crane_switch_applies() {
+    use crate::scr::ScrCrane;
+    use crate::script::EntityCommand;
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_cranes(
+        &[ScrCrane {
+            kind: crate::scr::SCRCMD_CRANE_TARGET_DEC,
+            index: 42,
+            x: 128.5,
+            y: 128.5,
+            home_rotation_deg: 0.0,
+            home_crane: None,
+            target: None,
+            second: None,
+        }],
+        None,
+        &[],
+        &[],
+        &[],
+        &[],
+        &map,
+    );
+    assert_eq!(renderer.cranes.len(), 1, "the crane is placed");
+    assert!(!renderer.cranes[0].disabled, "it starts working");
+
+    renderer.apply_entity_commands(vec![EntityCommand::CraneSwitch {
+        bp: 42,
+        enabled: false,
+    }]);
+    assert!(renderer.cranes[0].disabled, "DISABLE_CRANE stops it");
+
+    renderer.apply_entity_commands(vec![EntityCommand::CraneSwitch {
+        bp: 42,
+        enabled: true,
+    }]);
+    assert!(!renderer.cranes[0].disabled, "ENABLE_CRANE starts it again");
+}
+
+/// `GET_CAR_FROM_CRANE` (188) binds the car on the crane's hook to the
+/// script variable; the engine leaves the car on the hook.
+#[test]
+fn the_get_car_from_crane_applies() {
+    use crate::scr::ScrCrane;
+    use crate::script::EntityCommand;
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_cranes(
+        &[ScrCrane {
+            kind: crate::scr::SCRCMD_CRANE_TARGET_DEC,
+            index: 42,
+            x: 128.5,
+            y: 128.5,
+            home_rotation_deg: 0.0,
+            home_crane: None,
+            target: None,
+            second: None,
+        }],
+        None,
+        &[],
+        &[],
+        &[],
+        &[],
+        &map,
+    );
+    let mut car = test_car(128.5, 128.5, 0.5, 0.5);
+    car.var_index = usize::MAX;
+    renderer.parked_cars.push(car);
+    // The car stands on the crane's hook.
+    renderer.cranes[0].hooked = Some(0);
+
+    renderer.apply_entity_commands(vec![EntityCommand::GetCarFromCrane {
+        crane_bp: 42,
+        car_var: 60,
+    }]);
+
+    assert_eq!(
+        renderer.parked_cars[0].var_index, 60,
+        "the hooked car is bound to the variable"
+    );
+    assert_eq!(
+        renderer.cranes[0].hooked,
+        Some(0),
+        "the car stays on the hook"
+    );
+}
