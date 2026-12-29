@@ -855,12 +855,14 @@ pub enum CharCommand {
         var: u16,
         gang: String,
     },
-    /// `GIVE_WEAPON1`/`GIVE_WEAPON2` on a character: the ped carries
-    /// the weapon (the rebuild's ped has no ammo counter, so the ammo
-    /// the command names is not tracked).
+    /// `GIVE_WEAPON1`/`GIVE_WEAPON2` on a character.  A ped carries the
+    /// weapon (the rebuild's ped has no ammo counter, so `ammo` is unused);
+    /// the player gains it through `PlayerWeapons` with `ammo` clips - the
+    /// engine's `100` (`DEFAULT_AMMO_MARKER`) means "the default amount".
     GivePedWeapon {
         var: u16,
         weapon: u8,
+        ammo: u8,
     },
     /// `PED_GRAPHIC`: set the ped's graphic type and remap palette.
     SetPedGraphic {
@@ -2334,7 +2336,8 @@ impl ScriptManager {
             MAKE_MUGGERS => self.op_make_muggers(t, off),
             CHANGE_POLICE => self.op_change_police(t, off),
             DELETE_ITEM => self.op_delete_item(t, off),
-            GIVE_WEAPON1 | GIVE_WEAPON2 => self.op_give_weapon(t, off),
+            GIVE_WEAPON1 => self.op_give_weapon(t, off, GIVE_WEAPON1),
+            GIVE_WEAPON2 => self.op_give_weapon(t, off, GIVE_WEAPON2),
             CAR_IN_AREA => self.op_car_in_area(t, off),
             LOCATE_CHAR_ANY | LOCATE_CHAR_ONFOOT | LOCATE_CHAR_BY_CAR => {
                 self.op_locate_char(t, off, hdr.kind)
@@ -3860,16 +3863,28 @@ impl ScriptManager {
         self.next(t);
     }
 
-    /// `SCRCMD_GIVE_WEAPON` (`ScriptThread.cpp:2656-2681`): the
-    /// character at the variable (0x8) gains the weapon (0xA), or the
-    /// car gains it with 50 ammo (the engine's car ammo is always 50;
-    /// the rebuild's ped carries no ammo counter, so a character's ammo
-    /// is not tracked).
-    fn op_give_weapon(&mut self, t: usize, off: usize) {
+    /// `SCRCMD_GIVE_WEAPON` (`ScriptThread.cpp:2656-2681`): the engine
+    /// decides char vs car with `GetEntityTypeOfCommand` on the command's
+    /// declaration.  A char - the player or a ped - gains the weapon (0xA)
+    /// with the ammo the command names: `GIVE_WEAPON1` the engine's `100`
+    /// default marker, `GIVE_WEAPON2` the field at 0xC.  A car gains it with
+    /// 50 ammo (always).  The target is resolved from the live entity first
+    /// (the player and runtime-spawned chars are not declarations), with the
+    /// declaration opcode as the fallback.
+    fn op_give_weapon(&mut self, t: usize, off: usize, opcode: u16) {
         let var = self.u16_at(off, 0x8).unwrap_or(0);
         let weapon = self.u16_at(off, 0xA).unwrap_or(0) as u8;
-        match self.entity_kind_of(var) {
-            Some(CleanupKind::Car) => {
+        let kind = self
+            .entity(var)
+            .map(|e| e.kind)
+            .or_else(|| match self.entity_kind_of(var) {
+                Some(CleanupKind::Ped) => Some(EntityKind::Char),
+                Some(CleanupKind::Car) => Some(EntityKind::Car),
+                Some(CleanupKind::Object) => Some(EntityKind::Object),
+                None => None,
+            });
+        match kind {
+            Some(EntityKind::Car) => {
                 self.pending_entity_commands
                     .push(EntityCommand::GiveCarWeapon {
                         var,
@@ -3877,9 +3892,15 @@ impl ScriptManager {
                         ammo_clips: 50,
                     })
             }
-            Some(CleanupKind::Ped) => self
-                .pending_char_commands
-                .push(CharCommand::GivePedWeapon { var, weapon }),
+            Some(EntityKind::Char) => {
+                let ammo = if opcode == GIVE_WEAPON2 {
+                    self.u16_at(off, 0xC).unwrap_or(0) as u8
+                } else {
+                    crate::weapons::DEFAULT_AMMO_MARKER
+                };
+                self.pending_char_commands
+                    .push(CharCommand::GivePedWeapon { var, weapon, ammo });
+            }
             _ => {}
         }
         self.next(t);
@@ -6090,7 +6111,11 @@ mod tests {
                     var: 50,
                     gang: "testgang".to_string(),
                 },
-                CharCommand::GivePedWeapon { var: 50, weapon: 0 },
+                CharCommand::GivePedWeapon {
+                    var: 50,
+                    weapon: 0,
+                    ammo: crate::weapons::DEFAULT_AMMO_MARKER,
+                },
             ]
         );
         assert_eq!(

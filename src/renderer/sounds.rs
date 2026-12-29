@@ -478,8 +478,23 @@ impl MapRenderer {
                         ped.gang = Some(gang);
                     }
                 }
-                CharCommand::GivePedWeapon { var, weapon } => {
-                    if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                CharCommand::GivePedWeapon { var, weapon, ammo } => {
+                    if var as usize == self.player_var_index {
+                        // The player tracks ammo (`PlayerWeapons`); the
+                        // engine's 100 marker means "the default amount".
+                        if let Some(player) = self.player.as_mut() {
+                            if let Some(kind) = crate::weapons::WeaponType::from_index(weapon) {
+                                let clips = if ammo == crate::weapons::DEFAULT_AMMO_MARKER {
+                                    crate::weapons::DEFAULT_AMMO[kind.index() as usize]
+                                } else {
+                                    ammo
+                                };
+                                player.weapons.add_weapon_with_ammo(kind, clips);
+                            }
+                        }
+                    } else if let Some(ped) =
+                        self.peds.iter_mut().find(|p| p.var_index == var as usize)
+                    {
                         ped.weapon = Some(weapon);
                     }
                 }

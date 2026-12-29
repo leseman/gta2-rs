@@ -1185,6 +1185,7 @@ fn the_entity_commands_apply() {
         CharCommand::GivePedWeapon {
             var: 4242,
             weapon: 0,
+            ammo: 0,
         },
     ]);
     let ped = renderer.peds.iter().find(|p| p.var_index == 4242).unwrap();
