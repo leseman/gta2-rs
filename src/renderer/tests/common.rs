@@ -579,6 +579,8 @@ pub(super) fn bare_renderer() -> MapRenderer {
         script_objects: Vec::new(),
         parked_cars: Vec::new(),
         doors: Vec::new(),
+        next_group_id: 0,
+        group_types: HashMap::new(),
         script_manager: None,
         hud_arrows: crate::renderer::arrows::fresh_hud_arrows(),
         script_arrow_slots: HashMap::new(),
@@ -852,6 +854,10 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         threat_reaction: 0,
         threat_search: 0,
         in_car_var: None,
+        group: 0,
+        group_leader: false,
+        patrol: Vec::new(),
+        patrol_index: 0,
     }
 }
 

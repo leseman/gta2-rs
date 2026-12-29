@@ -229,6 +229,21 @@ impl MapRenderer {
                 .map(|c| c.model)
                 .unwrap_or(0)
         };
+        // The living members of every script ped group and whether they
+        // all sit in a car (`PedGroup::IsAllMembersInSomeCar`): dead
+        // members leave the group (`mRemoveDeadMembers`), so only the
+        // living count.
+        let mut group_facts: HashMap<u32, (u8, bool)> = HashMap::new();
+        for ped in &self.peds {
+            if ped.group == 0 || ped.group_leader || ped.health == 0 || ped.dead_timer != 0 {
+                continue;
+            }
+            let entry = group_facts.entry(ped.group).or_insert((0, true));
+            entry.0 = entry.0.saturating_add(1);
+            if ped.in_car_var.is_none() {
+                entry.1 = false;
+            }
+        }
         let mut entities = Vec::new();
         for car in self.parked_cars.iter().chain(self.destroyed_cars.iter()) {
             if car.var_index == usize::MAX {
@@ -249,6 +264,8 @@ impl MapRenderer {
                 horn_emitting: car.horn.is_emitting(),
                 car_remap: car.remap as u16,
                 objective_status: 0,
+                group_count: 0,
+                group_all_in_car: false,
             });
         }
         for ped in &self.peds {
@@ -271,6 +288,8 @@ impl MapRenderer {
                 wrecked: false,
                 horn_emitting: false,
                 objective_status: ped.objective_status,
+                group_count: group_facts.get(&ped.group).map_or(0, |(count, _)| *count),
+                group_all_in_car: group_facts.get(&ped.group).map_or(false, |(_, all)| *all),
             });
         }
         if self.player_var_index != usize::MAX {
@@ -298,6 +317,8 @@ impl MapRenderer {
                     wrecked: false,
                     horn_emitting: false,
                     objective_status: 0,
+                    group_count: 0,
+                    group_all_in_car: false,
                 });
             }
         }
@@ -320,6 +341,8 @@ impl MapRenderer {
                 wrecked: false,
                 horn_emitting: false,
                 objective_status: 0,
+                group_count: 0,
+                group_all_in_car: false,
             });
         }
         entities
@@ -457,6 +480,118 @@ impl MapRenderer {
                     if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
                         ped.graphic = graphic;
                         ped.remap = remap;
+                    }
+                }
+                CharCommand::AddGroup { var, count } => {
+                    if count > 0 {
+                        if let Some(index) =
+                            self.peds.iter().position(|p| p.var_index == var as usize)
+                        {
+                            self.next_group_id += 1;
+                            let group = self.next_group_id;
+                            // The leader leads the new group.
+                            self.peds[index].group = group;
+                            self.peds[index].group_leader = true;
+                            self.spawn_group_followers(index, count as usize, group);
+                        }
+                    }
+                }
+                CharCommand::AddCharToGroup {
+                    group_var,
+                    char_var,
+                } => {
+                    let Some(group) = self
+                        .peds
+                        .iter()
+                        .find(|p| p.var_index == group_var as usize)
+                        .map(|p| p.group)
+                        .filter(|&g| g != 0)
+                    else {
+                        continue;
+                    };
+                    if let Some(ped) = self
+                        .peds
+                        .iter_mut()
+                        .find(|p| p.var_index == char_var as usize)
+                    {
+                        ped.group = group;
+                        ped.group_leader = false;
+                    }
+                }
+                CharCommand::MakeLeader {
+                    group_var,
+                    new_leader_var,
+                } => {
+                    let Some(group) = self
+                        .peds
+                        .iter()
+                        .find(|p| p.var_index == group_var as usize)
+                        .map(|p| p.group)
+                        .filter(|&g| g != 0)
+                    else {
+                        continue;
+                    };
+                    // The old leader joins the member list.
+                    for ped in self.peds.iter_mut() {
+                        if ped.group == group && ped.group_leader {
+                            ped.group_leader = false;
+                        }
+                    }
+                    if let Some(ped) = self
+                        .peds
+                        .iter_mut()
+                        .find(|p| p.var_index == new_leader_var as usize)
+                    {
+                        ped.group = group;
+                        ped.group_leader = true;
+                    }
+                }
+                CharCommand::DestroyGroup { var } => {
+                    let Some(group) = self
+                        .peds
+                        .iter()
+                        .find(|p| p.var_index == var as usize)
+                        .map(|p| p.group)
+                        .filter(|&g| g != 0)
+                    else {
+                        continue;
+                    };
+                    for ped in self.peds.iter_mut() {
+                        if ped.group == group {
+                            ped.group = 0;
+                            ped.group_leader = false;
+                            // The members stand (no objective), as the
+                            // engine's `DestroyGroup` leaves them.
+                            ped.objective = None;
+                            ped.objective_status = 0;
+                        }
+                    }
+                    self.group_types.remove(&group);
+                }
+                CharCommand::SetGroupType { var, group_type } => {
+                    if let Some(group) = self
+                        .peds
+                        .iter()
+                        .find(|p| p.var_index == var as usize)
+                        .map(|p| p.group)
+                        .filter(|&g| g != 0)
+                    {
+                        self.group_types.insert(group, group_type);
+                    }
+                }
+                CharCommand::AddPatrolPoint { var, x, y, z } => {
+                    if let Some(ped) = self.peds.iter_mut().find(|p| p.var_index == var as usize) {
+                        ped.patrol.push((x, y, z));
+                        // The first point gives the ped its patrol
+                        // objective (`Handle_ADD_PATROL_POINT`).
+                        if ped.objective.as_ref().map_or(true, |o| o.id != 42) {
+                            ped.objective = Some(crate::script::CharObjective {
+                                id: 42,
+                                target: None,
+                                variant: 0,
+                            });
+                            ped.objective_status = 0;
+                        }
                     }
                 }
             }

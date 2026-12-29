@@ -327,6 +327,15 @@ pub struct MapRenderer {
     /// The script doors of the level (`SET_DOOR_MANUAL` / `OPEN_DOOR` /
     /// `CLOSE_DOOR` / `SET_DOOR_AUTO` / `UPDATE_DOOR` operate on them).
     pub(in crate::renderer) doors: Vec<crate::script::Door>,
+    /// The id of the next script ped group (`PedGroup::New` takes one from
+    /// the pool); the ids are never reused, so the group membership of the
+    /// peds stays index-stable while the ped pool shifts.
+    pub(in crate::renderer) next_group_id: u32,
+    /// The formation type of each script ped group, by its id
+    /// (`PedGroup::mGroupType`, `SET_GROUP_TYPE`): 0 = the members follow
+    /// the leader, 1 = chain (each member follows the member before it,
+    /// the first the leader).
+    pub(in crate::renderer) group_types: HashMap<u32, i16>,
     /// The skid marks of the world (`CarPhysics::DoSkidmarks_55E260`).
     ///
     /// The marks lie on the ground under the cars that slide; they live
@@ -937,6 +946,8 @@ impl MapRenderer {
             script_objects: Vec::new(),
             parked_cars: Vec::new(),
             doors: Vec::new(),
+            next_group_id: 0,
+            group_types: HashMap::new(),
             script_manager: None,
             hud_arrows: arrows::fresh_hud_arrows(),
             script_arrow_slots: HashMap::new(),
@@ -3216,6 +3227,8 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         script_objects: Vec::new(),
         parked_cars: Vec::new(),
         doors: Vec::new(),
+        next_group_id: 0,
+        group_types: HashMap::new(),
         script_manager: None,
         hud_arrows: arrows::fresh_hud_arrows(),
         script_arrow_slots: HashMap::new(),

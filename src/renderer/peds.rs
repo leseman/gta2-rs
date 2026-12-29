@@ -1258,6 +1258,18 @@ pub(super) struct Ped {
     /// (`CHAR_INTO_CAR`): the ped rides with the car and is not drawn
     /// standing.  `None` on foot.
     pub(super) in_car_var: Option<usize>,
+    /// The script ped group the ped belongs to (`Ped::mPedGroup`), by the
+    /// id the renderer hands out (`ADD_GROUP`); 0 = no group.  The id is
+    /// stable while the ped pool shifts, so the membership survives the
+    /// removal of other peds.
+    pub(super) group: u32,
+    /// Whether the ped leads its group (`PedGroup::mPedLeader`).
+    pub(super) group_leader: bool,
+    /// The patrol route the script built (`ADD_PATROL_POINT`,
+    /// `Ped::PushPatrolPoint`): the waypoints in whole tiles and the index
+    /// of the one the ped walks to next (the route loops).
+    pub(super) patrol: Vec<(f32, f32, f32)>,
+    pub(super) patrol_index: usize,
     /// The threat reaction the script set (`SET_THREAT_REACT`,
     /// `Ped::mThreatReaction`): stored; the behaviour it selects comes
     /// with the threat AI.
@@ -2357,6 +2369,24 @@ pub(super) fn tick_script_objective(
                 outcome.handled = true;
             }
         }
+        // patrol_on_foot_42: walk the patrol route the script built
+        // (`ADD_PATROL_POINT`), looping back to the first point; a route
+        // without points stands.  The engine walks it with the pathfinder;
+        // the rebuild walks straight at the point (the level match of the
+        // points is the locate-char simplification).
+        42 => {
+            if ped.patrol.is_empty() {
+                stand(ped);
+            } else {
+                let (tx, ty, _) = ped.patrol[ped.patrol_index % ped.patrol.len()];
+                if distance_to(tx, ty) < 0.5 {
+                    ped.patrol_index = (ped.patrol_index + 1) % ped.patrol.len();
+                } else {
+                    step_ped_toward(ped, map, parked_cars, tx, ty, 3);
+                }
+            }
+            outcome.handled = true;
+        }
         // follow_car_in_car_55: stay in the target car (the driving
         // AI comes later).
         55 => {
@@ -2442,6 +2472,47 @@ pub(super) fn tick_ped_elvis_follow(
         // The tiers of the engine (>1/2 run, >5/16 brisk, else walk),
         // re-aimed only when the behaviour timer runs out, so a veer
         // around an obstacle keeps its course (like the crew hunt).
+        ped.state = if dist > 0.5 {
+            4
+        } else if dist > 5.0 / 16.0 {
+            3
+        } else {
+            1
+        };
+        ped.angle = angle_between((ped.x, ped.y), (tx, ty));
+        ped.timer = GANG_CHASE_TICKS;
+    }
+    true
+}
+
+/// One tick of the follow of a script ped group (`PedGroup::
+/// UpdateFormation`: the members walk after their leader - the member
+/// before it in a chain): the same tiered speeds as the Elvis follow,
+/// standing within [`ELVIS_STAND_DISTANCE`] of the target.  `group_pred`
+/// names the follow target of every member by its pool index.  Returns
+/// true while the ped follows (it does not wander).
+pub(super) fn tick_ped_group_follow(
+    ped: &mut Ped,
+    ped_index: usize,
+    group_pred: &[Option<usize>],
+    ped_positions: &[(f32, f32, f32)],
+) -> bool {
+    if ped.group == 0 || ped.group_leader || ped.dead_timer != 0 || ped.health == 0 {
+        return false;
+    }
+    let Some(pred_index) = group_pred.get(ped_index).copied().flatten() else {
+        return false;
+    };
+    let (tx, ty, tz) = ped_positions[pred_index];
+    let dist = (ped.x - tx).abs().max((ped.y - ty).abs());
+    // The target is on another level: no follow this tick.
+    if (ped.z - tz).abs() >= 1.0 {
+        return false;
+    }
+    if dist < ELVIS_STAND_DISTANCE {
+        ped.state = 7; // stands behind the target
+        ped.timer = GANG_CHASE_TICKS;
+    } else if ped.timer <= 1 {
         ped.state = if dist > 0.5 {
             4
         } else if dist > 5.0 / 16.0 {
@@ -3567,6 +3638,8 @@ pub(super) struct ActiveBehaviours {
     pub(super) crew: bool,
     /// The Elvis follow of [`tick_ped_elvis_follow`].
     pub(super) elvis: bool,
+    /// The script ped group follow of [`tick_ped_group_follow`].
+    pub(super) group: bool,
     /// The car thief of [`tick_ped_car_thief`].
     pub(super) thief: bool,
     /// The mugger of [`tick_ped_mugger`].
@@ -3612,6 +3685,7 @@ pub(super) fn move_ped(
         && !actives.chasing
         && !actives.crew
         && !actives.elvis
+        && !actives.group
         && !actives.thief
         && !actives.mugger
         && !actives.returning
@@ -4557,6 +4631,36 @@ impl MapRenderer {
                 }
             }
         }
+        // The script ped groups (`ADD_GROUP`): the follow target of every
+        // living member - the leader, or the member before it in a chain
+        // (`SET_GROUP_TYPE` 1), in pool order (the engine's member-list
+        // order).  A group without its leader in the pool has no follow.
+        let mut group_pred: Vec<Option<usize>> = vec![None; self.peds.len()];
+        {
+            let mut leader_of: HashMap<u32, usize> = HashMap::new();
+            let mut members_of: HashMap<u32, Vec<usize>> = HashMap::new();
+            for (index, ped) in self.peds.iter().enumerate() {
+                if ped.group == 0 || ped.health <= 0 || ped.dead_timer != 0 {
+                    continue;
+                }
+                if ped.group_leader {
+                    leader_of.entry(ped.group).or_insert(index);
+                } else {
+                    members_of.entry(ped.group).or_default().push(index);
+                }
+            }
+            for (group, members) in &members_of {
+                let leader = leader_of.get(group).copied();
+                let chain = self.group_types.get(group).copied().unwrap_or(0) == 1;
+                for (i, &member) in members.iter().enumerate() {
+                    group_pred[member] = if chain && i > 0 {
+                        members.get(i - 1).copied()
+                    } else {
+                        leader
+                    };
+                }
+            }
+        }
         // The peds that die of the burning, with the gang of their respect
         // (`Ped::ApplyGangRespectForKill_46F680`).
         let mut burned_out: Vec<(Option<String>, bool)> = Vec::new();
@@ -4767,6 +4871,9 @@ impl MapRenderer {
                 .and_then(|player| (!player.is_dead()).then_some((player.x, player.y)));
             let elvis_active =
                 tick_ped_elvis_follow(ped, ped_index, &elvis_pred, &ped_positions, elvis_player);
+            // A member of a script ped group walks after its leader (or
+            // the member before it in a chain).
+            let group_active = tick_ped_group_follow(ped, ped_index, &group_pred, &ped_positions);
             // The car thief walks to its car and jacks it (after the
             // walk).
             let player_car = self.player.as_ref().and_then(|player| player.car_index());
@@ -4815,6 +4922,7 @@ impl MapRenderer {
             if ped.flee_from.is_none()
                 && !crew_active
                 && !elvis_active
+                && !group_active
                 && !thief_active
                 && !mugger_active
                 && !chasing
@@ -4842,6 +4950,7 @@ impl MapRenderer {
                     chasing,
                     crew: crew_active,
                     elvis: elvis_active,
+                    group: group_active,
                     thief: thief_active,
                     mugger: mugger_active,
                     returning,
@@ -5019,6 +5128,10 @@ impl MapRenderer {
                     // is no dummy of the street: it stays however long
                     // it stands unseen, until the mission cleans it up.
                     || ped.var_index != usize::MAX
+                    // A member of a script ped group (`ADD_GROUP`) stays
+                    // with its group; a destroyed group leaves it a dummy
+                    // of the street, which despawns like the rest.
+                    || ped.group != 0
                     || ped.offscreen < PED_OFFSCREEN_DESPAWN)
                     && ped.health > 0)
         });
@@ -5399,6 +5512,10 @@ impl MapRenderer {
             threat_reaction: 0,
             threat_search: 0,
             in_car_var: None,
+            group: 0,
+            group_leader: false,
+            patrol: Vec::new(),
+            patrol_index: 0,
         });
     }
 
@@ -5551,6 +5668,10 @@ impl MapRenderer {
             threat_reaction: 0,
             threat_search: 0,
             in_car_var: None,
+            group: 0,
+            group_leader: false,
+            patrol: Vec::new(),
+            patrol_index: 0,
         });
     }
 
@@ -5765,7 +5886,98 @@ impl MapRenderer {
             threat_reaction: 0,
             threat_search: 0,
             in_car_var: None,
+            group: 0,
+            group_leader: false,
+            patrol: Vec::new(),
+            patrol_index: 0,
         });
+    }
+
+    /// `Ped::SpawnPedGroupFollowers` (`Ped.cpp:11000`): spawn `count` peds
+    /// around the leader of the group at `leader_index` - the same graphic,
+    /// remap, kind and occupation, a sixth of a tile apart on x and y each
+    /// (`kFpOneSixth * i`) - as the members of the group `group`.  The
+    /// engine caps a group at nine members and at the ped pool.
+    pub(super) fn spawn_group_followers(&mut self, leader_index: usize, count: usize, group: u32) {
+        let Some((x, y, z, graphic, remap, kind, occupation)) =
+            self.peds.get(leader_index).map(|ped| {
+                (
+                    ped.x,
+                    ped.y,
+                    ped.z,
+                    ped.graphic,
+                    ped.remap,
+                    ped.kind,
+                    ped.occupation,
+                )
+            })
+        else {
+            return;
+        };
+        for i in 0..count.min(9) {
+            if self.peds.len() >= MAX_DUMMY_CHARS {
+                break;
+            }
+            let offset = (i as f32) / 6.0;
+            self.peds.push(Ped {
+                x: x + offset,
+                y: y + offset,
+                z,
+                angle: 0.0,
+                graphic,
+                remap,
+                kind,
+                elvis_leader: false,
+                health: 100,
+                shock: 0,
+                electrocuted: 0,
+                shock_by_player: false,
+                on_fire: false,
+                bus_stop: None,
+                train_station: None,
+                guard_spot: None,
+                crew_car: None,
+                steal_target: None,
+                mug_count: 0,
+                dead_timer: 0,
+                corpse: None,
+                knockdown: None,
+                shoved: None,
+                falling: None,
+                anim: FrameAnim::new(),
+                state: 7,
+                timer: 1_000_000,
+                jitter: 0.0,
+                repulsion: 0,
+                repulsion_angle: 0.0,
+                offscreen: 0,
+                flee_from: None,
+                flee_always: false,
+                hit_by_player: false,
+                blame: None,
+                blame_ticks: 0,
+                stolen_car: None,
+                threat_flee: false,
+                fight_back: false,
+                fight_back_unseen: 0,
+                voice_event: 0,
+                voice_stamp: 0,
+                gang: None,
+                weapon: None,
+                fire_timer: 0,
+                var_index: usize::MAX,
+                occupation,
+                objective: None,
+                objective_status: 0,
+                threat_reaction: 0,
+                threat_search: 0,
+                in_car_var: None,
+                group,
+                group_leader: false,
+                patrol: Vec::new(),
+                patrol_index: 0,
+            });
+        }
     }
 
     /// `SpawnPedChainGroupAt_46DB90`: spawn an elvis chain — a leader snapped
@@ -5835,6 +6047,10 @@ impl MapRenderer {
             threat_reaction: 0,
             threat_search: 0,
             in_car_var: None,
+            group: 0,
+            group_leader: false,
+            patrol: Vec::new(),
+            patrol_index: 0,
         });
         for i in 0..ELVIS_FOLLOWERS {
             self.peds.push(Ped {
@@ -5892,6 +6108,10 @@ impl MapRenderer {
                 threat_reaction: 0,
                 threat_search: 0,
                 in_car_var: None,
+                group: 0,
+                group_leader: false,
+                patrol: Vec::new(),
+                patrol_index: 0,
             });
         }
     }

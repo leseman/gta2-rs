@@ -182,6 +182,22 @@ const SET_THREAT_REACT: u16 = 152;
 const CHAR_DO_NOTHING: u16 = 360;
 /// `SCRCMD_ADD_CHAR_TO_GANG` - the character joins the named gang.
 const ADD_CHAR_TO_GANG: u16 = 258;
+/// `SCRCMD_ADD_GROUP` - spawn followers around a character.
+const ADD_GROUP: u16 = 153;
+/// `SCRCMD_ADD_CHAR_TO_GROUP` - a character joins a group.
+const ADD_CHAR_TO_GROUP: u16 = 235;
+/// `SCRCMD_IS_GROUP_IN_CAR` - every member of a group sits in a car.
+const IS_GROUP_IN_CAR: u16 = 254;
+/// `SCRCMD_MAKE_LEADER` - a character leads the group of another.
+const MAKE_LEADER: u16 = 259;
+/// `SCRCMD_SET_GROUP_TYPE` - the formation type of a group.
+const SET_GROUP_TYPE: u16 = 359;
+/// `SCRCMD_DESTROY_GROUP` - the group of a character is destroyed.
+const DESTROY_GROUP: u16 = 419;
+/// `SCRCMD_CHECK_NUM_ALIVE` - a group has at least so many living members.
+const CHECK_NUM_ALIVE: u16 = 234;
+/// `SCRCMD_ADD_PATROL_POINT` - a waypoint of a character's patrol route.
+const ADD_PATROL_POINT: u16 = 205;
 /// `SCRCMD_DELETE_ITEM` - the entity at the variable is deallocated.
 const DELETE_ITEM: u16 = 140;
 /// `SCRCMD_GIVE_WEAPON1` - give a weapon (full ammo) to a char or car.
@@ -698,6 +714,16 @@ pub struct ScriptEntity {
     pub horn_emitting: bool,
     /// The objective pass state: 0 not finished, 1 passed, 2 failed.
     pub objective_status: u8,
+    /// The living members of the char's script ped group
+    /// (`PedGroup::mCount34`: dead members leave the group,
+    /// `mRemoveDeadMembers`); 0 for a char out of a group.  `CHECK_NUM_ALIVE`
+    /// compares it against its target.
+    pub group_count: u8,
+    /// Whether every living member of the char's group sits in a car
+    /// (`PedGroup::IsAllMembersInSomeCar`); meaningless without members.
+    /// `IS_GROUP_IN_CAR` reads it (a char out of a group falls back to its
+    /// own car).
+    pub group_all_in_car: bool,
 }
 
 /// What a char objective aims at (`SCR_CHAR_OBJECTIVE` /
@@ -796,6 +822,43 @@ pub enum CharCommand {
         var: u16,
         graphic: u16,
         remap: u8,
+    },
+    /// `ADD_GROUP`: spawn `count` followers around the ped
+    /// (`Ped::SpawnPedGroupFollowers`), as the members of its group.
+    AddGroup {
+        var: u16,
+        count: i16,
+    },
+    /// `ADD_CHAR_TO_GROUP`: the ped at `char_var` joins the group of the
+    /// ped at `group_var` (end of the member list).
+    AddCharToGroup {
+        group_var: u16,
+        char_var: u16,
+    },
+    /// `MAKE_LEADER`: the ped at `new_leader_var` leads the group of the
+    /// ped at `group_var`; the old leader joins the member list.
+    MakeLeader {
+        group_var: u16,
+        new_leader_var: u16,
+    },
+    /// `DESTROY_GROUP`: the group of the ped at `var` is destroyed; the
+    /// members stand (the engine's `PedGroup::DestroyGroup`).
+    DestroyGroup {
+        var: u16,
+    },
+    /// `SET_GROUP_TYPE`: the formation type of the group of the ped at
+    /// `var` (0 = the members follow the leader, 1 = chain).
+    SetGroupType {
+        var: u16,
+        group_type: i16,
+    },
+    /// `ADD_PATROL_POINT`: the ped at `var` gains a waypoint (whole
+    /// tiles - the engine's `PatrolPoint` u8) and the patrol objective.
+    AddPatrolPoint {
+        var: u16,
+        x: f32,
+        y: f32,
+        z: f32,
     },
 }
 
@@ -2127,6 +2190,13 @@ impl ScriptManager {
             CHAR_DO_NOTHING => self.op_char_do_nothing(t, off),
             ADD_CHAR_TO_GANG => self.op_add_char_to_gang(t, off),
             PED_GRAPHIC => self.op_ped_graphic(t, off),
+            ADD_GROUP => self.op_add_group(t, off),
+            ADD_CHAR_TO_GROUP | MAKE_LEADER => self.op_char_group(t, off, hdr.kind),
+            IS_GROUP_IN_CAR => self.op_is_group_in_car(t, off),
+            SET_GROUP_TYPE => self.op_set_group_type(t, off),
+            DESTROY_GROUP => self.op_destroy_group(t, off),
+            CHECK_NUM_ALIVE => self.op_check_num_alive(t, off),
+            ADD_PATROL_POINT => self.op_add_patrol_point(t, off),
             DELETE_ITEM => self.op_delete_item(t, off),
             GIVE_WEAPON1 | GIVE_WEAPON2 => self.op_give_weapon(t, off),
             CAR_IN_AREA => self.op_car_in_area(t, off),
@@ -3338,6 +3408,110 @@ impl ScriptManager {
             .to_string();
         self.pending_char_commands
             .push(CharCommand::AddToGang { var, gang });
+        self.next(t);
+    }
+
+    /// `SCRCMD_THREAT_SEARCH_REACT_ADD_GROUP` (`ScriptThread.cpp:4024`,
+    /// the `ADD_GROUP` branch): the character at the variable (0x8) gains
+    /// `mObjective` (0xA) followers (`SpawnPedGroupFollowers`).
+    fn op_add_group(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let count = self.i16_at(off, 0xA).unwrap_or(0);
+        self.pending_char_commands
+            .push(CharCommand::AddGroup { var, count });
+        self.next(t);
+    }
+
+    /// `SCRCMD_CHAR_GROUP` (`ScriptThread.cpp:4091-4113`): the two
+    /// variables name the group's member and the ped acted on -
+    /// `ADD_CHAR_TO_GROUP` (235) adds the ped at 0xA to the group of the
+    /// ped at 0x8, `MAKE_LEADER` (259) makes the ped at 0xA the leader of
+    /// that group (the old leader joins the member list).
+    fn op_char_group(&mut self, t: usize, off: usize, kind: u16) {
+        let group_var = self.u16_at(off, 0x8).unwrap_or(0);
+        let char_var = self.u16_at(off, 0xA).unwrap_or(0);
+        let command = if kind == MAKE_LEADER {
+            CharCommand::MakeLeader {
+                group_var,
+                new_leader_var: char_var,
+            }
+        } else {
+            CharCommand::AddCharToGroup {
+                group_var,
+                char_var,
+            }
+        };
+        self.pending_char_commands.push(command);
+        self.next(t);
+    }
+
+    /// `Handle_IS_GROUP_IN_CAR` (`ScriptThread.cpp:4377-4400`): every
+    /// member of the group of the character at the variable (0x8) sits in
+    /// a car; a character out of a group (or with no living members) is
+    /// in a car himself.
+    fn op_is_group_in_car(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let in_car = self.entity(var).is_some_and(|e| {
+            e.kind == EntityKind::Char
+                && if e.group_count == 0 {
+                    e.in_car.is_some()
+                } else {
+                    e.group_all_in_car
+                }
+        });
+        self.threads[t].cond_result = in_car as i32;
+        self.next(t);
+    }
+
+    /// `Handle_SET_GROUP_TYPE` (`ScriptThread.cpp:6179-6192`): the
+    /// formation type of the group of the character at the variable
+    /// (0x8) - 0 = the members follow the leader, 1 = chain.
+    fn op_set_group_type(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let group_type = self.i16_at(off, 0xC).unwrap_or(0);
+        self.pending_char_commands
+            .push(CharCommand::SetGroupType { var, group_type });
+        self.next(t);
+    }
+
+    /// `Handle_DESTROY_GROUP` (`ScriptThread.cpp:6657-6669`): the group
+    /// of the character at the variable (0x8) is destroyed.
+    fn op_destroy_group(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_char_commands
+            .push(CharCommand::DestroyGroup { var });
+        self.next(t);
+    }
+
+    /// `Handle_CHECK_NUM_ALIVE` (`ScriptThread.cpp:4064-4080`): the group
+    /// of the character at the variable (0x8) has at least `mObjective`
+    /// (0xA) living members.
+    fn op_check_num_alive(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let target = self.i16_at(off, 0xA).unwrap_or(0) as i32;
+        let alive = self
+            .entity(var)
+            .is_some_and(|e| e.kind == EntityKind::Char && e.group_count as i32 >= target);
+        self.threads[t].cond_result = alive as i32;
+        self.next(t);
+    }
+
+    /// `Handle_ADD_PATROL_POINT` (`ScriptThread.cpp:3581-3599`): the
+    /// character at the variable (0x8) gains the waypoint at 0xC/0x10/0x14
+    /// and the patrol objective.  The engine stores the points as whole
+    /// `PatrolPoint` u8 tiles (`ToInt`), so the coordinates truncate and
+    /// wrap to a byte.
+    fn op_add_patrol_point(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let tile =
+            |delta: usize| (self.fix16_at(off, delta).unwrap_or(0.0).trunc() as i32) as u8 as f32;
+        self.pending_char_commands
+            .push(CharCommand::AddPatrolPoint {
+                var,
+                x: tile(0xC),
+                y: tile(0x10),
+                z: tile(0x14),
+            });
         self.next(t);
     }
 
@@ -5281,6 +5455,8 @@ mod tests {
             model: 0,
             wrecked: false,
             objective_status: 0,
+            group_count: 0,
+            group_all_in_car: false,
         }
     }
 
@@ -6171,6 +6347,156 @@ mod tests {
             vm.tick();
         }
         assert_eq!(vm.read_counter(100), 1, "the re-enabled trigger fires");
+    }
+
+    /// The group commands queue their CharCommands with the operands the
+    /// engine reads: `ADD_GROUP` (var @0x8, count @0xA), `ADD_CHAR_TO_GROUP`
+    /// / `MAKE_LEADER` (group var @0x8, char var @0xA), `SET_GROUP_TYPE`
+    /// (var @0x8, type @0xC), `DESTROY_GROUP` (var @0x8).
+    #[test]
+    fn group_commands_queue_the_engine_operands() {
+        let queue_one = |kind: u16, operands: &[u8]| -> CharCommand {
+            let mut b = Builder::new();
+            b.command(1, kind, 2, operands);
+            b.command(2, LEVELEND, -1, &[]);
+            let mut vm = vm_from(b);
+            run(&mut vm, 1, 10);
+            let mut commands = vm.take_char_commands();
+            assert_eq!(commands.len(), 1, "exactly one command queued");
+            commands.pop().expect("the command")
+        };
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&60u16.to_le_bytes());
+        o.extend_from_slice(&3i16.to_le_bytes());
+        assert_eq!(
+            queue_one(ADD_GROUP, &o),
+            CharCommand::AddGroup { var: 60, count: 3 }
+        );
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&60u16.to_le_bytes());
+        o.extend_from_slice(&61u16.to_le_bytes());
+        assert_eq!(
+            queue_one(ADD_CHAR_TO_GROUP, &o),
+            CharCommand::AddCharToGroup {
+                group_var: 60,
+                char_var: 61
+            }
+        );
+        assert_eq!(
+            queue_one(MAKE_LEADER, &o),
+            CharCommand::MakeLeader {
+                group_var: 60,
+                new_leader_var: 61
+            }
+        );
+        let mut o = Vec::with_capacity(6);
+        o.extend_from_slice(&60u16.to_le_bytes());
+        o.extend_from_slice(&0u16.to_le_bytes());
+        o.extend_from_slice(&1i16.to_le_bytes());
+        assert_eq!(
+            queue_one(SET_GROUP_TYPE, &o),
+            CharCommand::SetGroupType {
+                var: 60,
+                group_type: 1
+            }
+        );
+        let mut o = Vec::with_capacity(2);
+        o.extend_from_slice(&60u16.to_le_bytes());
+        assert_eq!(
+            queue_one(DESTROY_GROUP, &o),
+            CharCommand::DestroyGroup { var: 60 }
+        );
+    }
+
+    /// `ADD_PATROL_POINT` (205) truncates the Fix16 coordinates to whole
+    /// tiles and wraps them to a byte, like the engine's `PatrolPoint` u8
+    /// (`ToInt`).
+    #[test]
+    fn add_patrol_point_truncates_the_tile() {
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let mut o = Vec::with_capacity(20);
+        o.extend_from_slice(&60u16.to_le_bytes()); // var @0x8
+        o.extend_from_slice(&0u16.to_le_bytes()); // unused @0xA
+        o.extend_from_slice(&fix(237.5)); // x @0xC -> 237
+        o.extend_from_slice(&fix(19.25)); // y @0x10 -> 19
+        o.extend_from_slice(&fix(2.75)); // z @0x14 -> 2
+        let mut b = Builder::new();
+        b.command(1, ADD_PATROL_POINT, 2, &o);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_char_commands(),
+            vec![CharCommand::AddPatrolPoint {
+                var: 60,
+                x: 237.0,
+                y: 19.0,
+                z: 2.0,
+            }]
+        );
+    }
+
+    /// `CHECK_NUM_ALIVE` (234) compares the group's living member count
+    /// (the snapshot's `group_count`) against its target.
+    #[test]
+    fn check_num_alive_reads_the_group_count() {
+        let run_with = |group_count: u8, target: i16| {
+            let mut o = Vec::with_capacity(4);
+            o.extend_from_slice(&60u16.to_le_bytes());
+            o.extend_from_slice(&target.to_le_bytes());
+            let mut b = Builder::new();
+            b.command(1, CHECK_NUM_ALIVE, 2, &o);
+            // is_or=1: jump to 4 on true, fall through to 3 on false.
+            b.if_jump(2, 1, 4, 3);
+            b.set_counter(3, 100, 1, 5);
+            b.set_counter(4, 101, 1, 5);
+            b.command(5, LEVELEND, -1, &[]);
+            b.counter(100, -1);
+            b.counter(101, -1);
+            let mut vm = vm_from(b);
+            let mut chr = entity(60, EntityKind::Char);
+            chr.group_count = group_count;
+            vm.set_entities(vec![chr]);
+            run(&mut vm, 1, 10);
+            (vm.read_counter(100), vm.read_counter(101))
+        };
+        // 5 living members: at least 5 true, at least 6 false.
+        assert_eq!(run_with(5, 5), (0, 1));
+        assert_eq!(run_with(5, 6), (1, 0));
+        // Out of a group: the count is 0.
+        assert_eq!(run_with(0, 1), (1, 0));
+    }
+
+    /// `IS_GROUP_IN_CAR` (254): a char with members is in a car when every
+    /// member is (`group_all_in_car`); a char out of a group (or with no
+    /// living members) falls back to his own car.
+    #[test]
+    fn is_group_in_car_reads_the_group_facts() {
+        let run_with = |group_count: u8, all_in_car: bool, own_car: bool| {
+            let mut b = Builder::new();
+            b.command(1, IS_GROUP_IN_CAR, 2, &60u16.to_le_bytes());
+            b.if_jump(2, 1, 4, 3);
+            b.set_counter(3, 100, 1, 5);
+            b.set_counter(4, 101, 1, 5);
+            b.command(5, LEVELEND, -1, &[]);
+            b.counter(100, -1);
+            b.counter(101, -1);
+            let mut vm = vm_from(b);
+            let mut chr = entity(60, EntityKind::Char);
+            chr.group_count = group_count;
+            chr.group_all_in_car = all_in_car;
+            chr.in_car = if own_car { Some(70) } else { None };
+            vm.set_entities(vec![chr]);
+            run(&mut vm, 1, 10);
+            (vm.read_counter(100), vm.read_counter(101))
+        };
+        // Members all in a car: true even when the leader is on foot.
+        assert_eq!(run_with(2, true, false), (0, 1));
+        // A member on foot: false.
+        assert_eq!(run_with(2, false, true), (1, 0));
+        // No group: the char's own car decides.
+        assert_eq!(run_with(0, false, true), (0, 1));
+        assert_eq!(run_with(0, false, false), (1, 0));
     }
 
     /// `DELAY_HERE` (161) holds the thread on its command for the operand

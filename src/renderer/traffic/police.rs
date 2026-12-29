@@ -748,6 +748,10 @@ impl MapRenderer {
                 threat_reaction: 0,
                 threat_search: 0,
                 in_car_var: None,
+                group: 0,
+                group_leader: false,
+                patrol: Vec::new(),
+                patrol_index: 0,
             });
             spawned = true;
         }
@@ -1703,6 +1707,10 @@ impl MapRenderer {
             threat_reaction: 0,
             threat_search: 0,
             in_car_var: None,
+            group: 0,
+            group_leader: false,
+            patrol: Vec::new(),
+            patrol_index: 0,
         });
         true
     }

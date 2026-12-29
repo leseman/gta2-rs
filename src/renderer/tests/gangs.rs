@@ -1515,3 +1515,225 @@ fn script_lights_are_placed_and_spawned() {
         "the grid finds the spawned light at its place"
     );
 }
+
+/// `ADD_GROUP` (153): the ped at the variable leads a new group and gains
+/// its followers - the same look, a sixth of a tile apart on x and y each,
+/// as members of the group.
+#[test]
+fn add_group_spawns_followers() {
+    use crate::script::CharCommand;
+    let mut renderer = test_renderer_with_sty();
+    let mut leader = test_ped(10.0, 20.0, 2.0, 0.0);
+    leader.var_index = 60;
+    renderer.peds.push(leader);
+
+    renderer.apply_char_commands(vec![CharCommand::AddGroup { var: 60, count: 3 }]);
+
+    assert_eq!(renderer.peds.len(), 4, "the leader plus three followers");
+    let group = renderer.peds[0].group;
+    assert_ne!(group, 0, "the leader leads a group");
+    assert!(renderer.peds[0].group_leader, "the leader leads");
+    for (i, ped) in renderer.peds.iter().enumerate().skip(1) {
+        assert_eq!(ped.group, group, "follower {i} is in the group");
+        assert!(!ped.group_leader, "follower {i} is a member");
+        assert_eq!(ped.var_index, usize::MAX, "a follower is no script ped");
+        // The engine trails them a sixth of a tile apart on x and y each,
+        // the first at the leader (`kFpOneSixth * i` from i = 0).
+        let expected = ((i - 1) as f32) / 6.0;
+        assert!(
+            (ped.x - (10.0 + expected)).abs() < 0.001 && (ped.y - (20.0 + expected)).abs() < 0.001,
+            "follower {i} sits a sixth of a tile from the leader: {:?}",
+            (ped.x, ped.y)
+        );
+    }
+}
+
+/// A member of a script ped group walks after its follow target (the
+/// leader, or the member before it in a chain) with the tiered speeds, and
+/// stands within the stand distance; the leader and a ped out of a group
+/// do not follow.
+#[test]
+fn group_members_follow_the_leader() {
+    use crate::renderer::peds::tick_ped_group_follow;
+    let mut member = test_ped(10.0, 10.0, 2.0, 0.0);
+    member.group = 7;
+    // The follow re-aims when the behaviour timer runs out.
+    member.timer = 0;
+    let target_pos = [(14.0, 10.0, 2.0)];
+    let pred = [Some(0usize)];
+
+    // Far from the target: it runs after it.
+    let active = tick_ped_group_follow(&mut member, 0, &pred, &target_pos);
+    assert!(active, "the member follows");
+    assert_eq!(member.state, 4, "the member runs");
+
+    // Close: it stands behind the target.
+    member.x = 13.95;
+    let active = tick_ped_group_follow(&mut member, 0, &pred, &target_pos);
+    assert!(active, "the member still follows up close");
+    assert_eq!(member.state, 7, "the member stands");
+
+    // The leader does not follow.
+    let mut leader = test_ped(10.0, 10.0, 2.0, 0.0);
+    leader.group = 7;
+    leader.group_leader = true;
+    assert!(!tick_ped_group_follow(&mut leader, 0, &pred, &target_pos));
+
+    // A ped out of a group does not follow.
+    let mut dummy = test_ped(10.0, 10.0, 2.0, 0.0);
+    assert!(!tick_ped_group_follow(&mut dummy, 0, &pred, &target_pos));
+}
+
+/// `DESTROY_GROUP` (419): the members leave the group and stand (no
+/// objective), as the engine's `DestroyGroup` leaves them.
+#[test]
+fn destroy_group_clears_membership() {
+    use crate::script::{CharCommand, CharObjective};
+    let mut renderer = test_renderer_with_sty();
+    let mut leader = test_ped(10.0, 20.0, 2.0, 0.0);
+    leader.var_index = 60;
+    leader.objective = Some(CharObjective {
+        id: 26,
+        target: None,
+        variant: 0,
+    });
+    renderer.peds.push(leader);
+    renderer.apply_char_commands(vec![CharCommand::AddGroup { var: 60, count: 2 }]);
+    assert_eq!(renderer.peds.len(), 3);
+    // A member with its own script objective.
+    let mut extra = test_ped(30.0, 40.0, 2.0, 0.0);
+    extra.var_index = 61;
+    extra.objective = Some(CharObjective {
+        id: 17,
+        target: None,
+        variant: 0,
+    });
+    renderer.peds.push(extra);
+    renderer.apply_char_commands(vec![CharCommand::AddCharToGroup {
+        group_var: 60,
+        char_var: 61,
+    }]);
+    assert_eq!(renderer.peds[3].group, renderer.peds[0].group);
+
+    renderer.apply_char_commands(vec![CharCommand::DestroyGroup { var: 60 }]);
+
+    for ped in &renderer.peds {
+        assert_eq!(ped.group, 0, "no ped is in a group after the destroy");
+        assert!(!ped.group_leader, "no ped leads after the destroy");
+    }
+    assert!(
+        renderer.peds[0].objective.is_none() && renderer.peds[3].objective.is_none(),
+        "the members stand (no objective)"
+    );
+    assert!(renderer.group_types.is_empty(), "the group type is dropped");
+}
+
+/// `ADD_PATROL_POINT` (205): the waypoint joins the ped's route and the
+/// first point gives it the patrol objective (42); further points keep the
+/// objective.
+#[test]
+fn add_patrol_point_sets_the_objective_and_stores_the_point() {
+    use crate::script::CharCommand;
+    let mut renderer = test_renderer_with_sty();
+    let mut ped = test_ped(10.0, 20.0, 2.0, 0.0);
+    ped.var_index = 60;
+    renderer.peds.push(ped);
+
+    renderer.apply_char_commands(vec![
+        CharCommand::AddPatrolPoint {
+            var: 60,
+            x: 12.0,
+            y: 22.0,
+            z: 2.0,
+        },
+        CharCommand::AddPatrolPoint {
+            var: 60,
+            x: 14.0,
+            y: 24.0,
+            z: 2.0,
+        },
+    ]);
+
+    let ped = &renderer.peds[0];
+    assert_eq!(
+        ped.objective.map(|o| o.id),
+        Some(42),
+        "the first point gives the patrol objective"
+    );
+    assert_eq!(
+        ped.patrol,
+        vec![(12.0, 22.0, 2.0), (14.0, 24.0, 2.0)],
+        "the waypoints join the route in order"
+    );
+    assert_eq!(ped.patrol_index, 0, "the route starts at its first point");
+}
+
+/// The patrol objective (42) walks the ped at its waypoint and loops the
+/// route: at the point the index advances, and the route loops back.
+#[test]
+fn the_patrol_objective_walks_the_route() {
+    use crate::script::CharObjective;
+    let map = pavement_field_map();
+    let parked_cars: Vec<ParkedCarSprite> = Vec::new();
+    let mut ped = test_ped(10.0, 10.0, 2.0, 0.0);
+    ped.var_index = 60;
+    ped.objective = Some(CharObjective {
+        id: 42,
+        target: None,
+        variant: 0,
+    });
+    ped.patrol = vec![(10.0, 10.0, 2.0), (14.0, 10.0, 2.0)];
+    ped.patrol_index = 0;
+    let targets: Vec<(usize, f32, f32, f32, bool)> = Vec::new();
+    let objects: Vec<(usize, f32, f32)> = Vec::new();
+
+    // At the first point: the index advances to the second.
+    let outcome = crate::renderer::peds::tick_script_objective(
+        &mut ped,
+        &map,
+        &parked_cars,
+        &targets,
+        &objects,
+        usize::MAX,
+        None,
+        false,
+    );
+    assert!(outcome.handled, "the patrol objective is handled");
+    assert_eq!(
+        ped.patrol_index, 1,
+        "the route advanced to the second point"
+    );
+
+    // Walking at the second point: the index stays until it arrives.
+    let far = crate::renderer::peds::tick_script_objective(
+        &mut ped,
+        &map,
+        &parked_cars,
+        &targets,
+        &objects,
+        usize::MAX,
+        None,
+        false,
+    );
+    assert!(far.handled, "the patrol objective is handled");
+    assert_eq!(ped.patrol_index, 1, "the second point is not reached yet");
+
+    // At the second point: the route loops back to the first.
+    ped.x = 14.0;
+    ped.y = 10.0;
+    let back = crate::renderer::peds::tick_script_objective(
+        &mut ped,
+        &map,
+        &parked_cars,
+        &targets,
+        &objects,
+        usize::MAX,
+        None,
+        false,
+    );
+    assert!(back.handled, "the patrol objective is handled");
+    assert_eq!(
+        ped.patrol_index, 0,
+        "the route loops back to its first point"
+    );
+}
