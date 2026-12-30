@@ -2230,3 +2230,58 @@ fn make_car_dummy_gives_the_car_a_driver_and_ai() {
     assert!(car.physics.is_some(), "the traffic physics is built");
     assert!(car.engine_status.is_on(), "the engine runs");
 }
+
+/// `PUT_CAR_ON_TRAILER` (316): the car's picture rides on the trailer as
+/// cargo, the car leaves the world, and the snapshot still reports it
+/// standing on the trailer.
+#[test]
+fn put_car_on_trailer_loads_the_car_as_cargo() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_parked_cars(
+        &[
+            crate::scr::ScrCar {
+                index: 1,
+                model: crate::cars::models::MEDICAR,
+                x: 120.0,
+                y: 128.0,
+                z: 2.0,
+                rotation_deg: 90.0,
+                remap: 0,
+                trailer_id: -1,
+                alarm: false,
+            },
+            crate::scr::ScrCar {
+                index: 2,
+                model: crate::cars::models::PICKUP,
+                x: 136.0,
+                y: 128.0,
+                z: 2.0,
+                rotation_deg: 90.0,
+                remap: 0,
+                trailer_id: -1,
+                alarm: false,
+            },
+        ],
+        &map,
+    );
+    renderer.apply_entity_commands(vec![crate::script::EntityCommand::PutCarOnTrailer {
+        car_var: 1,
+        trailer_var: 2,
+    }]);
+    assert_eq!(
+        renderer.parked_cars.len(),
+        1,
+        "the loaded car left the world"
+    );
+    let trailer = &renderer.parked_cars[0];
+    assert_eq!(trailer.var_index, 2, "the trailer remains");
+    assert!(trailer.cargo.is_some(), "the car rides on it as cargo");
+    let snapshot = renderer.script_entity_snapshot();
+    let loaded = snapshot
+        .iter()
+        .find(|e| e.var == 1)
+        .expect("the loaded car is still named");
+    assert_eq!(loaded.trailer_partner, Some(2), "standing on the trailer");
+    assert!(snapshot.iter().any(|e| e.var == 2), "the trailer is named");
+}

@@ -252,10 +252,35 @@ impl MapRenderer {
             }
         }
         let mut entities = Vec::new();
-        for car in self.parked_cars.iter().chain(self.destroyed_cars.iter()) {
+        let parked_count = self.parked_cars.len();
+        for (index, car) in self
+            .parked_cars
+            .iter()
+            .chain(self.destroyed_cars.iter())
+            .enumerate()
+        {
             if car.var_index == usize::MAX {
                 continue;
             }
+            // The other end of the car's trailer link, when it has one
+            // and the partner is named (`IS_TRAILER_ATT`); the links
+            // index the parked cars, so destroyed cars have none here.
+            let trailer_partner = (index < parked_count)
+                .then(|| {
+                    car.trailer_link.and_then(|link| {
+                        let trailer = self.trailers.get(link)?;
+                        let other = if trailer.cab == index {
+                            trailer.trailer
+                        } else if trailer.trailer == index {
+                            trailer.cab
+                        } else {
+                            return None;
+                        };
+                        let var = self.parked_cars.get(other)?.var_index;
+                        (var != usize::MAX).then_some(var as u16)
+                    })
+                })
+                .flatten();
             entities.push(ScriptEntity {
                 var: car.var_index as u16,
                 kind: EntityKind::Car,
@@ -269,6 +294,10 @@ impl MapRenderer {
                 car_model: car.model,
                 model: car.model,
                 wrecked: car.damage.is_destroyed(),
+                trailer_partner,
+                is_trailer: self
+                    .car_info_of(car.model as u8)
+                    .is_some_and(|info| info.is_trailer()),
                 horn_emitting: car.horn.is_emitting(),
                 car_remap: car.remap as u16,
                 objective_status: 0,
@@ -276,6 +305,39 @@ impl MapRenderer {
                 group_all_in_car: false,
                 spotted_player: false,
             });
+        }
+        // The cars loaded on a trailer (`PUT_CAR_ON_TRAILER`): their
+        // picture rides on the trailer as cargo now, but the script
+        // still names them (standing on the trailer they were loaded on).
+        for &(src_var, dst_var, src_model) in &self.loaded_cargo {
+            if let Some(dst) = self
+                .parked_cars
+                .iter()
+                .find(|c| c.var_index == dst_var as usize)
+            {
+                entities.push(ScriptEntity {
+                    var: src_var,
+                    kind: EntityKind::Car,
+                    x: dst.x,
+                    y: dst.y,
+                    z: dst.z,
+                    dead: false,
+                    busted: false,
+                    stunned: false,
+                    in_car: None,
+                    car_model: src_model,
+                    model: src_model,
+                    wrecked: false,
+                    trailer_partner: Some(dst_var),
+                    is_trailer: false,
+                    horn_emitting: false,
+                    car_remap: 0,
+                    objective_status: 0,
+                    group_count: 0,
+                    group_all_in_car: false,
+                    spotted_player: false,
+                });
+            }
         }
         for ped in &self.peds {
             if ped.var_index == usize::MAX {
@@ -296,6 +358,8 @@ impl MapRenderer {
                 car_remap: 0,
                 model: 0,
                 wrecked: false,
+                trailer_partner: None,
+                is_trailer: false,
                 horn_emitting: false,
                 objective_status: ped.objective_status,
                 group_count: group_facts.get(&ped.group).map_or(0, |(count, _)| *count),
@@ -327,6 +391,8 @@ impl MapRenderer {
                     car_remap: 0,
                     model: 0,
                     wrecked: false,
+                    trailer_partner: None,
+                    is_trailer: false,
                     horn_emitting: false,
                     objective_status: 0,
                     group_count: 0,
@@ -353,6 +419,8 @@ impl MapRenderer {
                 car_remap: 0,
                 model: object.model,
                 wrecked: false,
+                trailer_partner: None,
+                is_trailer: false,
                 horn_emitting: false,
                 objective_status: 0,
                 group_count: 0,
@@ -935,6 +1003,52 @@ impl MapRenderer {
                         .position(|c| c.var_index == var as usize)
                     {
                         self.make_car_dummy(index);
+                    }
+                }
+                EntityCommand::PutCarOnTrailer {
+                    car_var,
+                    trailer_var,
+                } => {
+                    // `Handle_PUT_CAR_ON_TRAILER`: the car's sprite is
+                    // attached on the trailer (or its cab).  The rebuild
+                    // loads it as the flatbed cargo picture and takes the
+                    // car out of the world; the snapshot still reports it
+                    // standing on the trailer (`loaded_cargo`).
+                    let src = self
+                        .parked_cars
+                        .iter()
+                        .position(|c| c.var_index == car_var as usize);
+                    let dst = self
+                        .parked_cars
+                        .iter()
+                        .position(|c| c.var_index == trailer_var as usize);
+                    if let (Some(src), Some(dst)) = (src, dst) {
+                        if src != dst && !self.parked_cars[dst].damage.is_destroyed() {
+                            let (model, remap) = {
+                                let car = &self.parked_cars[src];
+                                (car.model, car.remap)
+                            };
+                            let cargo = self.sty_file.car_sprite(model as u8).and_then(|index| {
+                                self.sty_file.parse_sprite(
+                                    &self.pal_data,
+                                    index,
+                                    if remap == 255 {
+                                        crate::sty::SpritePalette::Own
+                                    } else {
+                                        crate::sty::SpritePalette::CarRemap(remap)
+                                    },
+                                )
+                            });
+                            if let Some(sprite) = cargo {
+                                self.parked_cars[dst].cargo =
+                                    Some(crate::renderer::traffic::AttachedSprite {
+                                        sprite,
+                                        texture: None,
+                                    });
+                                self.loaded_cargo.push((car_var, trailer_var, model));
+                                self.remove_car(src);
+                            }
+                        }
                     }
                 }
                 EntityCommand::Door { var, kind } => {

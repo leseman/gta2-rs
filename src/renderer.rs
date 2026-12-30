@@ -347,6 +347,11 @@ pub struct MapRenderer {
     /// parked cars are back when the player comes back from the hospital
     /// (the notes §28.9).
     pub(in crate::renderer) destroyed_cars: Vec<ParkedCarSprite>,
+    /// The cars loaded on a trailer by `PUT_CAR_ON_TRAILER`:
+    /// (the loaded car's variable, the trailer's variable, its model).
+    /// Their picture rides on the trailer as cargo; the snapshot still
+    /// reports them standing on the trailer (`IS_TRAILER_ATT`).
+    pub(in crate::renderer) loaded_cargo: Vec<(u16, u16, u16)>,
     /// The HUD icons of the weapons, decoded from the style file's user
     /// sprites (`Hud_PlayerStats::DrawAmmo_5D6060` draws the user sprite
     /// `weapon + 85`).
@@ -964,6 +969,7 @@ impl MapRenderer {
             pending_phone_rings: Vec::new(),
             skid_marks: SkidMarks::new(),
             destroyed_cars: Vec::new(),
+            loaded_cargo: Vec::new(),
             weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
                 .map(|_| None)
                 .collect(),
@@ -3267,6 +3273,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         pending_phone_rings: Vec::new(),
         skid_marks: SkidMarks::new(),
         destroyed_cars: Vec::new(),
+        loaded_cargo: Vec::new(),
         weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
             .map(|_| None)
             .collect(),

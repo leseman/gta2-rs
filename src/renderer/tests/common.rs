@@ -590,6 +590,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         pending_phone_rings: Vec::new(),
         skid_marks: crate::renderer::skid::SkidMarks::new(),
         destroyed_cars: Vec::new(),
+        loaded_cargo: Vec::new(),
         weapon_icons: (0..crate::weapons::WEAPON_TYPE_COUNT)
             .map(|_| None)
             .collect(),

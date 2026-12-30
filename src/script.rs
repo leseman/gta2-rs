@@ -117,6 +117,11 @@ const MAKE_CAR_DUMMY: u16 = 100;
 const SETUP_MODEL_CHECK: u16 = 299;
 /// `SCRCMD_MODEL_CHECK` - true when a car of the named model blew up.
 const MODEL_CHECK: u16 = 300;
+/// `SCRCMD_PUT_CAR_ON_TRAILER` - attach a car's sprite on a trailer.
+const PUT_CAR_ON_TRAILER: u16 = 316;
+/// `SCRCMD_IS_TRAILER_ATT` - a car is a trailer part, or pulls the
+/// trailer the second variable names.
+const IS_TRAILER_ATT: u16 = 246;
 /// `SCRCMD_LAUNCH_MISSION`.
 const LAUNCH_MISSION: u16 = 274;
 /// `SCRCMD_DISPLAY_BRIEF_NOW` - a brief at the now priority.
@@ -790,6 +795,14 @@ pub struct ScriptEntity {
     pub model: u16,
     /// A car wrecked/despawned (`IS_CAR_WRECKED`).
     pub wrecked: bool,
+    /// The script variable of the car's trailer partner (`IS_TRAILER_ATT`):
+    /// the cab or trailer this car is linked to, or the trailer a loaded
+    /// car stands on; `None` when it has none (or the partner is unnamed).
+    pub trailer_partner: Option<u16>,
+    /// Whether the car's model is a trailer (`IS_TRAILER_ATT`'s
+    /// same-variable form, with `IsTrailerCab` covered by
+    /// `trailer_partner`).
+    pub is_trailer: bool,
     /// A car whose horn is currently sounding (`IS_CHAR_HORN`).
     pub horn_emitting: bool,
     /// The objective pass state: 0 not finished, 1 passed, 2 failed.
@@ -1091,6 +1104,9 @@ pub enum EntityCommand {
     /// `MAKE_CAR_DUMMY` (100): give the car at the variable a driver ped
     /// and AI control, so it drives by itself.
     MakeCarDummy { var: u16 },
+    /// `PUT_CAR_ON_TRAILER` (316): attach the car's picture on the
+    /// trailer (or its cab) at the second variable, as cargo.
+    PutCarOnTrailer { car_var: u16, trailer_var: u16 },
 }
 
 /// How a script door behaves (`door_open_type` / `door_close_type`).
@@ -2797,6 +2813,8 @@ impl ScriptManager {
             MAKE_CAR_DUMMY => self.op_make_car_dummy(t, off),
             SETUP_MODEL_CHECK => self.op_setup_model_check(t, off),
             MODEL_CHECK => self.op_model_check(t, off),
+            PUT_CAR_ON_TRAILER => self.op_put_car_on_trailer(t, off),
+            IS_TRAILER_ATT => self.op_is_trailer_att(t, off),
             ADD_SCORE1 => self.op_add_score1(t, off),
             ADD_SCORE2 => self.op_add_score2(t, off),
             CLEAR_WANTED_LEVEL => self.op_clear_wanted(t, off),
@@ -4251,6 +4269,39 @@ impl ScriptManager {
         if self.model_to_check != 87 && self.model_to_check == model {
             self.model_check_destroyed = true;
         }
+    }
+
+    /// `Handle_PUT_CAR_ON_TRAILER` (`ScriptThread.cpp:5713-5740,
+    /// `SCR_PUT_CAR_ON_TRAILER`): attach the car at 0x8 on the trailer
+    /// car at 0xA (its cab when it pulls one).
+    fn op_put_car_on_trailer(&mut self, t: usize, off: usize) {
+        let car_var = self.u16_at(off, 0x8).unwrap_or(0);
+        let trailer_var = self.u16_at(off, 0xA).unwrap_or(0);
+        self.pending_entity_commands
+            .push(EntityCommand::PutCarOnTrailer {
+                car_var,
+                trailer_var,
+            });
+        self.next(t);
+    }
+
+    /// `Handle_IS_TRAILER_ATT` (`ScriptThread.cpp:4226-4255`): with both
+    /// variables equal, true when the car is a trailer part (a trailer
+    /// or a cab pulling one); else true when the car has the named
+    /// trailer attached (`HasAttachedTrailer`).
+    fn op_is_trailer_att(&mut self, t: usize, off: usize) {
+        let car_var = self.u16_at(off, 0x8).unwrap_or(0);
+        let other_var = self.u16_at(off, 0xA).unwrap_or(0);
+        let car = self.entity(car_var);
+        let result = if car_var == other_var {
+            car.is_some_and(|e| {
+                e.kind == EntityKind::Car && (e.is_trailer || e.trailer_partner.is_some())
+            })
+        } else {
+            car.is_some_and(|e| e.kind == EntityKind::Car && e.trailer_partner == Some(other_var))
+        };
+        self.threads[t].cond_result = result as i32;
+        self.next(t);
     }
 
     /// `SCRCMD_ADD_SCORE` (`ScriptThread.cpp:2819-2843`, the
@@ -6645,6 +6696,8 @@ mod tests {
             car_remap: 0,
             model: 0,
             wrecked: false,
+            trailer_partner: None,
+            is_trailer: false,
             objective_status: 0,
             group_count: 0,
             group_all_in_car: false,
@@ -8768,6 +8821,57 @@ mod tests {
             vm.take_entity_commands(),
             vec![EntityCommand::MakeCarDummy { var: 1660 }]
         );
+    }
+
+    /// `PUT_CAR_ON_TRAILER` (316) queues the car and trailer variables.
+    #[test]
+    fn put_car_on_trailer_queues_both_cars() {
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&1661u16.to_le_bytes()); // car @0x8
+        o.extend_from_slice(&1660u16.to_le_bytes()); // trailer @0xA
+        let mut b = Builder::new();
+        b.command(1, PUT_CAR_ON_TRAILER, 2, &o);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![EntityCommand::PutCarOnTrailer {
+                car_var: 1661,
+                trailer_var: 1660,
+            }]
+        );
+    }
+
+    /// `IS_TRAILER_ATT` (246): the same-variable form reads the
+    /// trailer-part facts; the pair form reads the linked partner.
+    #[test]
+    fn is_trailer_att_reads_the_snapshot() {
+        let check = |mut car: ScriptEntity, other: u16| -> i32 {
+            car.var = 60;
+            let mut o = Vec::with_capacity(4);
+            o.extend_from_slice(&60u16.to_le_bytes()); // car @0x8
+            o.extend_from_slice(&other.to_le_bytes()); // trailer @0xA
+            let mut b = Builder::new();
+            b.command(1, IS_TRAILER_ATT, 2, &o);
+            b.command(2, LEVELEND, -1, &[]);
+            let mut vm = vm_from(b);
+            vm.set_entities(vec![car]);
+            let t = vm.allocate_thread().expect("a thread");
+            vm.init_thread(t, 0, 1);
+            vm.tick();
+            vm.threads[t].cond_result
+        };
+        let mut trailer = entity(60, EntityKind::Car);
+        trailer.is_trailer = true;
+        assert_eq!(check(trailer, 60), 1, "a trailer car itself");
+        let mut cab = entity(60, EntityKind::Car);
+        cab.trailer_partner = Some(61);
+        assert_eq!(check(cab.clone(), 60), 1, "a cab pulling a trailer");
+        assert_eq!(check(cab.clone(), 61), 1, "its trailer is attached");
+        assert_eq!(check(cab, 62), 0, "another trailer is not");
+        let plain = entity(60, EntityKind::Car);
+        assert_eq!(check(plain, 60), 0, "an ordinary car is no trailer part");
     }
 
     /// `CHECK_BONUS1` (292) reads the bonus rule's state from the counter
