@@ -129,6 +129,27 @@ fn parse_brief_runs(text: &str) -> Vec<BriefRun> {
     runs
 }
 
+/// The face a brief opens with (`GetBriefFaceIdx`, `Hud.cpp:2325`): the
+/// brief's first character names the speaker.  The GXT texts carry the
+/// codes as Unicode Roman numerals (`0x216B` krishna (6), `0x216C`
+/// loonies (1), `0x216D` mafia (7), `0x216E` neutral (8), `0x2170`
+/// police (9), `0x2172` rednecks (4), `0x2173` scientists (5), `0x2179`
+/// yakuza (2), `0x217A` zaibatsu (3)); anything else is the neutral
+/// face 8 the engine falls back to.
+fn brief_face_idx(text: &str) -> usize {
+    match text.chars().next().map(|c| c as u32) {
+        Some(0x216C) => 1,
+        Some(0x2179) => 2,
+        Some(0x217A) => 3,
+        Some(0x2172) => 4,
+        Some(0x2173) => 5,
+        Some(0x216B) => 6,
+        Some(0x216D) => 7,
+        Some(0x2170) => 9,
+        _ => 8,
+    }
+}
+
 /// Strip leading mission-type codes and gang speaker codes from each line
 /// of the text.  The GTA2 GXT files prefix some brief lines with gang
 /// speaker codes (various codes in the 0x216B-0x217A and 0x6800 ranges) or
@@ -268,10 +289,17 @@ impl MapRenderer {
     /// SetHudBriefWithCost` resolved by the game, then
     /// `Hud_Brief::DrawBrief`): the resolved text.  The show time scales
     /// with `text_speed` (1 slow … 5 fast, default 3 = `BRIEF_TEXT_TICKS`);
-    /// a gap follows before the next brief can start.  The face the engine
-    /// draws at the left of a brief is skipped.
+    /// a gap follows before the next brief can start.  The employer's
+    /// animated face (`Hud_Brief::DrawBrief`: the user sprite
+    /// `16 + 3 * face + variant` at (32, 443)) is drawn at the left of
+    /// the text; its variant talks/blinks over the text's characters.
     pub fn show_brief_text(&mut self, text: &str) {
         self.brief_text = text.to_string();
+        self.brief_face_idx = brief_face_idx(text);
+        self.brief_face_variant = 0;
+        self.brief_face_char = 0;
+        self.brief_anim_ticks = 0;
+        self.brief_anim_text = strip_mission_codes(text);
         // Show time: BRIEF_TEXT_TICKS * 3 / text_speed, so text_speed 3
         // (the default) shows a brief for BRIEF_TEXT_TICKS ticks.  Slower
         // speeds show it longer, faster speeds shorter.  Clamped so a brief
@@ -282,8 +310,27 @@ impl MapRenderer {
         self.brief_gap_timer = BRIEF_GAP_TICKS;
     }
 
-    /// Count the brief down one logic tick.
+    /// Count the brief down one logic tick, walking the face animation
+    /// over the brief's characters every third tick
+    /// (`Hud_Brief::UpdateBrief`: a character divisible by 20 blinks the
+    /// face (variant 1), any other alternates the talking mouth by its
+    /// own parity (variant 0/2)).
     pub(in crate::renderer) fn tick_brief_text(&mut self) {
+        if self.brief_timer > 0 {
+            self.brief_anim_ticks += 1;
+            if self.brief_anim_ticks % 3 == 0 {
+                let len = self.brief_anim_text.chars().count();
+                if len > 0 {
+                    self.brief_face_char = (self.brief_face_char + 1) % len;
+                    let c = self
+                        .brief_anim_text
+                        .chars()
+                        .nth(self.brief_face_char)
+                        .unwrap_or('\0') as u32;
+                    self.brief_face_variant = if c % 20 == 0 { 1 } else { 2 * (c % 2) as u8 };
+                }
+            }
+        }
         self.brief_timer = self.brief_timer.saturating_sub(1);
         self.brief_gap_timer = self.brief_gap_timer.saturating_sub(1);
     }
@@ -359,6 +406,15 @@ impl MapRenderer {
         // The text is wrapped to fit the screen width, and each `#`
         // toggles the light-blue highlight (`DrawString`'s palette swap).
         // A leading `D` mission-type code is stripped from each line.
+        // The employer's face at the left of the brief
+        // (`Hud_Brief::DrawBrief`: the user sprite `16 + 3 * mFaceIdx +
+        // mFaceVariant` at (32, 443) of the 640x480 frame).
+        if self.brief_timer > 0 {
+            let face = 16 + 3 * self.brief_face_idx + self.brief_face_variant as usize;
+            let x = screen.left() + 32.0 * screen.width() / 640.0;
+            let y = screen.top() + 443.0 * screen.height() / 480.0;
+            self.draw_user_sprite(&painter, face, x, y);
+        }
         if self.brief_timer > 0 && !self.brief_text.is_empty() {
             let clean = strip_mission_codes(&self.brief_text);
             let runs = parse_brief_runs(&clean);
@@ -913,5 +969,17 @@ mod tests {
             ]
         );
         assert!(parse_brief_runs("").is_empty());
+    }
+
+    /// The face a brief opens with: the neutral code the tutorial texts
+    /// carry (U+216E, "n") is the neutral face 8, the yakuza (U+2179) the
+    /// yakuza face 2, and a brief without a code is neutral too.
+    #[test]
+    fn brief_face_follows_the_first_character() {
+        assert_eq!(brief_face_idx("\u{216e}#Downtown#"), 8);
+        assert_eq!(brief_face_idx("\u{2179}#Kill the #Zaibatsu#!"), 2);
+        assert_eq!(brief_face_idx("\u{217a}#Zaibatsu#!"), 3);
+        assert_eq!(brief_face_idx("\u{2170}#Stop!#"), 9);
+        assert_eq!(brief_face_idx("no code"), 8);
     }
 }

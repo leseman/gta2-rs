@@ -769,6 +769,19 @@ pub struct MapRenderer {
     /// in `tick_brief_text`; a new brief can only start when both
     /// `brief_timer` and `brief_gap_timer` are zero.
     pub(in crate::renderer) brief_gap_timer: u8,
+    /// The face at the left of the brief (`Hud_Brief::mFaceIdx`): the
+    /// employer the brief's first character names (8 = neutral).
+    pub(in crate::renderer) brief_face_idx: usize,
+    /// The face's animation variant 0/1/2 (`mFaceVariant`: talking mouth
+    /// or blinking), advanced over the brief's characters every third
+    /// tick (`Hud_Brief::UpdateBrief`).
+    pub(in crate::renderer) brief_face_variant: u8,
+    /// The cleaned brief text the face animation walks (`mStr`).
+    pub(in crate::renderer) brief_anim_text: String,
+    /// The index of the character the animation last read
+    /// (`mFaceAnimCharIdx`) and the ticks since the brief started.
+    pub(in crate::renderer) brief_face_char: usize,
+    pub(in crate::renderer) brief_anim_ticks: u32,
     /// Text speed from Options > Display (1 slow … 5 fast, default 3).
     /// Scales how long a brief stays on screen.
     pub text_speed: u32,
@@ -932,6 +945,11 @@ impl MapRenderer {
             brief_text: String::new(),
             brief_timer: 0,
             brief_gap_timer: 0,
+            brief_face_idx: 8,
+            brief_face_variant: 0,
+            brief_anim_text: String::new(),
+            brief_face_char: 0,
+            brief_anim_ticks: 0,
             text_speed: 3,
             voice_cooldown_global: 0,
             voice_cooldown_1: 0,
@@ -3374,6 +3392,11 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         brief_text: String::new(),
         brief_timer: 0,
         brief_gap_timer: 0,
+        brief_face_idx: 8,
+        brief_face_variant: 0,
+        brief_anim_text: String::new(),
+        brief_face_char: 0,
+        brief_anim_ticks: 0,
         text_speed: 3,
         voice_cooldown_global: 0,
         voice_cooldown_1: 0,
