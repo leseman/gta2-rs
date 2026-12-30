@@ -40,6 +40,7 @@ pub(in crate::renderer) use crate::map::{
     face_flat, face_lighting, face_tile, partial_block_rect, slope_gradient, walkable_top,
     BlockInfo, BlockType, FaceSide, GmpMap, MapLight, SlopeDirection, ZoneInfo,
 };
+use crate::renderer::hud::MESSAGE_PRIORITY_NORMAL;
 pub(in crate::renderer) use crate::sty::{StyFile, StySprite, StyTile};
 pub(in crate::renderer) use crate::sty_font::StyFont;
 pub(in crate::renderer) use crate::tile_anim::TileAnimations;
@@ -754,6 +755,10 @@ pub struct MapRenderer {
     /// the next brief is shown only after the current one's show time plus
     /// a gap has elapsed.
     pub(in crate::renderer) pending_brief_text: VecDeque<(String, i32)>,
+    /// The mission messages (`DISPLAY_MESSAGE`) queued for the top-centre
+    /// overlay, in the order they came.  The game resolves their GXT text
+    /// and hands it back with [`Self::show_message_text`].
+    pub(in crate::renderer) pending_message_text: VecDeque<String>,
     /// The pickup text shown at the top centre of the screen
     /// (`Hud_PickupText::mStr`), and how many logic ticks it stays
     /// (`mTimer`, 90 ticks in the engine).
@@ -782,6 +787,15 @@ pub struct MapRenderer {
     /// (`mFaceAnimCharIdx`) and the ticks since the brief started.
     pub(in crate::renderer) brief_face_char: usize,
     pub(in crate::renderer) brief_anim_ticks: u32,
+    /// The mission message overlay (`Hud_Message`, `DISPLAY_MESSAGE`):
+    /// the upper-cased text on the big message font (font 0), centred on
+    /// the screen, shown for 90 ticks.
+    pub(in crate::renderer) message_text: String,
+    pub(in crate::renderer) message_timer: u8,
+    /// The priority of the message being shown (`mPriority`,
+    /// `hud_message_priority.hpp`): a new message replaces it only when
+    /// the shown one has expired or is no more important.
+    pub(in crate::renderer) message_priority: i32,
     /// Text speed from Options > Display (1 slow … 5 fast, default 3).
     /// Scales how long a brief stays on screen.
     pub text_speed: u32,
@@ -940,6 +954,7 @@ impl MapRenderer {
             pending_pickup_vocal: None,
             pending_pickup_text: None,
             pending_brief_text: VecDeque::new(),
+            pending_message_text: VecDeque::new(),
             pickup_text: String::new(),
             pickup_text_timer: 0,
             brief_text: String::new(),
@@ -950,6 +965,9 @@ impl MapRenderer {
             brief_anim_text: String::new(),
             brief_face_char: 0,
             brief_anim_ticks: 0,
+            message_text: String::new(),
+            message_timer: 0,
+            message_priority: MESSAGE_PRIORITY_NORMAL,
             text_speed: 3,
             voice_cooldown_global: 0,
             voice_cooldown_1: 0,
@@ -2953,6 +2971,9 @@ impl MapRenderer {
             // bottom of the screen with it.
             self.tick_pickup_text();
             self.tick_brief_text();
+            // The mission message overlay counts down
+            // (`Hud_Message::DecrementTimeToShow`).
+            self.tick_message();
             // The cars that exploded count down to their wreck
             // (`Car::CountDownToWreck_441360`).
             self.count_down_wrecks();
@@ -3387,6 +3408,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         pending_pickup_vocal: None,
         pending_pickup_text: None,
         pending_brief_text: VecDeque::new(),
+        pending_message_text: VecDeque::new(),
         pickup_text: String::new(),
         pickup_text_timer: 0,
         brief_text: String::new(),
@@ -3397,6 +3419,9 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         brief_anim_text: String::new(),
         brief_face_char: 0,
         brief_anim_ticks: 0,
+        message_text: String::new(),
+        message_timer: 0,
+        message_priority: MESSAGE_PRIORITY_NORMAL,
         text_speed: 3,
         voice_cooldown_global: 0,
         voice_cooldown_1: 0,

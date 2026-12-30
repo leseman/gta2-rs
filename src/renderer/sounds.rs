@@ -1143,6 +1143,7 @@ impl MapRenderer {
         vm.service_thread_triggers();
         vm.tick_with_player_down(player_down);
         let briefs = vm.take_briefs();
+        let messages = vm.take_messages();
         let morphs = vm.take_phone_morphs();
         let voices = vm.take_voices();
         let cleanup = vm.take_cleanup();
@@ -1153,6 +1154,9 @@ impl MapRenderer {
         let bonus_rewards = vm.take_bonus_rewards();
         for key in briefs {
             self.queue_brief_text(&key, -1);
+        }
+        for key in messages {
+            self.pending_message_text.push_back(key);
         }
         for line in voices {
             self.play_voice_line(line);

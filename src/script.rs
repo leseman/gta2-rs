@@ -1604,6 +1604,9 @@ pub struct ScriptManager {
     /// The briefs the scripts queued this tick (`Hud_Brief::SetHudBrief`):
     /// the GXT keys (the decimal text ids) the game resolves and shows.
     pending_briefs: Vec<String>,
+    /// The mission messages (`Hud_Message`) queued this tick: the GXT
+    /// keys the game resolves and shows centred on the big font.
+    pending_messages: Vec<String>,
     /// The mission scripts the game preloaded (`LoadSubScripts`), by name.
     missions: HashMap<String, MissionScript>,
     /// The phone triggers (`mPhoneTriggers[20]`, `ScriptManager.hpp:705-707`):
@@ -1731,6 +1734,7 @@ impl ScriptManager {
             model_to_check: 87, // car_model_enum::none
             model_check_destroyed: false,
             pending_briefs: Vec::new(),
+            pending_messages: Vec::new(),
             missions: HashMap::new(),
             phone_triggers: Vec::new(),
             thread_triggers: Vec::new(),
@@ -1982,6 +1986,12 @@ impl ScriptManager {
     /// screen.
     pub fn take_briefs(&mut self) -> Vec<String> {
         std::mem::take(&mut self.pending_briefs)
+    }
+
+    /// The mission messages the scripts queued (`DISPLAY_MESSAGE`): the
+    /// GXT keys the game resolves and shows centred on the big font.
+    pub fn take_messages(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_messages)
     }
 
     /// A mission script the game preloaded (`LoadSubScripts`), by name.
@@ -2629,7 +2639,9 @@ impl ScriptManager {
         };
         self.pending_briefs.clear();
         self.push_brief(msg_id);
-        self.pending_briefs.push("mfail".to_string());
+        // `ShowMessage(Find("mfail"), important_3)` (ScriptThread.cpp:179):
+        // the failure notice is the centred message overlay, not a brief.
+        self.pending_messages.push("mfail".to_string());
         self.pending_voices.push(23);
         self.write_s32_at(flag_off, 0);
         self.death_arrest_flag = true;
@@ -2886,7 +2898,7 @@ impl ScriptManager {
             SET_MUGGER => self.op_set_mugger(t, off),
             SET_CARTHIEF => self.op_set_carthief(t, off),
             DISPLAY_MESSAGE | DISPLAY_BRIEF | DISPLAY_BRIEF_NOW | DISPLAY_BRIEF_SOON => {
-                self.op_display_message(t, off)
+                self.op_display_message(t, off, hdr.kind)
             }
             // The world-creation opcodes and everything the VM does not
             // implement yet: the engine steps over them (`default: Next`).
@@ -3044,14 +3056,14 @@ impl ScriptManager {
 
     /// `Handle_DISPLAY_MESSAGE` (`ScriptThread.cpp:2420-2567`): the text is
     /// the numeric GXT id at `mUnsigned1` (0x8).  The message overlay (117)
-    /// and the three brief priorities (118/279/321) all go through the
-    /// rebuild's single brief channel for now.
+    /// is the centred title channel (`Hud_Message`); the three brief
+    /// priorities (118/279/321) queue briefs instead.
     ///
     /// The voice of the text: the second operand (`mUnsigned2` at 0xA) is
     /// the type - 1 plays `jobcomplete_22`, 2 plays `jobfail_23` - and the
     /// special ids play their lines (the race lines 5501-5510, the time
     /// lines 5000/5015 and the taunts 5031/5032/5050-5063).
-    fn op_display_message(&mut self, t: usize, off: usize) {
+    fn op_display_message(&mut self, t: usize, off: usize, kind: u16) {
         let id = self.u16_at(off, 0x8).unwrap_or(0);
         let voice = match self.u8_at(off, 0xA).unwrap_or(0) {
             1 => Some(22),
@@ -3091,7 +3103,14 @@ impl ScriptManager {
         if let Some(line) = voice {
             self.pending_voices.push(line);
         }
-        self.push_brief(id as i32);
+        // `DISPLAY_MESSAGE` (117) is the mission message overlay
+        // (`Hud_Message::ShowMessage`): centred on the big font, not a
+        // brief.  The other three opcodes are the brief priorities.
+        if kind == DISPLAY_MESSAGE {
+            self.pending_messages.push(id.to_string());
+        } else {
+            self.push_brief(id as i32);
+        }
         self.next(t);
     }
 
@@ -4094,10 +4113,9 @@ impl ScriptManager {
         }
         self.kill_frenzy_active = true;
         self.set_trigger_armed(trigger, false);
-        // `ShowMessage(Find("kfstart"), important_3)`: the rebuild has no
-        // centre-message channel; the message rides the brief queue
-        // (resolved by its GXT name like the briefs).
-        self.pending_briefs.push("kfstart".to_string());
+        // `ShowMessage(Find("kfstart"), important_3)`
+        // (ScriptThread.cpp:6706): the centred message overlay.
+        self.pending_messages.push("kfstart".to_string());
         self.pending_voices.push(12); // voice_line::killfrenzy_12
         if self.entity_kind_of(obj) == Some(CleanupKind::Object) {
             self.pending_entity_commands.push(EntityCommand::Delete {
@@ -4175,8 +4193,9 @@ impl ScriptManager {
             .push(CharCommand::ClearKFWeapon { var: player });
         self.kill_frenzy_active = false;
         if self.get_bonus_result_at(bonus) == -3 {
-            // passed: "kfpass", wanted cleared, the secret counts, paid.
-            self.pending_briefs.push("kfpass".to_string());
+            // passed: "kfpass" (the message overlay), wanted cleared,
+            // the secret counts, paid.
+            self.pending_messages.push("kfpass".to_string());
             self.pending_char_commands
                 .push(CharCommand::ClearWanted { var: player });
             self.inc_secrets(true);
@@ -4203,7 +4222,7 @@ impl ScriptManager {
                 }
             }
         } else {
-            self.pending_briefs.push("kffail".to_string());
+            self.pending_messages.push("kffail".to_string());
             self.inc_secrets(false);
             self.pending_voices.push(18); // frenzyfail_18
         }
@@ -6269,11 +6288,17 @@ mod tests {
         vm.tick_with_player_down(true); // the player is down: the failure
         assert!(!vm.is_on_mission(), "the mission flag is cleared");
         // The failure brief: the gang1 death base (8000) plus the first
-        // roll of the VM's RNG (3), then the "mfail" message.
+        // roll of the VM's RNG (3); the "mfail" notice is the centred
+        // message overlay (`ShowMessage`, ScriptThread.cpp:179).
         assert_eq!(
             vm.take_briefs(),
-            vec!["8003".to_string(), "mfail".to_string()],
-            "the failure briefs"
+            vec!["8003".to_string()],
+            "the failure brief"
+        );
+        assert_eq!(
+            vm.take_messages(),
+            vec!["mfail".to_string()],
+            "the failure message"
         );
         assert_eq!(vm.take_voices(), vec![23], "the fail voice");
         // CHECK_DEATH_ARR reads the latched flag.
@@ -8315,6 +8340,31 @@ mod tests {
         assert_eq!(vm.bonuses[0].state, -4, "the rule expired (failed)");
     }
 
+    /// `DISPLAY_MESSAGE` (117) routes to the mission message channel (not
+    /// the briefs), while `DISPLAY_BRIEF` (118) stays a brief.
+    #[test]
+    fn display_message_goes_to_its_own_channel() {
+        let mut b = Builder::new();
+        b.command(1, DISPLAY_MESSAGE, 2, &1952u16.to_le_bytes());
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_messages(),
+            vec!["1952".to_string()],
+            "the message channel takes it"
+        );
+        assert!(vm.take_briefs().is_empty(), "no brief is queued");
+
+        let mut b = Builder::new();
+        b.command(1, DISPLAY_BRIEF, 2, &2353u16.to_le_bytes());
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert!(vm.take_messages().is_empty());
+        assert_eq!(vm.take_briefs(), vec!["2353".to_string()]);
+    }
+
     /// The exclusive bonus (check mode 1) is cancelled by the first event
     /// that does not match it (`FindMatchingRule` deactivates it).
     #[test]
@@ -8539,9 +8589,13 @@ mod tests {
         let mut vm = vm_from(b);
         run(&mut vm, 1, 10);
         assert!(vm.kill_frenzy_active, "the frenzy is active");
+        // The brief is the mission's own (`SetHudBrief`, the script's
+        // brief id); "KILL FRENZY!" is the message overlay.
+        assert_eq!(vm.take_briefs(), vec!["1901".to_string()]);
         assert_eq!(
-            vm.take_briefs(),
-            vec!["kfstart".to_string(), "1901".to_string()]
+            vm.take_messages(),
+            vec!["kfstart".to_string()],
+            "the KILL FRENZY! message"
         );
         assert_eq!(vm.take_voices(), vec![12], "the kill-frenzy voice");
         assert_eq!(
@@ -8666,7 +8720,11 @@ mod tests {
         }
         vm.take_bonus_rewards();
         vm.tick();
-        assert_eq!(vm.take_briefs(), vec!["kfpass".to_string()]);
+        assert_eq!(
+            vm.take_messages(),
+            vec!["kfpass".to_string()],
+            "the frenzy-passed message"
+        );
         assert_eq!(vm.take_voices(), vec![19], "the frenzy-passed voice");
         assert_eq!(
             vm.take_char_commands(),
@@ -8721,7 +8779,11 @@ mod tests {
         corpse.dead = true;
         vm.set_entities(vec![corpse]);
         run(&mut vm, 1, 4);
-        assert_eq!(vm.take_briefs(), vec!["kffail".to_string()]);
+        assert_eq!(
+            vm.take_messages(),
+            vec!["kffail".to_string()],
+            "the frenzy-failed message"
+        );
         assert_eq!(vm.take_voices(), vec![18], "the frenzy-fail voice");
         let commands = vm.take_char_commands();
         assert!(

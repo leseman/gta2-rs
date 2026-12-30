@@ -2,6 +2,7 @@
 
 use crate::map::TileAnimation;
 use crate::renderer::combat::Bullet;
+use crate::renderer::hud::MESSAGE_PRIORITY_NORMAL;
 use crate::renderer::lighting::LightGrid;
 use crate::renderer::mesh::{ScriptObjectSprite, ATLAS_COLS, ATLAS_HEIGHT, ATLAS_WIDTH, TILE_PX};
 use crate::renderer::peds::{Ped, PedKind, PedRng, PedSpriteSet, PED_GRAPHIC_CIVILIAN};
@@ -624,6 +625,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         pending_pickup_vocal: None,
         pending_pickup_text: None,
         pending_brief_text: VecDeque::new(),
+        pending_message_text: VecDeque::new(),
         pickup_text: String::new(),
         pickup_text_timer: 0,
         brief_text: String::new(),
@@ -633,6 +635,9 @@ pub(super) fn bare_renderer() -> MapRenderer {
         brief_anim_text: String::new(),
         brief_face_char: 0,
         brief_anim_ticks: 0,
+        message_text: String::new(),
+        message_timer: 0,
+        message_priority: MESSAGE_PRIORITY_NORMAL,
         brief_gap_timer: 0,
         text_speed: 3,
         voice_cooldown_global: 0,

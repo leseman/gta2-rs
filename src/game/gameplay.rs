@@ -936,6 +936,9 @@ impl GameApp {
         let mut pickup_vocal: Option<&'static str> = None;
         // The GXT key of the name of that pickup, for the top centre.
         let mut pickup_text_key: Option<String> = None;
+        // The mission message of this tick (the title etc.), resolved from
+        // its GXT key below.
+        let mut message_text: Option<String> = None;
         // The brief of this tick (a shop purchase and its kin), with its
         // cost parameter, for the bottom of the screen.
         let mut brief_text: Option<(String, i32)> = None;
@@ -1075,6 +1078,7 @@ impl GameApp {
                 vocal = renderer.take_pending_vocal();
                 pickup_vocal = renderer.take_pickup_vocal();
                 pickup_text_key = renderer.take_pickup_text_key();
+                message_text = renderer.take_message_text();
                 brief_text = renderer.take_brief_text();
             }
         }
@@ -1229,6 +1233,18 @@ impl GameApp {
                 }
             }
         }
+        // The mission message of the tick (`Hud_Message::ShowMessage`):
+        // its GXT text, upper-cased and centred on the big font
+        // (`LayoutMessage` + `DrawMessage`) — the "TUTORIAL!" title of the
+        // training mission and its kin.
+        if let Some(key) = &message_text {
+            if let Some(text) = self.gxt.get(key) {
+                if let Some(renderer) = self.map_renderer.as_mut() {
+                    renderer.show_message_text(text);
+                }
+            }
+        }
+
         // The brief of the tick (`Hud_Brief::SetHudBriefWithCost`): its
         // GXT text with the cost in its `%d`, shown at the bottom of the
         // screen (`Hud_Brief::DrawBrief`).

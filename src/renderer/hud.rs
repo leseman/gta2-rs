@@ -57,6 +57,23 @@ pub(super) const RADIO_NAME_HEIGHT: f32 = 30.0;
 /// line height of the HUD font, drawn unscaled like the engine's
 /// `DrawStringScaledPalette` of the pickup text (`Hud_PickupText::Draw`).
 pub(super) const PICKUP_TEXT_HEIGHT: f32 = 25.0;
+/// The font of the mission message overlay (`gMessageFont_7062F0`,
+/// `gStyleMessageFont`): the big font 0 of the style file.
+pub(super) const MESSAGE_FONT: usize = 0;
+/// How many logic ticks a mission message stays (`Hud_Message::
+/// ShowMessage` sets `mTimeToShow = 90`).
+pub(super) const MESSAGE_TICKS: u8 = 90;
+/// The priorities of `Hud_Message::ShowMessage`
+/// (`hud_message_priority.hpp`): a new message replaces the one being
+/// shown unless the shown one has a higher priority.  Every message the
+/// rebuild shows is a mission message (`important_3`); the normal one is
+/// the priority the engine's constructor starts with, and what the death
+/// texts and score messages (not modelled yet) would use.
+pub(super) const MESSAGE_PRIORITY_NORMAL: i32 = 1;
+pub(super) const MESSAGE_PRIORITY_IMPORTANT: i32 = 3;
+/// The width the message text wraps at (`LayoutMessage`'s 580 of the
+/// 640-wide frame).
+pub(super) const MESSAGE_WRAP_WIDTH: f32 = 580.0;
 /// How far below the top of the screen the pickup text sits, in screen
 /// pixels (the engine draws it at y = 32 of its 640x480 frame).
 pub(super) const PICKUP_TEXT_TOP: f32 = 32.0;
@@ -250,6 +267,13 @@ impl MapRenderer {
         self.pending_pickup_text.take()
     }
 
+    /// The next queued mission message (`DISPLAY_MESSAGE`), if any.  The
+    /// game resolves the GXT key and hands the text back with
+    /// [`Self::show_message_text`].
+    pub fn take_message_text(&mut self) -> Option<String> {
+        self.pending_message_text.pop_front()
+    }
+
     /// Queue a brief for the top centre of the screen (`Hud_Brief::
     /// SetHudBriefWithCost_5D3F10`): the GXT key of the text and its cost
     /// parameter (-1 for a brief without a cost).  The game resolves the
@@ -308,6 +332,98 @@ impl MapRenderer {
             .clamp(30, BRIEF_TEXT_TICKS as u32 * 2) as u8;
         self.brief_timer = ticks;
         self.brief_gap_timer = BRIEF_GAP_TICKS;
+    }
+
+    /// Show the mission message overlay (`Hud_Message::ShowMessage`,
+    /// `Hud.cpp:1652`): the text is upper-cased (`StrToUpper`) and shown
+    /// for 90 ticks on the big message font, centred on the screen.  A
+    /// new message replaces the one being shown unless the shown one has
+    /// a higher priority; every message the rebuild shows is a mission
+    /// message (`important_3`), so any message replaces any other.
+    pub fn show_message_text(&mut self, text: &str) {
+        let priority = MESSAGE_PRIORITY_IMPORTANT;
+        if self.message_timer == 0 || priority >= self.message_priority {
+            self.message_priority = priority;
+            self.message_text = text.to_uppercase();
+            self.message_timer = MESSAGE_TICKS;
+        }
+    }
+
+    /// Count the mission message down one logic tick
+    /// (`Hud_Message::DecrementTimeToShow`).
+    pub(in crate::renderer) fn tick_message(&mut self) {
+        self.message_timer = self.message_timer.saturating_sub(1);
+    }
+
+    /// Draw the mission message overlay (`Hud_Message::LayoutMessage` +
+    /// `DrawMessage`, `Hud.cpp:1632-1650`).
+    ///
+    /// The engine draws the message on the big message font (font 0) at its
+    /// natural size - a line of it is 64 px of the 640x480 frame, against the
+    /// 25 px of the brief's font - wrapped at 580, centred horizontally and a
+    /// quarter of the way down (`(480 - block_height) / 4`).  The rebuild
+    /// draws the message font at the same natural scale as the brief's, so the
+    /// message is the big font the engine shows.
+    pub(in crate::renderer) fn draw_message(
+        &mut self,
+        painter: &egui::Painter,
+        screen: egui::Rect,
+    ) {
+        if self.message_timer == 0 || self.message_text.is_empty() {
+            return;
+        }
+        let scale_x = screen.width() / 640.0;
+        let scale_y = screen.height() / 480.0;
+        let wrap = MESSAGE_WRAP_WIDTH * scale_x;
+        let ctx = painter.ctx().clone();
+        let line = self
+            .hud_font
+            .line_height(MESSAGE_FONT)
+            .unwrap_or(HUD_LINE_HEIGHT)
+            .max(1.0);
+        let space = self
+            .hud_font
+            .space_advance(MESSAGE_FONT)
+            .unwrap_or(HUD_SPACE_ADVANCE);
+        let style =
+            TextStyle::new(MESSAGE_FONT, 1.0, egui::Color32::WHITE, line).with_space_advance(space);
+        let line_h = scale_y * line;
+
+        // Wrap the upper-cased text at the words that fit the width.
+        let mut lines: Vec<String> = Vec::new();
+        let mut current = String::new();
+        for word in self.message_text.split_whitespace() {
+            let candidate = if current.is_empty() {
+                word.to_string()
+            } else {
+                format!("{current} {word}")
+            };
+            if !current.is_empty() && self.hud_font.measure_text(&ctx, &candidate, &style).x > wrap
+            {
+                lines.push(std::mem::take(&mut current));
+                current = word.to_string();
+            } else {
+                current = candidate;
+            }
+        }
+        if !current.is_empty() {
+            lines.push(current);
+        }
+
+        // Centred horizontally, a quarter of the screen height down from the
+        // top (the engine's `(480 - block_height) / 4`).
+        let block_h = lines.len() as f32 * line_h;
+        let mut y = screen.top() + (screen.height() - block_h) / 4.0;
+        for line_text in &lines {
+            self.hud_font.draw_text(
+                painter,
+                egui::pos2(screen.center().x, y),
+                egui::Align2::CENTER_TOP,
+                line_text,
+                &style,
+            );
+            y += line_h;
+        }
     }
 
     /// Count the brief down one logic tick, walking the face animation
@@ -406,6 +522,10 @@ impl MapRenderer {
         // The text is wrapped to fit the screen width, and each `#`
         // toggles the light-blue highlight (`DrawString`'s palette swap).
         // A leading `D` mission-type code is stripped from each line.
+        // The mission message overlay (`Hud_Message::DrawMessage`): the
+        // big font centred, above the rest of the HUD.
+        self.draw_message(&painter, screen);
+
         // The employer's face at the left of the brief
         // (`Hud_Brief::DrawBrief`: the user sprite `16 + 3 * mFaceIdx +
         // mFaceVariant` at (32, 443) of the 640x480 frame).
@@ -969,6 +1089,39 @@ mod tests {
             ]
         );
         assert!(parse_brief_runs("").is_empty());
+    }
+
+    /// The mission message shows and counts down: the text is kept
+    /// upper-cased (`StrToUpper`) for the 90 ticks it is shown, a new
+    /// message replaces the one being shown (`ShowMessage`'s priority
+    /// rule - every message the rebuild shows is `important_3`, so any
+    /// replaces any), and the queue hands the next one over.
+    #[test]
+    fn mission_message_shows_and_expires() {
+        // The message needs a style file: the plain test renderer has
+        // none, so the wil one is swapped in (the same swap the other
+        // renderer tests make).
+        let mut r = crate::renderer::test_map_renderer();
+        if let Ok(data) = std::fs::read(crate::test_data::data_file("wil.sty")) {
+            r.sty_file = std::sync::Arc::new(crate::sty::StyFile::parse(&data).unwrap());
+            r.pal_data = r.sty_file.extract_palette_data();
+            r.hud_font = crate::sty_font::StyFont::from_shared(r.sty_file.clone());
+        }
+        r.show_message_text("Tutorial!");
+        assert_eq!(r.message_text, "TUTORIAL!", "upper-cased");
+        assert_eq!(r.message_timer, MESSAGE_TICKS as u8);
+        assert_eq!(r.message_priority, MESSAGE_PRIORITY_IMPORTANT);
+        // A second message replaces the first while it is showing.
+        r.show_message_text("The final job!");
+        assert_eq!(r.message_text, "THE FINAL JOB!");
+        assert_eq!(r.message_timer, MESSAGE_TICKS as u8, "the timer restarts");
+        for _ in 0..MESSAGE_TICKS {
+            r.tick_message();
+        }
+        assert_eq!(r.message_timer, 0);
+        // The channel hands the next message over after the last expired.
+        r.pending_message_text.push_back("1953".to_string());
+        assert_eq!(r.take_message_text(), Some("1953".to_string()));
     }
 
     /// The face a brief opens with: the neutral code the tutorial texts
