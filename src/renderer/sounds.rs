@@ -928,6 +928,15 @@ impl MapRenderer {
                 EntityCommand::NoCharsOffBus { on } => {
                     self.transport.set_stop_getting_off_bus(on);
                 }
+                EntityCommand::MakeCarDummy { var } => {
+                    if let Some(index) = self
+                        .parked_cars
+                        .iter()
+                        .position(|c| c.var_index == var as usize)
+                    {
+                        self.make_car_dummy(index);
+                    }
+                }
                 EntityCommand::Door { var, kind } => {
                     if let Some(door) = self.doors.iter_mut().find(|d| d.var == var) {
                         match kind {

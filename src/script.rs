@@ -110,6 +110,13 @@ const NO_CHARS_OFF_BUS: u16 = 370;
 const SET_ENTER_STATUS: u16 = 400;
 /// `SCRCMD_SET_ALL_CONTROLS` - enable/disable all player controls.
 const SET_ALL_CONTROLS: u16 = 407;
+/// `SCRCMD_MAKE_CAR_DUMMY` - give a car a driver and AI control.
+const MAKE_CAR_DUMMY: u16 = 100;
+/// `SCRCMD_SETUP_MODEL_CHECK` - name the car model whose destruction
+/// `MODEL_CHECK` watches (the model id at 0x8).
+const SETUP_MODEL_CHECK: u16 = 299;
+/// `SCRCMD_MODEL_CHECK` - true when a car of the named model blew up.
+const MODEL_CHECK: u16 = 300;
 /// `SCRCMD_LAUNCH_MISSION`.
 const LAUNCH_MISSION: u16 = 274;
 /// `SCRCMD_DISPLAY_BRIEF_NOW` - a brief at the now priority.
@@ -1081,6 +1088,9 @@ pub enum EntityCommand {
     /// `NO_CHARS_OFF_BUS` (370): the bus passengers do not alight while
     /// on (`PublicTransport::mStopGettingOffBus`).
     NoCharsOffBus { on: bool },
+    /// `MAKE_CAR_DUMMY` (100): give the car at the variable a driver ped
+    /// and AI control, so it drives by itself.
+    MakeCarDummy { var: u16 },
 }
 
 /// How a script door behaves (`door_open_type` / `door_close_type`).
@@ -1630,6 +1640,15 @@ pub struct ScriptManager {
     /// `DO_BASIC_KF` clears it; a second frenzy's start re-arms its
     /// trigger and returns instead.
     kill_frenzy_active: bool,
+    /// The car model `MODEL_CHECK` watches (`CarManager::
+    /// mModelToCheckDestroy`, `car_model_enum::none` = none named):
+    /// `SETUP_MODEL_CHECK` stores the model id of its operand.
+    model_to_check: i32,
+    /// Whether a car of the watched model blew up since the last script
+    /// pass (`CarManager::mModelCheckDestroyed`): the renderer notes it
+    /// from `explode_car`, the tick clears it at its end (the engine
+    /// clears it at the end of `ExecuteScriptThreads`).
+    model_check_destroyed: bool,
     /// The bonus rules of the player's bonus tracker (`BonusTracker`):
     /// `START_BONUS*` allocates them, `CHECK_BONUS*` reads their state.
     /// Without game-event hooks every rule stays `in_progress`.
@@ -1693,6 +1712,8 @@ impl ScriptManager {
             pending_bonus_rewards: Vec::new(),
             pagers: [Pager::unused(); 4],
             kill_frenzy_active: false,
+            model_to_check: 87, // car_model_enum::none
+            model_check_destroyed: false,
             pending_briefs: Vec::new(),
             missions: HashMap::new(),
             phone_triggers: Vec::new(),
@@ -2540,6 +2561,10 @@ impl ScriptManager {
             self.threads[t].active = false;
             self.threads[t].gosub.clear();
         }
+        // `ExecuteScriptThreads` clears the model-check flag at its end
+        // (`ScriptManager.cpp:736`): a destruction noted between passes
+        // is seen by this pass, then forgotten.
+        self.model_check_destroyed = false;
     }
 
     /// The failure of the mission on the death or the arrest of the player
@@ -2769,6 +2794,9 @@ impl ScriptManager {
             SET_ENTER_STATUS => self.op_set_player_controls(t, off, SET_ENTER_STATUS),
             SET_ALL_CONTROLS => self.op_set_player_controls(t, off, SET_ALL_CONTROLS),
             NO_CHARS_OFF_BUS => self.op_no_chars_off_bus(t, off),
+            MAKE_CAR_DUMMY => self.op_make_car_dummy(t, off),
+            SETUP_MODEL_CHECK => self.op_setup_model_check(t, off),
+            MODEL_CHECK => self.op_model_check(t, off),
             ADD_SCORE1 => self.op_add_score1(t, off),
             ADD_SCORE2 => self.op_add_score2(t, off),
             CLEAR_WANTED_LEVEL => self.op_clear_wanted(t, off),
@@ -4189,6 +4217,40 @@ impl ScriptManager {
         self.pending_entity_commands
             .push(EntityCommand::NoCharsOffBus { on });
         self.next(t);
+    }
+
+    /// `Handle_MAKE_CAR_DUMMY` (`ScriptThread.cpp:2211-2224`): the car at
+    /// the variable (0x8) gets a driver and AI control (the renderer
+    /// spawns the dummy driver and starts its traffic AI).
+    fn op_make_car_dummy(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        self.pending_entity_commands
+            .push(EntityCommand::MakeCarDummy { var });
+        self.next(t);
+    }
+
+    /// `Handle_SETUP_MODEL_CHECK` (`ScriptThread.cpp:5460`): name the
+    /// car model to watch - the operand at 0x8 is the model id itself
+    /// (`mModelToCheckDestroy = gBasePtr->mIndex`).
+    fn op_setup_model_check(&mut self, t: usize, off: usize) {
+        self.model_to_check = self.u16_at(off, 0x8).unwrap_or(0) as i32;
+        self.next(t);
+    }
+
+    /// `Handle_MODEL_CHECK` (`ScriptThread.cpp:5465-5473`): true when a
+    /// car of the watched model blew up since the last script pass.
+    fn op_model_check(&mut self, t: usize, _off: usize) {
+        self.threads[t].cond_result = self.model_check_destroyed as i32;
+        self.next(t);
+    }
+
+    /// Note a car destruction for `MODEL_CHECK` (`Car.cpp:3635` and
+    /// `:3879`: the exploding car's model against `mModelToCheckDestroy`).
+    /// The renderer calls this from `explode_car`.
+    pub fn note_car_model_destroyed(&mut self, model: i32) {
+        if self.model_to_check != 87 && self.model_to_check == model {
+            self.model_check_destroyed = true;
+        }
     }
 
     /// `SCRCMD_ADD_SCORE` (`ScriptThread.cpp:2819-2843`, the
@@ -8666,6 +8728,46 @@ mod tests {
         };
         assert_eq!(queue_one(1), EntityCommand::NoCharsOffBus { on: true });
         assert_eq!(queue_one(0), EntityCommand::NoCharsOffBus { on: false });
+    }
+
+    /// `SETUP_MODEL_CHECK` (299) names the car model (the operand is the
+    /// model id); a destruction of that model is then seen by
+    /// `MODEL_CHECK` (300) on the next pass and forgotten after it
+    /// (`ExecuteScriptThreads` clears the flag at its end).
+    #[test]
+    fn model_check_sees_the_named_model_destroyed_once() {
+        let mut b = Builder::new();
+        b.command(1, SETUP_MODEL_CHECK, 2, &12u16.to_le_bytes()); // COPCAR
+        b.command(2, MODEL_CHECK, 3, &[]);
+        b.command(3, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        let t = vm.allocate_thread().expect("a thread");
+        vm.init_thread(t, 0, 1);
+        vm.tick();
+        assert_eq!(vm.model_to_check, 12, "the model id is stored");
+        vm.note_car_model_destroyed(52);
+        assert!(!vm.model_check_destroyed, "another model does not count");
+        vm.note_car_model_destroyed(12);
+        vm.tick();
+        assert_eq!(vm.threads[t].cond_result, 1, "MODEL_CHECK sees it");
+        assert!(
+            !vm.model_check_destroyed,
+            "the flag clears at the end of the pass"
+        );
+    }
+
+    /// `MAKE_CAR_DUMMY` (100) queues the car variable for conversion.
+    #[test]
+    fn make_car_dummy_queues_the_car() {
+        let mut b = Builder::new();
+        b.command(1, MAKE_CAR_DUMMY, 2, &1660u16.to_le_bytes());
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![EntityCommand::MakeCarDummy { var: 1660 }]
+        );
     }
 
     /// `CHECK_BONUS1` (292) reads the bonus rule's state from the counter

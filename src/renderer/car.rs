@@ -13,6 +13,7 @@
 //! (`renderer::car_collision`) and against the other cars, and stops the
 //! car when it is blocked.
 
+use super::traffic::{DriverPed, TrafficState};
 use super::*;
 use crate::cars::doors::door_world_position;
 use crate::cars::physics::{rotate_vector, TrailerLoad};
@@ -900,6 +901,57 @@ impl MapRenderer {
     /// (`CarPhysics::UpdateSteeringAngle_562560`).
     ///
     /// Returns `true` when the car was driving and the player took it.
+    /// `Handle_MAKE_CAR_DUMMY` (`ScriptThread.cpp:2211-2224`): the car
+    /// gets a dummy driver (`SpawnDriverPed`) when it has none and its AI
+    /// control is initialised (`InitCarAIControl`), so it drives off by
+    /// itself.  The rebuild converts the parked car the way the traffic
+    /// spawn builds one (dummy driver, traffic physics placed at the
+    /// car's heading, engine started), but the car keeps its script kind:
+    /// it is not a recycled-pool car, so the traffic cap and recycling do
+    /// not treat it as one.
+    pub(in crate::renderer) fn make_car_dummy(&mut self, index: usize) {
+        let Some(car) = self.parked_cars.get(index) else {
+            return;
+        };
+        if car.driver.is_some() && car.traffic.is_some() {
+            return;
+        }
+        let (model, x, y, z, rotation, half_w, half_h) = (
+            car.model,
+            car.x,
+            car.y,
+            car.z,
+            car.rotation,
+            car.half_w,
+            car.half_h,
+        );
+        // The road direction nearest the car's heading (the engine's
+        // road_direction values: up 180, down 0, right 90, left 270).
+        let direction = [(180.0f32, 1u8), (0.0, 2), (90.0, 3), (270.0, 4)]
+            .into_iter()
+            .min_by_key(|&(angle, _)| {
+                let diff = (rotation - angle).abs().rem_euclid(360.0);
+                (diff.min(360.0 - diff) * 10.0) as i32
+            })
+            .map_or(2, |(_, dir)| dir);
+        let max_speed = self.model_physics.max_speed(model as u8).unwrap_or(0.25);
+        let (_, speed) = self.traffic_speed_of(max_speed);
+        let mut physics = self.new_traffic_physics(model, half_w, half_h);
+        physics.place(x, y, rotation);
+        physics.z = z;
+        let car = self.parked_cars.get_mut(index).expect("the car");
+        if car.driver.is_none() {
+            car.driver = Some(DriverPed::dummy_driver());
+        }
+        if car.traffic.is_none() {
+            car.traffic = Some(TrafficState::new(direction, speed, 0.0));
+            if car.physics.is_none() {
+                car.physics = Some(physics);
+            }
+            car.engine_status = crate::cars::engine::EngineStatus::On;
+        }
+    }
+
     pub(in crate::renderer) fn hijack_car(&mut self, index: usize, map: &GmpMap) -> bool {
         let Some(car) = self.parked_cars.get(index) else {
             return false;

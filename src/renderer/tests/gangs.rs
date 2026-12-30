@@ -2190,3 +2190,43 @@ fn all_controls_off_freezes_the_player_input() {
     }]);
     assert!(renderer.transport.stop_getting_off_bus());
 }
+
+/// `MAKE_CAR_DUMMY` (100) gives the script car a dummy driver, traffic
+/// AI, physics and a started engine, so it drives off by itself.
+#[test]
+fn make_car_dummy_gives_the_car_a_driver_and_ai() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_parked_cars(
+        &[crate::scr::ScrCar {
+            index: 1660,
+            model: crate::cars::models::MESSER,
+            x: 128.0,
+            y: 128.0,
+            z: 2.0,
+            rotation_deg: 90.0,
+            remap: 0,
+            trailer_id: -1,
+            alarm: false,
+        }],
+        &map,
+    );
+    let car = &renderer.parked_cars[0];
+    assert!(
+        car.driver.is_none() && car.traffic.is_none(),
+        "parked first"
+    );
+    renderer.apply_entity_commands(vec![crate::script::EntityCommand::MakeCarDummy {
+        var: 1660,
+    }]);
+    let car = &renderer.parked_cars[0];
+    assert!(car.driver.is_some(), "the dummy driver is in");
+    assert_eq!(
+        car.driver.as_ref().unwrap().occupation,
+        4,
+        "a dummy driver_4"
+    );
+    assert!(car.traffic.is_some(), "the AI control is initialised");
+    assert!(car.physics.is_some(), "the traffic physics is built");
+    assert!(car.engine_status.is_on(), "the engine runs");
+}

@@ -1370,6 +1370,9 @@ impl MapRenderer {
         };
         if let Some(script_manager) = self.script_manager.as_mut() {
             script_manager.process_bonus_event(&event);
+            // `MODEL_CHECK`: a car of the watched model blew up
+            // (`Car.cpp:3635`).
+            script_manager.note_car_model_destroyed(event.car_model);
         }
     }
 
