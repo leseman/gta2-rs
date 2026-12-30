@@ -308,6 +308,14 @@ pub struct Player {
     /// infinite ammo and cannot switch weapons; `ClearKFWeapon` restores
     /// the weapon and ammo held before it.
     pub(super) kf_state: Option<KfWeaponState>,
+    /// Whether entering vehicles is disabled (`Player::
+    /// mDisableEnterVehicles`, `SET_ENTER_STATUS`): the enter key then
+    /// does nothing (getting out still works).
+    pub(super) disable_enter_vehicles: bool,
+    /// Whether all controls are disabled (`Player::DisableAllControls`,
+    /// `SET_ALL_CONTROLS`): the player's input reads as no input in
+    /// `update_player` (on foot and driving alike) while it is set.
+    pub(super) disable_all_controls: bool,
     /// The throw charge (`Player::field_50_throw_charge`).
     ///
     /// The charge grows while the attack button is held and the projectile
@@ -510,6 +518,8 @@ impl Player {
             respawn_invulnerability: 0.0,
             weapons: crate::weapons::PlayerWeapons::new(),
             kf_state: None,
+            disable_enter_vehicles: false,
+            disable_all_controls: false,
             throw_charge: 0,
             attack_edge: false,
             attack_held: false,

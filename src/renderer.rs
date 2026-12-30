@@ -2030,6 +2030,16 @@ impl MapRenderer {
             }
             Some(false)
         } else {
+            // `SET_ENTER_STATUS` off (`Player::DisableEnterVehicles`, and
+            // all controls off likewise): the player does not get in
+            // (getting out above still works).
+            if self
+                .player
+                .as_ref()
+                .is_some_and(|player| player.disable_enter_vehicles || player.disable_all_controls)
+            {
+                return None;
+            }
             // Get into the car: the ped walks to the door of the car and
             // climbs in through it (`Ped::EnterCarStateMachine_46BDC0`,
             // `Char_Anim_state::Entering_Car_6`).

@@ -2128,3 +2128,65 @@ fn kf_weapon_is_infinite_and_clears_back() {
         "the pistol kept its three clips"
     );
 }
+
+/// `SET_ALL_CONTROLS` off zeroes the player's input (`update_player`
+/// does not move the player); on again it walks.  `SET_ENTER_STATUS`
+/// flips the enter-vehicles flag, and `NO_CHARS_OFF_BUS` sets the bus
+/// flag.
+#[test]
+fn all_controls_off_freezes_the_player_input() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.player = Some(crate::renderer::player::Player::new(
+        128.5,
+        128.5,
+        2.0,
+        90.0,
+        jumping_player_sprites(),
+    ));
+    renderer.player_var_index = 50;
+    let forward = PlayerInput {
+        forward: true,
+        ..Default::default()
+    };
+    let position = |r: &MapRenderer| {
+        let player = r.player.as_ref().unwrap();
+        (player.x, player.y)
+    };
+    // Controls on (the default): the player walks.
+    let before = position(&renderer);
+    renderer.update_player(forward, &map, GAME_TICK);
+    assert_ne!(position(&renderer), before, "the player walks");
+    // All controls off: the same input does nothing.
+    renderer.apply_char_commands(vec![crate::script::CharCommand::SetAllControls {
+        var: 50,
+        on: false,
+    }]);
+    assert!(renderer.player.as_ref().unwrap().disable_all_controls);
+    let before = position(&renderer);
+    renderer.update_player(forward, &map, GAME_TICK);
+    assert_eq!(position(&renderer), before, "the player stands still");
+    // On again: walks.
+    renderer.apply_char_commands(vec![crate::script::CharCommand::SetAllControls {
+        var: 50,
+        on: true,
+    }]);
+    renderer.update_player(forward, &map, GAME_TICK);
+    assert_ne!(position(&renderer), before, "the player walks again");
+    // The enter-vehicles flag follows its command.
+    renderer.apply_char_commands(vec![crate::script::CharCommand::SetEnterVehicles {
+        var: 50,
+        on: false,
+    }]);
+    assert!(renderer.player.as_ref().unwrap().disable_enter_vehicles);
+    renderer.apply_char_commands(vec![crate::script::CharCommand::SetEnterVehicles {
+        var: 50,
+        on: true,
+    }]);
+    assert!(!renderer.player.as_ref().unwrap().disable_enter_vehicles);
+    // The bus flag.
+    renderer.apply_entity_commands(vec![crate::script::EntityCommand::NoCharsOffBus {
+        on: true,
+    }]);
+    assert!(renderer.transport.stop_getting_off_bus());
+}

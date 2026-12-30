@@ -629,6 +629,18 @@ impl MapRenderer {
                         }
                     }
                 }
+                CharCommand::SetEnterVehicles { on, .. } => {
+                    // `Handle_SET_ENTER_STATUS` reads the ped pointer and
+                    // modifies the local player's controls regardless.
+                    if let Some(player) = self.player.as_mut() {
+                        player.disable_enter_vehicles = !on;
+                    }
+                }
+                CharCommand::SetAllControls { on, .. } => {
+                    if let Some(player) = self.player.as_mut() {
+                        player.disable_all_controls = !on;
+                    }
+                }
                 CharCommand::SetPedGraphic {
                     var,
                     graphic,
@@ -912,6 +924,9 @@ impl MapRenderer {
                     // The cap takes effect at once: the wanted level is
                     // recomputed under it.
                     self.wanted_level = self.wanted_star_count();
+                }
+                EntityCommand::NoCharsOffBus { on } => {
+                    self.transport.set_stop_getting_off_bus(on);
                 }
                 EntityCommand::Door { var, kind } => {
                     if let Some(door) = self.doors.iter_mut().find(|d| d.var == var) {

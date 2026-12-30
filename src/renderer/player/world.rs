@@ -367,7 +367,7 @@ impl MapRenderer {
         hit_any
     }
 
-    pub fn update_player(&mut self, input: PlayerInput, gmp_map: &GmpMap, dt: f32) {
+    pub fn update_player(&mut self, mut input: PlayerInput, gmp_map: &GmpMap, dt: f32) {
         let dt = dt.clamp(0.0, 0.1);
 
         // A dead player is taken to the hospital when the death countdown
@@ -399,6 +399,17 @@ impl MapRenderer {
         }) {
             self.tick_world(gmp_map, dt, true);
             return;
+        }
+
+        // `SET_ALL_CONTROLS` off (`Player::DisableAllControls`): the
+        // player's input reads as no input at all (on foot and driving),
+        // while the world ticks on.
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.disable_all_controls)
+        {
+            input = PlayerInput::default();
         }
 
         // The ped at the door of a car owns the ped: while it walks to the

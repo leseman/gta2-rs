@@ -104,6 +104,12 @@ const ADD_TIME: u16 = 433;
 const START_BASIC_KF: u16 = 422;
 /// `SCRCMD_DO_BASIC_KF` - run a kill frenzy until its bonus resolves.
 const DO_BASIC_KF: u16 = 423;
+/// `SCRCMD_NO_CHARS_OFF_BUS` - stop the bus passengers getting off.
+const NO_CHARS_OFF_BUS: u16 = 370;
+/// `SCRCMD_SET_ENTER_STATUS` - enable/disable entering vehicles.
+const SET_ENTER_STATUS: u16 = 400;
+/// `SCRCMD_SET_ALL_CONTROLS` - enable/disable all player controls.
+const SET_ALL_CONTROLS: u16 = 407;
 /// `SCRCMD_LAUNCH_MISSION`.
 const LAUNCH_MISSION: u16 = 274;
 /// `SCRCMD_DISPLAY_BRIEF_NOW` - a brief at the now priority.
@@ -908,6 +914,19 @@ pub enum CharCommand {
     ClearKFWeapon {
         var: u16,
     },
+    /// `SET_ENTER_STATUS` (400): enable/disable entering vehicles.  The
+    /// engine ignores the ped variable and modifies the local player's
+    /// controls (`Handle_SET_ENTER_STATUS`); the renderer does the same.
+    SetEnterVehicles {
+        var: u16,
+        on: bool,
+    },
+    /// `SET_ALL_CONTROLS` (407): enable/disable all of the local
+    /// player's controls (the ped variable is likewise unused).
+    SetAllControls {
+        var: u16,
+        on: bool,
+    },
     /// `PED_GRAPHIC`: set the ped's graphic type and remap palette.
     SetPedGraphic {
         var: u16,
@@ -1059,6 +1078,9 @@ pub enum EntityCommand {
     /// `CHANGE_POLICE` (418): the maximum wanted stars the police answer
     /// to (`Police::mMaxWantedStars`).
     ChangePolice { max_stars: u8 },
+    /// `NO_CHARS_OFF_BUS` (370): the bus passengers do not alight while
+    /// on (`PublicTransport::mStopGettingOffBus`).
+    NoCharsOffBus { on: bool },
 }
 
 /// How a script door behaves (`door_open_type` / `door_close_type`).
@@ -2744,6 +2766,9 @@ impl ScriptManager {
             ADD_TIME => self.op_add_time(t, off),
             START_BASIC_KF => self.op_start_basic_kf(t, off),
             DO_BASIC_KF => self.op_do_basic_kf(t, off),
+            SET_ENTER_STATUS => self.op_set_player_controls(t, off, SET_ENTER_STATUS),
+            SET_ALL_CONTROLS => self.op_set_player_controls(t, off, SET_ALL_CONTROLS),
+            NO_CHARS_OFF_BUS => self.op_no_chars_off_bus(t, off),
             ADD_SCORE1 => self.op_add_score1(t, off),
             ADD_SCORE2 => self.op_add_score2(t, off),
             CLEAR_WANTED_LEVEL => self.op_clear_wanted(t, off),
@@ -4136,6 +4161,33 @@ impl ScriptManager {
             self.inc_secrets(false);
             self.pending_voices.push(18); // frenzyfail_18
         }
+        self.next(t);
+    }
+
+    /// `Handle_SET_ENTER_STATUS` (`ScriptThread.cpp:6487-6517`), shared
+    /// by `SET_ENTER_STATUS` (400) and `SET_ALL_CONTROLS` (407): the new
+    /// state at 0xA (1 enables, anything else disables) of the local
+    /// player's controls.  The ped variable at 0x8 is read by the engine
+    /// and unused (the comment there notes the multiplayer desync).
+    fn op_set_player_controls(&mut self, t: usize, off: usize, opcode: u16) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let on = self.u8_at(off, 0xA).unwrap_or(0) == 1;
+        if opcode == SET_ENTER_STATUS {
+            self.pending_char_commands
+                .push(CharCommand::SetEnterVehicles { var, on });
+        } else {
+            self.pending_char_commands
+                .push(CharCommand::SetAllControls { var, on });
+        }
+        self.next(t);
+    }
+
+    /// `Handle_NO_CHARS_OFF_BUS` (`ScriptThread.cpp:6407`,
+    /// `SCR_SET_STATE`): status 1 stops the bus passengers getting off.
+    fn op_no_chars_off_bus(&mut self, t: usize, off: usize) {
+        let on = self.u8_at(off, 0xA).unwrap_or(0) == 1;
+        self.pending_entity_commands
+            .push(EntityCommand::NoCharsOffBus { on });
         self.next(t);
     }
 
@@ -8568,6 +8620,52 @@ mod tests {
             "no reward is paid"
         );
         assert!(!vm.kill_frenzy_active, "the frenzy ends");
+    }
+
+    /// `SET_ENTER_STATUS` (400) and `SET_ALL_CONTROLS` (407) queue their
+    /// on/off state (the byte at 0xA); `NO_CHARS_OFF_BUS` (370) queues
+    /// the bus flag (status 1 on).
+    #[test]
+    fn player_control_and_bus_commands_queue() {
+        let controls = |opcode: u16, state: u8| -> Vec<crate::script::CharCommand> {
+            let mut o = Vec::with_capacity(3);
+            o.extend_from_slice(&1u16.to_le_bytes()); // player var @0x8
+            o.push(state); // new state @0xA
+            let mut b = Builder::new();
+            b.command(1, opcode, 2, &o);
+            b.command(2, LEVELEND, -1, &[]);
+            let mut vm = vm_from(b);
+            run(&mut vm, 1, 10);
+            vm.take_char_commands()
+        };
+        assert_eq!(
+            controls(SET_ENTER_STATUS, 0),
+            vec![CharCommand::SetEnterVehicles { var: 1, on: false }]
+        );
+        assert_eq!(
+            controls(SET_ENTER_STATUS, 1),
+            vec![CharCommand::SetEnterVehicles { var: 1, on: true }]
+        );
+        assert_eq!(
+            controls(SET_ALL_CONTROLS, 0),
+            vec![CharCommand::SetAllControls { var: 1, on: false }]
+        );
+        // NO_CHARS_OFF_BUS rides an entity command.
+        let queue_one = |status: u8| -> EntityCommand {
+            let mut o = Vec::with_capacity(3);
+            o.extend_from_slice(&1u16.to_le_bytes());
+            o.push(status);
+            let mut b = Builder::new();
+            b.command(1, NO_CHARS_OFF_BUS, 2, &o);
+            b.command(2, LEVELEND, -1, &[]);
+            let mut vm = vm_from(b);
+            run(&mut vm, 1, 10);
+            let mut commands = vm.take_entity_commands();
+            assert_eq!(commands.len(), 1, "exactly one command queued");
+            commands.pop().expect("the command")
+        };
+        assert_eq!(queue_one(1), EntityCommand::NoCharsOffBus { on: true });
+        assert_eq!(queue_one(0), EntityCommand::NoCharsOffBus { on: false });
     }
 
     /// `CHECK_BONUS1` (292) reads the bonus rule's state from the counter

@@ -498,9 +498,25 @@ pub(in crate::renderer) struct Transport {
     bus: Bus,
     /// The ticks until a new bus may appear.
     spawn_delay: u32,
+    /// Whether the bus passengers stay aboard (`PublicTransport::
+    /// mStopGettingOffBus`, `NO_CHARS_OFF_BUS`).  The rebuild's buses do
+    /// not model passengers alighting (they only board), so the flag is
+    /// stored faithfully but has no observable effect yet.
+    stop_getting_off_bus: bool,
 }
 
 impl Transport {
+    /// `NO_CHARS_OFF_BUS`: stop (or allow) the bus passengers getting off
+    /// (`PublicTransport::mStopGettingOffBus`).
+    pub(in crate::renderer) fn set_stop_getting_off_bus(&mut self, on: bool) {
+        self.stop_getting_off_bus = on;
+    }
+
+    /// Whether the bus passengers stay aboard (`mStopGettingOffBus`).
+    pub(in crate::renderer) fn stop_getting_off_bus(&self) -> bool {
+        self.stop_getting_off_bus
+    }
+
     /// The bus stops of the level.
     pub(in crate::renderer) fn stops(&self) -> &[BusStop] {
         &self.stops
