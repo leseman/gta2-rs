@@ -63,6 +63,25 @@ fn shop_briefs_are_recorded_under_one_heading() {
     );
 }
 
+/// The recorded briefs lose their mission markup: the leading gang/`D`
+/// codes and the `#` highlight toggles the HUD interprets live are not
+/// shown on the Briefs screen.
+#[test]
+fn recorded_briefs_lose_their_markup() {
+    let mut app = test_app();
+    // U+216E (the neutral gang code the texts actually start with), the
+    // `#` toggles around the highlighted Downtown, and an ASCII-D line.
+    app.record_shop_brief("\u{216e}#Hey there, stranger! Welcome to the #Downtown District#.#");
+    app.record_shop_brief("DRespect# is #everything#.");
+    assert_eq!(
+        app.briefs[0].lines,
+        vec![
+            "Hey there, stranger! Welcome to the Downtown District.".to_string(),
+            "Respect is everything.".to_string(),
+        ]
+    );
+}
+
 /// The Briefs screen shows the recorded shop briefs: the heading and the
 /// lines are painted, so the screen carries more than the empty
 /// placeholder (title, "No briefs yet.", BACK).
