@@ -157,15 +157,6 @@ pub struct MapCamera {
     lead_velocity: (f32, f32),
     /// The speed of the height of the camera (`Camera::mCamVelocity.mZ`).
     depth_velocity: f32,
-    /// Whether the zoom follows the window width automatically
-    /// ([`adaptive_zoom`]).
-    ///
-    /// A new camera frames the classic field of view at 640 pixels and
-    /// zooms out as the window grows, so a wider window reveals more of
-    /// the city at the classic tile size.  The first manual zoom (the
-    /// `-`/`=` keys, [`MapCamera::manual_zoom`]) takes the zoom over and
-    /// turns this off; a new area (a new camera) is automatic again.
-    auto_zoom: bool,
     /// The cap of the automatic field of view: how many times wider than
     /// the classic 640-wide view the camera zooms out at most
     /// ([`adaptive_zoom`]).  The Display Setup setting; a new camera starts
@@ -190,35 +181,23 @@ impl MapCamera {
             lead: (0.0, 0.0),
             lead_velocity: (0.0, 0.0),
             depth_velocity: 0.0,
-            auto_zoom: true,
             max_field_of_view: MAX_FIELD_OF_VIEW,
         }
     }
 
-    /// Frame the field of view for a window of `screen_width` pixels while
-    /// the camera is automatic ([`adaptive_zoom`]).
+    /// Frame the field of view for a window of `screen_width` pixels
+    /// ([`adaptive_zoom`]).
     ///
     /// Called on every drawn frame, so the view follows the window as it
-    /// is resized; a manual zoom ([`MapCamera::manual_zoom`]) turns the
-    /// automatic mode off and the zoom stays where the player put it.
+    /// is resized.
     pub(in crate::renderer) fn apply_auto_zoom(&mut self, screen_width: f32) {
-        if self.auto_zoom {
-            self.zoom = adaptive_zoom(screen_width, self.max_field_of_view);
-        }
+        self.zoom = adaptive_zoom(screen_width, self.max_field_of_view);
     }
 
     /// Set the cap of the automatic field of view (the Display Setup
-    /// setting); it takes effect on the next frame while the camera is
-    /// automatic.
+    /// setting); it takes effect on the next frame.
     pub(in crate::renderer) fn set_max_field_of_view(&mut self, max: f32) {
         self.max_field_of_view = max.max(1.0);
-    }
-
-    /// Zoom by `delta` under the player's hand, which takes the zoom over
-    /// from the automatic field of view for good (until a new camera).
-    pub(in crate::renderer) fn manual_zoom(&mut self, delta: f32) {
-        self.auto_zoom = false;
-        self.zoom = (self.zoom + delta).clamp(0.1, 4.0);
     }
 
     /// The camera follows a subject that stands on the ground
@@ -567,28 +546,5 @@ mod tests {
         camera.set_max_field_of_view(1.0);
         camera.apply_auto_zoom(1920.0);
         assert_eq!(camera.zoom, ENGINE_DEFAULT_ZOOM, "a 1x cap stays classic");
-    }
-
-    /// The automatic field of view follows the window until the player
-    /// zooms by hand, which takes it over for good.
-    #[test]
-    fn a_manual_zoom_takes_over_from_the_auto() {
-        let mut camera = MapCamera::new();
-        // Automatic: the zoom follows the window width.
-        camera.apply_auto_zoom(1280.0);
-        assert!(
-            (camera.zoom - ENGINE_DEFAULT_ZOOM / 2.0).abs() < 1e-6,
-            "the wide window zoomed out: {}",
-            camera.zoom
-        );
-        camera.apply_auto_zoom(640.0);
-        assert_eq!(camera.zoom, ENGINE_DEFAULT_ZOOM, "back to classic");
-        // The player zooms by hand: the automatic mode is off.
-        camera.manual_zoom(-0.05);
-        let held = camera.zoom;
-        assert!((held - (ENGINE_DEFAULT_ZOOM - 0.05)).abs() < 1e-6);
-        // Resizing the window no longer moves the zoom.
-        camera.apply_auto_zoom(1920.0);
-        assert_eq!(camera.zoom, held, "the manual zoom is kept");
     }
 }

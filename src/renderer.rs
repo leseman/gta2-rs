@@ -3141,8 +3141,7 @@ impl MapRenderer {
     /// Render the map with authentic semi-3D depth.
     /// Set the cap of the automatic field of view (the Display Setup
     /// setting), in multiples of the classic 640-wide view; 1 is the
-    /// engine's fixed framing.  It takes effect on the next drawn frame
-    /// while the camera has not been zoomed by hand.
+    /// engine's fixed framing.  It takes effect on the next drawn frame.
     pub fn set_field_of_view(&mut self, max: f32) {
         self.camera.set_max_field_of_view(max);
     }
@@ -3215,8 +3214,8 @@ impl MapRenderer {
         // it (see `MapRenderer::aim_angle`).
         self.screen_rect = screen;
         // The automatic field of view: a wider window reveals more of the
-        // city at the classic tile size (`MapCamera::apply_auto_zoom`),
-        // until the player zooms by hand.
+        // city at the classic tile size (`MapCamera::apply_auto_zoom`).  The
+        // zoom is not changed by hand.
         self.camera.apply_auto_zoom(screen.width());
 
         // Fill the void background.
@@ -3239,21 +3238,14 @@ impl MapRenderer {
         // the edge of an elevated track and project onto the road below.
     }
 
-    /// Handle camera zoom/height input.
+    /// Handle camera height input.
     ///
     /// Panning is gone: the camera follows the player, and the arrow keys are
-    /// the default movement bindings.
+    /// the default movement bindings.  The zoom is the automatic field of
+    /// view (`MapCamera::apply_auto_zoom`), which follows the window width;
+    /// there is no key to change it by hand.
     pub fn handle_input(&mut self, ui: &egui::Ui) {
         let input = ui.input(|i| i.clone());
-
-        // Zoom with minus/equals keys; the first one takes the zoom over
-        // from the automatic field of view (`MapCamera::manual_zoom`).
-        if input.key_down(egui::Key::Minus) {
-            self.camera.manual_zoom(-0.05);
-        }
-        if input.key_down(egui::Key::Equals) {
-            self.camera.manual_zoom(0.05);
-        }
 
         // Camera height with PageUp/PageDown (`Camera::IncreaseElevation_4357F0`
         // and `Camera::DecreaseElevation_435810`).
