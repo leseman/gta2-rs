@@ -532,27 +532,6 @@ pub(super) fn load_map(
     Ok((renderer, gmp_map, player_start))
 }
 
-/// Strip the mission markup from a recorded brief line, the way the HUD
-/// interprets it live (`strip_mission_codes` + `parse_brief_runs` in
-/// `renderer/hud.rs`): a leading gang speaker code (0x216B-0x217A,
-/// 0x6800) or `D` mission-type code goes, and every `#` highlight toggle
-/// is dropped (the highlighted text itself stays).
-fn clean_recorded_brief(text: &str) -> String {
-    text.lines()
-        .map(|line| {
-            let without_code = match line.chars().next() {
-                Some(c) if (0x216B..=0x217A).contains(&(c as u32)) || c as u32 == 0x6800 => {
-                    line.strip_prefix(c).unwrap_or(line)
-                }
-                _ => line,
-            };
-            let without_d = without_code.strip_prefix('D').unwrap_or(without_code);
-            without_d.chars().filter(|&c| c != '#').collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 impl GameApp {
     /// The cheat codes that the letters the player typed completed.
     ///
@@ -733,34 +712,6 @@ impl GameApp {
         if let Err(e) = save::delete_slot(&self.save_root, slot) {
             eprintln!("gta2: could not delete slot {}: {e}", slot + 1);
             self.status = format!("Could not delete: {e}");
-        }
-    }
-
-    /// Record the brief of a car shop for the Briefs screen
-    /// (`Screen::Briefs`): the shop message can be read back there under
-    /// one "Car shop" heading.  A message that is recorded already is not
-    /// recorded again, so a round of shops does not fill the list with the
-    /// same lines.  The recorded text is the readable text: the mission
-    /// markup the HUD interprets live (the leading gang/`D` codes and the
-    /// `#` highlight toggles) is stripped, so the Briefs screen does not
-    /// show the signs themselves.
-    pub(super) fn record_shop_brief(&mut self, text: &str) {
-        const SHOP_HEADING: &str = "Car shop";
-        let text = clean_recorded_brief(text);
-        match self
-            .briefs
-            .iter_mut()
-            .find(|brief| brief.mission == SHOP_HEADING)
-        {
-            Some(brief) => {
-                if !brief.lines.iter().any(|line| line == &text) {
-                    brief.lines.push(text);
-                }
-            }
-            None => self.briefs.push(Brief {
-                mission: SHOP_HEADING.to_string(),
-                lines: vec![text],
-            }),
         }
     }
 
@@ -1258,9 +1209,6 @@ impl GameApp {
                 if let Some(renderer) = self.map_renderer.as_mut() {
                     renderer.show_brief_text(&text);
                 }
-                // The message is kept for the Briefs screen, so the player
-                // can read the shops' answers back.
-                self.record_shop_brief(&text);
             }
         }
 
