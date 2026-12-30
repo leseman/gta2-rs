@@ -263,6 +263,7 @@ impl MapRenderer {
                 y: car.y,
                 z: car.z,
                 dead: false,
+                busted: false,
                 stunned: false,
                 in_car: None,
                 car_model: car.model,
@@ -287,6 +288,7 @@ impl MapRenderer {
                 y: ped.y,
                 z: ped.z,
                 dead: ped.health == 0,
+                busted: false,
                 // `IS_CHAR_STUNNED`: lying on the floor or nearly dead.
                 stunned: ped.knockdown.is_some() || ped.health <= 25,
                 in_car: ped.in_car_var.map(|v| v as u16),
@@ -317,6 +319,7 @@ impl MapRenderer {
                     y: player.y,
                     z: player.z,
                     dead: player.is_dead(),
+                    busted: player.is_busted(),
                     // `IS_CHAR_STUNNED` on the player: nearly dead.
                     stunned: player.health() <= 25,
                     in_car,
@@ -343,6 +346,7 @@ impl MapRenderer {
                 y: object.y,
                 z: object.z,
                 dead: false,
+                busted: false,
                 stunned: false,
                 in_car: None,
                 car_model: 0,
@@ -496,6 +500,133 @@ impl MapRenderer {
                         self.peds.iter_mut().find(|p| p.var_index == var as usize)
                     {
                         ped.weapon = Some(weapon);
+                    }
+                }
+                CharCommand::SetKFWeapon { var, weapon } => {
+                    // `Player::SetKFWeapon`: the frenzy weapon in hand with
+                    // infinite ammo; the weapon and ammo held before it
+                    // come back at `ClearKFWeapon`.
+                    if var as usize == self.player_var_index {
+                        if let Some(kind) = crate::weapons::WeaponType::from_index(weapon) {
+                            if let Some(player) = self.player.as_mut() {
+                                if player.kf_state.is_none() {
+                                    let pre_current = player.weapons.current_kind();
+                                    let pre_rounds =
+                                        player.weapons.weapon(kind).map_or(0, |held| held.ammo());
+                                    player.weapons.set_infinite_ammo(kind);
+                                    player.weapons.set_current_index(kind.index() as i16);
+                                    player.kf_state =
+                                        Some(crate::renderer::player::KfWeaponState {
+                                            kind,
+                                            pre_current,
+                                            pre_rounds,
+                                            pre_clips: 0,
+                                            pre_present: true,
+                                            car_var: None,
+                                            car_index: usize::MAX,
+                                        });
+                                }
+                            }
+                        }
+                    }
+                }
+                CharCommand::SetKFCarWeapon { var, weapon } => {
+                    // `Player::SetKFCarWeapon`: the frenzy car weapon of
+                    // the car the player drives, with infinite ammo.
+                    if var as usize == self.player_var_index {
+                        if let Some(kind) = crate::weapons::WeaponType::from_index(weapon) {
+                            let player_car =
+                                self.player.as_ref().and_then(|player| player.car_index());
+                            if let Some(index) = player_car {
+                                let slot = kind.index() as usize
+                                    - crate::weapons::WeaponType::CarBomb.index() as usize;
+                                let car_var = self
+                                    .parked_cars
+                                    .get(index)
+                                    .map_or(usize::MAX, |car| car.var_index);
+                                if let Some(car) = self.parked_cars.get_mut(index) {
+                                    if slot < car.car_weapons.len() {
+                                        let pre_present = car.car_weapons[slot].is_some();
+                                        let pre_clips = car.car_weapons[slot]
+                                            .as_ref()
+                                            .map_or(0, |held| held.clips());
+                                        let entry =
+                                            car.car_weapons[slot].get_or_insert_with(|| {
+                                                crate::weapons::Weapon::new(kind)
+                                            });
+                                        entry.set_infinite_ammo();
+                                        let pre_current = self
+                                            .player
+                                            .as_ref()
+                                            .and_then(|p| p.weapons.current_kind());
+                                        self.selected_car_weapon = Some(kind);
+                                        if let Some(player) = self.player.as_mut() {
+                                            player.kf_state =
+                                                Some(crate::renderer::player::KfWeaponState {
+                                                    kind,
+                                                    pre_current,
+                                                    pre_rounds: 0,
+                                                    pre_clips,
+                                                    pre_present,
+                                                    car_var: (car_var != usize::MAX)
+                                                        .then_some(car_var as u16),
+                                                    car_index: index,
+                                                });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                CharCommand::ClearKFWeapon { var } => {
+                    // `Player::ClearKFWeapon`: the frenzy weapon goes back
+                    // to the ammo it had (or is removed when it had none),
+                    // and the weapon held before the frenzy returns.
+                    if var as usize == self.player_var_index {
+                        let state = self
+                            .player
+                            .as_mut()
+                            .and_then(|player| player.kf_state.take());
+                        if let Some(state) = state {
+                            if state.car_index != usize::MAX || state.car_var.is_some() {
+                                // Car frenzy weapon.
+                                let index = state.car_var.and_then(|car_var| {
+                                    self.parked_cars
+                                        .iter()
+                                        .position(|c| c.var_index == car_var as usize)
+                                });
+                                let index = index
+                                    .filter(|&i| i < self.parked_cars.len())
+                                    .unwrap_or(state.car_index);
+                                let slot = state.kind.index() as usize
+                                    - crate::weapons::WeaponType::CarBomb.index() as usize;
+                                if let Some(car) = self.parked_cars.get_mut(index) {
+                                    if slot < car.car_weapons.len() {
+                                        if state.pre_present {
+                                            if let Some(entry) = car.car_weapons[slot].as_mut() {
+                                                entry.set_ammo_clips(state.pre_clips);
+                                            }
+                                        } else {
+                                            car.car_weapons[slot] = None;
+                                        }
+                                    }
+                                }
+                                if self.selected_car_weapon == Some(state.kind) {
+                                    self.selected_car_weapon = None;
+                                }
+                            } else {
+                                // Ped frenzy weapon.
+                                if let Some(player) = self.player.as_mut() {
+                                    player.weapons.set_ammo_rounds(state.kind, state.pre_rounds);
+                                }
+                            }
+                            if let Some(player) = self.player.as_mut() {
+                                player.weapons.set_current_index(
+                                    state.pre_current.map_or(-1, |kind| kind.index() as i16),
+                                );
+                            }
+                        }
                     }
                 }
                 CharCommand::SetPedGraphic {

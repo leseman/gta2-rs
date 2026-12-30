@@ -303,6 +303,11 @@ pub struct Player {
     pub(super) respawn_invulnerability: f32,
     /// The weapons of the player (`Player::field_718_weapons`).
     pub weapons: crate::weapons::PlayerWeapons,
+    /// The kill-frenzy weapon state (`Player::mKfWeaponKind` and friends):
+    /// while a frenzy runs the player holds the frenzy weapon with
+    /// infinite ammo and cannot switch weapons; `ClearKFWeapon` restores
+    /// the weapon and ammo held before it.
+    pub(super) kf_state: Option<KfWeaponState>,
     /// The throw charge (`Player::field_50_throw_charge`).
     ///
     /// The charge grows while the attack button is held and the projectile
@@ -358,6 +363,30 @@ fn prepare_player_frames(ctx: &egui::Context, frames: &mut [PlayerFrame]) {
         frame.prepare_texture(ctx, "player_sprite");
         frame.prepare_grey_texture(ctx);
     }
+}
+
+/// The state of the player's kill-frenzy weapon (`Player::SetKFWeapon` /
+/// `SetKFCarWeapon` / `ClearKFWeapon`, `Player.cpp:253-340`): what the
+/// player held before the frenzy, so its end restores it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct KfWeaponState {
+    /// The frenzy weapon (`mKfWeaponKind`).
+    pub kind: crate::weapons::WeaponType,
+    /// The ped weapon in hand before the frenzy (`mPreKfWeaponKind`).
+    pub pre_current: Option<crate::weapons::WeaponType>,
+    /// The ped weapon's ammo (rounds) before the frenzy (`mPreKfAmmo`),
+    /// for a ped frenzy weapon.
+    pub pre_rounds: u16,
+    /// The car weapon's clips before the frenzy and whether the car had
+    /// the weapon at all (`mPreKfAmmo` and the pool allocation), for a
+    /// car frenzy weapon.
+    pub pre_clips: u8,
+    pub pre_present: bool,
+    /// The car of a car frenzy weapon, by its script variable when it has
+    /// one (the engine compares car ids; the rebuild resolves the car by
+    /// variable, falling back to the index it was given at).
+    pub car_var: Option<u16>,
+    pub car_index: usize,
 }
 
 impl Player {
@@ -480,6 +509,7 @@ impl Player {
             powerups: PowerUps::new(),
             respawn_invulnerability: 0.0,
             weapons: crate::weapons::PlayerWeapons::new(),
+            kf_state: None,
             throw_charge: 0,
             attack_edge: false,
             attack_held: false,

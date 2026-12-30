@@ -100,6 +100,10 @@ const CLEAR_COUNTER: u16 = 415;
 const CLEAR_CLOCK_ONLY: u16 = 416;
 /// `SCRCMD_ADD_TIME` - add seconds to a pager's timer.
 const ADD_TIME: u16 = 433;
+/// `SCRCMD_START_BASIC_KF` - start a kill frenzy (the template's head).
+const START_BASIC_KF: u16 = 422;
+/// `SCRCMD_DO_BASIC_KF` - run a kill frenzy until its bonus resolves.
+const DO_BASIC_KF: u16 = 423;
 /// `SCRCMD_LAUNCH_MISSION`.
 const LAUNCH_MISSION: u16 = 274;
 /// `SCRCMD_DISPLAY_BRIEF_NOW` - a brief at the now priority.
@@ -753,6 +757,9 @@ pub struct ScriptEntity {
     pub z: f32,
     /// A char whose health is gone (`GetPedState() == dead_9`).
     pub dead: bool,
+    /// A busted char (`Ped::mBf21C.bBusted`): only the player is ever
+    /// busted; `DO_BASIC_KF` reads it beside `dead`.
+    pub busted: bool,
     /// A char the script can check with `IS_CHAR_STUNNED`: lying on the
     /// floor (knocked down) or at 25 health or less (`GetPedState2() ==
     /// lying_on_floor_22 || get_health() <= 25`).  False for a car or
@@ -883,6 +890,23 @@ pub enum CharCommand {
         var: u16,
         weapon: u8,
         ammo: u8,
+    },
+    /// `START_BASIC_KF` on the player: the kill-frenzy weapon (a ped
+    /// weapon) with infinite ammo, restored by `ClearKFWeapon`.
+    SetKFWeapon {
+        var: u16,
+        weapon: u8,
+    },
+    /// `START_BASIC_KF` on the player: the kill-frenzy car weapon of the
+    /// car the player drives, with infinite ammo.
+    SetKFCarWeapon {
+        var: u16,
+        weapon: u8,
+    },
+    /// `DO_BASIC_KF` finished (or the player died/busted mid-frenzy):
+    /// take the kill-frenzy weapon back (`Player::ClearKFWeapon`).
+    ClearKFWeapon {
+        var: u16,
     },
     /// `PED_GRAPHIC`: set the ped's graphic type and remap palette.
     SetPedGraphic {
@@ -1579,6 +1603,11 @@ pub struct ScriptManager {
     /// `DISPLAY_TIMER` allocates a timer, `ADD_ONSCREEN_COUNTER` binds a
     /// script counter; the tick services the timers.
     pagers: [Pager; 4],
+    /// Whether a kill frenzy is running (`ScriptManager::
+    /// IsKillFrenzyActive`): `START_BASIC_KF` sets it, a resolved
+    /// `DO_BASIC_KF` clears it; a second frenzy's start re-arms its
+    /// trigger and returns instead.
+    kill_frenzy_active: bool,
     /// The bonus rules of the player's bonus tracker (`BonusTracker`):
     /// `START_BONUS*` allocates them, `CHECK_BONUS*` reads their state.
     /// Without game-event hooks every rule stays `in_progress`.
@@ -1641,6 +1670,7 @@ impl ScriptManager {
             tick: 0,
             pending_bonus_rewards: Vec::new(),
             pagers: [Pager::unused(); 4],
+            kill_frenzy_active: false,
             pending_briefs: Vec::new(),
             missions: HashMap::new(),
             phone_triggers: Vec::new(),
@@ -2712,6 +2742,8 @@ impl ScriptManager {
             CLEAR_COUNTER => self.op_clear_counter(t, off, CLEAR_COUNTER),
             CLEAR_CLOCK_ONLY => self.op_clear_counter(t, off, CLEAR_CLOCK_ONLY),
             ADD_TIME => self.op_add_time(t, off),
+            START_BASIC_KF => self.op_start_basic_kf(t, off),
+            DO_BASIC_KF => self.op_do_basic_kf(t, off),
             ADD_SCORE1 => self.op_add_score1(t, off),
             ADD_SCORE2 => self.op_add_score2(t, off),
             CLEAR_WANTED_LEVEL => self.op_clear_wanted(t, off),
@@ -3754,6 +3786,17 @@ impl ScriptManager {
     /// cache passed/failed back into it.
     fn op_check_bonus(&mut self, t: usize, _off: usize) {
         let idx = self.threads[t].next_cmd as usize;
+        let result = self.get_bonus_result_at(idx);
+        self.threads[t].cond_result = result;
+        self.next(t);
+    }
+
+    /// `ScriptThread::GetBonusResult` (`ScriptThread.cpp:5456-5467`): the
+    /// rule index sits in the counter at `idx`; a passed/failed result is
+    /// cached back into that counter (the engine's tracker also resets
+    /// the rule then - the rebuild keeps its state, which the cache
+    /// short-circuits).
+    fn get_bonus_result_at(&mut self, idx: usize) -> i32 {
         let mut result = self.read_counter(idx);
         if result != -3 && result != -4 {
             if let Some(bonus) = self.bonuses.get(result as usize) {
@@ -3763,8 +3806,43 @@ impl ScriptManager {
                 }
             }
         }
-        self.threads[t].cond_result = result;
-        self.next(t);
+        result
+    }
+
+    /// `BonusTracker::GetProgressCount` of the rule whose index sits in
+    /// the counter at `idx` (0 when there is none).
+    fn bonus_progress_at(&self, idx: usize) -> i32 {
+        let rule = self.read_counter(idx) as usize;
+        self.bonuses
+            .get(rule)
+            .map_or(0, |bonus| bonus.current_count as i32)
+    }
+
+    /// `++*gScriptManager->mSecretsPassed` / `mSecretsFailed`: bump the
+    /// s32 the declaration bound (the counter lives in the script data,
+    /// so the save sees it like the engine's pointer does).
+    fn inc_secrets(&mut self, passed: bool) {
+        if let Some(off) = if passed {
+            self.secrets_passed
+        } else {
+            self.secrets_failed
+        } {
+            let value = self.read_s32(off);
+            self.write_s32_at(off, value + 1);
+        }
+    }
+
+    /// `ScriptThread::EnableThread` / `DisableThread` of a thread
+    /// trigger declaration (`THREAD_DECLARE2/3/5`, `CHAR_AREA_ANY_MEANS`):
+    /// arm or disarm it, (re)registering it when arming.
+    fn set_trigger_armed(&mut self, decl: u16, armed: bool) {
+        if let Some(trigger) = self.thread_triggers.iter_mut().find(|t| t.cmd == decl) {
+            trigger.armed = armed;
+        } else if armed {
+            if let Some(trigger) = self.declaration_trigger(decl as usize) {
+                self.thread_triggers.push(trigger);
+            }
+        }
     }
 
     /// `Handle_IS_CHAR_OBJ_PASS` (`ScriptThread.cpp:2611-2632`): the
@@ -3919,6 +3997,144 @@ impl ScriptManager {
         let seconds = self.s32_at(off, 0xC).unwrap_or(0);
         if let Some(id) = self.pager_id_of(var) {
             self.add_pager_time(id, 30 * seconds);
+        }
+        self.next(t);
+    }
+
+    /// `Handle_START_BASIC_KF` (`ScriptThread.cpp:6700-6747`): start the
+    /// kill frenzy of the template head.  While another frenzy runs, this
+    /// frenzy's trigger is re-armed and the thread returns (the frenzy
+    /// starts when its trigger fires again); otherwise the trigger is
+    /// disarmed, the "KILL FRENZY!" message and voice play, the skull
+    /// object is deleted, the frenzy brief shows and the player takes
+    /// the frenzy weapon.  The save mask of started frenzies
+    /// (`mStartedBasicKfMask`) is not modelled (documented): a reload
+    /// re-arms every trigger anyway.
+    fn op_start_basic_kf(&mut self, t: usize, off: usize) {
+        let trigger = self.u16_at(off, 0x8).unwrap_or(0);
+        let brief_id = self.u16_at(off, 0xA).unwrap_or(0);
+        let obj = self.u16_at(off, 0xC).unwrap_or(0);
+        let player = self.u16_at(off, 0xE).unwrap_or(0);
+        let weapon = self.u8_at(off, 0x10).unwrap_or(0);
+        if self.kill_frenzy_active {
+            self.set_trigger_armed(trigger, true);
+            self.op_return(t);
+            return;
+        }
+        self.kill_frenzy_active = true;
+        self.set_trigger_armed(trigger, false);
+        // `ShowMessage(Find("kfstart"), important_3)`: the rebuild has no
+        // centre-message channel; the message rides the brief queue
+        // (resolved by its GXT name like the briefs).
+        self.pending_briefs.push("kfstart".to_string());
+        self.pending_voices.push(12); // voice_line::killfrenzy_12
+        if self.entity_kind_of(obj) == Some(CleanupKind::Object) {
+            self.pending_entity_commands.push(EntityCommand::Delete {
+                var: obj,
+                kind: CleanupKind::Object,
+            });
+        }
+        self.pending_briefs.push(brief_id.to_string());
+        if weapon < 15 || weapon > 27 {
+            // Ped weapons (weapon_type::car_bomb is 15); 28 is "none".
+            if weapon != 28 {
+                self.pending_char_commands.push(CharCommand::SetKFWeapon {
+                    var: player,
+                    weapon,
+                });
+            }
+        } else {
+            self.pending_char_commands
+                .push(CharCommand::SetKFCarWeapon {
+                    var: player,
+                    weapon,
+                });
+        }
+        self.next(t);
+    }
+
+    /// `Handle_DO_BASIC_KF` (`ScriptThread.cpp:6749-6834`): run the
+    /// frenzy.  The first visit creates the pager timer (`mTimeLimit`
+    /// seconds) and binds the countdown counter; later visits show the
+    /// kills left (`mTargetTotal` minus the bonus progress) and stay on
+    /// the command (no `Next`) until the bonus resolves - by reaching
+    /// its target or by its time limit - paying the reward, or failing
+    /// on the player's death/bust.
+    fn op_do_basic_kf(&mut self, t: usize, off: usize) {
+        let bonus = self.u16_at(off, 0x8).unwrap_or(0) as usize;
+        let timer = self.u16_at(off, 0xA).unwrap_or(0);
+        let time_limit = self.s32_at(off, 0xC).unwrap_or(0);
+        let onscreen = self.u16_at(off, 0x10).unwrap_or(0);
+        let counter = self.u16_at(off, 0x12).unwrap_or(0);
+        let target_total = self.u16_at(off, 0x14).unwrap_or(0) as i32;
+        let player = self.u16_at(off, 0x18).unwrap_or(0);
+        let reward_type = self.u16_at(off, 0x1A).unwrap_or(0);
+        let reward_value = self.s32_at(off, 0x1C).unwrap_or(0);
+        if !self.threads[t].cmd_initialised {
+            let id = self.create_timer(time_limit);
+            self.write_counter(timer as usize, id);
+            let id = self.add_on_screen_counter(counter as usize);
+            self.write_counter(onscreen as usize, id);
+            self.threads[t].cmd_initialised = true;
+            return;
+        }
+        if self.get_bonus_result_at(bonus) == -2 {
+            // in_progress: the countdown shows the kills left.
+            let left = target_total - self.bonus_progress_at(bonus);
+            self.write_counter(counter as usize, left);
+            let down = self
+                .entity(player)
+                .is_some_and(|e| e.kind == EntityKind::Char && (e.dead || e.busted));
+            if down {
+                let rule = self.read_counter(bonus) as usize;
+                if let Some(bonus) = self.bonuses.get_mut(rule) {
+                    bonus.state = -4; // DeactivateBonus: reads failed next
+                }
+                self.pending_char_commands
+                    .push(CharCommand::ClearKFWeapon { var: player });
+            }
+            return;
+        }
+        // The bonus resolved: clear the pager and the frenzy weapon.
+        if let Some(id) = self.pager_id_of(timer) {
+            self.clear_pager(id);
+        }
+        self.write_counter(timer as usize, 0);
+        self.pending_char_commands
+            .push(CharCommand::ClearKFWeapon { var: player });
+        self.kill_frenzy_active = false;
+        if self.get_bonus_result_at(bonus) == -3 {
+            // passed: "kfpass", wanted cleared, the secret counts, paid.
+            self.pending_briefs.push("kfpass".to_string());
+            self.pending_char_commands
+                .push(CharCommand::ClearWanted { var: player });
+            self.inc_secrets(true);
+            match reward_type {
+                1 => {
+                    self.pending_char_commands.push(CharCommand::AddScore {
+                        var: player,
+                        amount: reward_value,
+                    });
+                    self.pending_voices.push(19); // frenzypassed_19
+                }
+                2 => {
+                    self.pending_char_commands
+                        .push(CharCommand::AddScoreMultiplier {
+                            var: player,
+                            amount: reward_value,
+                        });
+                    self.pending_voices.push(19);
+                }
+                _ => {
+                    // type 3 pays an extra life; the rebuild has no lives
+                    // (the player respawns) - documented no-op.
+                    self.pending_voices.push(19);
+                }
+            }
+        } else {
+            self.pending_briefs.push("kffail".to_string());
+            self.inc_secrets(false);
+            self.pending_voices.push(18); // frenzyfail_18
         }
         self.next(t);
     }
@@ -6307,6 +6523,7 @@ mod tests {
             y: 0.0,
             z: 2.0,
             dead: false,
+            busted: false,
             stunned: false,
             horn_emitting: false,
             in_car: None,
@@ -8131,6 +8348,226 @@ mod tests {
             150 - 1 + 60,
             "two seconds added (one tick serviced between)"
         );
+    }
+
+    /// The operands of `START_BASIC_KF` (422) at 0x8..0x12.
+    fn kf_start_operands(trigger: u16, brief: u16, obj: u16, player: u16, weapon: u16) -> Vec<u8> {
+        let mut o = Vec::with_capacity(10);
+        for value in [trigger, brief, obj, player, weapon] {
+            o.extend_from_slice(&value.to_le_bytes());
+        }
+        o
+    }
+
+    /// `START_BASIC_KF` (422) starts the frenzy: the trigger disarms, the
+    /// message and voice play, the skull object is deleted, the brief
+    /// shows and the player takes the frenzy weapon.
+    #[test]
+    fn start_basic_kf_starts_the_frenzy() {
+        let mut b = Builder::new();
+        b.command(60, 16, -1, &[0u8; 4]); // OBJ_DECSET_3D (the skull)
+        b.command(50, 21, -1, &0i32.to_le_bytes()); // the trigger variable
+        b.command(1, START_BASIC_KF, 2, &kf_start_operands(50, 1901, 60, 1, 4));
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert!(vm.kill_frenzy_active, "the frenzy is active");
+        assert_eq!(
+            vm.take_briefs(),
+            vec!["kfstart".to_string(), "1901".to_string()]
+        );
+        assert_eq!(vm.take_voices(), vec![12], "the kill-frenzy voice");
+        assert_eq!(
+            vm.take_char_commands(),
+            vec![CharCommand::SetKFWeapon { var: 1, weapon: 4 }]
+        );
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![EntityCommand::Delete {
+                var: 60,
+                kind: CleanupKind::Object,
+            }],
+            "the skull object is deleted"
+        );
+    }
+
+    /// While a frenzy runs, `START_BASIC_KF` re-arms its trigger and
+    /// returns without starting anything.
+    #[test]
+    fn start_basic_kf_while_active_rearms_and_returns() {
+        let mut b = Builder::new();
+        b.command(60, 16, -1, &[0u8; 4]);
+        b.command(1, START_BASIC_KF, 2, &kf_start_operands(50, 1901, 60, 1, 4));
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        vm.kill_frenzy_active = true;
+        vm.thread_triggers.push(ThreadTrigger {
+            cmd: 50,
+            start_cmd: 2,
+            kind: ThreadTriggerKind::AreaOnFoot {
+                char_var: 1,
+                x: 0.0,
+                y: 0.0,
+                half_w: 1.0,
+                half_h: 1.0,
+            },
+            armed: false,
+        });
+        run(&mut vm, 1, 10);
+        assert!(
+            vm.thread_triggers[0].armed,
+            "the trigger is re-armed for later"
+        );
+        assert!(vm.take_briefs().is_empty(), "nothing starts");
+        assert!(vm.take_char_commands().is_empty());
+    }
+
+    /// The operands of `DO_BASIC_KF` (423).
+    fn kf_do_operands(
+        bonus: u16,
+        timer: u16,
+        time_limit: i32,
+        onscreen: u16,
+        counter: u16,
+        target: u16,
+        player: u16,
+        reward_type: u16,
+        reward_value: i32,
+    ) -> Vec<u8> {
+        // Builder operands start at the command's 0x8, so every field
+        // offset is relative to that.
+        let mut o = vec![0u8; 0x18];
+        o[0x0..0x2].copy_from_slice(&bonus.to_le_bytes());
+        o[0x2..0x4].copy_from_slice(&timer.to_le_bytes());
+        o[0x4..0x8].copy_from_slice(&time_limit.to_le_bytes());
+        o[0x8..0xA].copy_from_slice(&onscreen.to_le_bytes());
+        o[0xA..0xC].copy_from_slice(&counter.to_le_bytes());
+        o[0xC..0xE].copy_from_slice(&target.to_le_bytes());
+        o[0xE..0x10].copy_from_slice(&1901u16.to_le_bytes()); // brief (unused)
+        o[0x10..0x12].copy_from_slice(&player.to_le_bytes());
+        o[0x12..0x14].copy_from_slice(&reward_type.to_le_bytes());
+        o[0x14..0x18].copy_from_slice(&reward_value.to_le_bytes());
+        o
+    }
+
+    /// A `DO_BASIC_KF` (423) frenzy: the first visit creates the pager
+    /// timer and binds the countdown counter, later visits show the
+    /// kills left, and reaching the target pays the reward, clears the
+    /// wanted level and ends the frenzy.
+    #[test]
+    fn do_basic_kf_passes_and_pays() {
+        let mut b = Builder::new();
+        b.command(71, TIMER_DECLARE, -1, &0xFFFFu32.to_le_bytes());
+        b.command(72, ONSCREEN_COUNTER_DEC, -1, &0xFFFFu32.to_le_bytes());
+        b.counter(73, -1); // the countdown counter
+        b.counter(70, -1); // the bonus variable
+        b.command(
+            1,
+            DO_BASIC_KF,
+            1,
+            &kf_do_operands(70, 71, 60, 72, 73, 2, 1, 1, 500),
+        );
+        let mut vm = vm_from(b);
+        vm.bonuses.push(BonusState::in_progress(
+            0,
+            bonus_filters::CAR_MODEL_NONE,
+            bonus_filters::OCCUPATION_NONE,
+            None,
+            bonus_filters::ANY_REMAP,
+            bonus_filters::DEATH_CAUSE_ANY,
+            bonus_filters::CAR_MODEL_NONE,
+            -1,
+            2,
+            2,
+            0,
+            0,
+        ));
+        vm.write_counter(70, 0);
+        vm.kill_frenzy_active = true;
+        run(&mut vm, 1, 3);
+        assert_eq!(vm.read_counter(73), 2, "two kills left to go");
+        let display = vm.pagers_display()[0];
+        assert!(display.timer > 0, "the pager timer runs");
+        assert_eq!(display.counter, Some(2), "the pager shows the countdown");
+        assert_eq!(vm.read_counter(71), 0, "the timer variable holds pager 0");
+        // Two kills pass the bonus.
+        for _ in 0..2 {
+            vm.process_bonus_event(&crate::script::BonusEvent {
+                event_type: 0,
+                ..Default::default()
+            });
+        }
+        vm.take_bonus_rewards();
+        vm.tick();
+        assert_eq!(vm.take_briefs(), vec!["kfpass".to_string()]);
+        assert_eq!(vm.take_voices(), vec![19], "the frenzy-passed voice");
+        assert_eq!(
+            vm.take_char_commands(),
+            vec![
+                CharCommand::ClearKFWeapon { var: 1 },
+                CharCommand::ClearWanted { var: 1 },
+                CharCommand::AddScore {
+                    var: 1,
+                    amount: 500
+                },
+            ]
+        );
+        assert!(!vm.kill_frenzy_active, "the frenzy ends");
+        let display = vm.pagers_display()[0];
+        assert_eq!(display.timer, -1, "the pager is cleared");
+        assert_eq!(display.counter, None);
+    }
+
+    /// A frenzy whose player dies fails: the weapon is taken back, the
+    /// fail message and voice play, and no reward is paid.
+    #[test]
+    fn do_basic_kf_fails_when_the_player_dies() {
+        let mut b = Builder::new();
+        b.command(71, TIMER_DECLARE, -1, &0xFFFFu32.to_le_bytes());
+        b.command(72, ONSCREEN_COUNTER_DEC, -1, &0xFFFFu32.to_le_bytes());
+        b.counter(73, -1);
+        b.counter(70, -1);
+        b.command(
+            1,
+            DO_BASIC_KF,
+            1,
+            &kf_do_operands(70, 71, 60, 72, 73, 5, 1, 3, 1),
+        );
+        let mut vm = vm_from(b);
+        vm.bonuses.push(BonusState::in_progress(
+            0,
+            bonus_filters::CAR_MODEL_NONE,
+            bonus_filters::OCCUPATION_NONE,
+            None,
+            bonus_filters::ANY_REMAP,
+            bonus_filters::DEATH_CAUSE_ANY,
+            bonus_filters::CAR_MODEL_NONE,
+            -1,
+            2,
+            5,
+            0,
+            0,
+        ));
+        vm.write_counter(70, 0);
+        vm.kill_frenzy_active = true;
+        let mut corpse = entity(1, EntityKind::Char);
+        corpse.dead = true;
+        vm.set_entities(vec![corpse]);
+        run(&mut vm, 1, 4);
+        assert_eq!(vm.take_briefs(), vec!["kffail".to_string()]);
+        assert_eq!(vm.take_voices(), vec![18], "the frenzy-fail voice");
+        let commands = vm.take_char_commands();
+        assert!(
+            commands.contains(&CharCommand::ClearKFWeapon { var: 1 }),
+            "the frenzy weapon is taken back: {commands:?}"
+        );
+        assert!(
+            !commands
+                .iter()
+                .any(|c| matches!(c, CharCommand::AddScore { .. })),
+            "no reward is paid"
+        );
+        assert!(!vm.kill_frenzy_active, "the frenzy ends");
     }
 
     /// `CHECK_BONUS1` (292) reads the bonus rule's state from the counter

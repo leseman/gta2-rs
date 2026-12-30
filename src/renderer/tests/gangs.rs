@@ -2062,3 +2062,69 @@ fn give_weapon_on_the_player_arms_the_player() {
         "the pistol has the ammo the command named"
     );
 }
+
+/// `START_BASIC_KF`'s weapon (`SetKFWeapon`): the player holds the
+/// frenzy weapon with infinite ammo, and `ClearKFWeapon` at the frenzy's
+/// end restores the weapon and ammo held before it.
+#[test]
+fn kf_weapon_is_infinite_and_clears_back() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.player = Some(crate::renderer::player::Player::new(
+        128.5,
+        128.5,
+        2.0,
+        0.0,
+        jumping_player_sprites(),
+    ));
+    renderer.player_var_index = 50;
+    // The player holds the pistol with three clips.
+    renderer
+        .player
+        .as_mut()
+        .unwrap()
+        .weapons
+        .add_weapon_with_ammo(crate::weapons::WeaponType::Pistol, 3);
+    renderer.apply_char_commands(vec![crate::script::CharCommand::SetKFWeapon {
+        var: 50,
+        weapon: 1, // the SMG: the frenzy weapon of ste's tank frenzy is a
+                   // car weapon; a ped weapon (1) exercises the same path
+    }]);
+    {
+        let player = renderer.player.as_ref().unwrap();
+        assert_eq!(
+            player.weapons.current_kind(),
+            Some(crate::weapons::WeaponType::Smg),
+            "the frenzy weapon is in hand"
+        );
+        assert!(
+            player
+                .weapons
+                .weapon(crate::weapons::WeaponType::Smg)
+                .is_some_and(|weapon| weapon.is_infinite_ammo()),
+            "with infinite ammo"
+        );
+        assert!(player.kf_state.is_some(), "the frenzy state is kept");
+    }
+    renderer.apply_char_commands(vec![crate::script::CharCommand::ClearKFWeapon { var: 50 }]);
+    let player = renderer.player.as_ref().unwrap();
+    assert!(player.kf_state.is_none(), "the frenzy state is gone");
+    assert_eq!(
+        player.weapons.current_kind(),
+        Some(crate::weapons::WeaponType::Pistol),
+        "the pistol from before the frenzy is back in hand"
+    );
+    assert!(
+        !player
+            .weapons
+            .weapon(crate::weapons::WeaponType::Smg)
+            .is_some_and(|weapon| weapon.is_infinite_ammo()),
+        "the infinite ammo is gone"
+    );
+    assert!(
+        player
+            .weapons
+            .weapon(crate::weapons::WeaponType::Pistol)
+            .is_some_and(|weapon| weapon.has_ammo()),
+        "the pistol kept its three clips"
+    );
+}

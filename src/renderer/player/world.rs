@@ -458,17 +458,22 @@ impl MapRenderer {
             player.attack_held = attack;
             player.attacking = attack;
             // `Player::SelectNextOrPrevWeapon_5649D0`: the weapon buttons
-            // cycle through the weapons the player has ammo for.
-            if !in_car && input.next_weapon {
-                player.weapons.select_next();
-            } else if !in_car && input.prev_weapon {
-                player.weapons.select_previous();
+            // cycle through the weapons the player has ammo for - locked
+            // while a kill frenzy holds its weapon (`mKfWeaponMode`).
+            if player.kf_state.is_none() {
+                if !in_car && input.next_weapon {
+                    player.weapons.select_next();
+                } else if !in_car && input.prev_weapon {
+                    player.weapons.select_previous();
+                }
             }
         }
-        // In a car the weapon buttons cycle the car weapons instead.
-        if in_car && input.next_weapon {
+        // In a car the weapon buttons cycle the car weapons instead
+        // (locked during a frenzy likewise).
+        let frenzy = self.player.as_ref().is_some_and(|p| p.kf_state.is_some());
+        if !frenzy && in_car && input.next_weapon {
             self.cycle_car_weapon(true);
-        } else if in_car && input.prev_weapon {
+        } else if !frenzy && in_car && input.prev_weapon {
             self.cycle_car_weapon(false);
         }
 
