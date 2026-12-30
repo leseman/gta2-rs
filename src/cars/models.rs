@@ -115,6 +115,9 @@ pub const STRATOSB: u16 = 48;
 /// `car_model_enum::STRIPETB` - the striped roadster.
 pub const STRIPETB: u16 = 49;
 
+/// `car_model_enum::TAXI` - the taxi.
+pub const TAXI: u16 = 56;
+
 /// `car_model_enum::STYPECAB` - the style cab.
 pub const STYPECAB: u16 = 51;
 

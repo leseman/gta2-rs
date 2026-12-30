@@ -1306,7 +1306,7 @@ impl MapRenderer {
         let mut wanted_gain = 0i32;
         // The kills of the player in the bullets of this tick, for the
         // kill score (`Ped::UpdateStatsForKiller`).
-        let mut kills: Vec<(super::peds::PedKind, bool)> = Vec::new();
+        let mut kills: Vec<super::peds::PedKill> = Vec::new();
         for (index, bullet) in self.bullets.iter().enumerate() {
             let (sin, cos) = bullet.angle.to_radians().sin_cos();
             let nx = bullet.x + sin * bullet.speed;
@@ -1344,6 +1344,8 @@ impl MapRenderer {
                     let gang = self.peds[ped_index].gang.clone();
                     let has_gang = gang.is_some();
                     let kind = self.peds[ped_index].kind;
+                    let occupation = self.peds[ped_index].occupation;
+                    let remap = self.peds[ped_index].remap;
                     let health = self.peds[ped_index].health;
                     // `Ped::HandlePedHitByObject_45D000`: the hit comes from
                     // the front when the direction of the bullet is more
@@ -1375,13 +1377,19 @@ impl MapRenderer {
                         self.peds[ped_index].set_on_fire();
                     }
                     if bullet.from_player && health > 0 && self.peds[ped_index].health == 0 {
-                        if let Some(gang) = gang {
-                            self.gangs
-                                .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);
+                        if let Some(gang) = &gang {
+                            self.gangs.apply_kill(gang, crate::gangs::KILL_RESPECT_SHOT);
                         }
                         wanted_gain += Self::wanted_points_for_ped(kind, has_gang);
                         if bullet_gives_kill_credit(bullet.model) {
-                            kills.push((kind, has_gang));
+                            kills.push(super::peds::PedKill {
+                                kind,
+                                has_gang,
+                                gang: gang.clone(),
+                                occupation,
+                                remap,
+                                cause: super::peds::KillCause::Weapon,
+                            });
                         }
                     }
                     // The hit of the player (`Ped::ReactToAttacker_465B20`):
@@ -1457,8 +1465,8 @@ impl MapRenderer {
             self.add_wanted_points(wanted_gain);
         }
         // The kill score of the shot dead (`Ped::UpdateStatsForKiller`).
-        for (kind, has_gang) in kills {
-            self.award_ped_killed(kind, has_gang, KillCause::Weapon);
+        for kill in kills {
+            self.award_ped_killed(kill);
         }
         // The drivers of the stopped cars the player shot at get scared
         // out and run from him (`Ped::HandleShootingAtCar_46FC90`).  This

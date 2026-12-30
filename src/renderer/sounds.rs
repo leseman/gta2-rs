@@ -881,6 +881,7 @@ impl MapRenderer {
         let creations = vm.take_creations();
         let char_commands = vm.take_char_commands();
         let entity_commands = vm.take_entity_commands();
+        let bonus_rewards = vm.take_bonus_rewards();
         for key in briefs {
             self.queue_brief_text(&key, -1);
         }
@@ -907,6 +908,15 @@ impl MapRenderer {
         }
         if !entity_commands.is_empty() {
             self.apply_entity_commands(entity_commands);
+        }
+        // The score of the bonuses that reached their target
+        // (`mpScores->mPlayer->AddScore(pFound->mReward)`).
+        if !bonus_rewards.is_empty() {
+            if let Some(player) = self.player.as_mut() {
+                for reward in bonus_rewards {
+                    player.add_score(reward.max(0) as u32);
+                }
+            }
         }
     }
 

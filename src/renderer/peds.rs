@@ -325,6 +325,84 @@ pub(super) enum KillCause {
     Drowned,
 }
 
+impl KillCause {
+    /// The engine's `ped_death_cause` of the kill (`Ped::mDeathCause`),
+    /// for the bonus events (the bonus rules filter by the death cause
+    /// and its groups).  The rebuild folds the weapon causes the score
+    /// table treats alike into [`KillCause::Weapon`]; the fold keeps the
+    /// bonus tracker's weapon group matching (`any_weapon_22`), while a
+    /// rule that names one weapon cause of the group matches the fold's
+    /// `bullet_11` representative - a documented simplification.
+    pub(super) fn engine_death_cause(self) -> i32 {
+        match self {
+            KillCause::Weapon => crate::script::bonus_filters::DEATH_CAUSE_BULLET,
+            KillCause::RunOver => crate::script::bonus_filters::DEATH_CAUSE_RUN_OVER,
+            KillCause::RunOverStolenCar => {
+                crate::script::bonus_filters::DEATH_CAUSE_RUN_OVER_STOLEN
+            }
+            KillCause::Electrocuted => crate::script::bonus_filters::DEATH_CAUSE_ELECTROCUTED,
+            KillCause::Drowned => crate::script::bonus_filters::DEATH_CAUSE_DROWNED,
+        }
+    }
+}
+
+/// The data of a kill credited to the player (`AwardPedKilledScore`):
+/// the victim's kind and gang for the kill score, and its gang,
+/// occupation and remap for the bonus events (the bonus rules filter
+/// by them).
+#[derive(Debug, Clone)]
+pub(in crate::renderer) struct PedKill {
+    pub kind: PedKind,
+    pub has_gang: bool,
+    pub gang: Option<String>,
+    pub occupation: i16,
+    pub remap: u8,
+    pub cause: KillCause,
+}
+
+impl PedKill {
+    /// The occupation the bonus event reports (`pVictim->get_occupation`):
+    /// the script's occupation when the ped carries one, otherwise the
+    /// occupation its kind names - the zone-spawned cops, the crews and
+    /// the emergency occupants do not carry a script occupation.
+    fn bonus_occupation(&self) -> i32 {
+        use crate::renderer::traffic::CrewKind;
+        if self.occupation != 0 {
+            return self.occupation as i32;
+        }
+        match self.kind {
+            PedKind::Cop | PedKind::Crew(CrewKind::Police) => 24, // police
+            PedKind::Crew(CrewKind::Swat) => 25,                  // swat
+            PedKind::Crew(CrewKind::Fbi) => 26,                   // fbi
+            PedKind::Crew(CrewKind::Army) => 27,                  // army_army
+            PedKind::Emergency(EmergencyOccupant::Cop) => 24,
+            PedKind::Emergency(EmergencyOccupant::Fireman) => 38, // fireman
+            PedKind::Emergency(EmergencyOccupant::Paramedic) => 23,
+            PedKind::Emergency(EmergencyOccupant::Army) => 27,
+            PedKind::Elvis => 22,                               // elvis
+            PedKind::RobbedDriver => 10,                        // robbed_driver_10
+            _ => crate::script::bonus_filters::OCCUPATION_NONE, // no_occupation
+        }
+    }
+
+    /// The bonus event of the kill (`ProcessBonusEvent(ped_killed_0, ...)`):
+    /// the victim's occupation, gang and remap, and the cause of its death
+    /// mapped to the engine's death causes.  The killer's car is not
+    /// tracked here (the alternate model stays `none`) - a documented
+    /// simplification.
+    fn bonus_event(&self) -> crate::script::BonusEvent {
+        crate::script::BonusEvent {
+            event_type: 0, // ped_killed
+            car_model: crate::script::bonus_filters::CAR_MODEL_NONE,
+            occupation: self.bonus_occupation(),
+            gang: self.gang.clone(),
+            remap: self.remap as i16,
+            death_cause: self.cause.engine_death_cause(),
+            alt_car_model: crate::script::bonus_filters::CAR_MODEL_NONE,
+        }
+    }
+}
+
 /// The ticks the blame of a hit lives (`Ped::mKillerIdTimer = 50`): a ped
 /// that dies while its timer runs is credited to the hit that set it, and
 /// the timer counts down one a tick (`Ped::UpdateKillerIdTimer_469030`),
@@ -1875,7 +1953,7 @@ pub(super) fn tick_ped_electrocuted(
     ped: &mut Ped,
     rng: &mut PedRng,
     gangs: &mut crate::gangs::Gangs,
-    delayed_kills: &mut Vec<(PedKind, bool, KillCause)>,
+    delayed_kills: &mut Vec<PedKill>,
 ) -> bool {
     if ped.electrocuted == 0 {
         return false;
@@ -1884,6 +1962,8 @@ pub(super) fn tick_ped_electrocuted(
     if ped.electrocuted > ELECTROCUTED_DEATH_TICKS {
         let by_player = ped.shock_by_player;
         let gang = ped.gang.clone();
+        let occupation = ped.occupation;
+        let remap = ped.remap;
         let (kind, blame) = (ped.kind, ped.blame);
         ped.die(PedDeath::Charred, None, rng);
         if by_player {
@@ -1891,7 +1971,14 @@ pub(super) fn tick_ped_electrocuted(
                 gangs.apply_kill(gang, crate::gangs::KILL_RESPECT_SHOT);
             }
             if let Some(cause) = blame {
-                delayed_kills.push((kind, gang.is_some(), cause));
+                delayed_kills.push(PedKill {
+                    kind,
+                    has_gang: gang.is_some(),
+                    gang,
+                    occupation,
+                    remap,
+                    cause,
+                });
             }
         }
     }
@@ -1969,7 +2056,7 @@ pub(super) fn tick_ped_shoved(
     map: &GmpMap,
     rng: &mut PedRng,
     gangs: &mut crate::gangs::Gangs,
-    delayed_kills: &mut Vec<(PedKind, bool, KillCause)>,
+    delayed_kills: &mut Vec<PedKill>,
 ) {
     // The blame of the shove (see `hit_by_player`).
     if ped.shoved.as_ref().is_some_and(|shoved| shoved.by_player) {
@@ -2015,6 +2102,8 @@ pub(super) fn tick_ped_shoved(
             ShoveOutcome::Fatal => {
                 let by_player = shoved.by_player;
                 let gang = ped.gang.clone();
+                let occupation = ped.occupation;
+                let remap = ped.remap;
                 let (kind, blame) = (ped.kind, ped.blame);
                 ped.die(PedDeath::Killed, None, rng);
                 if by_player {
@@ -2023,7 +2112,14 @@ pub(super) fn tick_ped_shoved(
                     }
                     // The kill score of the lethal fall: the blame of
                     // the impact (the timer froze in the fall).
-                    delayed_kills.push((kind, gang.is_some(), blame.unwrap_or(KillCause::RunOver)));
+                    delayed_kills.push(PedKill {
+                        kind,
+                        has_gang: gang.is_some(),
+                        gang,
+                        occupation,
+                        remap,
+                        cause: blame.unwrap_or(KillCause::RunOver),
+                    });
                 }
             }
         }
@@ -2048,7 +2144,7 @@ pub(super) fn tick_ped_burning(
     player_on_foot: bool,
     rng: &mut PedRng,
     burned_out: &mut Vec<(Option<String>, bool)>,
-    delayed_kills: &mut Vec<(PedKind, bool, KillCause)>,
+    delayed_kills: &mut Vec<PedKill>,
 ) -> bool {
     if !ped.on_fire || ped.shoved.is_some() || ped.knockdown.is_some() {
         return false;
@@ -2077,13 +2173,22 @@ pub(super) fn tick_ped_burning(
     ped.health = ped.health.saturating_sub(1);
     if ped.health == 0 {
         let gang = ped.gang.clone();
+        let occupation = ped.occupation;
+        let remap = ped.remap;
         let (kind, blame) = (ped.kind, ped.blame);
         ped.die(PedDeath::Burned, None, rng);
         burned_out.push((gang.clone(), player_on_foot));
         // The kill score of the burning dead, when the fire was the
         // player's (the blame of the flame).
         if let Some(cause) = blame {
-            delayed_kills.push((kind, gang.is_some(), cause));
+            delayed_kills.push(PedKill {
+                kind,
+                has_gang: gang.is_some(),
+                gang,
+                occupation,
+                remap,
+                cause,
+            });
         }
         // A ped that burned to death lies on the ground as a body.
         return true;
@@ -4274,7 +4379,7 @@ impl MapRenderer {
         // the ped iteration borrows).
         let mut wanted_gain = 0i32;
         // The kills of the run-over, for the kill score.
-        let mut kills: Vec<(PedKind, bool, KillCause)> = Vec::new();
+        let mut kills: Vec<PedKill> = Vec::new();
         for (index, car) in self.parked_cars.iter().enumerate() {
             let traffic = car.traffic.is_some();
             // A train that drives punches through the peds it meets (the
@@ -4333,14 +4438,23 @@ impl MapRenderer {
                     let gang = ped.gang.clone();
                     let has_gang = gang.is_some();
                     let kind = ped.kind;
+                    let occupation = ped.occupation;
+                    let remap = ped.remap;
                     ped.die(PedDeath::Killed, None, &mut self.ped_rng);
                     if by_player {
-                        if let Some(gang) = gang {
+                        if let Some(gang) = &gang {
                             self.gangs
-                                .apply_kill(&gang, crate::gangs::KILL_RESPECT_RUN_OVER);
+                                .apply_kill(gang, crate::gangs::KILL_RESPECT_RUN_OVER);
                         }
                         wanted_gain += Self::wanted_points_for_ped(kind, has_gang);
-                        kills.push((kind, has_gang, cause));
+                        kills.push(PedKill {
+                            kind,
+                            has_gang,
+                            gang,
+                            occupation,
+                            remap,
+                            cause,
+                        });
                     }
                     continue;
                 }
@@ -4365,14 +4479,23 @@ impl MapRenderer {
                     let gang = ped.gang.clone();
                     let has_gang = gang.is_some();
                     let kind = ped.kind;
+                    let occupation = ped.occupation;
+                    let remap = ped.remap;
                     ped.die(PedDeath::Killed, None, &mut self.ped_rng);
                     if by_player {
-                        if let Some(gang) = gang {
+                        if let Some(gang) = &gang {
                             self.gangs
-                                .apply_kill(&gang, crate::gangs::KILL_RESPECT_RUN_OVER);
+                                .apply_kill(gang, crate::gangs::KILL_RESPECT_RUN_OVER);
                         }
                         wanted_gain += Self::wanted_points_for_ped(kind, has_gang);
-                        kills.push((kind, has_gang, cause));
+                        kills.push(PedKill {
+                            kind,
+                            has_gang,
+                            gang,
+                            occupation,
+                            remap,
+                            cause,
+                        });
                     }
                 } else {
                     // Flung in the lethal fall, at half the impact speed
@@ -4472,8 +4595,8 @@ impl MapRenderer {
             self.set_recent_crime();
         }
         // The kill score of the run-over dead.
-        for (kind, has_gang, cause) in kills {
-            self.award_ped_killed(kind, has_gang, cause);
+        for kill in kills {
+            self.award_ped_killed(kill);
         }
     }
 
@@ -4491,14 +4614,18 @@ impl MapRenderer {
     /// fifteen logic ticks, the rebuild having no global draw counter.
     /// The mission multiplier of the engine (`Player::AddScore` times
     /// `mMultipliers`) is not modelled either: it stays one.
-    pub(in crate::renderer) fn award_ped_killed(
-        &mut self,
-        kind: PedKind,
-        has_gang: bool,
-        cause: KillCause,
-    ) {
+    pub(in crate::renderer) fn award_ped_killed(&mut self, kill: PedKill) {
         const CHAIN_WINDOW: u32 = 15;
         let now = self.logic_ticks;
+        // The bonus event of the kill, built before the kill data is
+        // destructured into the score path.
+        let bonus_event = kill.bonus_event();
+        let PedKill {
+            kind,
+            has_gang,
+            cause,
+            ..
+        } = kill;
         if now.wrapping_sub(self.last_kill_tick) > CHAIN_WINDOW {
             self.kill_chain = 1;
             self.kill_score_mult = 1;
@@ -4551,9 +4678,11 @@ impl MapRenderer {
             self.play_voice_line(5);
         }
 
-        // Process ped killed bonus event.
+        // Process ped killed bonus event (`ProcessBonusEvent(ped_killed_0,
+        // ...)`): the victim's occupation, gang and remap and the cause of
+        // its death, for the rules' filters.
         if let Some(script_manager) = self.script_manager.as_mut() {
-            script_manager.process_bonus_event(0); // 0 = ped_killed
+            script_manager.process_bonus_event(&bonus_event);
         }
     }
 
@@ -4577,9 +4706,15 @@ impl MapRenderer {
             // The water is an instant death: the health goes to zero, so the
             // body is left behind like after every other death
             // (`PED_BODY_TIME`).
-            let (kind, gang, blame) = {
+            let (kind, gang, blame, occupation, remap) = {
                 let ped = &self.peds[index];
-                (ped.kind, ped.gang.clone(), ped.blame)
+                (
+                    ped.kind,
+                    ped.gang.clone(),
+                    ped.blame,
+                    ped.occupation,
+                    ped.remap,
+                )
             };
             self.peds[index].die(PedDeath::Killed, None, &mut self.ped_rng);
             // The drowning voice (`Char::DrownPed` event 28 - written
@@ -4589,8 +4724,14 @@ impl MapRenderer {
             // (`Char::DrownPed` writes `drowned_5`): the kill score and
             // the gang respect of the death.
             if blame.is_some() {
-                let has_gang = gang.is_some();
-                self.award_ped_killed(kind, has_gang, KillCause::Drowned);
+                self.award_ped_killed(PedKill {
+                    kind,
+                    has_gang: gang.is_some(),
+                    gang: gang.clone(),
+                    occupation,
+                    remap,
+                    cause: KillCause::Drowned,
+                });
                 if let Some(gang) = gang {
                     self.gangs
                         .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);
@@ -4727,7 +4868,7 @@ impl MapRenderer {
         // The kills the walk finalizes late (the lethal fall, the shock,
         // the burning), for the kill score: applied after the walk,
         // because the award borrows the whole renderer.
-        let mut delayed_kills: Vec<(PedKind, bool, KillCause)> = Vec::new();
+        let mut delayed_kills: Vec<PedKill> = Vec::new();
         // The water the peds stand in before the walk
         // (`Char::DrownPed` puts out the fire).
         let drowned: Vec<bool> = self
@@ -5077,8 +5218,8 @@ impl MapRenderer {
         }
         // The kill score of the deaths the walk finalized late (the
         // lethal fall, the shock, the burning).
-        for (kind, has_gang, cause) in delayed_kills {
-            self.award_ped_killed(kind, has_gang, cause);
+        for kill in delayed_kills {
+            self.award_ped_killed(kill);
         }
 
         // A member of the Elvis chain died by the player's hand: the

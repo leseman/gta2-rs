@@ -285,7 +285,7 @@ impl MapRenderer {
         let mut wanted_gain = 0i32;
         // The kills of the punch, for the kill score and the gang respect
         // (`Ped::UpdateStatsForKiller` at the death of the ped).
-        let mut kills: Vec<(super::peds::PedKind, bool, Option<String>)> = Vec::new();
+        let mut kills: Vec<super::peds::PedKill> = Vec::new();
         for ped in self.peds.iter_mut() {
             if ped.dead_timer > 0 {
                 continue;
@@ -298,6 +298,9 @@ impl MapRenderer {
                 let health_before = ped.health;
                 let kind = ped.kind;
                 let has_gang = ped.gang.is_some();
+                let gang = ped.gang.clone();
+                let occupation = ped.occupation;
+                let remap = ped.remap;
                 // The blame of the hit (see `hit_by_player`).
                 ped.hit_by_player = true;
                 // The creditable blame of the punch (`punched_10`).
@@ -310,7 +313,14 @@ impl MapRenderer {
                 // the ped was alive before the hit and lies dead after it.
                 if health_before > 0 && ped.health == 0 {
                     wanted_gain += Self::wanted_points_for_ped(kind, has_gang);
-                    kills.push((kind, has_gang, ped.gang.clone()));
+                    kills.push(super::peds::PedKill {
+                        kind,
+                        has_gang,
+                        gang,
+                        occupation,
+                        remap,
+                        cause: KillCause::Weapon,
+                    });
                 }
                 if ped.dead_timer == 0
                     && ped.knockdown.is_none()
@@ -346,8 +356,9 @@ impl MapRenderer {
         // The kill score and the gang respect of the punched dead
         // (`Ped::UpdateStatsForKiller`: a punch is not a run-over, so the
         // respect change is the weapon one, five).
-        for (kind, has_gang, gang) in kills {
-            self.award_ped_killed(kind, has_gang, KillCause::Weapon);
+        for kill in kills {
+            let gang = kill.gang.clone();
+            self.award_ped_killed(kill);
             if let Some(gang) = gang {
                 self.gangs
                     .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);

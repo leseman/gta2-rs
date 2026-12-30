@@ -1344,9 +1344,32 @@ impl MapRenderer {
         }
         self.spawn_explosion(x, y, z);
 
-        // Process car destroyed bonus event.
+        // Process car destroyed bonus event (`PlayerScoreTracker::
+        // AwardCarDestroyedScore`): the event carries the car's model,
+        // remap and the gang that owns the model (the engine's
+        // `FindGangByCarModel`).  The rebuild does not track how a car
+        // died (its death cause is the any-cause wildcard) nor the
+        // killer's car (no alternate model) - documented simplifications.
+        let event = {
+            let car = &self.parked_cars[index];
+            let gang = self
+                .gangs
+                .all()
+                .iter()
+                .find(|gang| gang.car_model == car.model)
+                .map(|gang| gang.name.clone());
+            crate::script::BonusEvent {
+                event_type: 1, // car_destroyed
+                car_model: car.model as i32,
+                occupation: crate::script::bonus_filters::OCCUPATION_NONE,
+                gang,
+                remap: car.remap as i16,
+                death_cause: crate::script::bonus_filters::DEATH_CAUSE_ANY,
+                alt_car_model: crate::script::bonus_filters::CAR_MODEL_NONE,
+            }
+        };
         if let Some(script_manager) = self.script_manager.as_mut() {
-            script_manager.process_bonus_event(1); // 1 = car_destroyed
+            script_manager.process_bonus_event(&event);
         }
     }
 

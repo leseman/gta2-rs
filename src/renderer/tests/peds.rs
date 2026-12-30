@@ -3554,7 +3554,7 @@ fn twenty_chained_kills_pay_the_execution_bonus() {
     let mut renderer = test_renderer();
     renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     for _ in 0..20 {
-        renderer.award_ped_killed(PedKind::Dummy, false, KillCause::Weapon);
+        renderer.award_ped_killed(ped_kill(PedKind::Dummy));
     }
     // 20 * (1+2+3+4+5*16) of chain scores (the multiplier caps at five),
     // plus the bonus.
@@ -3570,12 +3570,24 @@ fn twenty_chained_kills_pay_the_execution_bonus() {
 }
 
 /// Six chained Elvis kills pay thirty thousand (`mNumElvisKilled >= 6`).
+/// The kill data of a dummy the player killed, for the chain tests.
+fn ped_kill(kind: PedKind) -> crate::renderer::peds::PedKill {
+    crate::renderer::peds::PedKill {
+        kind,
+        has_gang: false,
+        gang: None,
+        occupation: 0,
+        remap: 0,
+        cause: KillCause::Weapon,
+    }
+}
+
 #[test]
 fn six_chained_elvis_kills_pay_the_elvis_bonus() {
     let mut renderer = test_renderer();
     renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     for _ in 0..6 {
-        renderer.award_ped_killed(PedKind::Elvis, false, KillCause::Weapon);
+        renderer.award_ped_killed(ped_kill(PedKind::Elvis));
     }
     // 100 * (1+2+3+4+5+5) of Elvis scores (the chain caps at five), plus
     // the bonus.
@@ -3597,7 +3609,7 @@ fn a_thousand_kills_pay_the_genocide_bonus() {
     let mut renderer = test_renderer();
     renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
     for _ in 0..1000 {
-        renderer.award_ped_killed(PedKind::Dummy, false, KillCause::Weapon);
+        renderer.award_ped_killed(ped_kill(PedKind::Dummy));
     }
     assert!(
         renderer.player().expect("player").score >= 30_000,

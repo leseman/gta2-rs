@@ -202,10 +202,12 @@ impl MapRenderer {
             }
             targets.push(index);
         }
-        let mut kills: Vec<(crate::renderer::peds::PedKind, bool)> = Vec::new();
+        let mut kills: Vec<crate::renderer::peds::PedKill> = Vec::new();
         for index in targets {
             let gang = self.peds[index].gang.clone();
             let kind = self.peds[index].kind;
+            let occupation = self.peds[index].occupation;
+            let remap = self.peds[index].remap;
             let health_before = self.peds[index].health;
             let (tx, ty, tz) = {
                 let ped = &self.peds[index];
@@ -216,7 +218,14 @@ impl MapRenderer {
             self.peds[index].set_blame(crate::renderer::peds::KillCause::Electrocuted);
             self.peds[index].take_damage(3, PedDeath::Killed, None, &mut self.ped_rng);
             if health_before > 0 && self.peds[index].health == 0 {
-                kills.push((kind, gang.is_some()));
+                kills.push(crate::renderer::peds::PedKill {
+                    kind,
+                    has_gang: gang.is_some(),
+                    gang: gang.clone(),
+                    occupation,
+                    remap,
+                    cause: crate::renderer::peds::KillCause::Electrocuted,
+                });
                 if let Some(gang) = gang {
                     self.gangs
                         .apply_kill(&gang, crate::gangs::KILL_RESPECT_SHOT);
@@ -224,12 +233,8 @@ impl MapRenderer {
             }
         }
         // The kill score of the electrocuted dead.
-        for (kind, has_gang) in kills {
-            self.award_ped_killed(
-                kind,
-                has_gang,
-                crate::renderer::peds::KillCause::Electrocuted,
-            );
+        for kill in kills {
+            self.award_ped_killed(kill);
         }
     }
 

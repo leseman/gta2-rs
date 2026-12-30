@@ -1105,15 +1105,93 @@ impl Door {
     }
 }
 
-/// One bonus rule of the player's bonus tracker (`BonusTracker`).
+/// The filter values of a bonus rule (`BonusTracker`, `BonusRule`): the
+/// numbers are the engine's enums, so the rules the scripts name compare
+/// against the events the game raises one to one.
+pub mod bonus_filters {
+    /// `car_model_enum::none`: the rule names no car model.
+    pub const CAR_MODEL_NONE: i32 = 87;
+    /// `ped_ocupation_enum::no_occupation`: the rule names no occupation.
+    pub const OCCUPATION_NONE: i32 = 51;
+    /// `bonus_event_type::any_event`: the rule matches every event type.
+    pub const ANY_EVENT: i16 = -1;
+    /// The gang wildcard (`k_any_gang`).
+    pub const ANY_GANG: i16 = -1;
+    /// The remap wildcard (`k_any_remap`).
+    pub const ANY_REMAP: i16 = -2;
+    /// `ped_death_cause::any_23`: the rule matches every death cause.
+    pub const DEATH_CAUSE_ANY: i32 = 23;
+    /// `ped_death_cause::any_weapon_22`: the weapon-cause group.
+    pub const DEATH_CAUSE_ANY_WEAPON: i32 = 22;
+    /// `ped_death_cause::bullet_11`: what the rebuild's folded weapon
+    /// cause reports (the group members score alike, so the fold keeps
+    /// the group matching).
+    pub const DEATH_CAUSE_BULLET: i32 = 11;
+    /// `ped_death_cause::run_over_1`.
+    pub const DEATH_CAUSE_RUN_OVER: i32 = 1;
+    /// `ped_death_cause::run_over_by_stolen_car_3`.
+    pub const DEATH_CAUSE_RUN_OVER_STOLEN: i32 = 3;
+    /// `ped_death_cause::electrocuted_2`.
+    pub const DEATH_CAUSE_ELECTROCUTED: i32 = 2;
+    /// `ped_death_cause::drowned_5`.
+    pub const DEATH_CAUSE_DROWNED: i32 = 5;
+}
+
+/// One event the game raises for the bonus tracker
+/// (`BonusTracker::ProcessBonusEvent`): the type and the data of the ped
+/// that was killed or the car that was destroyed, for the rules'
+/// filters to match.
+#[derive(Debug, Clone, Default)]
+pub struct BonusEvent {
+    /// `bonus_event_type`: ped_killed (0), car_destroyed (1).
+    pub event_type: i16,
+    /// The car model of the event's car (`car_model_enum::none` when
+    /// there is none).
+    pub car_model: i32,
+    /// The occupation of the event's ped (`no_occupation` when there
+    /// is none).
+    pub occupation: i32,
+    /// The gang of the event's ped or car, by name (the rebuild tracks
+    /// gangs by name; the engine by pool index - the names are unique).
+    pub gang: Option<String>,
+    /// The remap of the event's ped or car.
+    pub remap: i16,
+    /// How the ped or car died (`ped_death_cause`).
+    pub death_cause: i32,
+    /// The model of the killer's car (`car_model_enum::none` when the
+    /// killer was on foot).
+    pub alt_car_model: i32,
+}
+
+/// One bonus rule of the player's bonus tracker (`BonusTracker::BonusRule`).
 /// `AllocRule` creates one; `GetBonusResult` reads its state:
 /// `unused_rule = -1`, `in_progress = -2`, `passed = -3`, `failed = -4`.
-/// Without game-event hooks (ped killed / car destroyed) a rule stays
-/// `in_progress` forever - that is the documented simplification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BonusState {
     /// `bonus_event_type`: ped_killed (0), car_destroyed (1), ...
     pub event_type: i16,
+    /// The car model the rule names (`car_model_enum::none` = any).
+    pub car_model: i32,
+    /// The occupation the rule names (`no_occupation` = any; the `46..=49`
+    /// group values match occupation groups).
+    pub occupation: i32,
+    /// The gang the rule names, by its script string (`k_any_gang` = any).
+    pub gang: Option<String>,
+    /// The remap the rule names (`k_any_remap` = any).
+    pub remap: i16,
+    /// The death cause the rule names (`any_23` = any; the group values
+    /// match cause groups).
+    pub death_cause: i32,
+    /// The alternate car model the rule names (`car_model_enum::none` = any).
+    pub alt_car_model: i32,
+    /// The ticks the rule stays alive (`-1` = no limit; the engine reads
+    /// the command's u16, so `0xFFFF` is 65535, not unlimited).
+    pub time_limit: i32,
+    /// The tick the rule was allocated at (`mStartTime`).
+    pub start_time: u32,
+    /// `mCheckMode`: 1 - a non-matching event cancels the rule; 2 - it is
+    /// ignored.
+    pub check_mode: u8,
     /// How many matching events are needed to pass.
     pub target_count: i16,
     /// How many matching events have happened so far.
@@ -1128,22 +1206,146 @@ impl BonusState {
     /// A new, unused rule.
     pub fn unused() -> Self {
         Self {
-            event_type: 0,
+            event_type: bonus_filters::ANY_EVENT,
+            car_model: bonus_filters::CAR_MODEL_NONE,
+            occupation: bonus_filters::OCCUPATION_NONE,
+            gang: None,
+            remap: bonus_filters::ANY_REMAP,
+            death_cause: 0,
+            alt_car_model: bonus_filters::CAR_MODEL_NONE,
+            time_limit: 0,
+            start_time: 0,
+            check_mode: 0,
             target_count: 0,
             current_count: 0,
             reward: 0,
             state: -1,
         }
     }
-    /// An in-progress rule.
-    pub fn in_progress(event_type: i16, target_count: i16, reward: i16) -> Self {
+    /// An in-progress rule, from `AllocRule` (`StartBonus`): the engine
+    /// stamps the start time and activates the rule.
+    pub fn in_progress(
+        event_type: i16,
+        car_model: i32,
+        occupation: i32,
+        gang: Option<String>,
+        remap: i16,
+        death_cause: i32,
+        alt_car_model: i32,
+        time_limit: i32,
+        check_mode: u8,
+        target_count: i16,
+        reward: i16,
+        start_time: u32,
+    ) -> Self {
         Self {
             event_type,
+            car_model,
+            occupation,
+            gang,
+            remap,
+            death_cause,
+            alt_car_model,
+            time_limit,
+            start_time,
+            check_mode,
             target_count,
             current_count: 0,
             reward,
             state: -2,
         }
+    }
+
+    /// Does the event match this rule (`FindMatchingRule`)?  The filters
+    /// compare with their wildcards and the occupation, death-cause and
+    /// car-model groups.
+    fn matches(&self, event: &BonusEvent) -> bool {
+        if self.event_type != event.event_type && self.event_type != bonus_filters::ANY_EVENT {
+            return false;
+        }
+        if self.occupation != event.occupation
+            && self.occupation != bonus_filters::OCCUPATION_NONE
+            && !Self::occupation_in_group(event.occupation, self.occupation)
+        {
+            return false;
+        }
+        if self.car_model != event.car_model
+            && self.car_model != bonus_filters::CAR_MODEL_NONE
+            && !Self::car_models_equivalent(event.car_model, self.car_model)
+        {
+            return false;
+        }
+        if self.gang.as_deref() != event.gang.as_deref() && self.gang.is_some() {
+            return false;
+        }
+        if self.remap != event.remap && self.remap != bonus_filters::ANY_REMAP {
+            return false;
+        }
+        if self.death_cause != event.death_cause
+            && self.death_cause != bonus_filters::DEATH_CAUSE_ANY
+            && !Self::death_cause_in_group(event.death_cause, self.death_cause)
+        {
+            return false;
+        }
+        self.alt_car_model == event.alt_car_model
+            || self.alt_car_model == bonus_filters::CAR_MODEL_NONE
+    }
+
+    /// `BonusTracker::IsOccupationInGroup`: the occupation group values
+    /// (`46..=49`) match the occupations of their group.
+    fn occupation_in_group(occupation: i32, rule_occupation: i32) -> bool {
+        match rule_occupation {
+            // any_law_enforcement.
+            46 => matches!(occupation, 24 | 25 | 26 | 27 | 29 | 30 | 31 | 36 | 37 | 39),
+            // any_emergency_service_man.
+            47 => matches!(
+                occupation,
+                23 | 24 | 25 | 26 | 27 | 29 | 30 | 31 | 36 | 37 | 38 | 39
+            ),
+            // any_gang_member.
+            48 => matches!(occupation, 19 | 28 | 42),
+            // any_elvis.
+            49 => matches!(occupation, 22 | 44),
+            _ => false,
+        }
+    }
+
+    /// `BonusTracker::IsDeathCauseInGroup`: the rule's death cause names a
+    /// group the event's cause belongs to (the explosion group of the
+    /// thrown causes, the fire pair, the weapon group).
+    fn death_cause_in_group(death_cause: i32, rule_death_cause: i32) -> bool {
+        match rule_death_cause {
+            // run_over_1 also matches run_over_by_stolen_car_3.
+            1 => death_cause == 3,
+            // The thrown causes also match the blast the victim was caught in.
+            12 | 21 | 15 | 16 | 17 => death_cause == 4,
+            // fire_hit_14 also matches fire_13.
+            14 => death_cause == 13,
+            // any_weapon_22 matches the blast, the punch, the bullet, the
+            // fire and every thrown weapon.
+            22 => matches!(death_cause, 4 | 10..=13 | 14 | 15 | 16 | 17 | 18 | 19),
+            _ => false,
+        }
+    }
+
+    /// `BonusTracker::AreCarModelsEquivalent`: the two cabs are the same
+    /// car, and the law-enforcement cars are one group.
+    fn car_models_equivalent(model_1: i32, model_2: i32) -> bool {
+        use crate::cars::models;
+        let is_taxi = |m: i32| m == models::TAXI as i32 || m == models::STYPECAB as i32;
+        if is_taxi(model_1) && is_taxi(model_2) {
+            return true;
+        }
+        let is_cop_car = |m: i32| {
+            m == models::APC as i32
+                || m == models::COPCAR as i32
+                || m == models::GUNJEEP as i32
+                || m == models::JEEP as i32
+                || m == models::SWATVAN as i32
+                || m == models::TANK as i32
+                || m == models::EDSELFBI as i32
+        };
+        is_cop_car(model_1) && is_cop_car(model_2)
     }
 }
 
@@ -1261,6 +1463,13 @@ pub struct ScriptManager {
     /// The player's score (`Player::GetScore`), synced by the game;
     /// `CHECK_SCORE` compares it against the command's target.
     player_score: i32,
+    /// The VM's tick (`BonusTracker::mCurTime`): it stamps the bonus
+    /// rules' start times and services their time limits.
+    tick: u32,
+    /// The rewards of the bonuses that reached their target this tick
+    /// (`mpScores->mPlayer->AddScore(pFound->mReward)`): the game adds
+    /// them to the player's score.
+    pending_bonus_rewards: Vec<i32>,
     /// The briefs the scripts queued this tick (`Hud_Brief::SetHudBrief`):
     /// the GXT keys (the decimal text ids) the game resolves and shows.
     pending_briefs: Vec<String>,
@@ -1366,6 +1575,8 @@ impl ScriptManager {
             strings: Vec::new(),
             gang_respect: Vec::new(),
             player_score: 0,
+            tick: 0,
+            pending_bonus_rewards: Vec::new(),
             pending_briefs: Vec::new(),
             missions: HashMap::new(),
             phone_triggers: Vec::new(),
@@ -1454,22 +1665,58 @@ impl ScriptManager {
 
     /// Process a bonus event (`BonusTracker::ProcessBonusEvent`).  The
     /// renderer calls this when a ped is killed or a car is destroyed;
-    /// the event is matched against all active bonus rules, and matching
-    /// rules have their `current_count` incremented.  When the target is
-    /// reached, the rule transitions to `passed` (-3).
-    pub fn process_bonus_event(&mut self, event_type: i16) {
+    /// the event is matched against all active bonus rules (the filters
+    /// of `FindMatchingRule`), and matching rules have their
+    /// `current_count` incremented.  When the target is reached, the rule
+    /// pays its reward (queued for the player) and transitions to
+    /// `passed` (-3).  A rule in the exclusive check mode (1) is cancelled
+    /// by the first event that does not match it.
+    pub fn process_bonus_event(&mut self, event: &BonusEvent) {
         for bonus in &mut self.bonuses {
             if bonus.state != -2 {
                 // Only process in-progress bonuses (-2).
                 continue;
             }
-            if bonus.event_type == event_type {
-                bonus.current_count += 1;
-                if bonus.current_count >= bonus.target_count {
-                    bonus.state = -3; // passed
+            if !bonus.matches(event) {
+                if bonus.check_mode == 1 {
+                    // The exclusive rule is cancelled by the first event
+                    // that does not match it (`Deactivate`; the progress
+                    // stands below the target, so the check reads failed).
+                    bonus.state = -4;
+                }
+                continue;
+            }
+            bonus.current_count += 1;
+            if bonus.current_count >= bonus.target_count {
+                bonus.state = -3; // passed
+                self.pending_bonus_rewards.push(bonus.reward as i32);
+            }
+        }
+    }
+
+    /// `BonusTracker::Service`: the tick of the bonus rules.  A rule past
+    /// its time limit loses its progress and deactivates (the check reads
+    /// failed).
+    fn service_bonuses(&mut self) {
+        self.tick = self.tick.wrapping_add(1);
+        for bonus in &mut self.bonuses {
+            if bonus.state != -2 {
+                continue;
+            }
+            if bonus.time_limit != -1 {
+                let elapsed = self.tick.wrapping_sub(bonus.start_time);
+                if elapsed > bonus.time_limit as u32 {
+                    bonus.current_count = 0;
+                    bonus.state = -4;
                 }
             }
         }
+    }
+
+    /// The rewards of the bonuses that passed this tick; the game adds
+    /// them to the player's score (`mpScores->mPlayer->AddScore`).
+    pub fn take_bonus_rewards(&mut self) -> Vec<i32> {
+        std::mem::take(&mut self.pending_bonus_rewards)
     }
 
     /// The zone of `zone_type` at the tile (`GetZoneAtPosOfType`).
@@ -2068,6 +2315,9 @@ impl ScriptManager {
     }
 
     fn tick_inner(&mut self, player_down: bool) {
+        // `BonusTracker::Service`: the tick stamps the rules' start times
+        // and expires the ones past their time limit.
+        self.service_bonuses();
         let mut freed = Vec::new();
         for t in 0..MAX_THREADS {
             if !self.threads[t].active {
@@ -3284,14 +3534,52 @@ impl ScriptManager {
     /// counter at `mPtr` (0x18).  The subtype picks the event type:
     /// 0/2 = car destroyed, 1/3 = ped killed.
     fn op_start_bonus(&mut self, t: usize, off: usize) {
+        use bonus_filters::*;
         let subtype = self.script_data.get(off + 0xA).copied().unwrap_or(0) as i16;
         let event_type = if subtype == 0 || subtype == 2 { 1 } else { 0 };
+        let remap = self.script_data.get(off + 0xB).copied().unwrap_or(0) as i8 as i16;
         let target_count = self.script_data.get(off + 0xC).copied().unwrap_or(0) as i8 as i16;
+        let exclusive = self.script_data.get(off + 0xD).copied().unwrap_or(0);
+        let id = self.u16_at(off, 0xE).unwrap_or(0);
+        let time_limit = self.u16_at(off, 0x10).unwrap_or(0) as i32;
+        let alt_car_model = self.i16_at(off, 0x12).unwrap_or(-1) as i32;
         let reward = self.u16_at(off, 0x14).unwrap_or(0) as i16;
-        let ptr = self.u16_at(off, 0x18).unwrap_or(0) as usize;
-        let rule = BonusState::in_progress(event_type, target_count, reward);
+        let death_cause = self.script_data.get(off + 0x1A).copied().unwrap_or(0) as i32;
+        // `StartBonus` (`ScriptThread.cpp:5341`): subtype 0 filters by the
+        // car model in `mId` (0xFFFF = any), 1 by the occupation in `mId`,
+        // 2 and 3 by the gang named by the string in `mId`.  The exclusive
+        // flag picks the check mode: a non-matching event cancels the rule
+        // (1) or is ignored (2).
+        let (car_model, occupation, gang) = match subtype {
+            0 if id != 0xFFFF => (id as i32, OCCUPATION_NONE, None),
+            1 => (CAR_MODEL_NONE, id as i32, None),
+            2 | 3 => (
+                CAR_MODEL_NONE,
+                OCCUPATION_NONE,
+                self.find_string(id)
+                    .map(|name| name.to_string())
+                    .filter(|name| !name.is_empty()),
+            ),
+            _ => (CAR_MODEL_NONE, OCCUPATION_NONE, None),
+        };
+        let check_mode = if exclusive != 1 { 2 } else { 1 };
+        let rule = BonusState::in_progress(
+            event_type,
+            car_model,
+            occupation,
+            gang,
+            remap,
+            death_cause,
+            alt_car_model,
+            time_limit,
+            check_mode,
+            target_count,
+            reward,
+            self.tick,
+        );
         let index = self.bonuses.len() as i16;
         self.bonuses.push(rule);
+        let ptr = self.u16_at(off, 0x18).unwrap_or(0) as usize;
         if ptr < self.base_pointers.len() {
             self.write_counter(ptr, index as i32);
         }
@@ -7357,14 +7645,19 @@ mod tests {
     }
 
     /// `START_BONUS1` (288) allocates a bonus rule and stores its index in
-    /// the counter at `mPtr` (0x18).
+    /// the counter at `mPtr` (0x18).  The filters (the car model of the
+    /// subtype-0 rule, the remap, the death cause and the time limit) are
+    /// stored for the event matching.
     #[test]
     fn start_bonus_allocates_rule() {
         let mut operands = [0u8; 28];
         operands[2] = 0; // subtype 0 = car destroyed
+        operands[3] = 7; // remap 7
         operands[4] = 5; // target_count 5
+        operands[8..10].copy_from_slice(&1000u16.to_le_bytes()); // time limit 1000
         operands[12..14].copy_from_slice(&100i16.to_le_bytes()); // reward 100
         operands[16..18].copy_from_slice(&1u16.to_le_bytes()); // mPtr = counter index 1
+        operands[18] = 3; // death cause 3 (run over by the stolen car)
         let mut b = Builder::new();
         b.counter(1, 2); // counter storage at base pointer index 1, next -> 2
         b.command(2, START_BONUS1, 3, &operands);
@@ -7377,6 +7670,53 @@ mod tests {
         assert_eq!(vm.bonuses[0].event_type, 1, "car destroyed event type");
         assert_eq!(vm.bonuses[0].target_count, 5, "target count 5");
         assert_eq!(vm.bonuses[0].reward, 100, "reward 100");
+        assert_eq!(vm.bonuses[0].remap, 7, "the remap filter");
+        assert_eq!(vm.bonuses[0].death_cause, 3, "the death cause filter");
+        assert_eq!(vm.bonuses[0].time_limit, 1000, "the time limit");
+    }
+
+    /// A bonus rule past its time limit expires (`BonusTracker::Service`):
+    /// the progress is lost and the check reads failed.
+    #[test]
+    fn start_bonus_expires_past_the_time_limit() {
+        let mut operands = [0u8; 28];
+        operands[2] = 0; // subtype 0 = car destroyed
+        operands[4] = 5; // target_count 5
+        operands[8..10].copy_from_slice(&5u16.to_le_bytes()); // time limit 5 ticks
+        operands[12..14].copy_from_slice(&100i16.to_le_bytes()); // reward 100
+        let mut b = Builder::new();
+        b.command(2, START_BONUS1, 3, &operands);
+        b.command(3, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 2, 10);
+        // The thread ends at LEVELEND, but the tracker services on: the
+        // ticks past the rule's five-tick limit expire it.
+        for _ in 0..20 {
+            vm.tick();
+        }
+        assert_eq!(vm.bonuses[0].state, -4, "the rule expired (failed)");
+    }
+
+    /// The exclusive bonus (check mode 1) is cancelled by the first event
+    /// that does not match it (`FindMatchingRule` deactivates it).
+    #[test]
+    fn exclusive_bonus_cancelled_by_a_non_matching_event() {
+        let mut operands = [0u8; 28];
+        operands[2] = 0; // subtype 0 = car destroyed
+        operands[4] = 5; // target_count 5
+        operands[5] = 1; // exclusive: check mode 1
+        operands[8..10].copy_from_slice(&1000u16.to_le_bytes()); // time limit
+        let mut b = Builder::new();
+        b.command(2, START_BONUS1, 3, &operands);
+        b.command(3, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 2, 10);
+        // A ped killed (event 0) does not match the car-destroyed rule.
+        vm.process_bonus_event(&crate::script::BonusEvent {
+            event_type: 0,
+            ..Default::default()
+        });
+        assert_eq!(vm.bonuses[0].state, -4, "the exclusive rule cancelled");
     }
 
     /// `CHECK_BONUS1` (292) reads the bonus rule's state from the counter
@@ -7392,6 +7732,15 @@ mod tests {
         // Pre-seed bonus rule 0 as passed.
         vm.bonuses.push(crate::script::BonusState {
             event_type: 1,
+            car_model: crate::script::bonus_filters::CAR_MODEL_NONE,
+            occupation: crate::script::bonus_filters::OCCUPATION_NONE,
+            gang: None,
+            remap: crate::script::bonus_filters::ANY_REMAP,
+            death_cause: 0,
+            alt_car_model: crate::script::bonus_filters::CAR_MODEL_NONE,
+            time_limit: -1,
+            start_time: 0,
+            check_mode: 0,
             target_count: 5,
             current_count: 5,
             reward: 100,
