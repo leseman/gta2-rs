@@ -860,14 +860,17 @@ impl MapRenderer {
 
     /// Advance the animation of the script objects
     /// (`Object::UpdateAnimation_5257D0`, called from the object tick):
-    /// the frame changes once the counter passes `frame_max`.
+    /// the counter goes up every tick and the frame changes once it
+    /// reaches `frame_max` (`mFrameCounter >= mNextFrameMax`,
+    /// `Object_5C.cpp:1607`) - the kill frenzy skull (286) shows every
+    /// frame for three ticks.
     pub(super) fn update_script_object_anims(&mut self) {
         for object in &mut self.script_objects {
             if object.sprites.len() <= 1 || object.frame_max == 0 {
                 continue;
             }
             object.frame_counter += 1;
-            if object.frame_counter > object.frame_max {
+            if object.frame_counter >= object.frame_max {
                 object.frame_counter = 0;
                 object.frame = (object.frame + 1) % object.sprites.len();
             }

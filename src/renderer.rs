@@ -1469,10 +1469,16 @@ impl MapRenderer {
 
     /// The sprites of a script object of the given model, the way the engine
     /// draws it: a cloned phone (`CloneDefinition`) shares the sprites of
-    /// its source with its remap (`code_object_remap`); the pickups (the
-    /// weapon and power-up models 200..=244) are animated - the engine
-    /// cycles through their eight frames (`Object::UpdateAnimation_5257D0`)
-    /// - and every other object keeps its first (and usually only) frame.
+    /// its source with its remap (`code_object_remap`); the objects the
+    /// engine animates are decoded to every one of their frames - the
+    /// behaviour rule of `Object::Update` (`Object_5C.cpp:1928-1946`):
+    /// `animated_2` and `pickup_animated_8` cycle through
+    /// `Object::UpdateAnimation_5257D0`, `physics_animated_4` and
+    /// `pickup_physics_animated_9` through
+    /// `UpdatePhysicsMovementAndAnimation`, and `CloneRemappedDefinitions_533C90`
+    /// turns the pickup templates into the physics pickup variants - while
+    /// a static object keeps its single sprite.  The kill frenzy skull
+    /// (286) is animated: eight sprites, a frame every three ticks.
     fn decode_script_object(&self, model: u16) -> Vec<crate::sty::StySprite> {
         let Some(definition) = crate::objects::code_object(model) else {
             return Vec::new();
@@ -1484,8 +1490,15 @@ impl MapRenderer {
             Some(remap) => crate::sty::SpritePalette::CodeObjRemap(remap),
             None => crate::sty::SpritePalette::Own,
         };
-        let animated_pickup = (200..=244).contains(&model) && definition.num_sprites > 1;
-        if animated_pickup {
+        use crate::objects::behavior;
+        let animated = matches!(
+            definition.template.behavior,
+            behavior::ANIMATED
+                | behavior::PHYSICS_ANIMATED
+                | behavior::PICKUP_TEMPLATE
+                | behavior::PICKUP_PHYSICS_ANIMATED
+        ) && definition.num_sprites > 1;
+        if animated {
             let base = bases[2] as usize + definition.base_sprite as usize;
             (0..definition.num_sprites as usize)
                 .filter_map(|frame| {

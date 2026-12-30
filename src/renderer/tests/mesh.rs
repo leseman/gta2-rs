@@ -1273,8 +1273,9 @@ fn wil_diagonal_blocks_render() {
     }
 }
 
-/// An animated pickup cycles through its frames: the frame changes only
-/// once the counter passes `frame_max` (`Object::UpdateAnimation_5257D0`),
+/// An animated object cycles through its frames: the counter goes up every
+/// tick and the frame changes once it reaches `frame_max`
+/// (`Object::UpdateAnimation_5257D0`: `mFrameCounter >= mNextFrameMax`),
 /// like the thrown objects of the combat code.
 #[test]
 fn animated_pickup_cycles_through_its_frames() {
@@ -1291,7 +1292,7 @@ fn animated_pickup_cycles_through_its_frames() {
     object.frame_max = 4;
     renderer.script_objects.push(object);
 
-    for _ in 0..4 {
+    for _ in 0..3 {
         renderer.update_script_object_anims();
     }
     assert_eq!(
@@ -1302,13 +1303,28 @@ fn animated_pickup_cycles_through_its_frames() {
     renderer.update_script_object_anims();
     assert_eq!(
         renderer.script_objects[0].frame, 1,
-        "the counter passed frame_max"
+        "the counter reached frame_max"
     );
 
     for _ in 0..10 {
         renderer.update_script_object_anims();
     }
     assert_eq!(renderer.script_objects[0].frame, 0, "the cycle wraps");
+}
+
+/// The kill frenzy skull (286) is animated, not a static marker: the
+/// definition table gives it eight sprites cycling every three ticks
+/// (`ObjectDefinitions.cpp:134`: behavior `animated_2`, `frame_max` 3), so
+/// the decoder hands back all eight frames.
+#[test]
+fn the_kill_frenzy_icon_decodes_to_eight_frames() {
+    let renderer = test_renderer_with_sty();
+    let skull = renderer.code_object_sprites(286);
+    assert_eq!(skull.len(), 8, "the skull has eight frames");
+    assert!(
+        skull.windows(2).any(|w| w[0].pixels != w[1].pixels),
+        "the frames differ: the skull animates"
+    );
 }
 
 /// The animated pickups of the style file decode to their eight frames:
