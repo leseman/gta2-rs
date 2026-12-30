@@ -4149,32 +4149,46 @@ fn the_mugger_stops_when_the_player_drives_off() {
     assert_eq!(renderer.peds[0].mug_count, 0, "the punch count reset");
 }
 
-/// PROBE (temporary): flat (fence) faces around the ste stairs.
+/// The flat (fence) faces around the ste stairs, pinned from the probe
+/// that first printed them (added with the car-shop commit, when the
+/// fence rendering at the stairs was being checked): 62 of them in the
+/// region, with the values below.  A parser change that re-decodes
+/// these blocks breaks this test instead of silently moving fences.
 #[test]
-fn probe_ste_fence_faces() {
+fn the_ste_stairs_carry_the_probed_flat_fence_faces() {
     let Ok(data) = std::fs::read(crate::test_data::data_file("ste.gmp")) else {
         return;
     };
     let map = crate::map::parse_gmp(&data).expect("ste parses");
     let flat = |f: u16| f & 0x1000 != 0;
+    let mut found = 0;
     for y in 125..145 {
         for x in 110..123 {
             for lvl in 0..4 {
                 if let Some(b) = map.block_at(x, y, lvl) {
-                    let faces = [("L", b.left), ("R", b.right), ("T", b.top), ("B", b.bottom)];
-                    for (name, f) in faces {
-                        if f != 0 && flat(f) {
-                            eprintln!(
-                                "FLAT {x},{y} L{lvl} face{name}={f} slope{} L{} R{} T{} B{}",
-                                b.slope_type, b.left, b.right, b.top, b.bottom
-                            );
-                        }
-                    }
+                    found += [b.left, b.right, b.top, b.bottom]
+                        .iter()
+                        .filter(|&&f| f != 0 && flat(f))
+                        .count();
                 }
             }
         }
     }
-    assert!(false, "probe placeholder");
+    assert_eq!(found, 62, "the probed flat fence faces around the stairs");
+    // Spot values the probe printed (x, y, level, face value, slope).
+    let face = |x: i32, y: i32, lvl: i32, pick: fn(&crate::map::BlockInfo) -> u16| {
+        map.block_at(x, y, lvl)
+            .map(|b| (pick(b), b.slope_type))
+            .expect("a block there")
+    };
+    assert_eq!(face(118, 125, 2, |b| b.left), (7734, 2));
+    assert_eq!(face(116, 134, 2, |b| b.bottom), (7734, 30));
+    assert_eq!(face(112, 130, 3, |b| b.left), (4626, 199));
+    assert_eq!(face(117, 135, 3, |b| b.left), (40502, 0));
+    assert_eq!(face(117, 135, 3, |b| b.top), (40502, 0));
+    assert_eq!(face(118, 135, 3, |b| b.right), (40502, 0));
+    assert_eq!(face(120, 139, 3, |b| b.bottom), (4096, 3));
+    assert_eq!(face(121, 144, 3, |b| b.bottom), (4096, 3));
 }
 
 /// The punch reaches a quarter tile (`Ped::FindNearbyPed`:
