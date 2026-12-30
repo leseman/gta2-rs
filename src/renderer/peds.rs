@@ -4841,7 +4841,7 @@ impl MapRenderer {
             let mut leader_of: HashMap<u32, usize> = HashMap::new();
             let mut members_of: HashMap<u32, Vec<usize>> = HashMap::new();
             for (index, ped) in self.peds.iter().enumerate() {
-                if ped.group == 0 || ped.health <= 0 || ped.dead_timer != 0 {
+                if ped.group == 0 || ped.health == 0 || ped.dead_timer != 0 {
                     continue;
                 }
                 if ped.group_leader {

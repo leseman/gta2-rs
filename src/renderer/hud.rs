@@ -1109,12 +1109,12 @@ mod tests {
         }
         r.show_message_text("Tutorial!");
         assert_eq!(r.message_text, "TUTORIAL!", "upper-cased");
-        assert_eq!(r.message_timer, MESSAGE_TICKS as u8);
+        assert_eq!(r.message_timer, MESSAGE_TICKS);
         assert_eq!(r.message_priority, MESSAGE_PRIORITY_IMPORTANT);
         // A second message replaces the first while it is showing.
         r.show_message_text("The final job!");
         assert_eq!(r.message_text, "THE FINAL JOB!");
-        assert_eq!(r.message_timer, MESSAGE_TICKS as u8, "the timer restarts");
+        assert_eq!(r.message_timer, MESSAGE_TICKS, "the timer restarts");
         for _ in 0..MESSAGE_TICKS {
             r.tick_message();
         }
