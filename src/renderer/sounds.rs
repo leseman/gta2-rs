@@ -1152,8 +1152,8 @@ impl MapRenderer {
         let char_commands = vm.take_char_commands();
         let entity_commands = vm.take_entity_commands();
         let bonus_rewards = vm.take_bonus_rewards();
-        for key in briefs {
-            self.queue_brief_text(&key, -1);
+        for (key, heading) in briefs {
+            self.queue_script_brief(&key, &heading);
         }
         for key in messages {
             self.pending_message_text.push_back(key);

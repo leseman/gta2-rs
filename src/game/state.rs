@@ -239,11 +239,11 @@ pub(super) enum Screen {
 }
 
 /// One briefing dialogue, shown on the Briefs screen: a heading (the
-/// mission) and its lines.
+/// mission the briefs belong to, or the area's name for the briefs of the
+/// level script itself) and its lines.
 ///
-/// Nothing is recorded here yet - the Briefs screen shows its "No briefs
-/// yet." placeholder until the mission briefs are built as a proper
-/// feature, which fills this list.
+/// The briefs of the scripts are recorded here as the player meets them
+/// (`GameApp::record_brief`); the car shop answers are not kept.
 pub(super) struct Brief {
     pub(super) mission: String,
     pub(super) lines: Vec<String>,

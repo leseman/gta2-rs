@@ -532,6 +532,27 @@ pub(super) fn load_map(
     Ok((renderer, gmp_map, player_start))
 }
 
+/// Strip the mission markup from a recorded brief line, the way the HUD
+/// interprets it live (`strip_mission_codes` + `parse_brief_runs` in
+/// `renderer/hud.rs`): a leading gang speaker code (0x216B-0x217A,
+/// 0x6800) or `D` mission-type code goes, and every `#` highlight toggle
+/// is dropped (the highlighted text itself stays).
+fn clean_recorded_brief(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let without_code = match line.chars().next() {
+                Some(c) if (0x216B..=0x217A).contains(&(c as u32)) || c as u32 == 0x6800 => {
+                    line.strip_prefix(c).unwrap_or(line)
+                }
+                _ => line,
+            };
+            let without_d = without_code.strip_prefix('D').unwrap_or(without_code);
+            without_d.chars().filter(|&c| c != '#').collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 impl GameApp {
     /// The cheat codes that the letters the player typed completed.
     ///
@@ -715,6 +736,33 @@ impl GameApp {
         }
     }
 
+    /// Record a brief for the Briefs screen (`Screen::Briefs`) under a
+    /// heading - the mission the brief belongs to, or the area's name for
+    /// the briefs of the level script itself.  A line that is recorded
+    /// already is not recorded again, so a repeated brief does not fill the
+    /// list with the same text.  The recorded text is the readable text:
+    /// the mission markup the HUD interprets live (the leading gang/`D`
+    /// codes and the `#` highlight toggles) is stripped, so the Briefs
+    /// screen does not show the signs themselves.
+    pub(super) fn record_brief(&mut self, heading: &str, text: &str) {
+        let text = clean_recorded_brief(text);
+        match self
+            .briefs
+            .iter_mut()
+            .find(|brief| brief.mission == heading)
+        {
+            Some(brief) => {
+                if !brief.lines.iter().any(|line| line == &text) {
+                    brief.lines.push(text);
+                }
+            }
+            None => self.briefs.push(Brief {
+                mission: heading.to_string(),
+                lines: vec![text],
+            }),
+        }
+    }
+
     /// Draw the in-game (playing) screen.
     pub(super) fn show_playing(&mut self, ui: &mut egui::Ui) {
         let selection = self.current_map;
@@ -892,7 +940,7 @@ impl GameApp {
         let mut message_text: Option<String> = None;
         // The brief of this tick (a shop purchase and its kin), with its
         // cost parameter, for the bottom of the screen.
-        let mut brief_text: Option<(String, i32)> = None;
+        let mut brief_text: Option<(String, i32, Option<String>)> = None;
         // The sounds of the sound objects of the level script: every object
         // has its own loop.
         let mut script_sounds = Vec::new();
@@ -1199,7 +1247,7 @@ impl GameApp {
         // The brief of the tick (`Hud_Brief::SetHudBriefWithCost`): its
         // GXT text with the cost in its `%d`, shown at the bottom of the
         // screen (`Hud_Brief::DrawBrief`).
-        if let Some((key, cost)) = &brief_text {
+        if let Some((key, cost, origin)) = &brief_text {
             if let Some(text) = self.gxt.get(key) {
                 let text = if *cost >= 0 {
                     text.replace("%d", &cost.to_string())
@@ -1208,6 +1256,21 @@ impl GameApp {
                 };
                 if let Some(renderer) = self.map_renderer.as_mut() {
                     renderer.show_brief_text(&text);
+                }
+                // The briefs of the scripts are kept on the Briefs screen,
+                // under the heading of their mission (the area's name for
+                // the briefs of the level script itself); the car shop
+                // answers (`None`) are not kept.
+                if let Some(heading) = origin {
+                    let heading = if heading.is_empty() {
+                        self.current_map
+                            .area_name()
+                            .unwrap_or(self.current_map.style)
+                            .to_string()
+                    } else {
+                        heading.strip_suffix(".mis").unwrap_or(heading).to_string()
+                    };
+                    self.record_brief(&heading, &text);
                 }
             }
         }

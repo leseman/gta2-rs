@@ -282,14 +282,30 @@ impl MapRenderer {
     /// don't overwrite each other; the next brief starts after the current
     /// one's show time plus [`BRIEF_GAP_TICKS`] has elapsed.
     pub(in crate::renderer) fn queue_brief_text(&mut self, key: &str, cost: i32) {
-        self.pending_brief_text.push_back((key.to_string(), cost));
+        // The car shop answers: shown in the HUD, not kept on the Briefs
+        // screen (`None` origin).
+        self.pending_brief_text
+            .push_back((key.to_string(), cost, None));
+    }
+
+    /// Queue a brief of the scripts (a mission brief or a brief of the level
+    /// script itself).  The heading is the mission the brief belongs to -
+    /// empty for the briefs of the level script, which the game heads with
+    /// the area's name.  Script briefs are kept on the Briefs screen under
+    /// their heading (`Some` origin).
+    pub(in crate::renderer) fn queue_script_brief(&mut self, key: &str, heading: &str) {
+        self.pending_brief_text
+            .push_back((key.to_string(), -1, Some(heading.to_string())));
     }
 
     /// The next brief from the queue, if the current one is done and the
     /// gap between briefs has elapsed.  Returns None while a brief is still
     /// showing or during the gap, so briefs are shown one at a time with a
-    /// pause between them.
-    pub fn take_brief_text(&mut self) -> Option<(String, i32)> {
+    /// pause between them.  The third element is the Briefs-screen heading
+    /// origin: `None` for the car shop answers (not kept), `Some` for the
+    /// briefs of the scripts (kept under the heading, empty meaning the
+    /// level's own).
+    pub fn take_brief_text(&mut self) -> Option<(String, i32, Option<String>)> {
         if self.brief_timer > 0 || self.brief_gap_timer > 0 {
             return None;
         }
@@ -1122,6 +1138,31 @@ mod tests {
         // The channel hands the next message over after the last expired.
         r.pending_message_text.push_back("1953".to_string());
         assert_eq!(r.take_message_text(), Some("1953".to_string()));
+    }
+
+    /// The brief queue carries the Briefs-screen heading origin: the
+    /// briefs of the scripts come with the heading of their mission (empty
+    /// for the briefs of the level script itself), the car shop answers
+    /// come with none and are not kept.
+    #[test]
+    fn the_brief_queue_carries_the_heading_origin() {
+        let mut r = crate::renderer::test_map_renderer();
+        r.queue_script_brief("1901", "wil_lh1");
+        r.queue_script_brief("94", "");
+        r.queue_brief_text("bdone", 25_000);
+        assert_eq!(
+            r.take_brief_text(),
+            Some(("1901".to_string(), -1, Some("wil_lh1".to_string())))
+        );
+        assert_eq!(
+            r.take_brief_text(),
+            Some(("94".to_string(), -1, Some(String::new())))
+        );
+        assert_eq!(
+            r.take_brief_text(),
+            Some(("bdone".to_string(), 25_000, None))
+        );
+        assert_eq!(r.take_brief_text(), None);
     }
 
     /// The face a brief opens with: the neutral code the tutorial texts

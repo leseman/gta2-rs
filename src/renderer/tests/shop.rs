@@ -75,7 +75,7 @@ fn a_bought_car_weapon_can_be_selected_and_fired_with_the_controls() {
     );
     assert_eq!(
         renderer.take_brief_text(),
-        Some(("bdone".to_string(), 25_000)),
+        Some(("bdone".to_string(), 25_000, None)),
         "the brief of the purchase is queued"
     );
     // Cycling away and back through the controls works too.
@@ -179,7 +179,7 @@ fn a_shop_answers_cant_afford_when_the_money_is_short() {
     );
     assert_eq!(
         renderer.take_brief_text(),
-        Some(("nspraya".to_string(), 25_000)),
+        Some(("nspraya".to_string(), 25_000, None)),
         "the cant-afford brief is queued with the cost"
     );
     assert_eq!(
@@ -206,7 +206,7 @@ fn a_full_weapon_answers_already_rigged() {
     renderer.tick_world(&map, 0.05, true);
     assert_eq!(
         renderer.take_brief_text(),
-        Some(("arig".to_string(), -1)),
+        Some(("arig".to_string(), -1, None)),
         "the already-rigged brief is queued"
     );
     assert_eq!(

@@ -750,11 +750,14 @@ pub struct MapRenderer {
     /// the string back with [`MapRenderer::show_pickup_text`].
     pub(in crate::renderer) pending_pickup_text: Option<String>,
     /// The briefs queued this tick (`Hud_Brief::SetHudBriefWithCost`): their
-    /// GXT keys and cost parameters (-1 for a brief without a cost).  A
+    /// GXT keys, cost parameters (-1 for a brief without a cost) and the
+    /// Briefs-screen heading origin - `None` for the car shop answers
+    /// (shown, not kept), `Some(heading)` for the briefs of the scripts
+    /// (kept under the heading; empty meaning the level's own).  A
     /// queue instead of a single slot so briefs don't overwrite each other;
     /// the next brief is shown only after the current one's show time plus
     /// a gap has elapsed.
-    pub(in crate::renderer) pending_brief_text: VecDeque<(String, i32)>,
+    pub(in crate::renderer) pending_brief_text: VecDeque<(String, i32, Option<String>)>,
     /// The mission messages (`DISPLAY_MESSAGE`) queued for the top-centre
     /// overlay, in the order they came.  The game resolves their GXT text
     /// and hands it back with [`Self::show_message_text`].

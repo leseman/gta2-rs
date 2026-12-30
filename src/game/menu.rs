@@ -726,10 +726,10 @@ impl GameApp {
 
     /// Briefs screen: the dialogue the player can read back.
     ///
-    /// Nothing is recorded here yet, so the screen shows its "No briefs
-    /// yet." placeholder until the mission briefs are built as a proper
-    /// feature.  The briefs are still shown live in the HUD during a
-    /// mission.
+    /// The briefs of the scripts are recorded as the player meets them
+    /// (`GameApp::record_brief`), under the heading of their mission or of
+    /// the area; the car shop answers are not kept.  Until there is
+    /// anything, the screen shows a placeholder.
     pub(super) fn show_briefs(&mut self, ui: &mut egui::Ui) {
         // The title and the back button are drawn with the bitmap font of
         // the game; the dialogue itself is plain text, because it is a

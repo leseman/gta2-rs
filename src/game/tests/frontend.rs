@@ -36,6 +36,88 @@ fn gxt_player_menu_keys() {
     assert_eq!(gxt.get("delch_i"), Some("DELETE LETTER"));
 }
 
+/// The briefs gather under their heading - the mission they belong to, or
+/// the area's name for the briefs of the level script itself - in the
+/// order they came, and a line that is recorded already is not recorded
+/// twice.
+#[test]
+fn briefs_gather_under_their_heading() {
+    let mut app = test_app();
+    assert!(app.briefs.is_empty(), "no briefs to start with");
+
+    app.record_brief("wil_tra", "Hey there, stranger!");
+    app.record_brief("wil_tra", "Apart from the neutral...");
+    // The same line again is not recorded twice.
+    app.record_brief("wil_tra", "Hey there, stranger!");
+    app.record_brief("wil_lh1", "Kill frenzy!");
+
+    assert_eq!(app.briefs.len(), 2, "one heading per mission");
+    assert_eq!(app.briefs[0].mission, "wil_tra");
+    assert_eq!(
+        app.briefs[0].lines,
+        vec![
+            "Hey there, stranger!".to_string(),
+            "Apart from the neutral...".to_string()
+        ],
+        "the distinct lines in the order they came"
+    );
+    assert_eq!(app.briefs[1].mission, "wil_lh1");
+}
+
+/// The recorded briefs lose their mission markup: the leading gang/`D`
+/// codes and the `#` highlight toggles the HUD interprets live are not
+/// shown on the Briefs screen.
+#[test]
+fn recorded_briefs_lose_their_markup() {
+    let mut app = test_app();
+    // U+216E (the neutral gang code the texts actually start with), the
+    // `#` toggles around the highlighted Downtown, and an ASCII-D line.
+    app.record_brief(
+        "wil_tra",
+        "\u{216e}#Hey there, stranger! Welcome to the #Downtown District#.#",
+    );
+    app.record_brief("wil_tra", "DRespect# is #everything#.");
+    assert_eq!(
+        app.briefs[0].lines,
+        vec![
+            "Hey there, stranger! Welcome to the Downtown District.".to_string(),
+            "Respect is everything.".to_string(),
+        ]
+    );
+}
+
+/// The Briefs screen shows the recorded briefs: the heading and the lines
+/// are painted, so the screen carries more than the empty placeholder
+/// (title, "No briefs yet.", BACK).
+#[test]
+fn the_briefs_screen_shows_the_recorded_briefs() {
+    fn painted_shapes(app: &mut GameApp) -> usize {
+        let (_ctx, output) = render_frontend(app, |app, ui| app.show_briefs(ui));
+        output.shapes.len()
+    }
+
+    let mut empty = test_app();
+    let empty_shapes = painted_shapes(&mut empty);
+
+    let mut filled = test_app();
+    filled.record_brief("wil_tra", "Hey there, stranger!");
+    filled.record_brief("wil_tra", "Welcome to the Downtown District.");
+    let filled_shapes = painted_shapes(&mut filled);
+
+    assert!(
+        filled_shapes > empty_shapes,
+        "the recorded briefs add to the screen: {empty_shapes} -> {filled_shapes}"
+    );
+    let bounds = {
+        let (_ctx, output) = render_frontend(&mut filled, |app, ui| app.show_briefs(ui));
+        painted_bounds(&output).expect("the briefs screen painted something")
+    };
+    assert!(
+        bounds.height() > 20.0,
+        "the recorded briefs are on the screen: {bounds:?}"
+    );
+}
+
 #[test]
 fn gxt_bob_e_frontend_keys() {
     let gxt = Gxt::load(data_dir().join("bob_e.gxt").as_path()).expect("bob_e.gxt loads");

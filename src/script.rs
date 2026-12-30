@@ -47,7 +47,7 @@
 //! with the missions (Phase 3).  The VM is not ticked by the live game
 //! yet - that is Phase 2 (phones and mission dispatch).
 
-use crate::scr::{MissionScript, ScrFile, ScrStringEntry};
+use crate::scr::{MissionScript, ScrFile, ScrStringEntry, MISSION_POINTERS};
 use std::collections::{HashMap, HashSet};
 
 /// The number of base pointers of the program image.
@@ -469,6 +469,10 @@ struct Frame {
     cond_result: i32,
     /// The command to return to (the caller's `mCmdNext`).
     return_cmd: u16,
+    /// Whether the frame is the one `launch_mission` pushed: popping it
+    /// ends the mission and takes the thread out of it (the brief
+    /// headings are tagged by that state).
+    in_mission: bool,
 }
 
 /// A phone trigger (`ThreadTrigger`, `ScriptManager.hpp:491-499`): answering
@@ -1523,6 +1527,13 @@ struct Thread {
     /// `mStr[255]` - the name of the mission this thread launched
     /// (`launch_mission` stores it); the retry checkpoint reads it.
     mission_name: String,
+    /// How deep the thread is in mission commands: `launch_mission` adds
+    /// one, the `MISSIONEND`/`RETURN` that pops the launch frame takes one
+    /// away.  A brief queued while it is above 0 belongs to the mission
+    /// (`mission_name` heads it on the Briefs screen); a brief of the level
+    /// script itself queues with no heading.  The engine has no such state -
+    /// the heading is the rebuild's own grouping for the Briefs screen.
+    mission_depth: u8,
 }
 
 impl Thread {
@@ -1540,6 +1551,7 @@ impl Thread {
             in_level_start: false,
             thread_id: 0,
             mission_name: String::new(),
+            mission_depth: 0,
         }
     }
 }
@@ -1602,8 +1614,10 @@ pub struct ScriptManager {
     /// them to the player's score.
     pending_bonus_rewards: Vec<i32>,
     /// The briefs the scripts queued this tick (`Hud_Brief::SetHudBrief`):
-    /// the GXT keys (the decimal text ids) the game resolves and shows.
-    pending_briefs: Vec<String>,
+    /// the GXT keys (the decimal text ids) the game resolves and shows,
+    /// each with the heading of the mission it belongs to (empty for the
+    /// briefs of the level script itself).
+    pending_briefs: Vec<(String, String)>,
     /// The mission messages (`Hud_Message`) queued this tick: the GXT
     /// keys the game resolves and shows centred on the big font.
     pending_messages: Vec<String>,
@@ -1981,10 +1995,11 @@ impl ScriptManager {
         name.to_lowercase().starts_with(&zone_name.to_lowercase())
     }
 
-    /// The briefs the scripts queued (the GXT keys, decimal text ids); the
-    /// game takes them, resolves them and shows them at the bottom of the
-    /// screen.
-    pub fn take_briefs(&mut self) -> Vec<String> {
+    /// The briefs the scripts queued (the GXT keys, decimal text ids, each
+    /// with the heading of its mission); the game takes them, resolves them,
+    /// shows them at the bottom of the screen and keeps them on the Briefs
+    /// screen under their heading.
+    pub fn take_briefs(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.pending_briefs)
     }
 
@@ -2546,6 +2561,7 @@ impl ScriptManager {
         th.cond_result = 0;
         th.stopped = false;
         th.gosub.clear();
+        th.mission_depth = 0;
     }
 
     /// The number of threads that run now.
@@ -2586,6 +2602,7 @@ impl ScriptManager {
         for t in freed {
             self.threads[t].active = false;
             self.threads[t].gosub.clear();
+            self.threads[t].mission_depth = 0;
         }
         // `ExecuteScriptThreads` clears the model-check flag at its end
         // (`ScriptManager.cpp:736`): a destruction noted between passes
@@ -2619,7 +2636,9 @@ impl ScriptManager {
             return;
         }
         // The unwind: discard the frames down to depth 2, then pop one
-        // more (Handle_RETURN).
+        // more (Handle_RETURN).  The mission is over by force, so the
+        // thread is out of it - the failure brief that follows is queued
+        // without a mission heading.
         while self.threads[t].gosub.len() > 2 {
             self.threads[t].gosub.pop();
         }
@@ -2630,6 +2649,7 @@ impl ScriptManager {
                 self.jump_to_cmd(t, frame.return_cmd);
             }
         }
+        self.threads[t].mission_depth = 0;
         // The failure message id.
         let roll = self.rng_below(5);
         let gang = (0..3).find(|&g| self.gang_flags[g].is_some_and(|off| self.read_s32(off) == 1));
@@ -2638,7 +2658,7 @@ impl ScriptManager {
             None => 8001,
         };
         self.pending_briefs.clear();
-        self.push_brief(msg_id);
+        self.push_brief(t, msg_id);
         // `ShowMessage(Find("mfail"), important_3)` (ScriptThread.cpp:179):
         // the failure notice is the centred message overlay, not a brief.
         self.pending_messages.push("mfail".to_string());
@@ -2979,14 +2999,23 @@ impl ScriptManager {
 
     /// Queue a brief: the GXT key is the decimal text id the script carries
     /// (`Hud_Brief::SetHudBrief` stores it; the game resolves and shows it).
-    fn push_brief(&mut self, id: i32) {
-        self.pending_briefs.push(id.to_string());
+    /// The heading is the mission the thread is in, when it is in one - the
+    /// Briefs screen groups the briefs under it; a brief of the level
+    /// script itself queues with no heading and the game heads it with the
+    /// area's name.
+    fn push_brief(&mut self, t: usize, id: i32) {
+        let heading = if self.threads[t].mission_depth > 0 {
+            self.threads[t].mission_name.clone()
+        } else {
+            String::new()
+        };
+        self.pending_briefs.push((id.to_string(), heading));
     }
 
     /// Queue a brief and step to the next command (the shape every
     /// `PHONE_TEMPLATE`/`DO_EASY_PHONE` "show a brief" branch ends with).
     fn brief_and_next(&mut self, t: usize, id: i32) {
-        self.push_brief(id);
+        self.push_brief(t, id);
         self.next(t);
     }
 
@@ -3030,7 +3059,9 @@ impl ScriptManager {
         let frame = Frame {
             cond_result: self.threads[t].cond_result,
             return_cmd,
+            in_mission: true,
         };
+        self.threads[t].mission_depth = self.threads[t].mission_depth.saturating_add(1);
         self.threads[t].gosub.push(frame);
         self.jump_to_cmd(t, mission.start_cmd);
     }
@@ -3109,7 +3140,7 @@ impl ScriptManager {
         if kind == DISPLAY_MESSAGE {
             self.pending_messages.push(id.to_string());
         } else {
-            self.push_brief(id as i32);
+            self.push_brief(t, id as i32);
         }
         self.next(t);
     }
@@ -4123,7 +4154,7 @@ impl ScriptManager {
                 kind: CleanupKind::Object,
             });
         }
-        self.pending_briefs.push(brief_id.to_string());
+        self.push_brief(t, brief_id as i32);
         if weapon < 15 || weapon > 27 {
             // Ped weapons (weapon_type::car_bomb is 15); 28 is "none".
             if weapon != 28 {
@@ -5337,6 +5368,7 @@ impl ScriptManager {
         let frame = Frame {
             cond_result: self.threads[t].cond_result,
             return_cmd: hdr.cmd_next as u16,
+            in_mission: false,
         };
         self.threads[t].gosub.push(frame);
         self.jump_to_cmd(t, target);
@@ -5348,6 +5380,11 @@ impl ScriptManager {
         match self.threads[t].gosub.pop() {
             None => self.end_cmd(t),
             Some(frame) => {
+                if frame.in_mission {
+                    // The mission is over: the thread is back in the level
+                    // script, so its briefs are level briefs from here.
+                    self.threads[t].mission_depth = self.threads[t].mission_depth.saturating_sub(1);
+                }
                 let return_cmd = frame.return_cmd;
                 self.threads[t].cond_result = frame.cond_result;
                 self.jump_to_cmd(t, return_cmd);
@@ -6108,7 +6145,9 @@ mod tests {
         let (base_pointers, script_data) = b.build();
         let mut vm = ScriptManager::new(base_pointers, script_data);
         run(&mut vm, 1, 10);
-        assert_eq!(vm.take_briefs(), vec!["2353".to_string()]);
+        // The heading is empty: the brief belongs to the level script, not
+        // to a running mission.
+        assert_eq!(vm.take_briefs(), vec![("2353".to_string(), String::new())]);
     }
 
     /// `DO_EASY_PHONE` launches the mission when the player's respect for
@@ -6154,7 +6193,7 @@ mod tests {
         run(&mut vm, 1, 50);
         assert_eq!(
             vm.take_briefs(),
-            vec!["94".to_string()],
+            vec![("94".to_string(), String::new())],
             "the zero-respect brief"
         );
         assert_eq!(vm.read_counter(1), 0, "the mission did not launch");
@@ -6292,7 +6331,7 @@ mod tests {
         // message overlay (`ShowMessage`, ScriptThread.cpp:179).
         assert_eq!(
             vm.take_briefs(),
-            vec!["8003".to_string()],
+            vec![("8003".to_string(), String::new())],
             "the failure brief"
         );
         assert_eq!(
@@ -8362,7 +8401,69 @@ mod tests {
         let mut vm = vm_from(b);
         run(&mut vm, 1, 10);
         assert!(vm.take_messages().is_empty());
-        assert_eq!(vm.take_briefs(), vec!["2353".to_string()]);
+        assert_eq!(vm.take_briefs(), vec![("2353".to_string(), String::new())]);
+    }
+
+    /// The heading of a queued brief: the name of the mission the thread is
+    /// in, and empty for the briefs of the level script itself.  The
+    /// Briefs screen groups the briefs under the heading, so the mission's
+    /// briefs gather under their mission and the level's under the area.
+    #[test]
+    fn a_brief_queued_inside_a_mission_carries_its_heading() {
+        // The level thread launches the mission and queues one brief of its
+        // own after the mission returned.
+        let mut b = Builder::new();
+        b.command(1, LAUNCH_MISSION, 2, &5u16.to_le_bytes());
+        b.command(2, DISPLAY_BRIEF, 3, &9999u16.to_le_bytes());
+        b.command(3, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        vm.set_strings(vec![ScrStringEntry {
+            str_id: 5,
+            zone_idx: 0,
+            kind: 21,
+            name: "test.mis".to_string(),
+        }]);
+
+        // The mission: one brief of its own (2353), then MISSIONEND back to
+        // the level script.  Its commands sit in a free stretch of the
+        // script data, behind the level's.
+        let mission_start = 1024usize;
+        let end_offset = mission_start + 10;
+        let mut mission = Vec::new();
+        mission.extend_from_slice(&100i16.to_le_bytes()); // cmd_this
+        mission.extend_from_slice(&DISPLAY_BRIEF.to_le_bytes());
+        mission.extend_from_slice(&101i16.to_le_bytes()); // cmd_next
+        mission.extend_from_slice(&0i16.to_le_bytes()); // return_value
+        mission.extend_from_slice(&2353u16.to_le_bytes()); // the brief id
+        mission.extend_from_slice(&101i16.to_le_bytes()); // cmd_this
+        mission.extend_from_slice(&MISSIONEND.to_le_bytes());
+        mission.extend_from_slice(&(-1i16).to_le_bytes()); // cmd_next
+        mission.extend_from_slice(&0i16.to_le_bytes()); // return_value
+
+        let mut pointers = vec![0u16; MISSION_POINTERS];
+        pointers[0] = mission_start as u16;
+        pointers[1] = end_offset as u16;
+        vm.add_mission(
+            "test.mis",
+            MissionScript {
+                base_ptr_idx: 100,
+                start_cmd: 100,
+                data_len: mission.len() as u32,
+                pointers,
+                data: mission,
+            },
+        );
+
+        run(&mut vm, 1, 30);
+        let briefs = vm.take_briefs();
+        assert_eq!(
+            briefs,
+            vec![
+                ("2353".to_string(), "test.mis".to_string()),
+                ("9999".to_string(), String::new()),
+            ],
+            "the mission's brief is headed with the mission; the level's own brief is not"
+        );
     }
 
     /// The exclusive bonus (check mode 1) is cancelled by the first event
@@ -8591,7 +8692,7 @@ mod tests {
         assert!(vm.kill_frenzy_active, "the frenzy is active");
         // The brief is the mission's own (`SetHudBrief`, the script's
         // brief id); "KILL FRENZY!" is the message overlay.
-        assert_eq!(vm.take_briefs(), vec!["1901".to_string()]);
+        assert_eq!(vm.take_briefs(), vec![("1901".to_string(), String::new())]);
         assert_eq!(
             vm.take_messages(),
             vec!["kfstart".to_string()],
