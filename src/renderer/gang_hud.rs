@@ -231,7 +231,7 @@ impl MapRenderer {
     /// sprite), decoded and uploaded once and cached in
     /// [`Self::hud_figures`].  `None` when the figure is not in the style
     /// file: the HUD of the city is drawn without it.
-    fn hud_figure_texture(
+    pub(super) fn hud_figure_texture(
         &mut self,
         painter: &egui::Painter,
         index: usize,
@@ -280,7 +280,13 @@ impl MapRenderer {
     /// (`sprite_types_enum::user_6`), the same the weapon icons of the HUD
     /// come from.  A figure that is not in the style file is skipped: the
     /// HUD of the city is drawn without it.
-    fn draw_user_sprite(&mut self, painter: &egui::Painter, index: usize, x: f32, y: f32) {
+    pub(super) fn draw_user_sprite(
+        &mut self,
+        painter: &egui::Painter,
+        index: usize,
+        x: f32,
+        y: f32,
+    ) {
         let Some((texture, width, height)) = self.hud_figure_texture(painter, index) else {
             return;
         };

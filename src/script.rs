@@ -82,6 +82,24 @@ const GOSUB: u16 = 78;
 const DISPLAY_MESSAGE: u16 = 117;
 /// `SCRCMD_DISPLAY_BRIEF` - a brief at the normal priority.
 const DISPLAY_BRIEF: u16 = 118;
+/// `SCRCMD_DISPLAY_TIMER` - create a pager timer of the seconds at 0xA.
+const DISPLAY_TIMER: u16 = 119;
+/// `SCRCMD_CLEAR_TIMERS` - clear the pager the timer variable at 0x8 names.
+const CLEAR_TIMERS: u16 = 120;
+/// `SCRCMD_TIMER_DECLARE` - a timer variable declaration (no engine
+/// handler: the engine steps over it, its slot starts at -1).
+const TIMER_DECLARE: u16 = 233;
+/// `SCRCMD_ONSCREEN_COUNTER_DEC` - an onscreen-counter variable
+/// declaration (no engine handler, like `TIMER_DECLARE`).
+const ONSCREEN_COUNTER_DEC: u16 = 413;
+/// `SCRCMD_ADD_ONSCREEN_COUNTER` - bind a script counter to a pager.
+const ADD_ONSCREEN_COUNTER: u16 = 414;
+/// `SCRCMD_CLEAR_COUNTER` - remove the counter of a pager.
+const CLEAR_COUNTER: u16 = 415;
+/// `SCRCMD_CLEAR_CLOCK_ONLY` - remove only the timer of a pager.
+const CLEAR_CLOCK_ONLY: u16 = 416;
+/// `SCRCMD_ADD_TIME` - add seconds to a pager's timer.
+const ADD_TIME: u16 = 433;
 /// `SCRCMD_LAUNCH_MISSION`.
 const LAUNCH_MISSION: u16 = 274;
 /// `SCRCMD_DISPLAY_BRIEF_NOW` - a brief at the now priority.
@@ -400,6 +418,8 @@ const ENGINE_NO_OPS: &[u16] = &[
     77,  // GOTO
     257, // DO_NOWT
     272, // MISSIONSTART
+    233, // TIMER_DECLARE (a declaration; its slot starts at -1)
+    413, // ONSCREEN_COUNTER_DEC (a declaration; its slot starts at -1)
 ];
 /// The capacity of the mission cleanup list (`mEntries[50]`).
 const MAX_CLEANUP_ENTRIES: usize = 50;
@@ -1163,6 +1183,45 @@ pub struct BonusEvent {
     pub alt_car_model: i32,
 }
 
+/// One pager of the HUD (`Hud_Pager`, `Hud.hpp:289-330`): a countdown
+/// timer and/or a script counter bound to it, drawn by the HUD.  The
+/// pager array has four slots; `timer` is in ticks (30 per second) and
+/// `-1` means the timer is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pager {
+    /// The ticks left of the timer, or -1 when it is off.
+    pub timer: i32,
+    /// The base-pointer index of the script counter the pager shows,
+    /// resolved live; `None` when the pager shows no counter.
+    pub counter: Option<usize>,
+}
+
+impl Pager {
+    /// An unused pager: timer off, no counter.
+    pub const fn unused() -> Self {
+        Self {
+            timer: -1,
+            counter: None,
+        }
+    }
+    /// Whether the pager shows anything (a timer or a counter).
+    pub fn is_active(&self) -> bool {
+        self.timer >= 0 || self.counter.is_some()
+    }
+}
+
+/// One pager of the HUD with its counter resolved to its current value
+/// (`Hud_Pager` drawn by `Hud_Pager_C_Array::DrawPagers`): the renderer
+/// draws these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PagerDisplay {
+    /// The ticks left of the timer, or -1 when it is off.
+    pub timer: i32,
+    /// The value of the bound script counter, or `None` when the pager
+    /// shows no counter.
+    pub counter: Option<i32>,
+}
+
 /// One bonus rule of the player's bonus tracker (`BonusTracker::BonusRule`).
 /// `AllocRule` creates one; `GetBonusResult` reads its state:
 /// `unused_rule = -1`, `in_progress = -2`, `passed = -3`, `failed = -4`.
@@ -1516,6 +1575,10 @@ pub struct ScriptManager {
     /// The world rectangle on screen now, synced every tick (Phase 5):
     /// `IS_ITEM_ONSCREEN` checks the entities against it.
     view_bounds: Option<(f32, f32, f32, f32)>,
+    /// The pagers of the HUD (`Hud_Pager_C_Array`, four slots):
+    /// `DISPLAY_TIMER` allocates a timer, `ADD_ONSCREEN_COUNTER` binds a
+    /// script counter; the tick services the timers.
+    pagers: [Pager; 4],
     /// The bonus rules of the player's bonus tracker (`BonusTracker`):
     /// `START_BONUS*` allocates them, `CHECK_BONUS*` reads their state.
     /// Without game-event hooks every rule stays `in_progress`.
@@ -1577,6 +1640,7 @@ impl ScriptManager {
             player_score: 0,
             tick: 0,
             pending_bonus_rewards: Vec::new(),
+            pagers: [Pager::unused(); 4],
             pending_briefs: Vec::new(),
             missions: HashMap::new(),
             phone_triggers: Vec::new(),
@@ -1717,6 +1781,97 @@ impl ScriptManager {
     /// them to the player's score (`mpScores->mPlayer->AddScore`).
     pub fn take_bonus_rewards(&mut self) -> Vec<i32> {
         std::mem::take(&mut self.pending_bonus_rewards)
+    }
+
+    /// `Hud_Pager_C_Array::CreateTimer` (`Hud.cpp:2044`): the first pager
+    /// whose timer is off and that shows no counter takes the timer
+    /// (`30 * seconds` ticks).  Returns the pager id, or -1 when none is
+    /// free.
+    pub fn create_timer(&mut self, seconds: i32) -> i32 {
+        for (id, pager) in self.pagers.iter_mut().enumerate() {
+            if pager.timer < 0 && pager.counter.is_none() {
+                pager.timer = 30 * seconds;
+                return id as i32;
+            }
+        }
+        -1
+    }
+
+    /// `Hud_Pager_C_Array::AddOnScreenCounter` (`Hud.cpp:2060`): bind the
+    /// script counter at `counter_idx` to a pager - preferably one whose
+    /// timer runs (so timer and counter draw together), otherwise the
+    /// first pager without a counter.  Returns the pager id, or -1 when
+    /// every pager already shows a counter (the engine would index -1;
+    /// the rebuild draws nothing instead).
+    pub fn add_on_screen_counter(&mut self, counter_idx: usize) -> i32 {
+        let mut target: i32 = -1;
+        for (id, pager) in self.pagers.iter().enumerate() {
+            if pager.counter.is_none() && (pager.timer >= 0 || target == -1) {
+                target = id as i32;
+            }
+        }
+        if target >= 0 {
+            self.pagers[target as usize].counter = Some(counter_idx);
+        }
+        target
+    }
+
+    /// `Hud_Pager_C_Array::ClearPager` (`Hud.cpp:2078`): the timer goes
+    /// off and the counter unbinds (the engine also releases the pager's
+    /// sound object; the rebuild has none).  An out-of-range id is
+    /// ignored.
+    pub fn clear_pager(&mut self, id: i32) {
+        if let Some(pager) = self.pagers.get_mut(id as usize) {
+            pager.timer = -1;
+            pager.counter = None;
+        }
+    }
+
+    /// `Hud_Pager_C_Array::ClearClockOnly` (`Hud.cpp:2095`): only the
+    /// timer goes off; a bound counter stays.
+    pub fn clear_clock_only(&mut self, id: i32) {
+        if let Some(pager) = self.pagers.get_mut(id as usize) {
+            pager.timer = -1;
+        }
+    }
+
+    /// `Hud_Pager_C_Array::ClearCounterOnly` (`Hud.cpp:2110`): only the
+    /// counter unbinds; the timer stays.
+    pub fn clear_counter_only(&mut self, id: i32) {
+        if let Some(pager) = self.pagers.get_mut(id as usize) {
+            pager.counter = None;
+        }
+    }
+
+    /// `Hud_Pager_C_Array::AddTime` (`Hud.cpp:2100`): add ticks to a
+    /// pager's timer.
+    pub fn add_pager_time(&mut self, id: i32, ticks: i32) {
+        if let Some(pager) = self.pagers.get_mut(id as usize) {
+            pager.timer += ticks;
+        }
+    }
+
+    /// `Hud_Pager::Service` (`Hud.cpp:1860`), per tick: a running timer
+    /// counts down, and when it expires the bound counter unbinds too.
+    fn service_pagers(&mut self) {
+        for pager in &mut self.pagers {
+            if pager.timer < 0 {
+                continue;
+            }
+            pager.timer -= 1;
+            if pager.timer == -1 {
+                pager.counter = None;
+            }
+        }
+    }
+
+    /// The pagers with their counters resolved to the counters' current
+    /// values, for the HUD to draw (`DrawPagers`).
+    pub fn pagers_display(&self) -> [PagerDisplay; 4] {
+        self.pagers.map(|pager| PagerDisplay {
+            timer: pager.timer,
+            counter: pager.counter.map(|idx| self.read_counter(idx)),
+        })
     }
 
     /// The zone of `zone_type` at the tile (`GetZoneAtPosOfType`).
@@ -2318,6 +2473,8 @@ impl ScriptManager {
         // `BonusTracker::Service`: the tick stamps the rules' start times
         // and expires the ones past their time limit.
         self.service_bonuses();
+        // `Hud_Pager_C_Array::UpdatePagers`: the pagers' timers count down.
+        self.service_pagers();
         let mut freed = Vec::new();
         for t in 0..MAX_THREADS {
             if !self.threads[t].active {
@@ -2549,6 +2706,12 @@ impl ScriptManager {
             SET_CHAR_OBJ3 => self.op_set_char_obj3(t, off),
             CHAR_INTO_CAR => self.op_char_into_car(t, off),
             CLEAR_BRIEFS => self.op_clear_briefs(t),
+            DISPLAY_TIMER => self.op_display_timer(t, off),
+            CLEAR_TIMERS => self.op_clear_timers(t, off),
+            ADD_ONSCREEN_COUNTER => self.op_add_on_screen_counter(t, off),
+            CLEAR_COUNTER => self.op_clear_counter(t, off, CLEAR_COUNTER),
+            CLEAR_CLOCK_ONLY => self.op_clear_counter(t, off, CLEAR_CLOCK_ONLY),
+            ADD_TIME => self.op_add_time(t, off),
             ADD_SCORE1 => self.op_add_score1(t, off),
             ADD_SCORE2 => self.op_add_score2(t, off),
             CLEAR_WANTED_LEVEL => self.op_clear_wanted(t, off),
@@ -3686,6 +3849,77 @@ impl ScriptManager {
     /// single brief channel goes with them).
     fn op_clear_briefs(&mut self, t: usize) {
         self.pending_briefs.clear();
+        self.next(t);
+    }
+
+    /// The pager id stored in a timer/counter variable's slot
+    /// (`SCR_POINTER::mIndex` at 0x8), or `None` while it still holds the
+    /// declaration's -1 (`0xFFFF`).
+    fn pager_id_of(&self, var: u16) -> Option<i32> {
+        let raw = self.read_counter(var as usize) & 0xFFFF;
+        (raw != 0xFFFF).then_some(raw)
+    }
+
+    /// `Handle_DISPLAY_TIMER` (`ScriptThread.cpp:2570-2578`): create a
+    /// pager timer of the seconds at 0xA and store its id in the timer
+    /// variable at 0x8.
+    fn op_display_timer(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let seconds = self.i16_at(off, 0xA).unwrap_or(0) as i32;
+        let id = self.create_timer(seconds);
+        self.write_counter(var as usize, id);
+        self.next(t);
+    }
+
+    /// `Handle_CLEAR_TIMERS` (`ScriptThread.cpp:3813-3824`): clear the
+    /// pager of the timer variable at 0x8 (unless it is still the -1 of
+    /// the declaration) and store 0 back into the variable.
+    fn op_clear_timers(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        if let Some(id) = self.pager_id_of(var) {
+            self.clear_pager(id);
+        }
+        self.write_counter(var as usize, 0);
+        self.next(t);
+    }
+
+    /// `Handle_ADD_ONSCREEN_COUNTER` (`ScriptThread.cpp:6619-6628`):
+    /// bind the counter at 0xA to a pager and store the pager's id in
+    /// the onscreen-counter variable at 0x8.
+    fn op_add_on_screen_counter(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let counter = self.u16_at(off, 0xA).unwrap_or(0) as usize;
+        let id = self.add_on_screen_counter(counter);
+        self.write_counter(var as usize, id);
+        self.next(t);
+    }
+
+    /// `Handle_CLEAR_COUNTER` (`ScriptThread.cpp:6630-6649`), shared by
+    /// `CLEAR_COUNTER` (415: the counter unbinds) and
+    /// `CLEAR_CLOCK_ONLY` (416: the timer goes off): the pager of the
+    /// variable at 0x8.
+    fn op_clear_counter(&mut self, t: usize, off: usize, opcode: u16) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        if let Some(id) = self.pager_id_of(var) {
+            if opcode == CLEAR_COUNTER {
+                self.clear_counter_only(id);
+            } else {
+                self.clear_clock_only(id);
+            }
+        }
+        self.next(t);
+    }
+
+    /// `Handle_ADD_TIME` (`ScriptThread.cpp:6843-6851`): add the seconds
+    /// of the command's second parameter pair (0xC) to the timer of the
+    /// pager the variable at 0x8 names.  No shipped mission uses it; the
+    /// layout follows `SCR_FOUR_PARAMS`.
+    fn op_add_time(&mut self, t: usize, off: usize) {
+        let var = self.u16_at(off, 0x8).unwrap_or(0);
+        let seconds = self.s32_at(off, 0xC).unwrap_or(0);
+        if let Some(id) = self.pager_id_of(var) {
+            self.add_pager_time(id, 30 * seconds);
+        }
         self.next(t);
     }
 
@@ -7717,6 +7951,186 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(vm.bonuses[0].state, -4, "the exclusive rule cancelled");
+    }
+
+    /// `DISPLAY_TIMER` (119) allocates a pager of `30 * seconds` ticks
+    /// and stores its id in the timer variable; `CLEAR_TIMERS` (120)
+    /// clears that pager and stores 0 back.  The timer variable's slot
+    /// starts at the declaration's -1.
+    #[test]
+    fn display_timer_allocates_and_clear_timers_clears() {
+        let mut b = Builder::new();
+        // 10: the timer variable (TIMER_DECLARE: slot -1).
+        b.command(10, TIMER_DECLARE, -1, &0xFFFFu32.to_le_bytes());
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&10u16.to_le_bytes()); // timer var @0x8
+        o.extend_from_slice(&5i16.to_le_bytes()); // seconds @0xA
+        b.command(1, DISPLAY_TIMER, 2, &o);
+        b.command(2, CLEAR_TIMERS, 3, &10u16.to_le_bytes());
+        b.command(3, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 1);
+        assert_eq!(
+            vm.read_counter(10),
+            0,
+            "the pager id is stored in the timer var"
+        );
+        let display = vm.pagers_display();
+        assert_eq!(display[0].timer, 150, "5 seconds are 150 ticks");
+        assert_eq!(display[0].counter, None, "no counter bound");
+        // The thread stands at CLEAR_TIMERS: one more tick runs it.
+        vm.tick();
+        assert_eq!(vm.read_counter(10), 0, "CLEAR_TIMERS stores 0 back");
+        assert_eq!(vm.pagers_display()[0].timer, -1, "the pager is cleared");
+    }
+
+    /// `CLEAR_TIMERS` on a timer variable that still holds the
+    /// declaration's -1 clears nothing (and does not panic).
+    #[test]
+    fn clear_timers_on_an_unstarted_timer_is_a_no_op() {
+        let mut b = Builder::new();
+        b.command(10, TIMER_DECLARE, -1, &0xFFFFu32.to_le_bytes());
+        b.command(1, CLEAR_TIMERS, 2, &10u16.to_le_bytes());
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(vm.read_counter(10), 0, "0 is stored back");
+        assert!(
+            vm.pagers_display()
+                .iter()
+                .all(|d| d.timer < 0 && d.counter.is_none()),
+            "no pager is active"
+        );
+    }
+
+    /// `ADD_ONSCREEN_COUNTER` (414) prefers the pager whose timer runs,
+    /// so timer and counter draw together; `CLEAR_COUNTER` (415) unbinds
+    /// only the counter and `CLEAR_CLOCK_ONLY` (416) only the timer.
+    #[test]
+    fn onscreen_counter_combines_with_the_timer() {
+        let build = |tail: &[(u16, Vec<u8>)]| -> ScriptManager {
+            let mut b = Builder::new();
+            b.command(10, TIMER_DECLARE, -1, &0xFFFFu32.to_le_bytes());
+            b.command(30, ONSCREEN_COUNTER_DEC, -1, &0xFFFFu32.to_le_bytes());
+            b.counter(20, -1); // the script counter
+            let mut o = Vec::with_capacity(4);
+            o.extend_from_slice(&10u16.to_le_bytes());
+            o.extend_from_slice(&60i16.to_le_bytes()); // 60 seconds
+            b.command(1, DISPLAY_TIMER, 2, &o);
+            let mut o = Vec::with_capacity(4);
+            o.extend_from_slice(&30u16.to_le_bytes()); // onscreen var @0x8
+            o.extend_from_slice(&20u16.to_le_bytes()); // counter var @0xA
+            b.command(2, ADD_ONSCREEN_COUNTER, 3, &o);
+            let mut next = 3;
+            for (opcode, operand) in tail {
+                b.command(next, *opcode, (next + 1) as i16, operand);
+                next += 1;
+            }
+            b.command(next, LEVELEND, -1, &[]);
+            let mut vm = vm_from(b);
+            vm.write_counter(20, 42);
+            vm
+        };
+        // Combined: the counter joins the timer's pager.
+        let mut vm = build(&[]);
+        run(&mut vm, 1, 10);
+        assert_eq!(vm.read_counter(30), 0, "the onscreen var stores pager 0");
+        let display = vm.pagers_display();
+        assert!(display[0].timer > 0, "the timer runs");
+        assert_eq!(
+            display[0].counter,
+            Some(42),
+            "the counter is bound and live"
+        );
+        // CLEAR_COUNTER unbinds only the counter.
+        let mut vm = build(&[(CLEAR_COUNTER, 30u16.to_le_bytes().to_vec())]);
+        run(&mut vm, 1, 10);
+        let display = vm.pagers_display();
+        assert!(display[0].timer > 0, "the timer stays");
+        assert_eq!(display[0].counter, None, "the counter unbinds");
+        // CLEAR_CLOCK_ONLY turns only the timer off.
+        let mut vm = build(&[(CLEAR_CLOCK_ONLY, 30u16.to_le_bytes().to_vec())]);
+        run(&mut vm, 1, 10);
+        let display = vm.pagers_display();
+        assert_eq!(display[0].timer, -1, "the timer is off");
+        assert_eq!(display[0].counter, Some(42), "the counter stays");
+    }
+
+    /// `CreateTimer` takes a pager without a counter: a counter-only
+    /// pager stays separate from a later timer.
+    #[test]
+    fn timer_does_not_join_a_counter_only_pager() {
+        let mut b = Builder::new();
+        b.command(10, TIMER_DECLARE, -1, &0xFFFFu32.to_le_bytes());
+        b.command(30, ONSCREEN_COUNTER_DEC, -1, &0xFFFFu32.to_le_bytes());
+        b.counter(20, -1);
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&30u16.to_le_bytes());
+        o.extend_from_slice(&20u16.to_le_bytes());
+        b.command(1, ADD_ONSCREEN_COUNTER, 2, &o);
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&10u16.to_le_bytes());
+        o.extend_from_slice(&5i16.to_le_bytes());
+        b.command(2, DISPLAY_TIMER, 3, &o);
+        b.command(3, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        vm.write_counter(20, 7);
+        run(&mut vm, 1, 10);
+        assert_eq!(vm.read_counter(30), 0, "the counter took pager 0");
+        assert_eq!(vm.read_counter(10), 1, "the timer took pager 1");
+        let display = vm.pagers_display();
+        assert_eq!(display[0].counter, Some(7), "pager 0 shows the counter");
+        assert_eq!(display[0].timer, -1, "pager 0 has no timer");
+        assert!(display[1].timer > 0, "pager 1 runs the timer");
+    }
+
+    /// A timer that expires unbinds the pager's counter too
+    /// (`Hud_Pager::Service`), and `ADD_TIME` (433) extends the timer.
+    #[test]
+    fn pager_timer_expires_and_add_time_extends() {
+        let mut b = Builder::new();
+        b.command(10, TIMER_DECLARE, -1, &0xFFFFu32.to_le_bytes());
+        b.command(30, ONSCREEN_COUNTER_DEC, -1, &0xFFFFu32.to_le_bytes());
+        b.counter(20, -1);
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&10u16.to_le_bytes());
+        o.extend_from_slice(&1i16.to_le_bytes()); // 1 second = 30 ticks
+        b.command(1, DISPLAY_TIMER, 2, &o);
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&30u16.to_le_bytes());
+        o.extend_from_slice(&20u16.to_le_bytes());
+        b.command(2, ADD_ONSCREEN_COUNTER, 3, &o);
+        b.command(3, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        vm.write_counter(20, 3);
+        run(&mut vm, 1, 10);
+        assert_eq!(vm.pagers_display()[0].counter, Some(3), "bound");
+        for _ in 0..40 {
+            vm.tick();
+        }
+        let display = vm.pagers_display();
+        assert_eq!(display[0].timer, -1, "the timer expired");
+        assert_eq!(display[0].counter, None, "the counter unbound with it");
+        // ADD_TIME: 5s displayed, +2s added.
+        let mut b = Builder::new();
+        b.command(10, TIMER_DECLARE, -1, &0xFFFFu32.to_le_bytes());
+        let mut o = Vec::with_capacity(4);
+        o.extend_from_slice(&10u16.to_le_bytes());
+        o.extend_from_slice(&5i16.to_le_bytes());
+        b.command(1, DISPLAY_TIMER, 2, &o);
+        let mut o = Vec::with_capacity(12);
+        o.extend_from_slice(&10u16.to_le_bytes()); // timer var @0x8
+        o.extend_from_slice(&0u16.to_le_bytes()); // unused @0xA
+        o.extend_from_slice(&2u32.to_le_bytes()); // seconds @0xC
+        b.command(2, ADD_TIME, 3, &o);
+        b.command(3, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 2);
+        assert_eq!(
+            vm.pagers_display()[0].timer,
+            150 - 1 + 60,
+            "two seconds added (one tick serviced between)"
+        );
     }
 
     /// `CHECK_BONUS1` (292) reads the bonus rule's state from the counter

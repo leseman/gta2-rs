@@ -334,6 +334,10 @@ impl MapRenderer {
         // (`Hud_CopHead_C_Array::DrawWantedLevel`, `Hud.cpp:552`).
         self.draw_cop_heads(&painter, screen);
 
+        // The pagers of the missions on the left of the screen
+        // (`Hud_Pager_C_Array::DrawPagers`, `Hud.cpp:2022`).
+        self.draw_pagers(ui);
+
         // The name of the pickup the player just collected, centred at
         // the top of the screen under the cop heads
         // (`Hud_PickupText::Draw`, `Hud.cpp:2703`: `(640 - width) / 2`, 32).
@@ -648,6 +652,195 @@ impl MapRenderer {
             );
             painter.image(texture, rect, uv, egui::Color32::WHITE);
         }
+    }
+
+    /// Draw the pagers of the missions (`Hud_Pager_C_Array::DrawPagers`,
+    /// `Hud.cpp:2022`): up to four boxes stacked on the left of the
+    /// screen, each a timer and/or a script counter (`DISPLAY_TIMER`,
+    /// `ADD_ONSCREEN_COUNTER`).  The frame of a pager is the user
+    /// sprites 117 (top), 119 (middle, only with both timer and counter)
+    /// and 118 (bottom); the digits are the user sprites 123-132, the
+    /// colon 120/121 (blinking with the timer) and the blank 122, and
+    /// the flashing light 133 under ten seconds.  The places are the
+    /// engine's places of its 640x480 frame, in screen pixels like the
+    /// gang respect bars; the stack starts at y = 104 (the bonus stage's
+    /// 36 is not modelled - the rebuild has no bonus-stage session flag).
+    pub fn draw_pagers(&mut self, ui: &mut egui::Ui) {
+        // The user sprites of the pager frame (117 top, 118 bottom, 119
+        // middle).
+        const FRAME_TOP: usize = 117;
+        const FRAME_BOTTOM: usize = 118;
+        const FRAME_MIDDLE: usize = 119;
+        let screen = self.screen_rect();
+        if screen.width() < 1.0 || screen.height() < 1.0 {
+            return;
+        }
+        let Some(displays) = self.script_manager.as_ref().map(|vm| vm.pagers_display()) else {
+            return;
+        };
+        if !displays.iter().any(|d| d.timer >= 0 || d.counter.is_some()) {
+            return;
+        }
+        let painter = ui.painter_at(screen);
+        let Some((_, top_w, top_h)) = self.hud_figure_texture(&painter, FRAME_TOP) else {
+            return;
+        };
+        let Some((_, _, bottom_h)) = self.hud_figure_texture(&painter, FRAME_BOTTOM) else {
+            return;
+        };
+        let middle_h = self
+            .hud_figure_texture(&painter, FRAME_MIDDLE)
+            .map_or(0.0, |(_, _, h)| h);
+        // `DrawPagers`: x = width of the top sprite / 2 + 3, the stack
+        // steps by the three frame heights.
+        let x = screen.left() + (top_w as i32 / 2 + 3) as f32;
+        let step = top_h + bottom_h + middle_h;
+        let mut y = screen.top() + 104.0;
+        for display in &displays {
+            self.draw_pager(
+                &painter,
+                display.timer,
+                display.counter,
+                x,
+                y,
+                top_h,
+                bottom_h,
+                middle_h,
+            );
+            y += step;
+        }
+    }
+
+    /// Draw one pager (`Hud_Pager::DrawPager`, `Hud.cpp:1975`): the
+    /// frame sprites centred on their places, the counter digits above
+    /// the timer digits when both show.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_pager(
+        &mut self,
+        painter: &egui::Painter,
+        timer: i32,
+        counter: Option<i32>,
+        x: f32,
+        y: f32,
+        top_h: f32,
+        bottom_h: f32,
+        middle_h: f32,
+    ) {
+        const FRAME_TOP: usize = 117;
+        const FRAME_BOTTOM: usize = 118;
+        const FRAME_MIDDLE: usize = 119;
+        if timer < 0 && counter.is_none() {
+            return;
+        }
+        if timer >= 0 && counter.is_some() {
+            self.draw_user_sprite(
+                painter,
+                FRAME_TOP,
+                x,
+                y - (top_h as i32 / 2 + middle_h as i32 / 2) as f32,
+            );
+            self.draw_user_sprite(painter, FRAME_MIDDLE, x, y);
+            self.draw_user_sprite(
+                painter,
+                FRAME_BOTTOM,
+                x,
+                y + (middle_h as i32 / 2 + bottom_h as i32 / 2) as f32,
+            );
+            self.draw_pager_counter_digits(painter, x, y - 6.0, counter.unwrap_or_default());
+            self.draw_pager_timer_digits(painter, x, y + 6.0, timer);
+        } else if timer >= 0 {
+            self.draw_user_sprite(painter, FRAME_TOP, x, y - (top_h as i32 / 2) as f32);
+            self.draw_user_sprite(painter, FRAME_BOTTOM, x, y + (bottom_h as i32 / 2) as f32);
+            self.draw_pager_timer_digits(painter, x, y, timer);
+        } else if let Some(counter) = counter {
+            self.draw_user_sprite(painter, FRAME_TOP, x, y - (top_h as i32 / 2) as f32);
+            self.draw_user_sprite(painter, FRAME_BOTTOM, x, y + (bottom_h as i32 / 2) as f32);
+            self.draw_pager_counter_digits(painter, x, y, counter);
+        }
+    }
+
+    /// The timer digits of a pager (`Hud_Pager::DrawDigits`,
+    /// `Hud.cpp:1905`): `MM:SS` of the ticks left (30 per second), the
+    /// colon blinking every half second (sprite 121 on the first 8 ticks
+    /// of each 15, else 120) and the flashing light (133) under ten
+    /// seconds while the colon is on.
+    fn draw_pager_timer_digits(&mut self, painter: &egui::Painter, x: f32, y: f32, timer: i32) {
+        const COLON_OFF: usize = 120;
+        const COLON_ON: usize = 121;
+        const DIGIT_BASE: usize = 123;
+        const FLASH: usize = 133;
+        if timer < 0 {
+            return;
+        }
+        let minutes = (timer / 30) / 60;
+        let seconds = (timer / 30) % 60;
+        self.draw_user_sprite(
+            painter,
+            DIGIT_BASE + (minutes / 10) as usize,
+            x - 13.0,
+            y + 3.0,
+        );
+        self.draw_user_sprite(
+            painter,
+            DIGIT_BASE + (minutes % 10) as usize,
+            x - 6.0,
+            y + 3.0,
+        );
+        if timer % 15 <= 7 {
+            self.draw_user_sprite(painter, COLON_ON, x - 1.0, y + 3.0);
+            if timer < 300 {
+                self.draw_user_sprite(painter, FLASH, x + 20.0, y + 14.0);
+            }
+        } else {
+            self.draw_user_sprite(painter, COLON_OFF, x - 1.0, y + 3.0);
+        }
+        self.draw_user_sprite(
+            painter,
+            DIGIT_BASE + (seconds / 10) as usize,
+            x + 4.0,
+            y + 3.0,
+        );
+        self.draw_user_sprite(
+            painter,
+            DIGIT_BASE + (seconds % 10) as usize,
+            x + 11.0,
+            y + 3.0,
+        );
+    }
+
+    /// The counter digits of a pager (`Hud_Pager::DrawCounterDigits`,
+    /// `Hud.cpp:1875`): up to four digits right aligned, leading zeroes
+    /// blank (the sprite 122).  A negative counter draws as zero (the
+    /// engine would index below the digit sprites; the scripts' counters
+    /// stay non-negative).
+    fn draw_pager_counter_digits(&mut self, painter: &egui::Painter, x: f32, y: f32, counter: i32) {
+        const DIGIT_BASE: usize = 123;
+        let counter = counter.max(0);
+        let ones = counter % 10;
+        let mut tens = (counter % 100 - ones) / 10;
+        let mut hundreds = (counter % 1000 - tens - ones) / 100;
+        let mut thousands = (counter - hundreds * 100 - tens * 10 - ones) / 1000;
+        if thousands == 0 {
+            thousands = -1;
+            if hundreds == 0 {
+                hundreds = -1;
+                if tens == 0 {
+                    tens = -1;
+                }
+            }
+        }
+        let blank = DIGIT_BASE - 1;
+        let sprite = |digit: i32| {
+            if digit < 0 {
+                blank
+            } else {
+                DIGIT_BASE + digit as usize
+            }
+        };
+        self.draw_user_sprite(painter, sprite(ones), x + 11.0, y + 2.0);
+        self.draw_user_sprite(painter, sprite(tens), x + 4.0, y + 2.0);
+        self.draw_user_sprite(painter, sprite(hundreds), x - 3.0, y + 2.0);
+        self.draw_user_sprite(painter, sprite(thousands), x - 10.0, y + 2.0);
     }
 
     /// Draw a filled bar that is `fraction` full, right aligned at `right`.
