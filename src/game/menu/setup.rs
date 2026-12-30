@@ -260,8 +260,12 @@ impl GameApp {
         ];
         // Title, the lighting selector, the brightness label and readout,
         // the field-of-view label and readout, the text speed label and
-        // readout, restore and back.
-        let scale = self.menu_font_scale(ui, &labels, 8, 84.0);
+        // readout, restore and back: ten text lines, plus the three
+        // sliders (3 x 18px) and their gaps (3 x 6px) as the extra height
+        // the scale fit must reserve (72).  Counting only eight lines
+        // sized the font too large and pushed BACK past the window
+        // bottom (486.8 in a 480px window).
+        let scale = self.menu_font_scale(ui, &labels, 10, 72.0);
 
         ui.add_space(MENU_TOP_SPACE);
         self.draw_centered_label(ui, "DISPLAY SETUP", false, true, scale);
