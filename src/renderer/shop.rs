@@ -585,6 +585,12 @@ impl MapRenderer {
                     && ped.health > 0
                     && ped.dead_timer == 0
                     && (ped.x - object.x).powi(2) + (ped.y - object.y).powi(2) < 0.45f32.powi(2)
+            }) || self.player.as_ref().is_some_and(|player| {
+                !player.is_dead()
+                    && player.car_index().is_none()
+                    && (player.z - object.z).abs() < 1.0
+                    && (player.x - object.x).powi(2) + (player.y - object.y).powi(2)
+                        < 0.45f32.powi(2)
             });
             if touched {
                 detonations.push((object.x, object.y, object.z));
@@ -595,41 +601,53 @@ impl MapRenderer {
         self.dropped = kept;
         for (x, y, z) in detonations {
             self.spawn_explosion(x, y, z);
-            // The cars and peds in the blast take the explosion damage.
+            // The engine's mine (`Car::HandleCarHitByObject` case
+            // `mine_10`, `Char::HandlePedObjectHit`): the car that touches
+            // it takes the direct 32000 (unless rocketproof) - destroyed,
+            // its own item blast follows at the car; surviving, it gets
+            // the small explosion (`small_18`) at the mine.  A ped that
+            // touches it gets the small explosion at himself.  The
+            // dropped mines are the player's, so the blast credits him
+            // (`SetDamageOwner` at the drop).
+            let mut destroyed_any = false;
+            let mut small_blast = false;
             for index in 0..self.parked_cars.len() {
                 let car = &self.parked_cars[index];
-                if (car.z - z).abs() < 1.0
-                    && (car.x - x).powi(2) + (car.y - y).powi(2) < 1.5f32.powi(2)
-                {
-                    self.damage_car_hit_by_player(
-                        index,
-                        crate::cars::damage::EXPLOSION_DAMAGE as i32,
-                        Some((x, y)),
-                        true,
-                    );
+                let touches = (car.z - z).abs() < 1.0
+                    && (car.x - x).abs() < car.half_w + 0.15
+                    && (car.y - y).abs() < car.half_h + 0.15;
+                if !touches {
+                    continue;
+                }
+                if car.flags & crate::cars::damage::car_flag::ROCKETPROOF != 0 {
+                    small_blast = true;
+                    continue;
+                }
+                self.damage_car_hit_by_player(index, 32000, Some((x, y)), true);
+                if self.parked_cars[index].damage.is_destroyed() {
+                    destroyed_any = true;
+                } else {
+                    small_blast = true;
                 }
             }
-            for ped in &mut self.peds {
-                if ped.health > 0
+            // A ped (or the player on foot) on the mine: the small
+            // explosion at the ped.
+            let ped_touches = self.peds.iter().any(|ped| {
+                (ped.z - z).abs() < 1.0
+                    && ped.health > 0
                     && ped.dead_timer == 0
-                    && (ped.z - z).abs() < 1.0
-                    && (ped.x - x).powi(2) + (ped.y - y).powi(2) < 1.5f32.powi(2)
-                {
-                    ped.take_damage(
-                        1000,
-                        crate::renderer::peds::PedDeath::Killed,
-                        None,
-                        &mut self.ped_rng,
-                    );
-                }
-            }
-            if let Some(player) = self.player.as_mut() {
-                if !player.is_dead()
+                    && (ped.x - x).powi(2) + (ped.y - y).powi(2) < 0.45f32.powi(2)
+            }) || self.player.as_ref().is_some_and(|player| {
+                !player.is_dead()
+                    && player.car_index().is_none()
                     && (player.z - z).abs() < 1.0
-                    && (player.x - x).powi(2) + (player.y - y).powi(2) < 1.5f32.powi(2)
-                {
-                    player.take_damage(1000, Some(true));
-                }
+                    && (player.x - x).powi(2) + (player.y - y).powi(2) < 0.45f32.powi(2)
+            });
+            if ped_touches {
+                small_blast = true;
+            }
+            if small_blast && !destroyed_any {
+                self.spawn_blast(x, y, z, super::combat::SMALL_BLAST_RADIUS, true);
             }
         }
     }

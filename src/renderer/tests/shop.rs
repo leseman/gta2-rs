@@ -393,7 +393,58 @@ fn a_dropped_mine_explodes_under_the_next_car() {
     renderer.tick_world(&map, 0.05, true);
 
     assert!(renderer.dropped.is_empty(), "the mine went off");
-    assert_eq!(renderer.peds[0].health, 0, "the ped on the mine died");
+    // The small blast (`Char::HandlePedObjectHit` with `mine_10`) throws
+    // the ped into the lethal fall; the fall takes its ticks to finish
+    // (and the corpse is cleaned up in the same span).
+    for _ in 0..300 {
+        if renderer.peds.first().is_none_or(|ped| ped.health == 0) {
+            break;
+        }
+        renderer.tick_world(&map, 0.05, true);
+    }
+    assert!(
+        renderer.peds.first().is_none_or(|ped| ped.health == 0),
+        "the ped on the mine died"
+    );
+}
+
+/// A mine under a car destroys the car with the direct 32000
+/// (`Car::HandleCarHitByObject` case `mine_10`) - and the car's own item
+/// blast follows at the car, with no small blast at the mine.
+#[test]
+fn a_dropped_mine_under_a_car_destroys_it() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(252, 60_000) else {
+        return;
+    };
+    renderer.tick_world(&map, 0.05, true);
+    renderer.player_mut().expect("the player").attacking = true;
+    renderer.tick_world(&map, 0.05, true);
+    assert_eq!(renderer.dropped.len(), 1, "the mine was dropped");
+    let (mx, my) = (renderer.dropped[0].x, renderer.dropped[0].y);
+
+    // Drive back over the mine.
+    renderer.player_mut().expect("the player").attacking = false;
+    move_car(&mut renderer, mx, my);
+    renderer.tick_world(&map, 0.05, true);
+
+    assert!(renderer.dropped.is_empty(), "the mine went off");
+    assert!(
+        renderer.parked_cars[0].damage.is_destroyed(),
+        "the car that touched the mine is destroyed"
+    );
+    assert!(
+        renderer
+            .blasts
+            .iter()
+            .any(|blast| blast.radius == 1.0 && blast.by_player),
+        "the car's item blast credits the mine layer: {:?}",
+        renderer.blasts
+    );
+    assert!(
+        !renderer.blasts.iter().any(|blast| blast.radius == 0.5),
+        "no small blast at the mine when the car is destroyed"
+    );
 }
 
 /// An oil slick dropped behind the car spins out the car that drives

@@ -1500,13 +1500,20 @@ impl MapRenderer {
                 }
             }
         }
-        // The cars of the radius (`Explosion.cpp:510-548`).
+        // The cars of the radius (`Explosion.cpp:510-548`): the trains
+        // are skipped, and a rocketproof or flameproof car is immune to
+        // every explosion but the large one
+        // (`Car::IsImmuneToExplosionType`).
         if blast.timer == BLAST_CAR_WINDOW {
+            use crate::cars::damage::car_flag;
             let hits: Vec<usize> = (0..self.parked_cars.len())
                 .filter(|&index| {
                     let car = &self.parked_cars[index];
                     (car.z - blast.z).abs() <= BLAST_HEIGHT
                         && (car.x - blast.x).abs().max((car.y - blast.y).abs()) <= blast.radius
+                        && !crate::cars::models::is_train_model(car.model)
+                        && !(blast.radius < LARGE_BLAST_RADIUS
+                            && car.flags & (car_flag::ROCKETPROOF | car_flag::FLAMEPROOF) != 0)
                 })
                 .collect();
             for index in hits {
