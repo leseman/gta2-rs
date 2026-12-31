@@ -2971,8 +2971,15 @@ impl MapRenderer {
             if let Some(grenade) = explode_in_hand {
                 if let Some(player) = self.player.as_ref() {
                     let (x, y, z) = (player.x, player.y, player.z);
-                    // The explosion of the engine (`explosion_type::small_18`).
+                    // The explosion of the engine (`explosion_type::small_18`,
+                    // `Weapon.cpp:623`): the grenade held too long goes off
+                    // in the hand, with its blast.  (The molotov goes off in
+                    // the hand in the rebuild only - documented deviation -
+                    // and keeps the fire without a blast.)
                     self.spawn_explosion(x, y, z);
+                    if grenade {
+                        self.spawn_blast(x, y, z, combat::SMALL_BLAST_RADIUS, true);
+                    }
                     if !grenade {
                         // The molotov sets the ped on fire as well.
                         self.spawn_fire(x, y, z);

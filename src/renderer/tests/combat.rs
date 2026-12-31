@@ -2,8 +2,8 @@
 
 use super::common::*;
 use crate::renderer::combat::{
-    bullet_hit_ped, bullet_hits_wall, bullet_ped_damage, Bullet, BulletHit, ITEM_BLAST_RADIUS,
-    SMALL_BLAST_RADIUS,
+    bullet_hit_ped, bullet_hits_wall, bullet_ped_damage, Bullet, BulletHit, Throw,
+    ITEM_BLAST_RADIUS, SMALL_33_BLAST_RADIUS, SMALL_BLAST_RADIUS,
 };
 use crate::renderer::peds::{PedDeath, PedRng, PedSpriteSet, ShoveOutcome, PED_GRAPHIC_CIVILIAN};
 use crate::renderer::player::{PlayerDraw, PlayerFrame, GAME_TICK};
@@ -1849,5 +1849,72 @@ fn a_destroyed_car_blast_knocks_the_player_down() {
         shoved.outcome,
         ShoveOutcome::Down,
         "the player lies down in the radius band"
+    );
+}
+
+/// The grenade explodes with the second small blast
+/// (`explosion_type::small_33`, radius 0.75 - explosive item 40 of the
+/// grenade definition): the ped at 0.6 tiles, outside the rocket's small
+/// radius, dies in it, credited to the thrower.
+#[test]
+fn the_grenade_explosion_kills_the_peds_around_it() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.peds.push(test_ped(129.1, 128.5, 2.0, 0.0));
+
+    renderer.spawn_thrown(
+        &Throw {
+            model: crate::weapons::bullet::GRENADE,
+            speed: 0.0,
+            fuse: 1,
+            grenade: true,
+            from_player: true,
+        },
+        128.5,
+        128.5,
+        2.0,
+        0.0,
+    );
+    renderer.update_thrown(&map);
+
+    assert_eq!(renderer.blasts.len(), 1, "the grenade left a blast");
+    assert_eq!(renderer.blasts[0].radius, SMALL_33_BLAST_RADIUS);
+    assert!(renderer.blasts[0].by_player, "the blast carries the blame");
+
+    renderer.update_blasts();
+    let shoved = renderer.peds[0].shoved.as_ref().expect("the ped is shoved");
+    assert_eq!(shoved.outcome, ShoveOutcome::Fatal, "the ped dies");
+    assert!(shoved.by_player, "the kill credits the thrower");
+}
+
+/// A grenade held too long explodes in the hand with the small blast
+/// (`Weapon.cpp:616-630`: `explosion_type::small_18` at the player,
+/// radius 0.5) - at the player's own feet, fatally.
+#[test]
+fn a_grenade_held_too_long_explodes_in_the_hand() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    {
+        let player = renderer.player_mut().expect("player");
+        player
+            .weapons
+            .set_ammo_rounds(crate::weapons::WeaponType::Grenade, 1);
+        player
+            .weapons
+            .set_current_index(crate::weapons::WeaponType::Grenade.index() as i16);
+        player.attacking = true;
+        player.throw_charge = crate::weapons::THROW_IN_HAND_CHARGE - 1;
+    }
+
+    renderer.tick_world(&map, crate::renderer::player::GAME_TICK, true);
+
+    assert_eq!(renderer.blasts.len(), 1, "the grenade left a blast");
+    assert_eq!(renderer.blasts[0].radius, SMALL_BLAST_RADIUS);
+    let player = renderer.player().expect("player");
+    assert_eq!(
+        player.shoved.clone().expect("the player is shoved").outcome,
+        ShoveOutcome::Fatal,
+        "the blast at his feet kills him"
     );
 }

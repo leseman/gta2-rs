@@ -242,6 +242,10 @@ pub(super) struct Throw {
     pub(super) fuse: i32,
     /// Is it the grenade?  The molotov burns where it lands.
     pub(super) grenade: bool,
+    /// Does the player throw it?  The engine records the thrower as the
+    /// damage owner of the object (`SetPendingDamageOwner`), so the
+    /// blast of the grenade credits him.
+    pub(super) from_player: bool,
 }
 
 /// A thrown object: the molotov or the grenade.
@@ -277,6 +281,9 @@ pub(super) struct ThrownObject {
     pub(super) fuse: i32,
     /// Is it the grenade?  The molotov burns where it lands.
     pub(super) grenade: bool,
+    /// Does the player throw it?  The blast of its explosion credits him
+    /// (`SetPendingDamageOwner`).
+    pub(super) from_player: bool,
     /// The spot the object was thrown from - a throw does not go further
     /// than four blocks (`weapons::MAX_THROW_DISTANCE`).
     pub(super) origin_x: f32,
@@ -381,6 +388,10 @@ pub(super) const BLAST_CAR_WINDOW: i32 = 89;
 /// `kFP16Half`) - the explosion of the rocket, of the grenade and of the
 /// mine (`explosion_type.hpp:22`).
 pub(super) const SMALL_BLAST_RADIUS: f32 = 0.5;
+/// The blast radius of the second small explosion (`GetBlastRadius`:
+/// `kFP16ThreeQuarters`) - the explosion of the thrown grenade
+/// (explosive item 40 → `explosion_type::small_33`).
+pub(super) const SMALL_33_BLAST_RADIUS: f32 = 0.75;
 /// The blast radius of the item explosion (`GetBlastRadius`: `kFP16One`) -
 /// the explosion of a car that is destroyed (`Car::HandleCarExplosion`
 /// with `explosion_type::item_19` when the damage reaches 32000).
@@ -722,6 +733,7 @@ impl MapRenderer {
             frame_max,
             fuse: throw.fuse,
             grenade: throw.grenade,
+            from_player: throw.from_player,
             origin_x: x,
             origin_y: y,
         });
@@ -1292,8 +1304,18 @@ impl MapRenderer {
             let object = self.thrown.remove(*index);
             let z = ground.unwrap_or(object.z);
             if object.grenade {
-                // The grenade explodes (`Object_5C::CreateExplosion_52A3D0`).
+                // The grenade explodes (`Object_5C::CreateExplosion_52A3D0`):
+                // explosive item 40, the second small explosion
+                // (`explosion_type::small_33`, radius 0.75), credited to
+                // the thrower (`SetPendingDamageOwner`).
                 self.spawn_explosion(object.x, object.y, z);
+                self.spawn_blast(
+                    object.x,
+                    object.y,
+                    z,
+                    SMALL_33_BLAST_RADIUS,
+                    object.from_player,
+                );
             } else {
                 // The molotov burns where it lands
                 // (`Explosion::EmitFireTrail_5`).

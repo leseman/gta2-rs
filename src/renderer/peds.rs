@@ -3771,6 +3771,7 @@ pub(super) fn tick_ped_chase_player(
                             0
                         },
                         grenade,
+                        from_player: false,
                     },
                     ped.x,
                     ped.y,

@@ -615,6 +615,7 @@ impl Player {
                 0
             },
             grenade,
+            from_player: true,
         })
     }
 
