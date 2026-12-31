@@ -1,6 +1,7 @@
 //! The tests of the car shops and the car weapons.
 
 use super::common::*;
+use crate::renderer::peds::PED_GRAPHIC_CIVILIAN;
 use crate::renderer::*;
 
 /// A renderer whose player sits in a car on a shop of the given type,
@@ -607,4 +608,132 @@ fn the_car_bomb_blast_is_the_large_one() {
     assert_eq!(renderer.blasts.len(), 1, "the bomb left a blast");
     assert_eq!(renderer.blasts[0].radius, 2.0, "the large blast");
     assert!(renderer.blasts[0].by_player, "the driver is the bomber");
+}
+
+/// A tank gets its cannon, its flags and its gun at the setup
+/// (`PutTankCannonOnRoof`, bulletproof/flameproof/no collision damage,
+/// `add_car_weapon(tank_main_gun, 20)`), and the gun is selected for the
+/// driver.
+#[test]
+fn a_tank_gets_its_cannon_flags_and_gun() {
+    let Some(mut renderer) = shop_renderer(250, 10_000) else {
+        return;
+    };
+    renderer.parked_cars[0].model = crate::cars::models::TANK;
+
+    renderer.service_tank_cannons();
+
+    let car = &renderer.parked_cars[0];
+    assert!(car.turret.is_some(), "the cannon is on the roof");
+    use crate::cars::damage::car_flag;
+    assert_ne!(car.flags & car_flag::BULLETPROOF, 0, "bulletproof");
+    assert_ne!(car.flags & car_flag::FLAMEPROOF, 0, "flameproof");
+    assert_ne!(
+        car.flags & car_flag::NO_COLLISION_DAMAGE,
+        0,
+        "no collision damage"
+    );
+    let slot = crate::weapons::WeaponType::TankMainGun.index() as usize
+        - crate::weapons::WeaponType::CarBomb.index() as usize;
+    assert!(
+        car.car_weapons[slot].is_some_and(|w| w.has_ammo()),
+        "the tank gun is carried with ammo"
+    );
+    assert_eq!(
+        renderer.selected_car_weapon,
+        Some(crate::weapons::WeaponType::TankMainGun),
+        "the gun is selected for the driver"
+    );
+}
+
+/// The turret turns toward the mouse aim five degrees a tick and fires
+/// only once it is on the aim: the shell is a rocket bullet along the
+/// turret angle.
+#[test]
+fn the_turret_turns_toward_the_mouse_and_fires_when_aligned() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(250, 10_000) else {
+        return;
+    };
+    renderer.parked_cars[0].model = crate::cars::models::TANK;
+    renderer.parked_cars[0].rotation = 0.0;
+    renderer.player_aim = Some(90.0);
+    renderer.player_mut().expect("the player").attacking = true;
+
+    // The turret walks round from the heading (0) to the aim (90) at five
+    // degrees a tick; no shell flies before it is aligned.
+    for tick in 1..=17 {
+        renderer.service_car_weapons(&map);
+        assert_eq!(
+            renderer.bullet_count(),
+            0,
+            "no shell on tick {tick} with the turret still turning"
+        );
+    }
+    renderer.service_car_weapons(&map);
+    assert_eq!(renderer.bullet_count(), 1, "the shell flies once aligned");
+    let bullet = &renderer.bullets[0];
+    assert_eq!(bullet.angle, 90.0, "along the turret angle");
+    assert_eq!(
+        bullet.model,
+        crate::weapons::bullet::ROCKET,
+        "a rocket bullet"
+    );
+    assert!(bullet.from_player, "the player's shell");
+    assert_eq!(
+        renderer.tank_turret_angle(0),
+        90.0,
+        "the turret is on the aim"
+    );
+
+    // The reload holds the next shell back.
+    renderer.service_car_weapons(&map);
+    assert_eq!(renderer.bullet_count(), 1, "the reload is running");
+}
+
+/// The shell of the tank gun kills like the rocket launcher: the blast
+/// at the ped it hits throws him fatally, credited to the player.
+#[test]
+fn the_tank_shell_kills_with_its_blast() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(250, 10_000) else {
+        return;
+    };
+    renderer.parked_cars[0].model = crate::cars::models::TANK;
+    renderer.parked_cars[0].rotation = 0.0;
+    renderer.screen_rect = ped_screen();
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+    // A ped three tiles east of the tank (the aim is east, angle 90).
+    renderer.peds.push(test_ped(131.5, 128.5, 2.0, 0.0));
+    renderer.player_aim = Some(90.0);
+    renderer.player_mut().expect("the player").attacking = true;
+
+    // Turn the turret onto the aim and fire.
+    for _ in 0..30 {
+        renderer.service_car_weapons(&map);
+        if renderer.bullet_count() > 0 {
+            break;
+        }
+    }
+    assert_eq!(renderer.bullet_count(), 1, "the shell is away");
+    renderer.player_mut().expect("the player").attacking = false;
+
+    // The shell flies east and hits the ped: the rocket's blast.
+    for _ in 0..30 {
+        if !renderer.blasts.is_empty() {
+            break;
+        }
+        renderer.update_bullets(&map);
+    }
+    assert!(!renderer.blasts.is_empty(), "the shell exploded on the ped");
+    renderer.update_blasts();
+    let shoved = renderer.peds[0].shoved.as_ref().expect("the ped is shoved");
+    assert_eq!(
+        shoved.outcome,
+        crate::renderer::peds::ShoveOutcome::Fatal,
+        "the blast kills the ped"
+    );
+    assert!(shoved.by_player, "the kill credits the player");
 }

@@ -676,12 +676,21 @@ pub(super) struct ParkedCarSprite {
     /// icon of its gang (`CarManager::SpawnCarOnRoadNetwork_444A70`); a
     /// respray takes it off again (`Car::ResprayOrChangePlates` clears it).
     pub(super) gang_icon: Option<AttachedSprite>,
+    /// The cannon on the roof of a tank (`Car::PutTankCannonOnRoof_440B10`:
+    /// the sprite of the object `tank_cannon_148`, attached a little
+    /// forward of the centre and turned by [`Self::turret_offset`]).
+    /// `None` on every other car.
+    pub(super) turret: Option<AttachedSprite>,
+    /// The turn of the turret against the heading of the car, in degrees
+    /// (`AttachedSprite::mOffsetRot`): the world angle of the cannon is
+    /// the rotation of the car plus this offset.
+    pub(super) turret_offset: f32,
     /// The car weapons bought for this car (`WeaponManager::
     /// add_car_weapon_4338E0`): the car bomb, the oil stain, the car
     /// mines and the car machine gun, in that order (their weapon
     /// numbers 15..18).  The weapons belong to the car: another car
     /// does not have them.
-    pub(super) car_weapons: [Option<crate::weapons::Weapon>; 4],
+    pub(super) car_weapons: [Option<crate::weapons::Weapon>; 5],
     /// Whether the car bomb is armed on this car
     /// (`objects::car_bomb_132`, attached to the car by
     /// `Car::FireCarBomb`): the bomb is a **timed** bomb - it counts

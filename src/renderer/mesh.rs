@@ -810,6 +810,43 @@ impl MapRenderer {
                     }
                 }
             }
+            // The cannon on the roof of a tank
+            // (`Car::PutTankCannonOnRoof_440B10`): attached a little
+            // forward of the centre and turned by the turret offset
+            // against the heading of the car.
+            if let Some(turret) = car.turret.as_mut() {
+                let width = turret.sprite.width as usize;
+                let height = turret.sprite.height as usize;
+                if width != 0 && height != 0 {
+                    if turret.texture.is_none() {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [width, height],
+                            &turret.sprite.pixels,
+                        );
+                        turret.texture = Some(ui.ctx().load_texture(
+                            "tank_cannon",
+                            image,
+                            egui::TextureOptions::NEAREST,
+                        ));
+                    }
+                    if let Some(texture) = turret.texture.as_ref().map(|t| t.id()) {
+                        let (sin, cos) = rotation.to_radians().sin_cos();
+                        draw_flat_sprite(
+                            ui,
+                            screen,
+                            &camera,
+                            screen_scale,
+                            texture,
+                            &turret.sprite,
+                            x + sin * 0.125,
+                            y + cos * 0.125,
+                            z,
+                            rotation + car.turret_offset,
+                            1.0,
+                        );
+                    }
+                }
+            }
             // The fire of the damaged car (`Car::SpawnDamageFireEffect_43B870`).
             draw_car_fire(ui, screen, &camera, screen_scale, z, car);
         }

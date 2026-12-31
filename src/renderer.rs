@@ -406,6 +406,11 @@ pub struct MapRenderer {
     /// The mouse position is in window coordinates, so the pointer has to be
     /// moved into this rectangle before it can be unprojected.
     pub(in crate::renderer) screen_rect: egui::Rect,
+    /// The aim of the mouse of the last frame (`PlayerInput::aim`,
+    /// degrees): while the player drives a tank the turret turns toward
+    /// it (`Car::RotateRoofObjectTowardTarget_440C10` with the mouse aim,
+    /// the port's twin-stick aiming).  `None` before the first frame.
+    pub(in crate::renderer) player_aim: Option<f32>,
     /// The pedestrian population (`PedManager`).
     pub(in crate::renderer) peds: Vec<Ped>,
     /// The decoded ped sprite sets, keyed by `(graphic, remap)`.
@@ -1030,6 +1035,7 @@ impl MapRenderer {
             pal_data: pal_data.clone(),
             tick_accum: 0.0,
             screen_rect: egui::Rect::NOTHING,
+            player_aim: None,
             peds: Vec::new(),
             ped_sprites: HashMap::new(),
             ped_spawn_side: 0,
@@ -1775,11 +1781,13 @@ impl MapRenderer {
             trailer_link: None,
             scale: 1.0,
             cargo: None,
-            car_weapons: [None; 4],
+            car_weapons: [None; 5],
             bomb_armed: false,
             bomb_timer: 0,
             on_crane_hook: None,
             gang_icon: None,
+            turret: None,
+            turret_offset: 0.0,
             crash_cooldown: 0,
             // `SCR_CAR_DATA_DEC::mCarIdx` (0x8) - the variable the script
             // names the car by.  The entity snapshot and the car-by-variable
@@ -1922,11 +1930,13 @@ impl MapRenderer {
             trailer_link: None,
             scale: 1.0,
             cargo: None,
-            car_weapons: [None; 4],
+            car_weapons: [None; 5],
             bomb_armed: false,
             bomb_timer: 0,
             on_crane_hook: None,
             gang_icon: None,
+            turret: None,
+            turret_offset: 0.0,
             crash_cooldown: 0,
             var_index: usize::MAX,
             last_speed: 0.0,
@@ -3020,6 +3030,9 @@ impl MapRenderer {
             // player (`Car::HandleShops_443C40`, the car weapons of
             // `Weapon::pull_trigger_5E3670` on a car weapon).
             self.service_shops();
+            // The tanks get their cannon, flags and gun
+            // (`Car::PutTankCannonOnRoof_440B10` at their spawn).
+            self.service_tank_cannons();
             self.service_car_weapons(gmp_map);
             // The armed car bombs count their fuses down on every car
             // of the world, driven or not (`Car::Update` services
@@ -3353,6 +3366,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         pal_data: None,
         tick_accum: 0.0,
         screen_rect: egui::Rect::NOTHING,
+        player_aim: None,
         peds: Vec::new(),
         ped_sprites: HashMap::new(),
         ped_spawn_side: 0,

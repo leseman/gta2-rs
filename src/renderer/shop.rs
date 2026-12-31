@@ -66,6 +66,23 @@ const COST_RESPRAY: u32 = 5000;
 /// The ticks between two machine gun volleys of the car
 /// (`Weapon::car_smg_5E2940`: `mReloadTimer = 2`).
 const CAR_SMG_RELOAD: u8 = 2;
+/// The object model of the cannon on the roof of a tank
+/// (`objects::tank_cannon_148`).
+const TANK_CANNON_MODEL: u16 = 148;
+/// The length of the cannon barrel in tiles (`sTankCannonLength`:
+/// 30/64): the shell leaves the muzzle a barrel length ahead of the
+/// centre of the car, turned by the turret angle.
+const TANK_CANNON_LENGTH: f32 = 30.0 / 64.0;
+/// The offset of the cannon attachment forward of the centre of the car
+/// in tiles (`kTankCannonOffsetY`).
+const TANK_CANNON_OFFSET_Y: f32 = 0.125;
+/// How far the turret turns in one tick, in degrees
+/// (`kTankTurretRotSpeed` = Ang16(0x14) = 5 degrees: the manual speed,
+/// which the mouse aim of the driver uses in the rebuild).
+const TANK_TURRET_ROT_SPEED: f32 = 5.0;
+/// The ticks between two shells of the tank gun
+/// (`Weapon::tank_main_gun`: `mReloadTimer = 50`).
+const TANK_GUN_RELOAD: u8 = 50;
 /// The ticks between two drops of a mine or an oil stain: the reload
 /// times of the weapon definitions, not ported one by one.
 const DROP_RELOAD: u8 = 15;
@@ -279,6 +296,11 @@ impl MapRenderer {
         if self.parked_cars.get(car_index).is_none() {
             return;
         }
+        // The tank gun is the only car weapon of a tank: nothing to cycle.
+        if self.parked_cars[car_index].model == crate::cars::models::TANK {
+            self.selected_car_weapon = Some(WeaponType::TankMainGun);
+            return;
+        }
         let owned: Vec<Option<WeaponType>> = CAR_WEAPON_KINDS
             .iter()
             .map(|&kind| {
@@ -333,6 +355,151 @@ impl MapRenderer {
         usable.then_some((kind, slot))
     }
 
+    /// Give a tank its cannon, flags and gun (`Car::SetupCar` for the
+    /// tank model and `Car::PutTankCannonOnRoof_440B10`): the cannon
+    /// sprite on the roof, bulletproof and flameproof with no collision
+    /// damage, and the tank main gun with its twenty clips.  Runs once
+    /// per tank, lazily on the
+    /// first tick it is seen - a style file without the cannon sprite
+    /// retries next tick.
+    pub(super) fn ensure_tank_cannon(&mut self, index: usize) {
+        if self
+            .parked_cars
+            .get(index)
+            .is_none_or(|car| car.model != crate::cars::models::TANK || car.turret.is_some())
+        {
+            return;
+        }
+        if let Some(sprite) = self
+            .code_object_sprites(TANK_CANNON_MODEL)
+            .into_iter()
+            .next()
+        {
+            self.parked_cars[index].turret = Some(crate::renderer::traffic::AttachedSprite {
+                sprite,
+                texture: None,
+            });
+        }
+        use crate::cars::damage::car_flag;
+        let car = &mut self.parked_cars[index];
+        car.flags |= car_flag::BULLETPROOF | car_flag::FLAMEPROOF | car_flag::NO_COLLISION_DAMAGE;
+        let slot = car_weapon_slot(WeaponType::TankMainGun);
+        if car.car_weapons[slot].is_none() {
+            // `add_car_weapon(tank_main_gun, 20, car)`: twenty clips.
+            let mut weapon = Weapon::new(WeaponType::TankMainGun);
+            weapon.add_ammo_capped(20);
+            car.car_weapons[slot] = Some(weapon);
+        }
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.car_index() == Some(index))
+        {
+            self.selected_car_weapon = Some(WeaponType::TankMainGun);
+        }
+    }
+
+    /// Set up the cannon of every tank in the world that has none yet
+    /// (called once per logic tick from `tick_world`).
+    pub(super) fn service_tank_cannons(&mut self) {
+        let tanks: Vec<usize> = self
+            .parked_cars
+            .iter()
+            .enumerate()
+            .filter(|(_, car)| car.model == crate::cars::models::TANK && car.turret.is_none())
+            .map(|(index, _)| index)
+            .collect();
+        for index in tanks {
+            self.ensure_tank_cannon(index);
+        }
+    }
+
+    /// Turn the turret of a tank toward a world aim angle
+    /// (`Car::RotateRoofObjectTowardTarget_440C10`): at most
+    /// [`TANK_TURRET_ROT_SPEED`] degrees this tick.  True when the turret
+    /// is on the aim (within one step, the offset settles onto it).
+    fn rotate_turret_toward(&mut self, index: usize, aim: f32) -> bool {
+        let car = &mut self.parked_cars[index];
+        let target_offset = super::mesh::angle_difference(aim, car.rotation);
+        let delta = super::mesh::angle_difference(target_offset, car.turret_offset);
+        if delta.abs() <= TANK_TURRET_ROT_SPEED {
+            car.turret_offset = target_offset.rem_euclid(360.0);
+            true
+        } else {
+            car.turret_offset =
+                (car.turret_offset + delta.signum() * TANK_TURRET_ROT_SPEED).rem_euclid(360.0);
+            false
+        }
+    }
+
+    /// The world angle of the cannon of a tank: the heading of the car
+    /// plus the turn of the turret (`mSprite->mRotation` of the attached
+    /// cannon).
+    pub(super) fn tank_turret_angle(&self, index: usize) -> f32 {
+        let car = &self.parked_cars[index];
+        (car.rotation + car.turret_offset).rem_euclid(360.0)
+    }
+
+    /// Service the tank gun of the car of the player: the turret turns
+    /// toward the mouse aim, and while the attack button is held and the
+    /// turret is on the aim the cannon fires its shell
+    /// (`Weapon::tank_main_gun_5E...` - a rocket bullet from the muzzle,
+    /// with the blast of the rocket on its hit).
+    fn service_tank_gun(&mut self, car_index: usize) {
+        self.ensure_tank_cannon(car_index);
+        let Some(aim) = self.player_aim else {
+            return;
+        };
+        let aligned = self.rotate_turret_toward(car_index, aim);
+        let attacking = self.player.as_ref().is_some_and(|p| p.attacking);
+        if !attacking || !aligned {
+            return;
+        }
+        let slot = car_weapon_slot(WeaponType::TankMainGun);
+        let ready = self.parked_cars[car_index].car_weapons[slot]
+            .as_ref()
+            .is_some_and(|weapon| weapon.reload_timer() == 0 && weapon.has_ammo());
+        if !ready {
+            return;
+        }
+        self.fire_tank_gun(car_index, slot);
+    }
+
+    /// Fire the tank gun (`Weapon::tank_main_gun`): a rocket bullet from
+    /// the muzzle of the cannon - the barrel length ahead of the centre
+    /// along the turret angle, a little forward of the centre along the
+    /// heading (`sTankCannonLength`, `kFpOneEighth`) - with the reload
+    /// of 50 ticks and a round of ammo for the shell.
+    fn fire_tank_gun(&mut self, car_index: usize, slot: usize) {
+        let (x, y, z, rotation) = {
+            let car = &self.parked_cars[car_index];
+            (car.x, car.y, car.z, car.rotation)
+        };
+        let turret_angle = self.tank_turret_angle(car_index);
+        let (sin, cos) = turret_angle.to_radians().sin_cos();
+        let (fsin, fcos) = rotation.to_radians().sin_cos();
+        let bx = x + fsin * TANK_CANNON_OFFSET_Y + sin * TANK_CANNON_LENGTH;
+        let by = y + fcos * TANK_CANNON_OFFSET_Y + cos * TANK_CANNON_LENGTH;
+        self.spawn_bullet_owned(
+            &crate::weapons::Shot {
+                model: crate::weapons::bullet::ROCKET,
+                angle: turret_angle,
+                muzzle: 0.0,
+            },
+            bx,
+            by,
+            z,
+            true,
+        );
+        if let Some(weapon) = self.parked_cars[car_index].car_weapons[slot].as_mut() {
+            weapon.decrement_round();
+            weapon.set_reload_timer(TANK_GUN_RELOAD);
+        }
+        self.weapon_sounds
+            .push(WeaponSound::Fire(WeaponType::TankMainGun));
+        self.add_threat(x, y, crate::renderer::threats::bullet_threat_voice(128));
+    }
+
     /// Fire the selected car weapon while the attack button is held
     /// (`Ped::ManageWeapon_46F390` on a car weapon): the machine gun
     /// shoots, the mines and the oil stain drop, the bomb is armed
@@ -354,6 +521,16 @@ impl MapRenderer {
                     weapon.set_reload_timer(timer - 1);
                 }
             }
+        }
+        // The tank gun is not a bought car weapon: it is the car's own
+        // weapon (`add_car_weapon(tank_main_gun, 20)` at the spawn of the
+        // tank), aimed with the mouse like the guns on foot.  Its turret
+        // turns toward the aim every tick, aligned or not, and the shell
+        // goes off only once the turret has come onto the aim
+        // (`RotateRoofObjectTowardTarget_440C10`).
+        if self.parked_cars[car_index].model == crate::cars::models::TANK {
+            self.service_tank_gun(car_index);
+            return;
         }
         let attacking = self.player.as_ref().is_some_and(|p| p.attacking);
         if !attacking {

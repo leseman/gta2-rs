@@ -496,6 +496,9 @@ impl MapRenderer {
         // (`service_car_weapons` reads `attacking` every tick) and the
         // punch animation never starts under the driver.
         if in_car {
+            // The mouse aim is kept for the turret of a tank
+            // (`service_car_weapons` turns it toward the aim).
+            self.player_aim = input.aim;
             self.tick_world(gmp_map, dt, false);
             return;
         }
