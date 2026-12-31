@@ -14,6 +14,7 @@ use super::peds::is_runner;
 use super::peds::KillCause;
 use super::peds::Ped;
 use super::peds::PedDeath;
+use super::peds::{ShoveOutcome, Shoved};
 use super::peds::{FLAME_STREAM_FRAMES, FLAME_STREAM_LIFE};
 use super::*;
 
@@ -345,6 +346,66 @@ pub(super) struct Explosion {
     pub(super) sprites: Vec<StySprite>,
     /// The uploaded textures.
     pub(super) textures: Vec<Option<egui::TextureHandle>>,
+}
+
+/// The timer the engine's explosion starts at (`explosion_timer::start_100`
+/// for the small, the item and the large explosion).
+pub(super) const BLAST_TIMER_START: i32 = 100;
+/// The blast hurts while the timer is above it
+/// (`explosion_timer::damage_phase_50`, `Explosion.cpp:828-831`).
+pub(super) const BLAST_DAMAGE_PHASE: i32 = 50;
+/// The ring of the blast only knocks a ped down while the timer is under
+/// it (`Explosion.cpp:480-486`).
+pub(super) const BLAST_RING_TIMER: i32 = 70;
+/// The height window of the blast, in tiles (`GetBlastHeight`:
+/// `kFpPoint2`).
+pub(super) const BLAST_HEIGHT: f32 = 0.2;
+/// The horizontal speed of the ped the blast pushes, in tiles per tick
+/// (`impact_x`: `kFpPoint09` for the inner two rings, `kFpPoint1 +
+/// kFpPoint05` for the outer one).
+pub(super) const BLAST_HORIZONTAL: f32 = 0.09;
+pub(super) const BLAST_RING_HORIZONTAL: f32 = 0.15;
+/// The vertical speed the blast launches the ped with, in tiles per tick
+/// (`impact_z`: `kFpPoint3` inside half the radius, `kFpPoint1` out to the
+/// radius, none on the ring).
+pub(super) const BLAST_INNER_FORCE: f32 = 0.3;
+pub(super) const BLAST_MID_FORCE: f32 = 0.1;
+/// The damage the blast does to a car in its radius
+/// (`Explosion.cpp:534`: `AccumulateDamage(32000)`).
+pub(super) const BLAST_CAR_DAMAGE: i32 = 32000;
+/// The first tick of the car damage window: the engine applies the car
+/// damage while the timer is in (80, 90) and in (50, 60)
+/// (`Explosion.cpp:510`); counting down from 100 the first of them is 89.
+pub(super) const BLAST_CAR_WINDOW: i32 = 89;
+/// The blast radius of the small explosion (`GetBlastRadius`:
+/// `kFP16Half`) - the explosion of the rocket, of the grenade and of the
+/// mine (`explosion_type.hpp:22`).
+pub(super) const SMALL_BLAST_RADIUS: f32 = 0.5;
+
+/// The blast damage of an explosion (`Explosion::ApplyBlastDamage`,
+/// `Explosion.cpp:418-569`).
+///
+/// The engine's explosion carries a timer that counts 100 down to 0; while
+/// it is above 50 the blast hurts everything around it: the peds of the
+/// collection box (twice the radius wide, `kFP16Two`) within the height
+/// window of a fifth of a tile are launched - fatally inside the radius,
+/// recoverably on the ring - and the cars of the radius take 32000.  The
+/// fireball picture ([`Explosion`]) lives its own short life; the blast is
+/// kept apart from it so the two do not hold each other up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Blast {
+    /// The position in tiles.
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) z: f32,
+    /// The engine's `mTimer`: it counts down from [`BLAST_TIMER_START`].
+    pub(super) timer: i32,
+    /// The blast radius in tiles (`GetBlastRadius`).
+    pub(super) radius: f32,
+    /// The player fired the weapon that made the blast: the ped that dies
+    /// in it credits the player (the gang respect and the kill score go
+    /// through the shove of the blast).
+    pub(super) by_player: bool,
 }
 
 /// One segment of an electric arc (`ParticleManager::
@@ -1269,6 +1330,161 @@ impl MapRenderer {
         self.explosions.retain(|explosion| explosion.life > 0);
     }
 
+    /// A blast of an explosion: the engine's timer counts down from
+    /// [`BLAST_TIMER_START`] and the blast hurts while it is above
+    /// [`BLAST_DAMAGE_PHASE`].  The fireball picture is spawned beside it
+    /// (`spawn_explosion`); the blast is the damage side of it.
+    pub(super) fn spawn_blast(&mut self, x: f32, y: f32, z: f32, radius: f32, by_player: bool) {
+        self.blasts.push(Blast {
+            x,
+            y,
+            z,
+            timer: BLAST_TIMER_START,
+            radius,
+            by_player,
+        });
+    }
+
+    /// Advance the blasts and apply the damage of the ones still in the
+    /// damage phase (`Explosion::UpdateExplosion_18_19_20_32_33` →
+    /// `ApplyBlastDamage`, `Explosion.cpp:722-847`).
+    pub(super) fn update_blasts(&mut self) {
+        for blast in &mut self.blasts {
+            blast.timer -= 1;
+        }
+        // The blasts are Copy: the sweep mutates the peds, the cars and
+        // the player, so it runs over a snapshot.
+        let blasts = self.blasts.clone();
+        for blast in &blasts {
+            if blast.timer > BLAST_DAMAGE_PHASE {
+                self.apply_blast_damage(blast);
+            }
+        }
+        self.blasts.retain(|blast| blast.timer > BLAST_DAMAGE_PHASE);
+    }
+
+    /// One tick of the blast damage (`Explosion::ApplyBlastDamage`).
+    ///
+    /// The collection box of the engine is twice the radius wide and a
+    /// fifth of a tile high (`kFP16Two`, `GetBlastHeight`); within it the
+    /// peds are launched away from the blast - inside half the radius
+    /// fatally and high (`kFpPoint3`, type 2), out to the radius fatally
+    /// and lower (`kFpPoint1`, type 1: a ped dies, the player only lies
+    /// down), and on the ring while the timer is under 70 recoverably
+    /// (`kFpPoint1 + kFpPoint05`, type 0).  A ped the blast collects is
+    /// headed with the cause of the blast first (`mKillerId`,
+    /// `mDeathCause`), the way the engine does before the distance
+    /// decides.  The cars of the radius take the 32000 of the engine on
+    /// the first tick of the damage window - the engine applies it twice
+    /// (the windows (50, 60) and (80, 90)) but a car that takes 32000 is
+    /// destroyed by the first, so one application is the whole of it.
+    fn apply_blast_damage(&mut self, blast: &Blast) {
+        let box_radius = 2.0 * blast.radius;
+        for ped in &mut self.peds {
+            // The engine skips the dead peds and the ones already down
+            // (`immobilized_8`), so a blast hits a ped once.
+            if ped.health == 0
+                || ped.dead_timer != 0
+                || ped.shoved.is_some()
+                || ped.knockdown.is_some()
+                || ped.falling.is_some()
+            {
+                continue;
+            }
+            let dx = ped.x - blast.x;
+            let dy = ped.y - blast.y;
+            if (ped.z - blast.z).abs() > BLAST_HEIGHT {
+                continue;
+            }
+            // `Fix16::MaxAbsDistance`: the Chebyshev distance.
+            let distance = dx.abs().max(dy.abs());
+            if distance > box_radius {
+                continue;
+            }
+            ped.set_blame(KillCause::Weapon);
+            let knock = if distance < 0.5 * blast.radius {
+                Some((BLAST_HORIZONTAL, BLAST_INNER_FORCE, ShoveOutcome::Fatal))
+            } else if distance <= blast.radius {
+                Some((BLAST_HORIZONTAL, BLAST_MID_FORCE, ShoveOutcome::Fatal))
+            } else if blast.timer < BLAST_RING_TIMER {
+                Some((BLAST_RING_HORIZONTAL, 0.0, ShoveOutcome::Recover))
+            } else {
+                None
+            };
+            let Some((horizontal, vertical, outcome)) = knock else {
+                continue;
+            };
+            let (dir_x, dir_y) = if distance > 1e-4 {
+                (dx / distance, dy / distance)
+            } else {
+                (0.0, 0.0)
+            };
+            ped.shoved = Some(Shoved::new(
+                horizontal * dir_x,
+                horizontal * dir_y,
+                vertical,
+                outcome,
+                blast.by_player,
+            ));
+        }
+        // The player (`char.cpp:6819-6911`): the invulnerable get the
+        // recoverable knockdown, inside half the radius the fatal one, out
+        // to the radius the lying down (`knocked_down_25`).
+        if let Some(player) = self.player.as_mut() {
+            if !player.is_dead()
+                && player.shoved.is_none()
+                && !player.is_down()
+                && player.car_index().is_none()
+            {
+                let dx = player.x - blast.x;
+                let dy = player.y - blast.y;
+                if (player.z - blast.z).abs() <= BLAST_HEIGHT {
+                    let distance = dx.abs().max(dy.abs());
+                    if distance <= box_radius {
+                        let knock = if player.is_invulnerable() {
+                            Some((BLAST_RING_HORIZONTAL, 0.0, ShoveOutcome::Recover))
+                        } else if distance < 0.5 * blast.radius {
+                            Some((BLAST_HORIZONTAL, BLAST_INNER_FORCE, ShoveOutcome::Fatal))
+                        } else if distance <= blast.radius {
+                            Some((BLAST_HORIZONTAL, BLAST_MID_FORCE, ShoveOutcome::Down))
+                        } else if blast.timer < BLAST_RING_TIMER {
+                            Some((BLAST_RING_HORIZONTAL, 0.0, ShoveOutcome::Recover))
+                        } else {
+                            None
+                        };
+                        if let Some((horizontal, vertical, outcome)) = knock {
+                            let (dir_x, dir_y) = if distance > 1e-4 {
+                                (dx / distance, dy / distance)
+                            } else {
+                                (0.0, 0.0)
+                            };
+                            player.shove_by_car(Shoved::new(
+                                horizontal * dir_x,
+                                horizontal * dir_y,
+                                vertical,
+                                outcome,
+                                blast.by_player,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        // The cars of the radius (`Explosion.cpp:510-548`).
+        if blast.timer == BLAST_CAR_WINDOW {
+            let hits: Vec<usize> = (0..self.parked_cars.len())
+                .filter(|&index| {
+                    let car = &self.parked_cars[index];
+                    (car.z - blast.z).abs() <= BLAST_HEIGHT
+                        && (car.x - blast.x).abs().max((car.y - blast.y).abs()) <= blast.radius
+                })
+                .collect();
+            for index in hits {
+                self.damage_car_hit(index, BLAST_CAR_DAMAGE, Some((blast.x, blast.y)));
+            }
+        }
+    }
+
     /// Move the bullets and remove the ones that hit a wall or a ped.
     ///
     /// The engine's bullets are physics objects: they move with the speed
@@ -1289,8 +1505,11 @@ impl MapRenderer {
     /// `MapRenderer::damage_car`).
     pub(super) fn update_bullets(&mut self, gmp_map: &GmpMap) {
         let mut dead = Vec::new();
-        // The places where the rockets hit something.
-        let mut impacts = Vec::new();
+        // The places where the rockets hit something, with the blame of
+        // the shot: a rocket that hits a ped or the player explodes at the
+        // place of the char (`Char::HandlePedObjectHit`, `char.cpp:6576-6588`),
+        // the others at the impact.
+        let mut impacts: Vec<((f32, f32, f32), bool)> = Vec::new();
         // The cars that are hit and the damage they take.
         let mut car_hits: Vec<(usize, i32, (f32, f32))> = Vec::new();
         // The stopped cars the player shot at, whose drivers get scared
@@ -1410,7 +1629,8 @@ impl MapRenderer {
                     }
                     dead.push(index);
                     if bullet.model == crate::weapons::bullet::ROCKET {
-                        impacts.push((bullet.x, bullet.y, bullet.z));
+                        let ped = &self.peds[ped_index];
+                        impacts.push(((ped.x, ped.y, ped.z), bullet.from_player));
                     }
                 }
                 Some(BulletHit::Player) => {
@@ -1428,7 +1648,12 @@ impl MapRenderer {
                     }
                     dead.push(index);
                     if bullet.model == crate::weapons::bullet::ROCKET {
-                        impacts.push((bullet.x, bullet.y, bullet.z));
+                        let pos = self
+                            .player
+                            .as_ref()
+                            .map(|player| (player.x, player.y, player.z))
+                            .unwrap_or((bullet.x, bullet.y, bullet.z));
+                        impacts.push((pos, bullet.from_player));
                     }
                 }
                 Some(BulletHit::Car(car_index)) => {
@@ -1446,14 +1671,14 @@ impl MapRenderer {
                     }
                     dead.push(index);
                     if bullet.model == crate::weapons::bullet::ROCKET {
-                        impacts.push((bullet.x, bullet.y, bullet.z));
+                        impacts.push(((bullet.x, bullet.y, bullet.z), bullet.from_player));
                     }
                 }
                 None => {
                     if hit_wall || hit_object {
                         dead.push(index);
                         if bullet.model == crate::weapons::bullet::ROCKET {
-                            impacts.push((bullet.x, bullet.y, bullet.z));
+                            impacts.push(((bullet.x, bullet.y, bullet.z), bullet.from_player));
                         }
                     }
                 }
@@ -1501,9 +1726,12 @@ impl MapRenderer {
         }
         // The rocket explodes where it hits (`Object::HandleImpactNoSprite_528BA0`:
         // the rocket and the molotov create an explosion, the explosion of
-        // the rocket is the small one - `explosion_type::small_18`).
-        for (x, y, z) in impacts {
+        // the rocket is the small one - `explosion_type::small_18`).  The
+        // blast of it hurts the peds and the cars around the impact
+        // (`Explosion::ApplyBlastDamage`).
+        for ((x, y, z), by_player) in impacts {
             self.spawn_explosion(x, y, z);
+            self.spawn_blast(x, y, z, SMALL_BLAST_RADIUS, by_player);
         }
         for index in dead.iter().rev() {
             self.bullets.remove(*index);

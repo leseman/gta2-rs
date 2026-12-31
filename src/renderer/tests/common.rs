@@ -600,6 +600,7 @@ pub(super) fn bare_renderer() -> MapRenderer {
         thrown: Vec::new(),
         dropped: Vec::new(),
         explosions: Vec::new(),
+        blasts: Vec::new(),
         electro_arcs: Vec::new(),
         flame_stream: Vec::new(),
         ped_fire_sprites: Vec::new(),

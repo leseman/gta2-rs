@@ -371,6 +371,10 @@ pub struct MapRenderer {
     pub(in crate::renderer) dropped: Vec<crate::renderer::combat::DroppedObject>,
     /// The explosions.
     pub(in crate::renderer) explosions: Vec<Explosion>,
+    /// The blasts of the explosions: the engine's damage side of them
+    /// (`Explosion::ApplyBlastDamage`), kept apart from the fireball
+    /// pictures so the two do not hold each other up.
+    pub(in crate::renderer) blasts: Vec<crate::renderer::combat::Blast>,
     /// The segments of the electric arcs of this tick
     /// (`DrawElectricArc_4CCBD0`).
     pub(in crate::renderer) electro_arcs: Vec<crate::renderer::combat::ArcSegment>,
@@ -1017,6 +1021,7 @@ impl MapRenderer {
             thrown: Vec::new(),
             dropped: Vec::new(),
             explosions: Vec::new(),
+            blasts: Vec::new(),
             electro_arcs: Vec::new(),
             flame_stream: Vec::new(),
             ped_fire_sprites: Vec::new(),
@@ -2978,6 +2983,9 @@ impl MapRenderer {
 
             self.update_thrown(gmp_map);
             self.update_explosions();
+            // The blast damage of the explosions
+            // (`Explosion::ApplyBlastDamage`).
+            self.update_blasts();
             self.update_car_fires();
             // The pickups of the level script cycle through their frames
             // (`Object::UpdateAnimation_5257D0`).
@@ -3329,6 +3337,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         thrown: Vec::new(),
         dropped: Vec::new(),
         explosions: Vec::new(),
+        blasts: Vec::new(),
         electro_arcs: Vec::new(),
         flame_stream: Vec::new(),
         ped_fire_sprites: Vec::new(),

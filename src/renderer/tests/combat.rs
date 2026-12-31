@@ -2,9 +2,9 @@
 
 use super::common::*;
 use crate::renderer::combat::{
-    bullet_hit_ped, bullet_hits_wall, bullet_ped_damage, Bullet, BulletHit,
+    bullet_hit_ped, bullet_hits_wall, bullet_ped_damage, Bullet, BulletHit, SMALL_BLAST_RADIUS,
 };
-use crate::renderer::peds::{PedDeath, PedRng, PedSpriteSet, PED_GRAPHIC_CIVILIAN};
+use crate::renderer::peds::{PedDeath, PedRng, PedSpriteSet, ShoveOutcome, PED_GRAPHIC_CIVILIAN};
 use crate::renderer::player::{PlayerDraw, PlayerFrame, GAME_TICK};
 use crate::renderer::powerups::{PowerUp, POWERUP_DURATION};
 use crate::renderer::*;
@@ -1546,4 +1546,168 @@ fn a_flamethrower_shot_is_invisible() {
     // (`flamethrower_bullet_195`).
     assert_eq!(bullet.lifetime, 1, "the shot dies after a tick");
     assert!(bullet.speed > 0.0);
+}
+
+/// The rocket kills the ped it hits: the direct-hit damage (25) alone
+/// does not kill the 100-health ped - the engine's kill is the blast
+/// (`Explosion::ApplyBlastDamage`), which throws the ped into the lethal
+/// fall.  The blast is spawned at the place of the ped, not at the
+/// pre-move position of the bullet (`char.cpp:6576-6588`).
+#[test]
+fn the_rocket_kills_the_ped_it_hits() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 126.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    renderer
+        .ped_sprites
+        .insert((PED_GRAPHIC_CIVILIAN, 27), test_ped_sprite_set(16, 18));
+
+    let mut bullet = test_ped_bullet(128.5, 128.2, 2.0, 0.0, crate::weapons::bullet::ROCKET);
+    bullet.speed = 0.2;
+    bullet.from_player = true;
+    renderer.bullets.push(bullet);
+    renderer.update_bullets(&map);
+
+    assert_eq!(renderer.peds[0].health, 75, "the direct hit does 25");
+    assert_eq!(renderer.blasts.len(), 1, "the rocket left a blast");
+    let blast = renderer.blasts[0];
+    assert!(blast.by_player, "the blast carries the blame");
+    assert_eq!(
+        (blast.x, blast.y, blast.z),
+        (128.5, 128.5, 2.0),
+        "the blast is at the place of the ped"
+    );
+
+    // The next blast tick throws the ped into the lethal fall.
+    renderer.update_blasts();
+    let shoved = renderer.peds[0].shoved.expect("the ped is shoved");
+    assert_eq!(shoved.outcome, ShoveOutcome::Fatal, "the blast kills");
+    assert!(shoved.by_player, "the kill credits the player");
+}
+
+/// The blast kills several peds at once: the cluster within the radius
+/// all die in the fatal fall, the ring is only knocked down (and only
+/// once the timer is under 70), and beyond the collection box (twice the
+/// radius) nothing happens.
+#[test]
+fn the_blast_kills_the_cluster_around_it() {
+    let mut renderer = test_renderer();
+    // Around (128.5, 128.5): two inside the fatal half (0.25), one
+    // between the halves and the radius (0.4), one on the ring (0.8) and
+    // one beyond the box (1.5).
+    renderer.peds.push(test_ped(128.5, 128.6, 2.0, 0.0));
+    renderer.peds.push(test_ped(128.6, 128.5, 2.0, 0.0));
+    renderer.peds.push(test_ped(128.5, 128.9, 2.0, 0.0));
+    renderer.peds.push(test_ped(129.3, 128.5, 2.0, 0.0));
+    renderer.peds.push(test_ped(130.0, 128.5, 2.0, 0.0));
+    renderer.spawn_blast(128.5, 128.5, 2.0, SMALL_BLAST_RADIUS, true);
+
+    // The first tick: the inner peds die, the ring is not yet knocked
+    // down (the timer is over 70).
+    renderer.update_blasts();
+    for index in 0..3 {
+        let shoved = renderer.peds[index]
+            .shoved
+            .as_ref()
+            .unwrap_or_else(|| panic!("ped {index} is shoved"));
+        assert_eq!(shoved.outcome, ShoveOutcome::Fatal, "ped {index} dies");
+    }
+    assert!(
+        renderer.peds[3].shoved.is_none(),
+        "the ring ped waits for the timer"
+    );
+    assert!(
+        renderer.peds[4].shoved.is_none(),
+        "the far ped is untouched"
+    );
+
+    // The timer counts down; under 70 the ring is pushed aside,
+    // recoverably.
+    for _ in 0..30 {
+        renderer.update_blasts();
+    }
+    assert_eq!(
+        renderer.peds[3].shoved.as_ref().expect("the ring").outcome,
+        ShoveOutcome::Recover
+    );
+    assert!(
+        renderer.peds[4].shoved.is_none(),
+        "the far ped is untouched"
+    );
+}
+
+/// The blast and the player (`char.cpp:6819-6911`): out to the radius he
+/// lies down (`knocked_down_25`, recoverable); inside half the radius the
+/// knockdown is fatal.
+#[test]
+fn the_blast_knocks_the_player_down() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    // A blast a fifth of a tile away: the radius band (0.25..0.5).
+    renderer.spawn_blast(128.5, 128.9, 2.0, SMALL_BLAST_RADIUS, true);
+    renderer.update_blasts();
+    let shoved = renderer
+        .player()
+        .expect("player")
+        .shoved
+        .clone()
+        .expect("the shove");
+    assert_eq!(shoved.outcome, ShoveOutcome::Down, "the player lies down");
+
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    // A blast right next to him: inside half the radius, fatal.
+    renderer.spawn_blast(128.5, 128.65, 2.0, SMALL_BLAST_RADIUS, true);
+    renderer.update_blasts();
+    let shoved = renderer
+        .player()
+        .expect("player")
+        .shoved
+        .clone()
+        .expect("the shove");
+    assert_eq!(shoved.outcome, ShoveOutcome::Fatal, "the blast kills");
+}
+
+/// The blast hurts the car in its radius: the 32000 of the engine on the
+/// first tick of the damage window destroy it.
+#[test]
+fn the_blast_destroys_the_car_in_its_radius() {
+    let mut renderer = test_renderer();
+    renderer.parked_cars.push(test_car(128.5, 128.5, 0.25, 0.5));
+    renderer.spawn_blast(128.5, 128.5, 2.0, SMALL_BLAST_RADIUS, false);
+    // The window opens at the timer 89 (the engine's (80, 90)).
+    for _ in 0..11 {
+        renderer.update_blasts();
+    }
+    assert!(
+        renderer.parked_cars[0].damage.is_destroyed(),
+        "the car is destroyed by the blast"
+    );
+
+    // A car beyond the radius is unhurt.
+    let mut renderer = test_renderer();
+    renderer.parked_cars.push(test_car(130.5, 128.5, 0.25, 0.5));
+    renderer.spawn_blast(128.5, 128.5, 2.0, SMALL_BLAST_RADIUS, false);
+    for _ in 0..11 {
+        renderer.update_blasts();
+    }
+    assert!(
+        !renderer.parked_cars[0].damage.is_destroyed(),
+        "the far car is unhurt"
+    );
+}
+
+/// The blast ends when its timer leaves the damage phase: it stops
+/// hurting and is dropped.
+#[test]
+fn the_blast_expires() {
+    let mut renderer = test_renderer();
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+    renderer.spawn_blast(128.5, 128.5, 2.0, SMALL_BLAST_RADIUS, true);
+    for _ in 0..60 {
+        renderer.update_blasts();
+    }
+    assert!(renderer.blasts.is_empty(), "the blast is over");
 }
