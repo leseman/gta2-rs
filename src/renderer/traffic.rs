@@ -685,12 +685,13 @@ pub(super) struct ParkedCarSprite {
     /// (`AttachedSprite::mOffsetRot`): the world angle of the cannon is
     /// the rotation of the car plus this offset.
     pub(super) turret_offset: f32,
-    /// The car weapons bought for this car (`WeaponManager::
-    /// add_car_weapon_4338E0`): the car bomb, the oil stain, the car
-    /// mines and the car machine gun, in that order (their weapon
-    /// numbers 15..18).  The weapons belong to the car: another car
-    /// does not have them.
-    pub(super) car_weapons: [Option<crate::weapons::Weapon>; 5],
+    /// The weapons of this car (`WeaponManager::add_car_weapon_4338E0`):
+    /// the bought bomb, oil stain, mines and machine gun (15..18) and the
+    /// roof weapons the car is spawned with - the tank gun (19), the
+    /// fire truck gun (20) and the army gun jeep gun (22) - in slot order
+    /// by weapon number less 15.  The weapons belong to the car: another
+    /// car does not have them.
+    pub(super) car_weapons: [Option<crate::weapons::Weapon>; 8],
     /// Whether the car bomb is armed on this car
     /// (`objects::car_bomb_132`, attached to the car by
     /// `Car::FireCarBomb`): the bomb is a **timed** bomb - it counts

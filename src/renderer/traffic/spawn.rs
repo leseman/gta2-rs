@@ -940,7 +940,7 @@ impl MapRenderer {
             trailer_link: None,
             scale: 1.0,
             cargo: None,
-            car_weapons: [None; 5],
+            car_weapons: [None; 8],
             bomb_armed: false,
             bomb_timer: 0,
             on_crane_hook: None,

@@ -621,7 +621,7 @@ fn a_tank_gets_its_cannon_flags_and_gun() {
     };
     renderer.parked_cars[0].model = crate::cars::models::TANK;
 
-    renderer.service_tank_cannons();
+    renderer.service_roof_weapons();
 
     let car = &renderer.parked_cars[0];
     assert!(car.turret.is_some(), "the cannon is on the roof");
@@ -736,4 +736,108 @@ fn the_tank_shell_kills_with_its_blast() {
         "the blast kills the ped"
     );
     assert!(shoved.by_player, "the kill credits the player");
+}
+
+/// The gun jeep gets its machine gun on the roof and fires machine gun
+/// bullets along the turret angle (`Weapon::army_gun_jeep`).
+#[test]
+fn the_gun_jeep_fires_its_machine_gun() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(250, 10_000) else {
+        return;
+    };
+    renderer.parked_cars[0].model = crate::cars::models::GUNJEEP;
+    renderer.parked_cars[0].rotation = 0.0;
+    renderer.player_aim = Some(90.0);
+    renderer.player_mut().expect("the player").attacking = true;
+
+    for _ in 0..30 {
+        renderer.service_car_weapons(&map);
+        if !renderer.bullets.is_empty() {
+            break;
+        }
+    }
+    assert!(!renderer.bullets.is_empty(), "the jeep gun fired");
+    let bullet = &renderer.bullets[0];
+    assert_eq!(bullet.model, crate::weapons::bullet::MACHINE_GUN);
+    assert_eq!(bullet.angle, 90.0, "along the turret angle");
+    assert!(bullet.from_player);
+    assert_eq!(
+        renderer.selected_car_weapon,
+        Some(crate::weapons::WeaponType::ArmyGunJeep)
+    );
+}
+
+/// The water cannon of the fire truck sprays along the turret angle and
+/// puts the fire out of the peds and cars it covers.
+#[test]
+fn the_fire_truck_sprays_water_over_fires() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(250, 10_000) else {
+        return;
+    };
+    renderer.parked_cars[0].model = crate::cars::models::FIRETRUK;
+    renderer.parked_cars[0].rotation = 0.0;
+    renderer.parked_cars[0].x = 126.5;
+    renderer.parked_cars[0].y = 128.5;
+    // A burning car east of the truck and a burning ped beside it.
+    renderer.parked_cars.push(test_car(131.5, 128.5, 0.25, 0.5));
+    renderer.damage_car(1, crate::cars::damage::FIRE_DAMAGE as i32);
+    assert!(renderer.parked_cars[1].fire.is_some(), "the car burns");
+    let mut ped = test_ped(129.5, 128.5, 2.0, 0.0);
+    ped.on_fire = true;
+    renderer.peds.push(ped);
+
+    renderer.player_aim = Some(90.0);
+    renderer.player_mut().expect("the player").attacking = true;
+    for _ in 0..40 {
+        renderer.service_car_weapons(&map);
+        if !renderer.peds[0].on_fire {
+            break;
+        }
+    }
+    assert!(!renderer.peds[0].on_fire, "the water put the ped out");
+    assert!(
+        renderer.parked_cars[1].fire.is_none(),
+        "the water put the car out"
+    );
+    assert!(!renderer.flame_stream.is_empty(), "the spray is drawn");
+}
+
+/// A tank that is not the player's aims its turret at the player and
+/// fires its shell at him (`Ped::FireAtPlayer`).
+#[test]
+fn an_ai_tank_fires_at_the_player() {
+    let map = walkable_flat_map();
+    let Some(mut renderer) = shop_renderer(250, 10_000) else {
+        return;
+    };
+    // The player's car drives off east; a crewed tank stands west of it.
+    move_car(&mut renderer, 135.5, 128.5);
+    let mut tank = test_car(128.5, 128.5, 0.25, 0.5);
+    tank.model = crate::cars::models::TANK;
+    tank.driver = Some(crate::renderer::traffic::DriverPed::dummy_driver());
+    renderer.parked_cars.push(tank);
+
+    for _ in 0..150 {
+        renderer.service_ai_roof_guns(&map);
+        if renderer.bullets.iter().any(|b| !b.from_player) {
+            break;
+        }
+    }
+    let shell = renderer
+        .bullets
+        .iter()
+        .find(|b| !b.from_player)
+        .expect("the AI tank fired");
+    assert_eq!(
+        shell.model,
+        crate::weapons::bullet::ROCKET,
+        "a rocket shell"
+    );
+    assert!(
+        (shell.angle - 90.0).abs() < 1.0,
+        "along the turret, onto the player: {}",
+        shell.angle
+    );
 }

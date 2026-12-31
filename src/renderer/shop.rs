@@ -83,6 +83,39 @@ const TANK_TURRET_ROT_SPEED: f32 = 5.0;
 /// The ticks between two shells of the tank gun
 /// (`Weapon::tank_main_gun`: `mReloadTimer = 50`).
 const TANK_GUN_RELOAD: u8 = 50;
+/// The object model of the machine gun on the roof of the army jeep
+/// (`objects::` 248, `Car::PutMachineGunOnRoof_440B60`).
+const JEEP_GUN_MODEL: u16 = 248;
+/// The ticks between two bursts of the jeep gun
+/// (`Weapon::army_gun_jeep`: `mReloadTimer = 2`).
+const JEEP_GUN_RELOAD: u8 = 2;
+/// The object model of the water cannon on the roof of the fire truck
+/// (`objects::water_cannon_114`, `Car::PutWaterCannonOnRoof_440B10`).
+const WATER_CANNON_MODEL: u16 = 114;
+/// How far the spray of the fire truck reaches, in tiles: the water
+/// particle of the engine flies a tenth of a tile a tick for a counter
+/// of 100; the stream is drawn and bites over five tiles here.
+const WATER_SPRAY_RANGE: f32 = 5.0;
+/// How far the turret of an AI car turns in one tick, in degrees
+/// (`kRoofTurretAutoRotSpeed` = Ang16(4) = 1 degree: `FireAtPlayer`
+/// aims at the player at this speed).
+const AI_TURRET_ROT_SPEED: f32 = 1.0;
+/// How near an AI turret engages the player, in tiles.
+const AI_TURRET_RANGE: f32 = 14.0;
+
+/// The roof weapon a car model is spawned with (`Car::SetupCar`):
+/// the sprite model of its roof gun, the weapon kind and its clips -
+/// the tank cannon and main gun, the jeep machine gun and the fire
+/// truck water cannon.  `None` for every other car.
+fn roof_weapon_of(model: u16) -> Option<(u16, WeaponType, u8)> {
+    use crate::cars::models::{FIRETRUK, GUNJEEP, TANK};
+    match model {
+        TANK => Some((TANK_CANNON_MODEL, WeaponType::TankMainGun, 20)),
+        GUNJEEP => Some((JEEP_GUN_MODEL, WeaponType::ArmyGunJeep, 20)),
+        FIRETRUK => Some((WATER_CANNON_MODEL, WeaponType::FireTruckGun, 50)),
+        _ => None,
+    }
+}
 /// The ticks between two drops of a mine or an oil stain: the reload
 /// times of the weapon definitions, not ported one by one.
 const DROP_RELOAD: u8 = 15;
@@ -296,9 +329,9 @@ impl MapRenderer {
         if self.parked_cars.get(car_index).is_none() {
             return;
         }
-        // The tank gun is the only car weapon of a tank: nothing to cycle.
-        if self.parked_cars[car_index].model == crate::cars::models::TANK {
-            self.selected_car_weapon = Some(WeaponType::TankMainGun);
+        // The roof gun is the only car weapon of its car: nothing to cycle.
+        if let Some((_, kind, _)) = roof_weapon_of(self.parked_cars[car_index].model) {
+            self.selected_car_weapon = Some(kind);
             return;
         }
         let owned: Vec<Option<WeaponType>> = CAR_WEAPON_KINDS
@@ -355,39 +388,42 @@ impl MapRenderer {
         usable.then_some((kind, slot))
     }
 
-    /// Give a tank its cannon, flags and gun (`Car::SetupCar` for the
-    /// tank model and `Car::PutTankCannonOnRoof_440B10`): the cannon
-    /// sprite on the roof, bulletproof and flameproof with no collision
-    /// damage, and the tank main gun with its twenty clips.  Runs once
-    /// per tank, lazily on the
-    /// first tick it is seen - a style file without the cannon sprite
+    /// Give a car its roof weapon, flags and gun (the setup of
+    /// `Car::SetupCar` for the tank, the gun jeep and the fire truck:
+    /// `PutTankCannonOnRoof_440B10`, `PutMachineGunOnRoof_440B60`,
+    /// `PutWaterCannonOnRoof_440B10`): the gun sprite on the roof, the
+    /// tank also bulletproof and flameproof with no collision damage
+    /// (`SetBulletproof`/`SetFlameproof`/`SetNoCollisionDamage`), and
+    /// the weapon with its clips.  Runs once per car, lazily on the
+    /// first tick it is seen - a style file without the gun sprite
     /// retries next tick.
-    pub(super) fn ensure_tank_cannon(&mut self, index: usize) {
-        if self
+    pub(super) fn ensure_roof_weapon(&mut self, index: usize) {
+        let Some((sprite_model, kind, clips)) = self
             .parked_cars
             .get(index)
-            .is_none_or(|car| car.model != crate::cars::models::TANK || car.turret.is_some())
-        {
+            .and_then(|car| roof_weapon_of(car.model))
+        else {
             return;
-        }
-        if let Some(sprite) = self
-            .code_object_sprites(TANK_CANNON_MODEL)
-            .into_iter()
-            .next()
-        {
-            self.parked_cars[index].turret = Some(crate::renderer::traffic::AttachedSprite {
-                sprite,
-                texture: None,
-            });
+        };
+        if self.parked_cars[index].turret.is_none() {
+            if let Some(sprite) = self.code_object_sprites(sprite_model).into_iter().next() {
+                self.parked_cars[index].turret = Some(crate::renderer::traffic::AttachedSprite {
+                    sprite,
+                    texture: None,
+                });
+            }
         }
         use crate::cars::damage::car_flag;
         let car = &mut self.parked_cars[index];
-        car.flags |= car_flag::BULLETPROOF | car_flag::FLAMEPROOF | car_flag::NO_COLLISION_DAMAGE;
-        let slot = car_weapon_slot(WeaponType::TankMainGun);
+        if car.model == crate::cars::models::TANK {
+            car.flags |=
+                car_flag::BULLETPROOF | car_flag::FLAMEPROOF | car_flag::NO_COLLISION_DAMAGE;
+        }
+        let slot = car_weapon_slot(kind);
         if car.car_weapons[slot].is_none() {
-            // `add_car_weapon(tank_main_gun, 20, car)`: twenty clips.
-            let mut weapon = Weapon::new(WeaponType::TankMainGun);
-            weapon.add_ammo_capped(20);
+            // `add_car_weapon(kind, clips, car)`.
+            let mut weapon = Weapon::new(kind);
+            weapon.add_ammo_capped(clips);
             car.car_weapons[slot] = Some(weapon);
         }
         if self
@@ -395,74 +431,160 @@ impl MapRenderer {
             .as_ref()
             .is_some_and(|player| player.car_index() == Some(index))
         {
-            self.selected_car_weapon = Some(WeaponType::TankMainGun);
+            self.selected_car_weapon = Some(kind);
         }
     }
 
-    /// Set up the cannon of every tank in the world that has none yet
-    /// (called once per logic tick from `tick_world`).
-    pub(super) fn service_tank_cannons(&mut self) {
-        let tanks: Vec<usize> = self
+    /// Set up the roof weapon of every tank, gun jeep and fire truck in
+    /// the world that has none yet (called once per logic tick from
+    /// `tick_world`).
+    pub(super) fn service_roof_weapons(&mut self) {
+        let cars: Vec<usize> = self
             .parked_cars
             .iter()
             .enumerate()
-            .filter(|(_, car)| car.model == crate::cars::models::TANK && car.turret.is_none())
+            .filter(|(_, car)| roof_weapon_of(car.model).is_some() && car.turret.is_none())
             .map(|(index, _)| index)
             .collect();
-        for index in tanks {
-            self.ensure_tank_cannon(index);
+        for index in cars {
+            self.ensure_roof_weapon(index);
         }
     }
 
-    /// Turn the turret of a tank toward a world aim angle
-    /// (`Car::RotateRoofObjectTowardTarget_440C10`): at most
-    /// [`TANK_TURRET_ROT_SPEED`] degrees this tick.  True when the turret
-    /// is on the aim (within one step, the offset settles onto it).
-    fn rotate_turret_toward(&mut self, index: usize, aim: f32) -> bool {
+    /// Turn the turret of a car toward a world aim angle
+    /// (`Car::RotateRoofObjectTowardTarget_440C10`): at most `speed`
+    /// degrees this tick.  True when the turret is on the aim (within one
+    /// step, the offset settles onto it).  The water cannon of the fire
+    /// truck is mounted turned by 180 degrees (`gun_ang` of
+    /// `Weapon::fire_truck_gun` is the sprite rotation plus a half turn),
+    /// so its firing angle leads the offset by that.
+    fn rotate_turret_toward(&mut self, index: usize, aim: f32, speed: f32) -> bool {
         let car = &mut self.parked_cars[index];
-        let target_offset = super::mesh::angle_difference(aim, car.rotation);
+        let back = if car.model == crate::cars::models::FIRETRUK {
+            180.0
+        } else {
+            0.0
+        };
+        let target_offset = super::mesh::angle_difference(aim - back, car.rotation);
         let delta = super::mesh::angle_difference(target_offset, car.turret_offset);
-        if delta.abs() <= TANK_TURRET_ROT_SPEED {
+        if delta.abs() <= speed {
             car.turret_offset = target_offset.rem_euclid(360.0);
             true
         } else {
-            car.turret_offset =
-                (car.turret_offset + delta.signum() * TANK_TURRET_ROT_SPEED).rem_euclid(360.0);
+            car.turret_offset = (car.turret_offset + delta.signum() * speed).rem_euclid(360.0);
             false
         }
     }
 
-    /// The world angle of the cannon of a tank: the heading of the car
-    /// plus the turn of the turret (`mSprite->mRotation` of the attached
-    /// cannon).
+    /// The firing angle of the roof gun of a car: the heading of the car
+    /// plus the turn of the turret (and a half turn for the water cannon
+    /// of the fire truck): `mSprite->mRotation` of the attached gun.
     pub(super) fn tank_turret_angle(&self, index: usize) -> f32 {
         let car = &self.parked_cars[index];
-        (car.rotation + car.turret_offset).rem_euclid(360.0)
+        let back = if car.model == crate::cars::models::FIRETRUK {
+            180.0
+        } else {
+            0.0
+        };
+        (car.rotation + car.turret_offset + back).rem_euclid(360.0)
     }
 
-    /// Service the tank gun of the car of the player: the turret turns
+    /// Service the roof gun of the car of the player: the turret turns
     /// toward the mouse aim, and while the attack button is held and the
-    /// turret is on the aim the cannon fires its shell
-    /// (`Weapon::tank_main_gun_5E...` - a rocket bullet from the muzzle,
-    /// with the blast of the rocket on its hit).
-    fn service_tank_gun(&mut self, car_index: usize) {
-        self.ensure_tank_cannon(car_index);
+    /// turret is on the aim the gun fires - the tank shell, the jeep
+    /// machine gun, or the water spray of the fire truck.
+    fn service_roof_gun(&mut self, car_index: usize, map: &GmpMap) {
+        self.ensure_roof_weapon(car_index);
         let Some(aim) = self.player_aim else {
             return;
         };
-        let aligned = self.rotate_turret_toward(car_index, aim);
+        let aligned = self.rotate_turret_toward(car_index, aim, TANK_TURRET_ROT_SPEED);
         let attacking = self.player.as_ref().is_some_and(|p| p.attacking);
         if !attacking || !aligned {
             return;
         }
-        let slot = car_weapon_slot(WeaponType::TankMainGun);
+        let Some((_, kind, _)) = roof_weapon_of(self.parked_cars[car_index].model) else {
+            return;
+        };
+        if kind == WeaponType::FireTruckGun {
+            self.spray_water(car_index, map, true);
+            return;
+        }
+        let slot = car_weapon_slot(kind);
         let ready = self.parked_cars[car_index].car_weapons[slot]
             .as_ref()
             .is_some_and(|weapon| weapon.reload_timer() == 0 && weapon.has_ammo());
         if !ready {
             return;
         }
-        self.fire_tank_gun(car_index, slot);
+        match kind {
+            WeaponType::TankMainGun => self.fire_tank_gun(car_index, slot, true),
+            WeaponType::ArmyGunJeep => self.fire_jeep_gun(car_index, slot, true),
+            _ => {}
+        }
+    }
+
+    /// The roof guns of the world that are not the player's: the tanks
+    /// and gun jeeps of the pursuit and the roadblocks aim their turret
+    /// at the player and fire once aligned (`Ped::FireAtPlayer_46A5E0`:
+    /// the turret walks onto the player at the auto speed and the gun
+    /// fires when it is on him and he was last seen).  A car without a
+    /// driver does not fire.
+    pub(super) fn service_ai_roof_guns(&mut self, map: &GmpMap) {
+        let Some((px, py, pz)) = self
+            .player
+            .as_ref()
+            .map(|player| (player.x, player.y, player.z))
+        else {
+            return;
+        };
+        let player_car = self.player.as_ref().and_then(|p| p.car_index());
+        for index in 0..self.parked_cars.len() {
+            if Some(index) == player_car {
+                continue;
+            }
+            let Some((_, kind, _)) = roof_weapon_of(self.parked_cars[index].model) else {
+                continue;
+            };
+            if kind == WeaponType::FireTruckGun {
+                continue;
+            }
+            self.ensure_roof_weapon(index);
+            let slot = car_weapon_slot(kind);
+            if let Some(weapon) = self.parked_cars[index].car_weapons[slot].as_mut() {
+                let timer = weapon.reload_timer();
+                if timer > 0 {
+                    weapon.set_reload_timer(timer - 1);
+                }
+            }
+            let car = &self.parked_cars[index];
+            if car.driver.is_none() || car.damage.is_destroyed() || (car.z - pz).abs() > 1.0 {
+                continue;
+            }
+            let dist2 = (px - car.x).powi(2) + (py - car.y).powi(2);
+            if dist2 > AI_TURRET_RANGE.powi(2) {
+                continue;
+            }
+            let (x, y, z) = (car.x, car.y, car.z);
+            if super::combat::shot_hits_wall(map, x, y, px, py, crate::map::collision_level(z)) {
+                continue;
+            }
+            let aim = super::mesh::engine_angle(px - x, py - y);
+            if !self.rotate_turret_toward(index, aim, AI_TURRET_ROT_SPEED) {
+                continue;
+            }
+            let ready = self.parked_cars[index].car_weapons[slot]
+                .as_ref()
+                .is_some_and(|weapon| weapon.reload_timer() == 0 && weapon.has_ammo());
+            if !ready {
+                continue;
+            }
+            match kind {
+                WeaponType::TankMainGun => self.fire_tank_gun(index, slot, false),
+                WeaponType::ArmyGunJeep => self.fire_jeep_gun(index, slot, false),
+                _ => {}
+            }
+        }
     }
 
     /// Fire the tank gun (`Weapon::tank_main_gun`): a rocket bullet from
@@ -470,7 +592,7 @@ impl MapRenderer {
     /// along the turret angle, a little forward of the centre along the
     /// heading (`sTankCannonLength`, `kFpOneEighth`) - with the reload
     /// of 50 ticks and a round of ammo for the shell.
-    fn fire_tank_gun(&mut self, car_index: usize, slot: usize) {
+    fn fire_tank_gun(&mut self, car_index: usize, slot: usize, from_player: bool) {
         let (x, y, z, rotation) = {
             let car = &self.parked_cars[car_index];
             (car.x, car.y, car.z, car.rotation)
@@ -489,7 +611,7 @@ impl MapRenderer {
             bx,
             by,
             z,
-            true,
+            from_player,
         );
         if let Some(weapon) = self.parked_cars[car_index].car_weapons[slot].as_mut() {
             weapon.decrement_round();
@@ -498,6 +620,138 @@ impl MapRenderer {
         self.weapon_sounds
             .push(WeaponSound::Fire(WeaponType::TankMainGun));
         self.add_threat(x, y, crate::renderer::threats::bullet_threat_voice(128));
+    }
+
+    /// Fire the machine gun of the gun jeep (`Weapon::army_gun_jeep`): a
+    /// machine gun bullet from the muzzle - three thirty-seconds ahead
+    /// along the turret angle, nine thirty-seconds behind the centre
+    /// along the heading - with the reload of 2 ticks and a round for
+    /// the shot.
+    fn fire_jeep_gun(&mut self, car_index: usize, slot: usize, from_player: bool) {
+        let (x, y, z, rotation) = {
+            let car = &self.parked_cars[car_index];
+            (car.x, car.y, car.z, car.rotation)
+        };
+        let turret_angle = self.tank_turret_angle(car_index);
+        let (sin, cos) = turret_angle.to_radians().sin_cos();
+        let (fsin, fcos) = rotation.to_radians().sin_cos();
+        let bx = x - fsin * (9.0 / 32.0) + sin * (3.0 / 32.0);
+        let by = y - fcos * (9.0 / 32.0) + cos * (3.0 / 32.0);
+        self.spawn_bullet_owned(
+            &crate::weapons::Shot {
+                model: crate::weapons::bullet::MACHINE_GUN,
+                angle: turret_angle,
+                muzzle: 0.0,
+            },
+            bx,
+            by,
+            z,
+            from_player,
+        );
+        if let Some(weapon) = self.parked_cars[car_index].car_weapons[slot].as_mut() {
+            weapon.decrement_round();
+            weapon.set_reload_timer(JEEP_GUN_RELOAD);
+        }
+        self.weapon_sounds
+            .push(WeaponSound::Fire(WeaponType::ArmyGunJeep));
+        self.add_threat(x, y, crate::renderer::threats::bullet_threat_voice(254));
+    }
+
+    /// Spray the water cannon of the fire truck
+    /// (`Weapon::fire_truck_gun` → `EmitFireTruckSprayParticle`): a
+    /// stream of water particles along the turret angle from the muzzle
+    /// (seven thirty-seconds ahead along the angle, an eighth forward
+    /// along the heading), stopped by the first wall.  The water puts
+    /// the fire out of the peds and cars it covers
+    /// (`Ped::PutOutFire`, the car fire cleaned) and hurts a ped it
+    /// soaks (5 damage, the player's 2).
+    fn spray_water(&mut self, car_index: usize, map: &GmpMap, from_player: bool) {
+        let (x, y, z, rotation) = {
+            let car = &self.parked_cars[car_index];
+            (car.x, car.y, car.z, car.rotation)
+        };
+        let angle = self.tank_turret_angle(car_index);
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let (fsin, fcos) = rotation.to_radians().sin_cos();
+        let mx = x + fsin * (1.0 / 8.0) + sin * (7.0 / 32.0);
+        let my = y + fcos * (1.0 / 8.0) + cos * (7.0 / 32.0);
+        let sprite = self.explosion_sprite(111);
+        let level = crate::map::collision_level(z);
+        let mut hit_peds: Vec<usize> = Vec::new();
+        let mut hit_cars: Vec<usize> = Vec::new();
+        let mut player_hit = false;
+        let mut at = 0.25;
+        let mut prev = (mx, my);
+        while at <= WATER_SPRAY_RANGE + 0.01 {
+            let sx = mx + sin * at;
+            let sy = my + cos * at;
+            if super::combat::shot_hits_wall(map, prev.0, prev.1, sx, sy, level) {
+                break;
+            }
+            prev = (sx, sy);
+            self.flame_stream.push(super::combat::FlameSegment {
+                x: sx,
+                y: sy,
+                z: z + 0.1,
+                angle,
+                frame: 0,
+                life: crate::renderer::peds::FLAME_STREAM_LIFE,
+                sprite: sprite.clone(),
+                texture: None,
+            });
+            for (ped_index, ped) in self.peds.iter_mut().enumerate() {
+                if hit_peds.contains(&ped_index)
+                    || ped.health == 0
+                    || ped.dead_timer != 0
+                    || (ped.z - z).abs() > 1.0
+                    || (ped.x - sx).abs() > 0.5
+                    || (ped.y - sy).abs() > 0.5
+                {
+                    continue;
+                }
+                hit_peds.push(ped_index);
+                ped.on_fire = false;
+                if from_player {
+                    ped.set_blame(crate::renderer::peds::KillCause::Weapon);
+                }
+                ped.take_damage(
+                    5,
+                    crate::renderer::peds::PedDeath::Killed,
+                    None,
+                    &mut self.ped_rng,
+                );
+            }
+            for car_index2 in 0..self.parked_cars.len() {
+                if hit_cars.contains(&car_index2) || car_index2 == car_index {
+                    continue;
+                }
+                let car = &self.parked_cars[car_index2];
+                if (car.z - z).abs() <= 1.0
+                    && (car.x - sx).abs() < car.half_w + 0.15
+                    && (car.y - sy).abs() < car.half_h + 0.15
+                {
+                    hit_cars.push(car_index2);
+                    self.parked_cars[car_index2].fire = None;
+                }
+            }
+            if !player_hit {
+                if let Some(player) = self.player.as_mut() {
+                    if !player.is_dead()
+                        && player.car_index().is_none()
+                        && (player.z - z).abs() <= 1.0
+                        && (player.x - sx).abs() <= 0.5
+                        && (player.y - sy).abs() <= 0.5
+                    {
+                        player_hit = true;
+                        player.on_fire = false;
+                        player.take_damage(2, None);
+                    }
+                }
+            }
+            at += 0.25;
+        }
+        self.weapon_sounds
+            .push(WeaponSound::Fire(WeaponType::FireTruckGun));
     }
 
     /// Fire the selected car weapon while the attack button is held
@@ -522,14 +776,13 @@ impl MapRenderer {
                 }
             }
         }
-        // The tank gun is not a bought car weapon: it is the car's own
-        // weapon (`add_car_weapon(tank_main_gun, 20)` at the spawn of the
-        // tank), aimed with the mouse like the guns on foot.  Its turret
-        // turns toward the aim every tick, aligned or not, and the shell
-        // goes off only once the turret has come onto the aim
-        // (`RotateRoofObjectTowardTarget_440C10`).
-        if self.parked_cars[car_index].model == crate::cars::models::TANK {
-            self.service_tank_gun(car_index);
+        // The roof guns are not bought car weapons: they are the car's
+        // own weapons (added at its spawn), aimed with the mouse like
+        // the guns on foot.  The turret turns toward the aim every tick,
+        // aligned or not, and the gun fires only once the turret has
+        // come onto the aim (`RotateRoofObjectTowardTarget_440C10`).
+        if roof_weapon_of(self.parked_cars[car_index].model).is_some() {
+            self.service_roof_gun(car_index, map);
             return;
         }
         let attacking = self.player.as_ref().is_some_and(|p| p.attacking);

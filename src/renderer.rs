@@ -1781,7 +1781,7 @@ impl MapRenderer {
             trailer_link: None,
             scale: 1.0,
             cargo: None,
-            car_weapons: [None; 5],
+            car_weapons: [None; 8],
             bomb_armed: false,
             bomb_timer: 0,
             on_crane_hook: None,
@@ -1930,7 +1930,7 @@ impl MapRenderer {
             trailer_link: None,
             scale: 1.0,
             cargo: None,
-            car_weapons: [None; 5],
+            car_weapons: [None; 8],
             bomb_armed: false,
             bomb_timer: 0,
             on_crane_hook: None,
@@ -3030,10 +3030,14 @@ impl MapRenderer {
             // player (`Car::HandleShops_443C40`, the car weapons of
             // `Weapon::pull_trigger_5E3670` on a car weapon).
             self.service_shops();
-            // The tanks get their cannon, flags and gun
-            // (`Car::PutTankCannonOnRoof_440B10` at their spawn).
-            self.service_tank_cannons();
+            // The tanks, gun jeeps and fire trucks get their roof gun,
+            // flags and weapon (`Car::PutTankCannonOnRoof_440B10` and
+            // kin at their spawn).
+            self.service_roof_weapons();
             self.service_car_weapons(gmp_map);
+            // The roof guns of the pursuit aim at the player and fire
+            // (`Ped::FireAtPlayer`).
+            self.service_ai_roof_guns(gmp_map);
             // The armed car bombs count their fuses down on every car
             // of the world, driven or not (`Car::Update` services
             // `mExploderTimer` of every car).

@@ -810,10 +810,11 @@ impl MapRenderer {
                     }
                 }
             }
-            // The cannon on the roof of a tank
-            // (`Car::PutTankCannonOnRoof_440B10`): attached a little
-            // forward of the centre and turned by the turret offset
-            // against the heading of the car.
+            // The gun on the roof of a tank, a gun jeep or a fire truck
+            // (`Car::PutTankCannonOnRoof_440B10` and kin): attached a
+            // little forward of the centre and turned by the turret
+            // offset against the heading of the car (the water cannon
+            // is mounted turned by a half turn).
             if let Some(turret) = car.turret.as_mut() {
                 let width = turret.sprite.width as usize;
                 let height = turret.sprite.height as usize;
@@ -831,6 +832,11 @@ impl MapRenderer {
                     }
                     if let Some(texture) = turret.texture.as_ref().map(|t| t.id()) {
                         let (sin, cos) = rotation.to_radians().sin_cos();
+                        let back = if car.model == crate::cars::models::FIRETRUK {
+                            180.0
+                        } else {
+                            0.0
+                        };
                         draw_flat_sprite(
                             ui,
                             screen,
@@ -841,7 +847,7 @@ impl MapRenderer {
                             x + sin * 0.125,
                             y + cos * 0.125,
                             z,
-                            rotation + car.turret_offset,
+                            rotation + car.turret_offset + back,
                             1.0,
                         );
                     }
