@@ -757,6 +757,11 @@ impl MapRenderer {
                     // resume, with its damage, when the ped gets out again.
                     player.fall = None;
                 }
+                // The player took the driver's seat: the name of the car
+                // shows at the top centre (`Car::AssignDriver` →
+                // `Hud::ShowCarName(GetCarStr())`, reG2
+                // `Source/Car.cpp:4365`).
+                self.show_car_name(anim.car_index);
             }
             CarAnim::Exiting => {
                 // The door of the car is closed when the ped is out of it
@@ -770,6 +775,10 @@ impl MapRenderer {
                     player.anim = PlayerAnim::Standing(FrameAnim::new());
                     player.car_transition = None;
                 }
+                // The driver left the car: its name hides at once
+                // (`Car::ClearDriver` → `Hud::HideCarName`, reG2
+                // `Source/Car.cpp:4397`).
+                self.hide_car_name();
             }
         }
     }

@@ -592,6 +592,22 @@ pub struct MapRenderer {
     pub radio_station_timer: f32,
     /// The current radio station name to display (None when no car radio or timer expired).
     pub radio_station_name: Option<String>,
+    /// The names of the car models by model index (`car_names[model]`):
+    /// the GXT text of the game - the key `car<N>` of the model
+    /// (`Car::GetCarStr`, reG2 `Source/Car.cpp:1978`:
+    /// `sprintf(key, "car%d", mCarInfoIdx)` → `TextTable::Find`).  The
+    /// game layer reads them from the text file (`Gxt::car_names`); a car
+    /// without an entry (the train) shows no name.
+    pub(in crate::renderer) car_names: Vec<Option<String>>,
+    /// The name of the car the player got into (`Hud::ShowCarName`,
+    /// reG2 `Source/Hud.cpp:2658`): upper case (`StrToUpper`), drawn at
+    /// the top centre for [`hud::CAR_NAME_SECONDS`] seconds and hidden
+    /// when the player leaves the car (`Car::ClearDriver` →
+    /// `Hud::HideCarName`).
+    pub(in crate::renderer) car_name: Option<String>,
+    /// The seconds left of the car name display (`Hud_CarName::
+    /// mDisplayTime` = 120 logic ticks = 4 s at 30 Hz, `Hud.cpp:2660`).
+    pub(in crate::renderer) car_name_timer: f32,
     /// The steps of the player taken since `take_footsteps` was called.
     pub(in crate::renderer) footsteps: Vec<Footstep>,
     /// The sounds of weapons and attacks since `take_weapon_sounds`.
@@ -1080,6 +1096,9 @@ impl MapRenderer {
             brightness: 1.0,
             radio_station_timer: 0.0,
             radio_station_name: None,
+            car_names: Vec::new(),
+            car_name: None,
+            car_name_timer: 0.0,
             footsteps: Vec::new(),
             weapon_sounds: Vec::new(),
             shop_sounds: Vec::new(),
@@ -1887,6 +1906,37 @@ impl MapRenderer {
         self.player.as_mut()
     }
 
+    /// The names of the car models (`car_names[model]`): the game layer
+    /// reads them from the GXT text file of the game (`Gxt::car_names`,
+    /// the key `car<N>` of `Car::GetCarStr`).
+    pub fn set_car_names(&mut self, names: Vec<Option<String>>) {
+        self.car_names = names;
+    }
+
+    /// Show the name of the car the player got into (`Car::AssignDriver`
+    /// → `Hud::ShowCarName(GetCarStr())`, reG2 `Source/Car.cpp:4365`):
+    /// the name of the model from the GXT text, upper case
+    /// (`Hud::ShowCarName`: `StrToUpper`, `Hud.cpp:2662`), for
+    /// [`hud::CAR_NAME_SECONDS`] seconds.  A car without a GXT entry
+    /// (the train) shows no name.
+    pub(in crate::renderer) fn show_car_name(&mut self, car_index: usize) {
+        let Some(model) = self.parked_cars.get(car_index).map(|car| car.model) else {
+            return;
+        };
+        let Some(Some(name)) = self.car_names.get(model as usize) else {
+            return;
+        };
+        self.car_name = Some(name.to_uppercase());
+        self.car_name_timer = hud::CAR_NAME_SECONDS;
+    }
+
+    /// Hide the car name (`Car::ClearDriver` → `Hud::HideCarName`,
+    /// reG2 `Source/Car.cpp:4397`: `mDisplayTime = 0`, `Hud.hpp:736`).
+    pub(in crate::renderer) fn hide_car_name(&mut self) {
+        self.car_name = None;
+        self.car_name_timer = 0.0;
+    }
+
     /// The model of the car the player is driving (`car_model_enum`).
     ///
     /// The radio of the car depends on it: the police and the service
@@ -2190,6 +2240,10 @@ impl MapRenderer {
             // driver yet.  Only the first theft sounds it: stepping out
             // and back in again stays quiet.
             self.trigger_car_alarm_when_stolen(car_index);
+            // Whether the car had no door and the player sits in it at
+            // once (the car name shows below, the climbing animation
+            // shows it at its end).
+            let mut boarded_at_once = false;
             if let Some(player) = self.player.as_mut() {
                 match usable_door {
                     // The ped walks to the door of the car and climbs into
@@ -2228,8 +2282,16 @@ impl MapRenderer {
                         player.z = z;
                         player.angle = angle;
                         player.set_in_car(true, Some(car_index));
+                        boarded_at_once = true;
                     }
                 }
+            }
+            // The car name of the car the player sits in at once shows
+            // (`Car::AssignDriver` → `Hud::ShowCarName`); the car that
+            // plays the climbing animation shows it when the animation
+            // ends (`finish_player_car_transition`).
+            if boarded_at_once {
+                self.show_car_name(car_index);
             }
             Some(true)
         }
@@ -2736,6 +2798,11 @@ impl MapRenderer {
         player_active: bool,
     ) {
         let dt = dt.clamp(0.0, 0.1);
+
+        // The car name display counts down with the frame: the engine's
+        // `Hud::UpdateCarName` decrements `mDisplayTime` (120 logic ticks
+        // = 4 s, `Hud.cpp:2670`) every tick until the name is gone.
+        self.car_name_timer = (self.car_name_timer - dt).max(0.0);
 
         // The game logic runs at 30 Hz (`Game::GetFrameDurationMs_4B8BB0`).
         // The tile animations advance on that tick, like the engine's
@@ -3417,6 +3484,9 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         brightness: 1.0,
         radio_station_timer: 0.0,
         radio_station_name: None,
+        car_names: Vec::new(),
+        car_name: None,
+        car_name_timer: 0.0,
         footsteps: Vec::new(),
         weapon_sounds: Vec::new(),
         shop_sounds: Vec::new(),

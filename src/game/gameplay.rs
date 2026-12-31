@@ -777,7 +777,12 @@ impl GameApp {
                 self.current_map,
                 self.settings.lighting_mode.dusk_at(0.0),
             ) {
-                Ok((renderer, gmp_map, player_start)) => {
+                Ok((mut renderer, gmp_map, player_start)) => {
+                    // The names of the cars: the GXT text of the game (the
+                    // key `car<N>` of every model, `Car::GetCarStr`).  The
+                    // HUD shows the name when the player gets into a car
+                    // (`Hud::ShowCarName`).
+                    renderer.set_car_names(self.gxt.car_names());
                     // The map of the area, drawn in the pause menu.  It is
                     // built from the ground of the map file and the tile
                     // graphics of the style file of the city.

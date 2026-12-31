@@ -1105,3 +1105,18 @@ fn loading_an_area_builds_its_map() {
         .count();
     assert!(water > 0, "the map of Downtown has no water in it");
 }
+
+/// The car names of the GXT text file (`Car::GetCarStr`, reG2
+/// `Source/Car.cpp:1978`: the key `car<N>` of the model): the HUD shows
+/// the name of the car the player gets into (`Hud::ShowCarName`).
+#[test]
+fn gxt_car_names() {
+    let gxt = Gxt::load(data_dir().join("e.gxt").as_path()).expect("e.gxt loads");
+    let names = gxt.car_names();
+    assert_eq!(names[0].as_deref(), Some("Romero"));
+    assert_eq!(names[13].as_deref(), Some("Minx"));
+    assert_eq!(names[34].as_deref(), Some("Medicar"));
+    assert_eq!(names[54].as_deref(), Some("Tank"));
+    // The table covers every CARI model byte; the gaps are `None`.
+    assert_eq!(names.len(), 256);
+}

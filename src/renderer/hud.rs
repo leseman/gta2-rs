@@ -53,6 +53,14 @@ pub(super) const AMMO_HEIGHT: f32 = 25.0;
 pub(super) const MONEY_HEIGHT: f32 = 25.0;
 /// The height of a line of the name of the radio station, in screen pixels.
 pub(super) const RADIO_NAME_HEIGHT: f32 = 30.0;
+/// The seconds the name of the car stays on the screen
+/// (`Hud_CarName::mDisplayTime` = 120 logic ticks at 30 Hz, reG2
+/// `Source/Hud.cpp:2660`).
+pub(super) const CAR_NAME_SECONDS: f32 = 4.0;
+/// The height of a line of the car name, in screen pixels: the engine
+/// draws it with the car name font (`sCarNameFont`, `Hud.cpp:54`); the
+/// rebuild draws it at the height of the radio station name.
+pub(super) const CAR_NAME_HEIGHT: f32 = 30.0;
 /// The height of a line of the pickup text, in screen pixels: the native
 /// line height of the HUD font, drawn unscaled like the engine's
 /// `DrawStringScaledPalette` of the pickup text (`Hud_PickupText::Draw`).
@@ -653,6 +661,28 @@ impl MapRenderer {
                         screen.top() + 4.0 + rows * super::gang_hud::GANG_ROW_HEIGHT,
                     ),
                     egui::Align2::LEFT_TOP,
+                    name,
+                    &style,
+                );
+            }
+        }
+
+        // The name of the car the player got into: at the top centre of
+        // the screen (`Hud_CarName::DrawCarName`, reG2 `Source/Hud.cpp:2586`
+        // - centred at x = 320 of the 640 px frame), upper case
+        // (`Hud::ShowCarName`: `StrToUpper`, `Hud.cpp:2662`), for 120
+        // logic ticks (4 s, `mDisplayTime`).  The engine draws the name on
+        // a plate of the user sprites 11-13 and slides it in from above
+        // (`mYpos` -17 → 22 and back, `Hud::UpdateCarName`); the rebuild
+        // draws the text alone and lets it disappear like the radio
+        // station name.
+        if let Some(ref name) = self.car_name {
+            if self.car_name_timer > 0.0 {
+                let style = self.hud_style(CAR_NAME_HEIGHT, egui::Color32::WHITE);
+                self.hud_font.draw_text(
+                    &painter,
+                    egui::pos2(screen.center().x, screen.top() + 4.0),
+                    egui::Align2::CENTER_TOP,
                     name,
                     &style,
                 );

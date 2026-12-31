@@ -339,3 +339,50 @@ fn the_grey_pixels_keep_the_transparency() {
     assert_eq!(grey[5], grey[6], "the blue pixel is grey");
     assert_eq!(grey[7], 0, "the transparent pixel is still transparent");
 }
+
+/// The car name shows when the player gets into a car (`Hud::
+/// ShowCarName`, reG2 `Source/Hud.cpp:2658`): upper case (`StrToUpper`),
+/// at the top centre of the screen, for 4 seconds (`mDisplayTime` = 120
+/// logic ticks).  A car without a GXT entry shows no name, and the name
+/// hides at once when the player leaves the car (`Hud::HideCarName`).
+#[test]
+fn the_car_name_shows_and_fades() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // The GXT names of the game: the model 13 is the "Minx".
+    renderer.car_names = vec![None; 256];
+    renderer.car_names[13] = Some("Minx".to_string());
+    renderer.parked_cars.push(test_car(128.5, 128.5, 0.25, 0.5));
+
+    // The name shows upper case and the display counts down.
+    renderer.show_car_name(0);
+    assert_eq!(renderer.car_name.as_deref(), Some("MINX"));
+    assert!(renderer.car_name_timer > 0.0);
+
+    // A car without a GXT entry (the container) shows no name.
+    renderer.car_names[13] = None;
+    renderer.hide_car_name();
+    renderer.show_car_name(0);
+    assert!(
+        renderer.car_name.is_none(),
+        "the nameless car shows nothing"
+    );
+    assert_eq!(renderer.car_name_timer, 0.0);
+
+    // The display counts down with the frames (tick_world) and hides at
+    // zero - like the radio station name.
+    renderer.car_names[13] = Some("Minx".to_string());
+    renderer.show_car_name(0);
+    for _ in 0..90 {
+        renderer.tick_world(&map, 0.05, true);
+    }
+    assert_eq!(renderer.car_name_timer, 0.0, "the display expired");
+
+    // Leaving the car hides the name at once (`Hud::HideCarName`).
+    renderer.show_car_name(0);
+    renderer.hide_car_name();
+    assert!(renderer.car_name.is_none());
+    assert_eq!(renderer.car_name_timer, 0.0);
+}

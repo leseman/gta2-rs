@@ -453,6 +453,18 @@ impl Gxt {
     pub(super) fn get(&self, key: &str) -> Option<&str> {
         self.strings.get(key).map(|s| s.as_str())
     }
+
+    /// The names of the car models, by model index: the GXT key `car<N>`
+    /// of every model (`Car::GetCarStr`, reG2 `Source/Car.cpp:1978`:
+    /// `sprintf(key, "car%d", mCarInfoIdx)` → `TextTable::Find`).  The
+    /// HUD shows the name of the car the player gets into
+    /// (`Hud::ShowCarName`); a model without an entry (the train) has no
+    /// name.  The `CARI` models are bytes, so the table covers 0..=255.
+    pub(super) fn car_names(&self) -> Vec<Option<String>> {
+        (0..=255u16)
+            .map(|model| self.get(&format!("car{model}")).map(str::to_string))
+            .collect()
+    }
 }
 
 impl Default for Gxt {
