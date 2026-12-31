@@ -534,3 +534,26 @@ fn cycling_in_a_car_goes_through_its_car_weapons() {
         "and back through the machine gun"
     );
 }
+
+/// The car bomb goes off with the large blast (`Car::FireCarBomb` →
+/// `TriggerExplosion` with `explosion_type::large_20`, radius 2.0),
+/// credited to the player while he drives the car.
+#[test]
+fn the_car_bomb_blast_is_the_large_one() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.parked_cars.push(test_car(128.5, 128.5, 0.25, 0.5));
+    renderer
+        .player_mut()
+        .expect("the player")
+        .set_in_car(true, Some(0));
+    renderer.parked_cars[0].bomb_armed = true;
+    renderer.parked_cars[0].bomb_timer = 0;
+
+    renderer.service_car_bombs();
+
+    assert!(renderer.parked_cars[0].damage.is_destroyed());
+    assert_eq!(renderer.blasts.len(), 1, "the bomb left a blast");
+    assert_eq!(renderer.blasts[0].radius, 2.0, "the large blast");
+    assert!(renderer.blasts[0].by_player, "the driver is the bomber");
+}

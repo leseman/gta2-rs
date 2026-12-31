@@ -34,7 +34,7 @@
 //! shopping of the engine after the kill frenzies
 //! (`CarManager::mDoFreeShopping`) does not exist.
 
-use super::combat::{DroppedKind, DroppedObject};
+use super::combat::{DroppedKind, DroppedObject, LARGE_BLAST_RADIUS};
 use super::*;
 use crate::weapons::{Weapon, WeaponType};
 
@@ -391,7 +391,16 @@ impl MapRenderer {
             }
             if self.parked_cars[index].bomb_timer == 0 {
                 self.parked_cars[index].bomb_armed = false;
-                self.explode_car(index);
+                // The car bomb is the large explosion
+                // (`Car::FireCarBomb` → `TriggerExplosion` with
+                // `explosion_type::large_20`), credited to the driver at
+                // the detonation - the player only while he still drives
+                // the car.
+                let by_player = self
+                    .player
+                    .as_ref()
+                    .is_some_and(|player| player.car_index() == Some(index));
+                self.explode_car_with_blast(index, LARGE_BLAST_RADIUS, by_player);
             }
         }
     }
@@ -592,10 +601,11 @@ impl MapRenderer {
                 if (car.z - z).abs() < 1.0
                     && (car.x - x).powi(2) + (car.y - y).powi(2) < 1.5f32.powi(2)
                 {
-                    self.damage_car_hit(
+                    self.damage_car_hit_by_player(
                         index,
                         crate::cars::damage::EXPLOSION_DAMAGE as i32,
                         Some((x, y)),
+                        true,
                     );
                 }
             }

@@ -381,6 +381,14 @@ pub(super) const BLAST_CAR_WINDOW: i32 = 89;
 /// `kFP16Half`) - the explosion of the rocket, of the grenade and of the
 /// mine (`explosion_type.hpp:22`).
 pub(super) const SMALL_BLAST_RADIUS: f32 = 0.5;
+/// The blast radius of the item explosion (`GetBlastRadius`: `kFP16One`) -
+/// the explosion of a car that is destroyed (`Car::HandleCarExplosion`
+/// with `explosion_type::item_19` when the damage reaches 32000).
+pub(super) const ITEM_BLAST_RADIUS: f32 = 1.0;
+/// The blast radius of the large explosion (`GetBlastRadius`: `kFP16Two`)
+/// - the explosion of the car bomb (`Car::TriggerExplosion` with
+/// `explosion_type::large_20`).
+pub(super) const LARGE_BLAST_RADIUS: f32 = 2.0;
 
 /// The blast damage of an explosion (`Explosion::ApplyBlastDamage`,
 /// `Explosion.cpp:418-569`).
@@ -962,7 +970,7 @@ impl MapRenderer {
             if first {
                 self.chain_shock(map, tx, ty, tz, to_target, 1.0, false, hit_peds, hit_cars);
             }
-            self.damage_car_hit(index, 300, Some((tx, ty)));
+            self.damage_car_hit_by_player(index, 300, Some((tx, ty)), true);
         }
     }
 
@@ -1480,7 +1488,12 @@ impl MapRenderer {
                 })
                 .collect();
             for index in hits {
-                self.damage_car_hit(index, BLAST_CAR_DAMAGE, Some((blast.x, blast.y)));
+                self.damage_car_hit_by_player(
+                    index,
+                    BLAST_CAR_DAMAGE,
+                    Some((blast.x, blast.y)),
+                    blast.by_player,
+                );
             }
         }
     }
@@ -1510,8 +1523,9 @@ impl MapRenderer {
         // place of the char (`Char::HandlePedObjectHit`, `char.cpp:6576-6588`),
         // the others at the impact.
         let mut impacts: Vec<((f32, f32, f32), bool)> = Vec::new();
-        // The cars that are hit and the damage they take.
-        let mut car_hits: Vec<(usize, i32, (f32, f32))> = Vec::new();
+        // The cars that are hit, the damage they take and the blame of
+        // the shot (the last bullet to hit the car is its exploder).
+        let mut car_hits: Vec<(usize, i32, (f32, f32), bool)> = Vec::new();
         // The stopped cars the player shot at, whose drivers get scared
         // out (`Ped::HandleShootingAtCar`): done after the loop, because
         // the bullet iteration borrows the renderer.
@@ -1662,7 +1676,7 @@ impl MapRenderer {
                     // ped - the rocket destroys the car and the machine gun
                     // does 800.
                     let damage = self.car_damage(bullet, car_index);
-                    car_hits.push((car_index, damage, (bullet.x, bullet.y)));
+                    car_hits.push((car_index, damage, (bullet.x, bullet.y), bullet.from_player));
                     // A shot at a stopped car scares its driver out
                     // (`Ped::HandleShootingAtCar`); the driver is done
                     // after the loop.
@@ -1710,19 +1724,22 @@ impl MapRenderer {
         // The cars take their damage.  A car without health explodes and is
         // gone, so the cars are handled from the last to the first: the
         // removal of a car shifts the cars behind it.
-        let mut car_damage: Vec<(usize, i32, (f32, f32))> = Vec::new();
-        for (car_index, damage, hit) in car_hits {
+        let mut car_damage: Vec<(usize, i32, (f32, f32), bool)> = Vec::new();
+        for (car_index, damage, hit, by_player) in car_hits {
             match car_damage
                 .iter_mut()
-                .find(|(index, _, _)| *index == car_index)
+                .find(|(index, _, _, _)| *index == car_index)
             {
-                Some((_, total, _)) => *total += damage,
-                None => car_damage.push((car_index, damage, hit)),
+                Some((_, total, _, blame)) => {
+                    *total += damage;
+                    *blame = by_player;
+                }
+                None => car_damage.push((car_index, damage, hit, by_player)),
             }
         }
-        car_damage.sort_by_key(|(index, _, _)| std::cmp::Reverse(*index));
-        for (car_index, damage, hit) in car_damage {
-            self.damage_car_hit(car_index, damage, Some(hit));
+        car_damage.sort_by_key(|(index, _, _, _)| std::cmp::Reverse(*index));
+        for (car_index, damage, hit, by_player) in car_damage {
+            self.damage_car_hit_by_player(car_index, damage, Some(hit), by_player);
         }
         // The rocket explodes where it hits (`Object::HandleImpactNoSprite_528BA0`:
         // the rocket and the molotov create an explosion, the explosion of

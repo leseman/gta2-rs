@@ -1077,6 +1077,20 @@ impl MapRenderer {
         damage: i32,
         hit: Option<(f32, f32)>,
     ) -> i32 {
+        self.damage_car_hit_by_player(index, damage, hit, false)
+    }
+
+    /// The damage of a weapon that hits the car, with the blame of the
+    /// hit: if the damage destroys the car, the blast of its explosion
+    /// credits the shooter the way the engine credits `mExploderPedId`
+    /// (`Car::HandleCarHitByObject_43F130`, `Explosion.cpp:510-548`).
+    pub(super) fn damage_car_hit_by_player(
+        &mut self,
+        index: usize,
+        damage: i32,
+        hit: Option<(f32, f32)>,
+        by_player: bool,
+    ) -> i32 {
         let Some(car) = self.parked_cars.get(index) else {
             return 0;
         };
@@ -1112,8 +1126,9 @@ impl MapRenderer {
             }
         }
         if self.parked_cars[index].damage.damage >= crate::cars::damage::MAX_DAMAGE {
-            // `Car::HandleCarExplosion_43D840`.
-            self.explode_car(index);
+            // `Car::HandleCarExplosion_43D840` at the damage of 32000:
+            // the explosion of the item (`explosion_type::item_19`).
+            self.explode_car_with_blast(index, super::combat::ITEM_BLAST_RADIUS, by_player);
         } else {
             // A damaged car is slower (`Car::GetDamageFactorOnSpeed_439EE0`).
             self.update_car_speed_factor(index);
@@ -1302,6 +1317,25 @@ impl MapRenderer {
     /// (`Car::TurnToWreck_4436A0`).  The car does not drive any more and
     /// cannot be entered.
     pub(super) fn explode_car(&mut self, index: usize) {
+        // The standard explosion of a destroyed car (the item, radius
+        // 1.0) with no shooter to credit.
+        self.explode_car_with_blast(index, super::combat::ITEM_BLAST_RADIUS, false);
+    }
+
+    /// Explode a car with a blast of the given radius
+    /// (`Car::HandleCarExplosion_43D840`, `Car::TriggerExplosion_43D7B0`):
+    /// the people inside die, the car burns down to a wreck and its damage
+    /// becomes 32001 - the value of a car that is destroyed
+    /// (`Car::IsMaxDamage`).  The explosion hurts everything around it
+    /// (`Explosion::ApplyBlastDamage`): the destroyed car is the item
+    /// explosion (radius 1.0), the car bomb the large one (radius 2.0).
+    ///
+    /// The car stays in the world: the engine starts the countdown to the
+    /// wreck (`Car::StartWreckCountdown_441380`, 50 ticks) and the car
+    /// becomes the wreck model when the countdown is over
+    /// (`Car::TurnToWreck_4436A0`).  The car does not drive any more and
+    /// cannot be entered.
+    pub(super) fn explode_car_with_blast(&mut self, index: usize, radius: f32, by_player: bool) {
         let Some(car) = self.parked_cars.get(index) else {
             return;
         };
@@ -1343,6 +1377,11 @@ impl MapRenderer {
             }
         }
         self.spawn_explosion(x, y, z);
+        // The blast of the explosion (`Explosion::ApplyBlastDamage`):
+        // the peds and cars around the destroyed car take its explosion
+        // damage on the following ticks, chain-exploding the cars in
+        // their turn.
+        self.spawn_blast(x, y, z, radius, by_player);
 
         // Process car destroyed bonus event (`PlayerScoreTracker::
         // AwardCarDestroyedScore`): the event carries the car's model,

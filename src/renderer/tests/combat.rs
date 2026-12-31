@@ -2,7 +2,8 @@
 
 use super::common::*;
 use crate::renderer::combat::{
-    bullet_hit_ped, bullet_hits_wall, bullet_ped_damage, Bullet, BulletHit, SMALL_BLAST_RADIUS,
+    bullet_hit_ped, bullet_hits_wall, bullet_ped_damage, Bullet, BulletHit, ITEM_BLAST_RADIUS,
+    SMALL_BLAST_RADIUS,
 };
 use crate::renderer::peds::{PedDeath, PedRng, PedSpriteSet, ShoveOutcome, PED_GRAPHIC_CIVILIAN};
 use crate::renderer::player::{PlayerDraw, PlayerFrame, GAME_TICK};
@@ -1710,4 +1711,143 @@ fn the_blast_expires() {
         renderer.update_blasts();
     }
     assert!(renderer.blasts.is_empty(), "the blast is over");
+}
+
+/// A destroyed car explodes with the item blast (radius 1.0,
+/// `Car::HandleCarExplosion` with `explosion_type::item_19` at the damage
+/// of 32000): the peds inside the radius die in the lethal fall, the ped
+/// on the ring is only knocked down once the timer is under 70, and the
+/// ped beyond the collection box (twice the radius) is untouched.
+#[test]
+fn a_destroyed_car_blast_kills_the_peds_around_it() {
+    let mut renderer = test_renderer();
+    renderer.parked_cars.push(test_car(128.5, 128.5, 0.25, 0.5));
+    // Inside the radius, on the ring, and beyond the box.
+    renderer.peds.push(test_ped(129.3, 128.5, 2.0, 0.0));
+    renderer.peds.push(test_ped(130.0, 128.5, 2.0, 0.0));
+    renderer.peds.push(test_ped(131.0, 128.5, 2.0, 0.0));
+
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+    assert_eq!(renderer.blasts.len(), 1, "the car left a blast");
+    assert_eq!(renderer.blasts[0].radius, ITEM_BLAST_RADIUS);
+
+    renderer.update_blasts();
+    assert_eq!(
+        renderer.peds[0]
+            .shoved
+            .as_ref()
+            .expect("the inner ped")
+            .outcome,
+        ShoveOutcome::Fatal,
+        "the ped in the radius dies"
+    );
+    assert!(
+        renderer.peds[1].shoved.is_none(),
+        "the ring ped waits for the timer"
+    );
+    assert!(
+        renderer.peds[2].shoved.is_none(),
+        "the far ped is untouched"
+    );
+
+    for _ in 0..30 {
+        renderer.update_blasts();
+    }
+    assert_eq!(
+        renderer.peds[1]
+            .shoved
+            .as_ref()
+            .expect("the ring ped")
+            .outcome,
+        ShoveOutcome::Recover,
+        "the ring ped is knocked down, not killed"
+    );
+    assert!(
+        renderer.peds[2].shoved.is_none(),
+        "the far ped is untouched"
+    );
+}
+
+/// The blast of a destroyed car damages the cars around it: the car in
+/// the radius explodes in its turn (the chain the engine's
+/// `ApplyBlastDamage` makes), leaving a blast of its own.
+#[test]
+fn a_destroyed_car_blast_chain_explodes_the_neighbour() {
+    let mut renderer = test_renderer();
+    renderer.parked_cars.push(test_car(128.5, 128.5, 0.25, 0.5));
+    renderer.parked_cars.push(test_car(129.0, 128.5, 0.25, 0.5));
+    renderer.parked_cars.push(test_car(132.5, 128.5, 0.25, 0.5));
+
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+    assert!(renderer.parked_cars[0].damage.is_destroyed());
+    assert!(!renderer.parked_cars[1].damage.is_destroyed());
+
+    // The car damage window opens at the blast timer of 89.
+    for _ in 0..11 {
+        renderer.update_blasts();
+    }
+    assert!(
+        renderer.parked_cars[1].damage.is_destroyed(),
+        "the neighbour exploded in the blast"
+    );
+    assert!(
+        !renderer.parked_cars[2].damage.is_destroyed(),
+        "the far car is unhurt"
+    );
+    assert_eq!(
+        renderer.blasts.len(),
+        2,
+        "the first blast is still burning, and the neighbour left its own"
+    );
+    assert_eq!(
+        renderer.blasts.last().expect("the neighbour blast").radius,
+        ITEM_BLAST_RADIUS
+    );
+}
+
+/// The blast of a destroyed car credits the shooter: a car the player
+/// destroys leaves a blast blamed on the player, so the peds it kills
+/// count for him.
+#[test]
+fn a_destroyed_car_blast_credits_the_player() {
+    let mut renderer = test_renderer();
+    renderer.parked_cars.push(test_car(128.5, 128.5, 0.25, 0.5));
+    renderer.peds.push(test_ped(129.0, 128.5, 2.0, 0.0));
+
+    renderer.damage_car_hit_by_player(
+        0,
+        crate::cars::damage::MAX_DAMAGE as i32,
+        Some((128.5, 128.5)),
+        true,
+    );
+    assert!(renderer.blasts[0].by_player, "the blast carries the blame");
+
+    renderer.update_blasts();
+    let shoved = renderer.peds[0].shoved.as_ref().expect("the ped is shoved");
+    assert_eq!(shoved.outcome, ShoveOutcome::Fatal);
+    assert!(
+        shoved.by_player,
+        "the shove of the blast credits the player"
+    );
+}
+
+/// The blast of a destroyed car and the player on foot: out to the item
+/// radius (1.0) he lies down recoverably - the wider blast than the
+/// rocket's small one reaches further.
+#[test]
+fn a_destroyed_car_blast_knocks_the_player_down() {
+    let mut renderer = test_renderer();
+    renderer.set_player(129.3, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.parked_cars.push(test_car(128.5, 128.5, 0.25, 0.5));
+
+    renderer.damage_car(0, crate::cars::damage::MAX_DAMAGE as i32);
+    renderer.update_blasts();
+
+    let player = renderer.player().expect("player");
+    let shoved = player.shoved.clone().expect("the player is shoved");
+    assert_eq!(
+        shoved.outcome,
+        ShoveOutcome::Down,
+        "the player lies down in the radius band"
+    );
 }
