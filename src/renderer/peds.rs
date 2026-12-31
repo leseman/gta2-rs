@@ -598,6 +598,12 @@ pub(super) struct Shoved {
     /// gang of the ped (`Ped::ApplyGangRespectForKill_46F680`, the run
     /// over).
     pub(super) by_player: bool,
+    /// The highest point of the flight (tiles): the fall damage of the
+    /// landing measures the drop from here (`Player::tick_shove`, **a
+    /// rebuild extension** - the engine deals no fall damage for a shove).
+    /// The shoves of the peds never read it; the launch of the blast
+    /// tracks it.
+    pub(super) peak_z: f32,
 }
 
 impl Shoved {
@@ -612,6 +618,9 @@ impl Shoved {
             age: 0,
             outcome,
             by_player,
+            // The flight has not started: the first tick of the shove
+            // measures its height (`Player::tick_shove`).
+            peak_z: f32::MIN,
         }
     }
 

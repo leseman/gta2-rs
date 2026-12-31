@@ -377,6 +377,16 @@ pub(super) const BLAST_RING_HORIZONTAL: f32 = 0.15;
 /// radius, none on the ring).
 pub(super) const BLAST_INNER_FORCE: f32 = 0.3;
 pub(super) const BLAST_MID_FORCE: f32 = 0.1;
+/// The damage the blast deals to the player it launches into the air, per
+/// tile of its radius (**a rebuild extension**): the engine only knocks
+/// the player down (`char.cpp:6819-6911`: the recoverable knockdown on the
+/// ring, `knocked_down_25` out to the radius, the fatal knockdown inside
+/// half of it) and deals no health damage - a rocket at the player's feet
+/// kills him with the fall, a rocket a step away only lays him down.  The
+/// rebuild hurts the player the blast throws: the rocket (radius 2.0)
+/// costs half his health (2.0 × 25), the grenade a fifth (0.75 × 25 ≈ 19).
+/// The ring knock is not a launch (no vertical force) and stays unhurt.
+pub(super) const BLAST_PLAYER_DAMAGE_PER_TILE: f32 = 25.0;
 /// The damage the blast does to a car in its radius
 /// (`Explosion.cpp:534`: `AccumulateDamage(32000)`).
 pub(super) const BLAST_CAR_DAMAGE: i32 = 32000;
@@ -1393,6 +1403,14 @@ impl MapRenderer {
         self.blasts.retain(|blast| blast.timer > BLAST_DAMAGE_PHASE);
     }
 
+    /// The damage the blast deals to the player it launches into the air
+    /// (**a rebuild extension**, [`BLAST_PLAYER_DAMAGE_PER_TILE`]): the
+    /// radius of the blast times the damage per tile, rounded - the rocket
+    /// (2.0) costs 50, the grenade (0.75) 19.
+    fn blast_player_damage(radius: f32) -> u32 {
+        (radius * BLAST_PLAYER_DAMAGE_PER_TILE).round() as u32
+    }
+
     /// One tick of the blast damage (`Explosion::ApplyBlastDamage`).
     ///
     /// The collection box of the engine is twice the radius wide and a
@@ -1483,18 +1501,31 @@ impl MapRenderer {
                             None
                         };
                         if let Some((horizontal, vertical, outcome)) = knock {
-                            let (dir_x, dir_y) = if distance > 1e-4 {
-                                (dx / distance, dy / distance)
-                            } else {
-                                (0.0, 0.0)
-                            };
-                            player.shove_by_car(Shoved::new(
-                                horizontal * dir_x,
-                                horizontal * dir_y,
-                                vertical,
-                                outcome,
-                                blast.by_player,
-                            ));
+                            // The blast hurts the player it launches into
+                            // the air (**a rebuild extension**,
+                            // `BLAST_PLAYER_DAMAGE_PER_TILE`): the engine
+                            // only knocks him down
+                            // (`char.cpp:6819-6911`).  The ring knock has no
+                            // vertical force - the player was not launched -
+                            // and stays unhurt.  A kill ends it here: the
+                            // dead player is not thrown.
+                            if vertical > 0.0 {
+                                player.take_damage(Self::blast_player_damage(blast.radius), None);
+                            }
+                            if !player.is_dead() {
+                                let (dir_x, dir_y) = if distance > 1e-4 {
+                                    (dx / distance, dy / distance)
+                                } else {
+                                    (0.0, 0.0)
+                                };
+                                player.shove_by_car(Shoved::new(
+                                    horizontal * dir_x,
+                                    horizontal * dir_y,
+                                    vertical,
+                                    outcome,
+                                    blast.by_player,
+                                ));
+                            }
                         }
                     }
                 }

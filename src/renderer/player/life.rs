@@ -245,6 +245,9 @@ impl Player {
         // The fall speed grows by `kFpPoint01` (0.01) a tick.
         shoved.vz -= SHOVE_GRAVITY;
         self.z += shoved.vz;
+        // The highest point of the flight: the fall damage of the landing
+        // measures the drop from here.
+        shoved.peak_z = shoved.peak_z.max(self.z);
         let ground = map.ground_z(self.x, self.y).unwrap_or(self.z);
         let on_ground = self.z <= ground;
         if on_ground {
@@ -258,6 +261,25 @@ impl Player {
         shoved.vy *= SHOVE_FRICTION;
         let speed = (shoved.vx * shoved.vx + shoved.vy * shoved.vy).sqrt();
         if (on_ground && speed < 0.005) || shoved.age > 300 {
+            // The fall hurts (**a rebuild extension**): the engine deals no
+            // damage for the shove - the knocked ped simply lies down - but
+            // the player the blast throws from a height takes the fall
+            // damage of the drop, the same `fall_damage` as a fall off a
+            // ledge (the notes §28.5).  The launch of the blast from flat
+            // ground rises less than the safe height and hurts nothing; the
+            // fatal launch kills on the landing anyway, so its drop is not
+            // counted.
+            if shoved.outcome != ShoveOutcome::Fatal && !self.is_dead() {
+                let damage = fall_damage(shoved.peak_z - self.z);
+                if damage > 0 {
+                    self.take_fall_damage(damage);
+                }
+            }
+            if self.is_dead() {
+                // The fall killed the player: the death takes over
+                // (`begin_death` cleared the shove; it must not come back).
+                return;
+            }
             match shoved.outcome {
                 ShoveOutcome::Recover => {
                     self.anim = PlayerAnim::Standing(FrameAnim::new());

@@ -1,6 +1,7 @@
 //! The tests of the jump and the fall of the player.
 
 use super::common::*;
+use crate::renderer::peds::{ShoveOutcome, Shoved};
 use crate::renderer::player::{
     jump_scale, JumpAnim, PlayerAnim, PlayerDraw, GAME_TICK, JUMP_SCALE_PEAK, PLAYER_WALK_SPEED,
 };
@@ -367,6 +368,49 @@ fn the_fall_damage_grows_with_the_height() {
     // to the street - is five tiles, and it is fatal.
     assert_eq!(fall_damage(5.0), 100);
     assert_eq!(fall_damage(20.0), 475);
+}
+
+/// The launch of a blast hurts the landing (**a rebuild extension**,
+/// `Player::tick_shove`): the drop from the highest point of the flight
+/// goes through the same `fall_damage` as a fall off a ledge.  The high
+/// launch of the blast (the inner force, 0.3) rises about 4.35 tiles and
+/// costs the player its drop; the low launch (the mid force, 0.1) rises
+/// 0.45 tiles - less than the safe height - and hurts nothing.
+#[test]
+fn the_launch_of_a_blast_hurts_the_landing() {
+    let map = walkable_flat_map();
+    let ground = map.ground_z(128.5, 128.5).expect("the ground");
+
+    // The high launch: the player flies up and lands on the street.
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, ground, 0.0, jumping_player_sprites(), None);
+    renderer.player_mut().expect("player").shoved =
+        Some(Shoved::new(0.0, 0.0, 0.3, ShoveOutcome::Down, false));
+    for _ in 0..100 {
+        renderer.player_mut().expect("player").tick_shove(&map);
+        if renderer.player().expect("player").shoved.is_none() {
+            break;
+        }
+    }
+    let player = renderer.player().expect("player");
+    assert!(player.shoved.is_none(), "the player landed");
+    assert!(player.health() < 100, "the drop from the launch hurt");
+    assert!(player.health() > 0, "the player survived the drop");
+
+    // The low launch: the flight stays under the safe height.
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, ground, 0.0, jumping_player_sprites(), None);
+    renderer.player_mut().expect("player").shoved =
+        Some(Shoved::new(0.0, 0.0, 0.1, ShoveOutcome::Down, false));
+    for _ in 0..100 {
+        renderer.player_mut().expect("player").tick_shove(&map);
+        if renderer.player().expect("player").shoved.is_none() {
+            break;
+        }
+    }
+    let player = renderer.player().expect("player");
+    assert!(player.shoved.is_none(), "the player landed");
+    assert_eq!(player.health(), 100, "the low launch hurts nothing");
 }
 
 /// A fall from a height hurts the player.

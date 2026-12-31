@@ -3,7 +3,7 @@
 use super::common::*;
 use crate::renderer::combat::{
     bullet_hit_ped, bullet_hits_wall, bullet_ped_damage, Bullet, BulletHit, Throw,
-    ITEM_BLAST_RADIUS, SMALL_33_BLAST_RADIUS, SMALL_BLAST_RADIUS,
+    ITEM_BLAST_RADIUS, LARGE_BLAST_RADIUS, SMALL_33_BLAST_RADIUS, SMALL_BLAST_RADIUS,
 };
 use crate::renderer::peds::{PedDeath, PedRng, PedSpriteSet, ShoveOutcome, PED_GRAPHIC_CIVILIAN};
 use crate::renderer::player::{PlayerDraw, PlayerFrame, GAME_TICK};
@@ -1669,6 +1669,47 @@ fn the_blast_knocks_the_player_down() {
         .clone()
         .expect("the shove");
     assert_eq!(shoved.outcome, ShoveOutcome::Fatal, "the blast kills");
+}
+
+/// The blast hurts the player it launches into the air (**a rebuild
+/// extension**, `BLAST_PLAYER_DAMAGE_PER_TILE`): the engine only knocks
+/// him down (`char.cpp:6819-6911`), the rebuild costs him health - the
+/// small blast (0.5) 13, the rocket (2.0) 50.  The ring knock is no
+/// launch (no vertical force) and stays unhurt.
+#[test]
+fn the_blast_hurts_the_player_it_launches() {
+    // The mid band (0.25..0.5) of the small blast: launched, 13 damage.
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.spawn_blast(128.5, 128.9, 2.0, SMALL_BLAST_RADIUS, true);
+    renderer.update_blasts();
+    let player = renderer.player().expect("player");
+    assert_eq!(player.health, 87, "the small blast costs 13");
+    assert!(player.shoved.is_some(), "the player is launched");
+
+    // The rocket (2.0) in the mid band (1.0..2.0): 50 damage.
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.spawn_blast(128.5, 129.5, 2.0, LARGE_BLAST_RADIUS, true);
+    renderer.update_blasts();
+    let player = renderer.player().expect("player");
+    assert_eq!(player.health, 50, "the rocket costs 50");
+    assert!(player.shoved.is_some(), "the player is launched");
+
+    // The ring (0.5..1.0) of the small blast: no launch, no damage.
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.spawn_blast(128.5, 129.2, 2.0, SMALL_BLAST_RADIUS, true);
+    // The ring waits for the timer under 70.
+    for _ in 0..31 {
+        renderer.update_blasts();
+    }
+    let player = renderer.player().expect("player");
+    assert_eq!(player.health, 100, "the ring does not hurt");
+    assert_eq!(
+        player.shoved.as_ref().expect("the ring knock").outcome,
+        ShoveOutcome::Recover
+    );
 }
 
 /// The blast hurts the car in its radius: the 32000 of the engine on the
