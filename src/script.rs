@@ -1069,9 +1069,16 @@ pub enum EntityCommand {
     /// the door at the variable is switched to manual/auto, opened/closed,
     /// or updated.
     Door { var: u16, kind: DoorKind },
-    /// `EXPLODE_NO_RING2`: creates an explosion at the given position
-    /// without ringing sound.
-    Explode { x: f32, y: f32, z: f32 },
+    /// The `EXPLODE*` commands at a position (`Handle_EXPLODE`,
+    /// `Handle_EXPLODE_BUILDING`): an explosion of the given blast radius
+    /// (0.5 small, 1.0 item/no-ring, 2.0 large) at the position.  No
+    /// shooter is credited (the engine passes ped id 0).
+    Explode { x: f32, y: f32, z: f32, radius: f32 },
+    /// The `EXPLODE_*1` / `EXPLODE_ITEM` commands on an item
+    /// (`Handle_EXPLODE_ITEM`): an explosion of the given radius at the
+    /// thing the variable names - at a car it is the car's own explosion
+    /// (`HandleCarExplosion`), whatever the radius.
+    ExplodeItem { var: u16, radius: f32 },
     /// `LIGHT_DECSET2`/`CREATE_LIGHT1`: creates a light (`CreateLight`),
     /// stored by the engine in the pointer at the variable (`mLightIdx`).
     /// The light's own `index` carries that variable for the runtime
@@ -2811,7 +2818,9 @@ impl ScriptManager {
             CAR_SUNK => self.op_car_sunk(t, off),
             EXPLODE_NO_RING2 => self.op_explode_no_ring(t, off),
             EXPLODE | EXPLODE_BUILDING | EXPLODE_ITEM | EXPLODE_LARGE1 | EXPLODE_LARGE2
-            | EXPLODE_SMALL1 | EXPLODE_SMALL2 | EXPLODE_NO_RING1 => self.op_explode(t, off),
+            | EXPLODE_SMALL1 | EXPLODE_SMALL2 | EXPLODE_NO_RING1 => {
+                self.op_explode(t, off, hdr.kind)
+            }
             OPEN_DOOR => self.op_open_door(t, off),
             CLOSE_DOOR => self.op_close_door(t, off),
             SET_DOOR_AUTO => self.op_set_door_auto(t, off),
@@ -3683,28 +3692,79 @@ impl ScriptManager {
     }
 
     /// `Handle_EXPLODE_NO_RING2` - creates an explosion at the command's
-    /// position (`SCR_EXPLODE::mPos` @0x8) without ringing sound.
+    /// position (`SCR_EXPLODE::mPos` @0x8) without ringing sound: the
+    /// no-ring explosion (radius 1.0, like the item).
     fn op_explode_no_ring(&mut self, t: usize, off: usize) {
         let x = self.fix16_at(off, 0x8).unwrap_or(0.0);
         let y = self.fix16_at(off, 0xC).unwrap_or(0.0);
         let z = self.fix16_at(off, 0x10).unwrap_or(0.0);
-        self.pending_entity_commands
-            .push(EntityCommand::Explode { x, y, z });
+        self.pending_entity_commands.push(EntityCommand::Explode {
+            x,
+            y,
+            z,
+            radius: 1.0,
+        });
         self.next(t);
     }
 
-    /// `Handle_EXPLODE` / `EXPLODE_BUILDING` / `EXPLODE_ITEM` /
-    /// `EXPLODE_LARGE*` / `EXPLODE_SMALL*` / `EXPLODE_NO_RING1`:
-    /// creates an explosion at the command's position (`SCR_EXPLODE::mPos`
-    /// @0x8).  The rebuild's `spawn_explosion` plays the explosion sound and
-    /// sprite regardless of type - the distinction (ringing vs silent,
-    /// size) is a documented simplification.
-    fn op_explode(&mut self, t: usize, off: usize) {
-        let x = self.fix16_at(off, 0x8).unwrap_or(0.0);
-        let y = self.fix16_at(off, 0xC).unwrap_or(0.0);
-        let z = self.fix16_at(off, 0x10).unwrap_or(0.0);
-        self.pending_entity_commands
-            .push(EntityCommand::Explode { x, y, z });
+    /// The `EXPLODE*` family (`Handle_EXPLODE`, `Handle_EXPLODE_BUILDING`
+    /// and `Handle_EXPLODE_ITEM`, `ScriptThread.cpp:2881-2965` and
+    /// `:4433-4498`): the position commands (`EXPLODE` the item,
+    /// `EXPLODE_SMALL2` the small, `EXPLODE_LARGE2` the large,
+    /// `EXPLODE_BUILDING` at a wall face - faces 1..=4, radius 0.5) create
+    /// their explosion at the command's position (`SCR_EXPLODE::mPos`
+    /// @0x8); the item commands (`EXPLODE_ITEM`, `EXPLODE_LARGE1`,
+    /// `EXPLODE_SMALL1`, `EXPLODE_NO_RING1`) explode the thing the
+    /// variable at 0x8 names.  The radii are the blast radii of
+    /// `Explosion::GetBlastRadius`; the ringing difference of the no-ring
+    /// types is not modelled (the rebuild plays the one explosion sound).
+    fn op_explode(&mut self, t: usize, off: usize, kind: u16) {
+        let position = |this: &Self| {
+            (
+                this.fix16_at(off, 0x8).unwrap_or(0.0),
+                this.fix16_at(off, 0xC).unwrap_or(0.0),
+                this.fix16_at(off, 0x10).unwrap_or(0.0),
+            )
+        };
+        match kind {
+            // The item commands on a variable.
+            EXPLODE_ITEM | EXPLODE_LARGE1 | EXPLODE_SMALL1 | EXPLODE_NO_RING1 => {
+                let radius = match kind {
+                    EXPLODE_LARGE1 => 2.0,
+                    EXPLODE_SMALL1 => 0.5,
+                    // EXPLODE_ITEM and EXPLODE_NO_RING1.
+                    _ => 1.0,
+                };
+                let var = self.u16_at(off, 0x8).unwrap_or(0);
+                self.pending_entity_commands
+                    .push(EntityCommand::ExplodeItem { var, radius });
+            }
+            // The building explosion: only the four wall faces explode.
+            EXPLODE_BUILDING => {
+                let face = self.u8_at(off, 0x14).unwrap_or(0);
+                if (1..=4).contains(&face) {
+                    let (x, y, z) = position(self);
+                    self.pending_entity_commands.push(EntityCommand::Explode {
+                        x,
+                        y,
+                        z,
+                        radius: 0.5,
+                    });
+                }
+            }
+            // The position commands.
+            _ => {
+                let radius = match kind {
+                    EXPLODE_LARGE2 => 2.0,
+                    EXPLODE_SMALL2 => 0.5,
+                    // EXPLODE itself.
+                    _ => 1.0,
+                };
+                let (x, y, z) = position(self);
+                self.pending_entity_commands
+                    .push(EntityCommand::Explode { x, y, z, radius });
+            }
+        }
         self.next(t);
     }
 
@@ -7464,6 +7524,7 @@ mod tests {
                 x: 10.5,
                 y: 20.25,
                 z: 3.0,
+                radius: 1.0,
             }]
         );
     }
@@ -8299,7 +8360,86 @@ mod tests {
                 x: 5.0,
                 y: 6.25,
                 z: 1.0,
+                radius: 1.0,
             }]
+        );
+    }
+
+    /// The `EXPLODE_LARGE2` queues the large radius (2.0); the item
+    /// commands (`EXPLODE_SMALL1`) queue the variable with their radius;
+    /// `EXPLODE_BUILDING` queues the small radius only at a wall face
+    /// (1..=4 at 0x14), and nothing at an unknown face.
+    #[test]
+    fn explode_variants_queue_their_radius() {
+        let fix = |v: f32| ((v * 16384.0) as i32).to_le_bytes();
+        let supers = |mut o: Vec<u8>| {
+            o.extend_from_slice(&fix(5.0));
+            o.extend_from_slice(&fix(6.25));
+            o.extend_from_slice(&fix(1.0));
+            o
+        };
+
+        // EXPLODE_LARGE2 at a position: the large radius.
+        let mut b = Builder::new();
+        b.command(1, EXPLODE_LARGE2, 2, &supers(Vec::new()));
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![EntityCommand::Explode {
+                x: 5.0,
+                y: 6.25,
+                z: 1.0,
+                radius: 2.0,
+            }]
+        );
+
+        // EXPLODE_SMALL1 on the variable at 0x8: the small radius, keyed
+        // by the variable.
+        let mut b = Builder::new();
+        b.command(1, EXPLODE_SMALL1, 2, &42u16.to_le_bytes());
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![EntityCommand::ExplodeItem {
+                var: 42,
+                radius: 0.5,
+            }]
+        );
+
+        // EXPLODE_BUILDING: face 2 explodes (radius 0.5), face 9 does not.
+        let mut wall = supers(Vec::new());
+        wall.extend_from_slice(&[0, 0, 0, 0]);
+        let mut o = wall.clone();
+        o[12] = 2;
+        let mut b = Builder::new();
+        b.command(1, EXPLODE_BUILDING, 2, &o);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert_eq!(
+            vm.take_entity_commands(),
+            vec![EntityCommand::Explode {
+                x: 5.0,
+                y: 6.25,
+                z: 1.0,
+                radius: 0.5,
+            }]
+        );
+
+        let mut o = wall;
+        o[12] = 9;
+        let mut b = Builder::new();
+        b.command(1, EXPLODE_BUILDING, 2, &o);
+        b.command(2, LEVELEND, -1, &[]);
+        let mut vm = vm_from(b);
+        run(&mut vm, 1, 10);
+        assert!(
+            vm.take_entity_commands().is_empty(),
+            "an unknown wall face does not explode"
         );
     }
 

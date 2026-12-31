@@ -1358,7 +1358,7 @@ fn car_no_collide_applies() {
 }
 
 /// `EXPLODE_NO_RING2` creates an explosion at the given position,
-/// applied by the renderer.
+/// applied by the renderer - with its blast (radius 1.0).
 #[test]
 fn explode_no_ring_applies() {
     use crate::script::EntityCommand;
@@ -1367,6 +1367,7 @@ fn explode_no_ring_applies() {
         x: 10.5,
         y: 20.25,
         z: 2.0,
+        radius: 1.0,
     }]);
     // An explosion was spawned at the given position.
     assert_eq!(renderer.explosions.len(), 1);
@@ -1374,6 +1375,30 @@ fn explode_no_ring_applies() {
     assert!((explosion.x - 10.5).abs() < 0.001);
     assert!((explosion.y - 20.25).abs() < 0.001);
     assert!((explosion.z - 2.0).abs() < 0.001);
+    assert_eq!(renderer.blasts.len(), 1, "the explosion left a blast");
+    assert_eq!(renderer.blasts[0].radius, 1.0);
+}
+
+/// `EXPLODE_*1` on a car variable explodes the car itself (the item
+/// blast, whatever the command's type).
+#[test]
+fn explode_item_on_a_car_explodes_the_car() {
+    use crate::script::EntityCommand;
+    let mut renderer = test_renderer_with_sty();
+    let mut car = test_car(10.5, 20.25, 0.25, 0.5);
+    car.var_index = 42;
+    renderer.parked_cars.push(car);
+    renderer.apply_entity_commands(vec![EntityCommand::ExplodeItem {
+        var: 42,
+        radius: 0.5,
+    }]);
+    assert!(
+        renderer.parked_cars[0].damage.is_destroyed(),
+        "the named car exploded"
+    );
+    assert_eq!(renderer.blasts.len(), 1, "the car left its blast");
+    assert_eq!(renderer.blasts[0].radius, 1.0, "the item blast");
+    assert!(!renderer.blasts[0].by_player, "no shooter is credited");
 }
 
 /// `SET_DOOR_MANUAL`/`OPEN_DOOR`/`CLOSE_DOOR`/`SET_DOOR_AUTO` applied by the

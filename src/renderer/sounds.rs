@@ -953,8 +953,51 @@ impl MapRenderer {
                         }
                     }
                 }
-                EntityCommand::Explode { x, y, z } => {
+                EntityCommand::Explode { x, y, z, radius } => {
                     self.spawn_explosion(x, y, z);
+                    self.spawn_blast(x, y, z, radius, false);
+                }
+                EntityCommand::ExplodeItem { var, radius } => {
+                    // `Handle_EXPLODE_ITEM`: a car named by the variable
+                    // explodes itself (the item explosion, whatever the
+                    // command's type); a char, an object or a crane gets
+                    // the explosion at its place.
+                    if let Some(index) = self
+                        .parked_cars
+                        .iter()
+                        .position(|c| c.var_index == var as usize)
+                    {
+                        self.explode_car_with_blast(index, super::combat::ITEM_BLAST_RADIUS, false);
+                    } else {
+                        let pos = self
+                            .peds
+                            .iter()
+                            .find(|p| p.var_index == var as usize)
+                            .map(|p| (p.x, p.y, p.z))
+                            .or_else(|| {
+                                if var as usize == self.player_var_index {
+                                    self.player.as_ref().map(|p| (p.x, p.y, p.z))
+                                } else {
+                                    None
+                                }
+                            })
+                            .or_else(|| {
+                                self.script_objects
+                                    .iter()
+                                    .find(|o| o.var_index == var as usize)
+                                    .map(|o| (o.x, o.y, o.z))
+                            })
+                            .or_else(|| {
+                                self.cranes
+                                    .iter()
+                                    .find(|c| c.decl_index == var as usize)
+                                    .map(|c| (c.x, c.y, c.ground_z))
+                            });
+                        if let Some((x, y, z)) = pos {
+                            self.spawn_explosion(x, y, z);
+                            self.spawn_blast(x, y, z, radius, false);
+                        }
+                    }
                 }
                 EntityCommand::CreateLight { light, .. } => {
                     self.spawn_script_light(&light);
