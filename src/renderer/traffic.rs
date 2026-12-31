@@ -266,6 +266,33 @@ pub(super) struct TrafficState {
     /// drives to the place of its task instead of following the road
     /// (`traffic/ai.rs`, the pursuit of the police, `traffic/police.rs`).
     pub(super) pursuit: Option<PursuitTask>,
+    /// The chase task of an ambulance that drives to its patient
+    /// (`AmbulanceTask`, reG2 `Source/AmbulanceService.cpp`): the engine's
+    /// crew car drives with a chase task (`CarAI::UpdateChase_44E0C0`)
+    /// like the police car; the rebuild marks the car itself
+    /// (`renderer/ambulance.rs`).
+    pub(super) ambulance: Option<AmbulanceDrive>,
+}
+
+/// The chase task of an ambulance (`AmbulanceTask`, reG2
+/// `Source/AmbulanceService.cpp`).
+///
+/// The engine's ambulance is an `EmergencyCrew` of the pool
+/// (`crew_type::paramedic_1`): its car spawns on the road of the target
+/// (`CarManager::SpawnCarAtRoadDirection` with `car_model_enum::MEDICAR`,
+/// `EmergencyCrewPool.cpp:636`) and the crew drives to the target with the
+/// objective `goto_area_in_car_14`; within eight tiles (`kFpEight`) the car
+/// halts (`Car::HaltAIDriving`) and the paramedics step out to revive the
+/// patients (`AmbulanceTask::HandleObjectiveState_4FAAC0`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct AmbulanceDrive {
+    /// The place the ambulance drives to: the road tile near the patient
+    /// (`AmbulanceTask::mTargetX/Y/Z`).
+    pub(super) target: (f32, f32, f32),
+    /// The ambulance halted at its target (`HaltAIDriving`): the paramedics
+    /// are on foot reviving the patients; the car stands still until the
+    /// task ends (`Car::ResumeAIDriving`).
+    pub(super) halted: bool,
 }
 
 /// The chase task of a pursuing police car (`CarChaseTask`, reG2
@@ -410,6 +437,7 @@ impl TrafficState {
             route_pos: 0,
             junction_entry: None,
             pursuit: None,
+            ambulance: None,
         }
     }
 }
@@ -507,6 +535,12 @@ pub(super) enum CarKind {
     /// the police units have their own counter, `mUnitCars`, and they do
     /// not count against the traffic).
     PoliceUnit,
+    /// `car_kind::paramedic_car_4`: the ambulance of the ambulance
+    /// service (`CarManager::CanAllocateCarOfKind`, reG2
+    /// `Source/Car.cpp:1731`: the paramedic cars have their own counter
+    /// and do not count against the traffic; the rebuild has at most two
+    /// of them - one per task slot of `AmbulanceService`).
+    Ambulance,
     /// `car_kind::roadblock_car_7`: a car of a roadblock
     /// (`PoliceRoadblock::CreateRoadblock`, reG2
     /// `Source/Police_38.cpp:2504`): the cars the police park across the
@@ -1643,6 +1677,18 @@ impl MapRenderer {
                 }
             }
         }
+        // The ambulance tasks remember their car the same way; a gone car
+        // leaves the task without one and the service fails it (its
+        // patients go back to the queue, `renderer/ambulance.rs`).
+        for task in self.ambulance.tasks.iter_mut() {
+            if let Some(car_index) = task.car {
+                if car_index == index {
+                    task.car = None;
+                } else if car_index > index {
+                    task.car = Some(car_index - 1);
+                }
+            }
+        }
         // The traffic AI remembers the car it crashed into by its index
         // (`TrafficState::collided_with_car`); a gone car leaves it
         // without one, the others shift with the cars of the world.
@@ -1745,6 +1791,13 @@ impl MapRenderer {
         // `CarManager::mSpawnBlock` counts down independently of whether a
         // car can be placed.
         self.spawn_block = self.spawn_block.saturating_sub(1);
+        // `AmbulanceService::AmbulancesService_4FA790` (reG2
+        // `Source/AmbulanceService.cpp`, serviced at `Game.cpp:596`): the
+        // dead peds queue up as patients and the paramedic crews revive
+        // them.  It runs before the police like in the engine, where the
+        // emergency crew pool and the ambulance service are serviced
+        // before `Police::Service`.
+        self.service_ambulance(map);
         // `Police::Service_570270` (reG2 `Source/Police.cpp:819`): the
         // pursuit of the police runs before the traffic moves, so a crew
         // that spawns this tick drives this tick.

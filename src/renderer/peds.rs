@@ -1162,6 +1162,11 @@ pub(super) struct Ped {
     /// (`enter_car_as_driver_35`).  `None` for every other ped, and for a
     /// crew ped whose car is gone.
     pub(super) crew_car: Option<usize>,
+    /// The ambulance duty of a paramedic (`AmbulanceTask::SpawnParamedicCrew`,
+    /// reG2 `Source/AmbulanceService.cpp:4FA820`): the place of the corpse
+    /// the paramedic walks to and revives.  `None` for every other ped;
+    /// the ambulance service (`super::ambulance`) assigns and clears it.
+    pub(super) ambulance: Option<super::ambulance::AmbulanceDuty>,
     /// The car a car thief walks to steal
     /// (`Ped::CarThief_AI`, the objective `enter_car_as_driver_35`): the
     /// index of the nearest eligible car in the world.  `None` for every
@@ -4949,6 +4954,16 @@ impl MapRenderer {
             ) {
                 continue;
             }
+            // A paramedic on an ambulance duty walks to its patient and
+            // revives it (`AmbulanceTask::HandleObjectiveState`, the
+            // objective `goto_char_on_foot_16`, reG2
+            // `Source/AmbulanceService.cpp:4FAAC0`): the duty spends the
+            // ped's tick - it does not wander, flee or fight while it
+            // serves the dead.
+            if ped.ambulance.is_some() {
+                super::ambulance::tick_ped_ambulance_duty(ped, map, &self.parked_cars);
+                continue;
+            }
             // A runner flees the closest threat within `THREAT_RANGE`
             // tiles: a shot fired or a fast car (`Ped::Threat_Reaction_AI`,
             // the runner branch, reG2 `Source/Ped.cpp:5547`).  It runs
@@ -5682,6 +5697,7 @@ impl MapRenderer {
             train_station: None,
             guard_spot: None,
             crew_car: None,
+            ambulance: None,
             steal_target: None,
             mug_count: 0,
             dead_timer: 0,
@@ -5840,6 +5856,7 @@ impl MapRenderer {
             train_station: None,
             guard_spot: None,
             crew_car: None,
+            ambulance: None,
             steal_target: None,
             mug_count: 0,
             dead_timer: 0,
@@ -6066,6 +6083,7 @@ impl MapRenderer {
             train_station: None,
             guard_spot: None,
             crew_car: None,
+            ambulance: None,
             steal_target: None,
             mug_count: 0,
             dead_timer: 0,
@@ -6157,6 +6175,7 @@ impl MapRenderer {
                 train_station: None,
                 guard_spot: None,
                 crew_car: None,
+                ambulance: None,
                 steal_target: None,
                 mug_count: 0,
                 dead_timer: 0,
@@ -6237,6 +6256,7 @@ impl MapRenderer {
             train_station: None,
             guard_spot: None,
             crew_car: None,
+            ambulance: None,
             steal_target: None,
             mug_count: 0,
             dead_timer: 0,
@@ -6301,6 +6321,7 @@ impl MapRenderer {
                 train_station: None,
                 guard_spot: None,
                 crew_car: None,
+                ambulance: None,
                 steal_target: None,
                 mug_count: 0,
                 dead_timer: 0,

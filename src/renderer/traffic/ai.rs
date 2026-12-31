@@ -1502,6 +1502,82 @@ pub(in crate::renderer) fn manage_collisions(
     input.coasting = false;
 }
 
+/// The inputs of a car that chases a place (`CarAI::UpdateChase_44E0C0`):
+/// the obstacle scan, the stuck count and the steering straight at the
+/// target.
+///
+/// The engine follows the road to the block of the target
+/// (`GoToBlock_447CA0`); the rebuild steers the car straight at the target
+/// and keeps the obstacle scan and the physics of the traffic, so the car
+/// brakes for the cars and the peds in its way and crashes into the walls
+/// like every other car.  Shared by the pursuit of the police
+/// ([`PursuitTask`]) and the ambulance ([`AmbulanceDrive`],
+/// `renderer/ambulance.rs`).
+#[allow(clippy::too_many_arguments)]
+fn chase_inputs(
+    state: &mut TrafficState,
+    physics: &mut CarPhysics,
+    target: (f32, f32, f32),
+    z: f32,
+    obstacles: &[Obstacle],
+    index: usize,
+    half_w: f32,
+    half_h: f32,
+) -> TrafficInputs {
+    let speed = physics.speed();
+    // The obstacles in the way (`ScanAheadForObstacles_452060`).
+    let blocked = scan_ahead_for_obstacles(state, physics, z, half_w, half_h, obstacles, index);
+    // A car that is stuck is given up (`Car::mAbandoned`: the engine
+    // gives up a car that looks for the road for 200 ticks,
+    // `CarAI::UpdateDrivingAI_452DF0`).  A car that waits for an
+    // obstacle in its way is not stuck: it drives on when the way is
+    // free again.
+    if !blocked && speed < super::police::PURSUIT_STUCK_SPEED {
+        state.off_road_timer += 1;
+        if state.off_road_timer > AI_OFF_ROAD_TICKS {
+            state.abandoned = true;
+        }
+    } else {
+        state.off_road_timer = 0;
+    }
+    let mut input = if blocked {
+        // The engine stops the speed control while it brakes for an
+        // obstacle (`sCurrCarAIPedalsFree`).
+        TrafficInputs {
+            foot_brake: true,
+            ..TrafficInputs::none()
+        }
+    } else if speed < state.max_speed {
+        // The chase drives at the run speed of the driver
+        // (`CarAI::UpdateChase_44E0C0`: `mMaxSpeed = mDriver->
+        // mRunSpeed`); the service that dispatched the car set its max
+        // speed.
+        TrafficInputs {
+            forward_gas: true,
+            ..TrafficInputs::none()
+        }
+    } else {
+        TrafficInputs::none()
+    };
+    // The steering: the car turns towards its target.  The heading of
+    // the car points to (sin, cos) of its angle
+    // (`Ang16::PolarToCartesian_41FC20`, the probe of
+    // `scan_ahead_for_obstacles`), so the angle of the target is
+    // atan2(dx, dy); a growing angle is a turn to the left
+    // (`TurnAntiClockwise`).
+    let dx = target.0 - physics.x;
+    let dy = target.1 - physics.y;
+    let want = dx.atan2(dy).to_degrees().rem_euclid(360.0);
+    let delta = angle_delta(physics.theta, want);
+    if delta > AI_INNER_DEAD_ZONE {
+        state.turn_direction = 1;
+    } else if delta < -AI_INNER_DEAD_ZONE {
+        state.turn_direction = -1;
+    }
+    input.turn_direction = state.turn_direction;
+    input
+}
+
 /// The inputs of the traffic AI for one car (`CarAI::UpdateDriving_453470`).
 ///
 /// The result is what the driver of the car does with the pedals and the
@@ -1537,11 +1613,7 @@ pub(in crate::renderer) fn traffic_inputs(
 
     // 1b. The pursuit of the police (`CarAI::UpdateChase_44E0C0`): a car
     //     with a chase task drives to the place of its task instead of
-    //     following the road.  The engine follows the road to the block of
-    //     the target (`GoToBlock_447CA0`); the rebuild steers the car
-    //     straight at the target and keeps the obstacle scan and the
-    //     physics of the traffic, so the car brakes for the cars and the
-    //     peds in its way and crashes into the walls like every other car.
+    //     following the road.
     if let Some(pursuit) = state.pursuit {
         // The crew is on foot (`crew_phase::on_foot_0`): the car stands
         // still until the crew is back in it (`leave_car_36` /
@@ -1553,57 +1625,46 @@ pub(in crate::renderer) fn traffic_inputs(
                 ..TrafficInputs::none()
             };
         }
-        let speed = physics.speed();
-        // The obstacles in the way (`ScanAheadForObstacles_452060`).
-        let blocked = scan_ahead_for_obstacles(state, physics, z, half_w, half_h, obstacles, index);
-        // A car that is stuck is given up (`Car::mAbandoned`: the engine
-        // gives up a car that looks for the road for 200 ticks,
-        // `CarAI::UpdateDrivingAI_452DF0`).  A car that waits for an
-        // obstacle in its way is not stuck: it drives on when the way is
-        // free again.
-        if !blocked && speed < super::police::PURSUIT_STUCK_SPEED {
-            state.off_road_timer += 1;
-            if state.off_road_timer > AI_OFF_ROAD_TICKS {
-                state.abandoned = true;
-            }
-        } else {
-            state.off_road_timer = 0;
-        }
-        let mut input = if blocked {
-            // The engine stops the speed control while it brakes for an
-            // obstacle (`sCurrCarAIPedalsFree`).
-            TrafficInputs {
+        return chase_inputs(
+            state,
+            physics,
+            pursuit.target,
+            z,
+            obstacles,
+            index,
+            half_w,
+            half_h,
+        );
+    }
+
+    // 1c. The ambulance drives to its patient (`AmbulanceTask`, reG2
+    //     `Source/AmbulanceService.cpp`): the engine's crew car drives
+    //     with a chase task (`CarAI::UpdateChase_44E0C0`) like the police
+    //     car; the rebuild marks the car with an `AmbulanceDrive` and
+    //     steers it with the same chase
+    //     (`renderer/ambulance.rs`).
+    if let Some(ambulance) = state.ambulance {
+        // The ambulance halted at its target (`Car::HaltAIDriving`,
+        // `AmbulanceTask::HandleObjectiveState`): the paramedics are on
+        // foot reviving the patients; the car stands still until the task
+        // ends (`Car::ResumeAIDriving`).
+        if ambulance.halted {
+            return TrafficInputs {
                 foot_brake: true,
+                turn_direction: state.turn_direction,
                 ..TrafficInputs::none()
-            }
-        } else if speed < state.max_speed {
-            // The chase drives at the run speed of the driver
-            // (`CarAI::UpdateChase_44E0C0`: `mMaxSpeed = mDriver->
-            // mRunSpeed`); the police service set the max speed of the car.
-            TrafficInputs {
-                forward_gas: true,
-                ..TrafficInputs::none()
-            }
-        } else {
-            TrafficInputs::none()
-        };
-        // The steering: the car turns towards its target.  The heading of
-        // the car points to (sin, cos) of its angle
-        // (`Ang16::PolarToCartesian_41FC20`, the probe of
-        // `scan_ahead_for_obstacles`), so the angle of the target is
-        // atan2(dx, dy); a growing angle is a turn to the left
-        // (`TurnAntiClockwise`).
-        let dx = pursuit.target.0 - physics.x;
-        let dy = pursuit.target.1 - physics.y;
-        let want = dx.atan2(dy).to_degrees().rem_euclid(360.0);
-        let delta = angle_delta(physics.theta, want);
-        if delta > AI_INNER_DEAD_ZONE {
-            state.turn_direction = 1;
-        } else if delta < -AI_INNER_DEAD_ZONE {
-            state.turn_direction = -1;
+            };
         }
-        input.turn_direction = state.turn_direction;
-        return input;
+        return chase_inputs(
+            state,
+            physics,
+            ambulance.target,
+            z,
+            obstacles,
+            index,
+            half_w,
+            half_h,
+        );
     }
 
     // 2. The route of the car and the turn it plans at the next junction.

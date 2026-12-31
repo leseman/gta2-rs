@@ -48,6 +48,7 @@ pub(in crate::renderer) use eframe::egui;
 pub(in crate::renderer) use std::collections::{HashMap, VecDeque};
 pub(in crate::renderer) use std::sync::Arc;
 
+mod ambulance;
 mod arrows;
 mod camera;
 mod car;
@@ -550,6 +551,11 @@ pub struct MapRenderer {
     /// `None` while the player is not wanted
     /// (`Police::RegisterCriminal_56F940` / `pursuit_state::ended_4`).
     pub(in crate::renderer) police_pursuit: Option<PolicePursuit>,
+    /// The ambulance service (`AmbulanceService`, reG2
+    /// `Source/AmbulanceService.cpp`): the dead peds queue up as patients,
+    /// paramedic crews in ambulances drive to them and revive them into
+    /// fleeing civilians.
+    pub(in crate::renderer) ambulance: ambulance::AmbulanceService,
     /// The roadblocks of the police across the roads
     /// (`Police::mRoadblock1` and `mRoadblock2`, reG2
     /// `Source/Police_38.hpp:143`).
@@ -1064,6 +1070,7 @@ impl MapRenderer {
             cop_head_velocity: -1,
             cop_head_icons: [None, None],
             police_pursuit: None,
+            ambulance: ambulance::AmbulanceService::new(),
             roadblocks: [None, None],
             roadblock_cooldown: 0,
             spawn_block: 0,
@@ -3400,6 +3407,7 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         cop_head_velocity: -1,
         cop_head_icons: [None, None],
         police_pursuit: None,
+        ambulance: ambulance::AmbulanceService::new(),
         roadblocks: [None, None],
         roadblock_cooldown: 0,
         spawn_block: 0,

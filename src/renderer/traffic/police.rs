@@ -711,6 +711,7 @@ impl MapRenderer {
                 train_station: None,
                 guard_spot: None,
                 crew_car,
+                ambulance: None,
                 steal_target: None,
                 mug_count: 0,
                 dead_timer: 0,
@@ -1681,6 +1682,7 @@ impl MapRenderer {
             train_station: None,
             guard_spot: Some((x, y)),
             crew_car: None,
+            ambulance: None,
             steal_target: None,
             mug_count: 0,
             dead_timer: 0,
@@ -1732,7 +1734,11 @@ impl MapRenderer {
 
 /// The tiles of a square ring around a tile (`PathFinder::
 /// FindNearbyTileMatchingSlopeType` walks the rings around the place).
-fn ring_tiles(center_x: i32, center_y: i32, radius: i32) -> Vec<(i32, i32)> {
+pub(in crate::renderer) fn ring_tiles(
+    center_x: i32,
+    center_y: i32,
+    radius: i32,
+) -> Vec<(i32, i32)> {
     if radius == 0 {
         return vec![(center_x, center_y)];
     }

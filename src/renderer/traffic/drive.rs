@@ -219,8 +219,11 @@ impl MapRenderer {
             // the criminal it falls: the crews of the engine despawn by
             // their own rules off the screen
             // (`PoliceCrew::TryDespawnOffscreenCrew`), not by the distance
-            // of the traffic.  **A rebuild simplification**: the car is
-            // exempt while its pursuit task is set; a car that is stuck is
+            // of the traffic.  The same holds for the ambulance of an
+            // `AmbulanceTask` (reG2 `Source/AmbulanceService.cpp`): its
+            // crew drives to its patient wherever the player is.  **A
+            // rebuild simplification**: the car is exempt while its
+            // pursuit or ambulance task is set; a car that is stuck is
             // given up by the pursuit AI instead (see `traffic/ai.rs`).
             if let Some((px, py)) = player {
                 let car = &parked_cars[index];
@@ -229,7 +232,9 @@ impl MapRenderer {
                     !(0.0..=255.0).contains(&car.x) || !(0.0..=255.0).contains(&car.y);
                 if transport.car_index() != Some(index)
                     && (out_of_bounds
-                        || (traffic.pursuit.is_none() && dist > TRAFFIC_DESPAWN_DISTANCE))
+                        || (traffic.pursuit.is_none()
+                            && traffic.ambulance.is_none()
+                            && dist > TRAFFIC_DESPAWN_DISTANCE))
                 {
                     parked_cars[index].traffic = Some(traffic);
                     gone.push(index);
@@ -300,10 +305,14 @@ impl MapRenderer {
             // 2. A given-up pursuing car leaves the world: the pursuit
             //    service counts the pursuing cars (`traffic/police.rs`),
             //    and a given-up car that stands with its task would keep
-            //    the count up and stall the pursuit.  A given-up traffic
-            //    car halts above and stands until the despawn rules take
-            //    it out (`Car::mAbandoned`).
-            if traffic.abandoned && traffic.pursuit.is_some() {
+            //    the count up and stall the pursuit.  The same holds for
+            //    the car of an ambulance task (reG2
+            //    `Source/AmbulanceService.cpp`): a given-up ambulance
+            //    leaves the world and its service fails the task (its
+            //    patients go back to the queue, `renderer/ambulance.rs`).
+            //    A given-up traffic car halts above and stands until the
+            //    despawn rules take it out (`Car::mAbandoned`).
+            if traffic.abandoned && (traffic.pursuit.is_some() || traffic.ambulance.is_some()) {
                 parked_cars[index].traffic = Some(traffic);
                 gone.push(index);
                 continue;

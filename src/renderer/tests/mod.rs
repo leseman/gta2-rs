@@ -34,6 +34,7 @@
 //! * `transport.rs` - the bus stops of the level and the bus that serves
 //!   them.
 
+mod ambulance;
 mod car_sounds;
 mod cars;
 mod combat;
