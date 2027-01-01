@@ -255,25 +255,36 @@ impl GameApp {
             "BRIGHTNESS".to_string(),
             "FIELD OF VIEW".to_string(),
             "TEXT SPEED".to_string(),
+            "MINIMAP".to_string(),
+            "MINIMAP STYLE".to_string(),
+            "MINIMAP ONLY".to_string(),
             "RESTORE DEFAULTS".to_string(),
             "BACK".to_string(),
         ];
         // Title, the lighting selector, the brightness label and readout,
         // the field-of-view label and readout, the text speed label and
-        // readout, restore and back: ten text lines, plus the three
-        // sliders (3 x 18px) and their gaps (3 x 6px) as the extra height
-        // the scale fit must reserve (72).  Counting only eight lines
-        // sized the font too large and pushed BACK past the window
-        // bottom (486.8 in a 480px window).
-        let scale = self.menu_font_scale(ui, &labels, 10, 72.0);
+        // readout, the minimap, style and only selectors (one line
+        // each, like the lighting), restore and back: thirteen text
+        // lines, plus the three sliders (3 x 12px) and their gaps
+        // (3 x 3px) as the extra height the scale fit must reserve (45).
+        // The reserve counts twelve lines: the selector rows space a
+        // little wider than the formula's entry spacing, and counting
+        // only eight lines sized the font too large and pushed BACK
+        // past the window bottom (486.8 in a 480px window).
+        let scale = self.menu_font_scale(ui, &labels, 12, 45.0);
 
-        ui.add_space(MENU_TOP_SPACE);
+        // The densest screen of the menus: with the minimap rows it no
+        // longer fits the picture's text area at the smallest font
+        // scale, so its top stands closer to the title and its sliders
+        // thinner than the other screens'.
+        ui.add_space(24.0);
         self.draw_centered_label(ui, "DISPLAY SETUP", false, true, scale);
-        ui.add_space(MENU_TITLE_SPACE);
+        ui.add_space(14.0);
 
-        // Six rows: Lighting selector (0), Brightness (1), Field of view
-        // (2), Text speed (3), Restore defaults (4), Back (5).
-        let n_rows = 6;
+        // Nine rows: Lighting selector (0), Brightness (1), Field of view
+        // (2), Text speed (3), Minimap (4), Minimap style (5), Minimap
+        // only (6), Restore defaults (7), Back (8).
+        let n_rows = 9;
         if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
             self.menu_selected = if self.menu_selected == 0 {
                 n_rows - 1
@@ -328,7 +339,7 @@ impl GameApp {
         // We'll expose it as "Brightness" for clarity, but persist it as "gamma" for compat.
         let brightness_selected = row == 1;
         self.draw_centered_label(ui, "BRIGHTNESS", brightness_selected, true, scale);
-        ui.add_space(4.0);
+        ui.add_space(1.0);
 
         let mut hovered = false;
         let mut dragged = false;
@@ -343,7 +354,7 @@ impl GameApp {
 
             let mut value = self.settings.gamma.clamp(0, 30);
             let response = ui.add_sized(
-                egui::vec2(320.0, 18.0),
+                egui::vec2(320.0, 12.0),
                 egui::Slider::new(&mut value, 0..=30).show_value(false),
             );
             let is_dragged = response.dragged();
@@ -357,7 +368,7 @@ impl GameApp {
             hovered = response.hovered();
             dragged = is_dragged;
         }
-        ui.add_space(2.0);
+        ui.add_space(1.0);
         let percent = format!("{}%", self.settings.gamma * 100 / 30);
         self.draw_centered_label(ui, &percent, brightness_selected, true, scale);
 
@@ -390,7 +401,7 @@ impl GameApp {
         // tenths: 10 is the classic framing, 25 the default 2.5x).
         let fov_selected = row == 2;
         self.draw_centered_label(ui, "FIELD OF VIEW", fov_selected, true, scale);
-        ui.add_space(4.0);
+        ui.add_space(1.0);
 
         let (fov_hovered, fov_dragged) = {
             // The same red accent as the brightness slider.
@@ -403,7 +414,7 @@ impl GameApp {
 
             let mut value = self.settings.field_of_view.clamp(10, 40);
             let response = ui.add_sized(
-                egui::vec2(320.0, 18.0),
+                egui::vec2(320.0, 12.0),
                 egui::Slider::new(&mut value, 10..=40).show_value(false),
             );
             let dragged = response.dragged();
@@ -415,7 +426,7 @@ impl GameApp {
             }
             (response.hovered(), dragged)
         };
-        ui.add_space(2.0);
+        ui.add_space(1.0);
         let fov_text = format!("{:.1}x", self.settings.field_of_view as f32 / 10.0);
         self.draw_centered_label(ui, &fov_text, fov_selected, true, scale);
 
@@ -446,7 +457,7 @@ impl GameApp {
         // Row 3: Text speed slider (1 slow … 5 fast, default 3).
         let text_speed_selected = self.menu_selected == 3;
         self.draw_centered_label(ui, "TEXT SPEED", text_speed_selected, true, scale);
-        ui.add_space(4.0);
+        ui.add_space(1.0);
 
         let mut hovered = false;
         let mut dragged = false;
@@ -460,7 +471,7 @@ impl GameApp {
 
             let mut value = self.settings.text_speed.clamp(1, 5);
             let response = ui.add_sized(
-                egui::vec2(320.0, 18.0),
+                egui::vec2(320.0, 12.0),
                 egui::Slider::new(&mut value, 1..=5).show_value(false),
             );
             if response.changed() {
@@ -470,7 +481,7 @@ impl GameApp {
             hovered = response.hovered();
             dragged = response.dragged();
         }
-        ui.add_space(2.0);
+        ui.add_space(1.0);
         let speed_text = format!("{}", self.settings.text_speed);
         self.draw_centered_label(ui, &speed_text, text_speed_selected, true, scale);
 
@@ -498,21 +509,105 @@ impl GameApp {
             self.menu_selected = 3;
         }
 
-        // Row 4: Restore defaults.
+        // Row 4: Minimap (< MINIMAP ON/OFF >, one line like the lighting
+        // selector; the port's DISPLAY > MINIMAP).
+        let minimap_selected = self.menu_selected == 4;
+        let minimap_value = if self.settings.minimap {
+            "MINIMAP ON"
+        } else {
+            "MINIMAP OFF"
+        };
+        let selector = self.draw_selector(ui, minimap_value, minimap_selected, scale);
+        if selector.hovered {
+            self.menu_selected = 4;
+        }
+        let minimap_toggled = selector.left_clicked || selector.right_clicked;
+        let minimap_toggled = if minimap_selected {
+            minimap_toggled
+                || ui.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+                        || i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+                })
+        } else {
+            minimap_toggled
+        };
+        if minimap_toggled {
+            self.settings.minimap = !self.settings.minimap;
+            self.save_settings();
+        }
+
+        // Row 5: Minimap style (< MINIMAP STYLE SCANNER/RADAR >, inert
+        // while the minimap is off, like the port's greyed row).
+        let style_enabled = self.settings.minimap;
+        let style_selected = self.menu_selected == 5;
+        let style_value = if self.settings.minimap_skin == 0 {
+            "MINIMAP STYLE SCANNER"
+        } else {
+            "MINIMAP STYLE RADAR"
+        };
+        let selector = self.draw_selector(ui, style_value, style_selected && style_enabled, scale);
+        if selector.hovered {
+            self.menu_selected = 5;
+        }
+        let style_stepped = style_enabled
+            && (selector.left_clicked
+                || selector.right_clicked
+                || (style_selected
+                    && ui.input_mut(|i| {
+                        if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                            -1
+                        } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                            1
+                        } else {
+                            0
+                        }
+                    }) != 0));
+        if style_stepped {
+            self.settings.minimap_skin = 1 - self.settings.minimap_skin.clamp(0, 1);
+            self.save_settings();
+        }
+
+        // Row 6: Minimap only (< MINIMAP ONLY ON/OFF >: the game's
+        // arrows hidden, the phones and targets on the minimap alone;
+        // inert with the minimap off).
+        let only_selected = self.menu_selected == 6;
+        let only_value = if self.settings.minimap_only {
+            "MINIMAP ONLY ON"
+        } else {
+            "MINIMAP ONLY OFF"
+        };
+        let selector = self.draw_selector(ui, only_value, only_selected && style_enabled, scale);
+        if selector.hovered {
+            self.menu_selected = 6;
+        }
+        let only_toggled = style_enabled
+            && (selector.left_clicked
+                || selector.right_clicked
+                || (only_selected
+                    && ui.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+                            || i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+                    })));
+        if only_toggled {
+            self.settings.minimap_only = !self.settings.minimap_only;
+            self.save_settings();
+        }
+
+        // Row 7: Restore defaults.
         let mut restore = {
             let response = self.draw_centered_label(
                 ui,
                 "RESTORE DEFAULTS",
-                self.menu_selected == 4,
+                self.menu_selected == 7,
                 true,
                 scale,
             );
             if response.hovered() {
-                self.menu_selected = 4;
+                self.menu_selected = 7;
             }
             response.clicked()
         };
-        if self.menu_selected == 4 {
+        if self.menu_selected == 7 {
             restore |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
         if restore {
@@ -520,6 +615,9 @@ impl GameApp {
             self.settings.gamma = 10;
             self.settings.field_of_view = 25;
             self.settings.text_speed = 3;
+            self.settings.minimap = true;
+            self.settings.minimap_only = false;
+            self.settings.minimap_skin = 0;
             self.apply_lighting_mode();
             self.apply_field_of_view();
             self.apply_text_speed();
@@ -529,17 +627,17 @@ impl GameApp {
             self.menu_selected = 0; // Reset cursor
         }
 
-        // Row 5: Back.
-        ui.add_space(28.0);
+        // Row 8: Back.
+        ui.add_space(8.0);
         let mut back = {
             let response =
-                self.draw_centered_label(ui, "BACK", self.menu_selected == 5, true, scale);
+                self.draw_centered_label(ui, "BACK", self.menu_selected == 8, true, scale);
             if response.hovered() {
-                self.menu_selected = 5;
+                self.menu_selected = 8;
             }
             response.clicked()
         };
-        if self.menu_selected == 4 {
+        if self.menu_selected == 8 {
             back |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
         if back || ui.input(|i| i.key_pressed(egui::Key::Escape)) {

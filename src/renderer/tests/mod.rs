@@ -47,6 +47,7 @@ mod horn;
 mod hud;
 mod jump;
 mod mesh;
+mod minimap;
 mod peds;
 mod player;
 mod police;

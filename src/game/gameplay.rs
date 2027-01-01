@@ -783,6 +783,9 @@ impl GameApp {
                     // HUD shows the name when the player gets into a car
                     // (`Hud::ShowCarName`).
                     renderer.set_car_names(self.gxt.car_names());
+                    // The minimap's map of the level, from its blocks and
+                    // the style's lid tiles (`PortMinimap::Reset`).
+                    renderer.set_minimap_map(&gmp_map);
                     // The map of the area, drawn in the pause menu.  It is
                     // built from the ground of the map file and the tile
                     // graphics of the style file of the city.
@@ -1412,6 +1415,13 @@ impl GameApp {
 
         if let Some(renderer) = self.map_renderer.as_mut() {
             if let Some(gmp_map) = &self.gmp_map {
+                // The minimap's settings (DISPLAY > MINIMAP, MINIMAP
+                // ONLY, MINIMAP STYLE), live like the lighting mode.
+                renderer.set_minimap_settings(
+                    self.settings.minimap,
+                    self.settings.minimap_only,
+                    self.settings.minimap_skin,
+                );
                 // Set up radio station display info.
                 if let Some(ref name) = station_name {
                     renderer.radio_station_timer = self.radio_station_display_timer;

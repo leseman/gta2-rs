@@ -138,6 +138,18 @@ pub(super) struct Settings {
     /// `BRIEF_TEXT_TICKS * 3 / text_speed`, with a short gap between
     /// briefs so they don't overwrite each other.
     pub(super) text_speed: u32,
+    /// `[video] minimap` — the minimap in the bottom left corner of the
+    /// HUD (the port's `port_minimap`, off by default there; the rebuild
+    /// defaults it on - the feature the players asked the rebuild for).
+    pub(super) minimap: bool,
+    /// `[video] minimap_only` — with the minimap, the game's arrows
+    /// round the player hidden; phones and targets on the minimap alone
+    /// (the port's `port_minimap_only`, off by default).
+    pub(super) minimap_only: bool,
+    /// `[video] minimap_skin` — the skin of the minimap: 0 SCANNER (the
+    /// police scanner), 1 RADAR (the round radar), like the port's
+    /// `port_minimap_skin`.
+    pub(super) minimap_skin: u32,
     pub(super) max_frame_rate: bool,
     pub(super) start_mode: bool,
     pub(super) do_play_movie: bool,
@@ -655,6 +667,9 @@ impl Settings {
             gamma: get_u32("gamma", 10),
             field_of_view: get_u32("field_of_view", 25).clamp(10, 40),
             text_speed: get_u32("text_speed", 3).clamp(1, 5),
+            minimap: get_bool("minimap", true),
+            minimap_only: get_bool("minimap_only", false),
+            minimap_skin: get_u32("minimap_skin", 0).clamp(0, 1),
             max_frame_rate: get_bool("max_frame_rate", true),
             start_mode: get_bool("start_mode", true),
             do_play_movie: get_bool("do_play_movie", true),
@@ -719,6 +734,9 @@ impl Settings {
         wl!("gamma = {}", self.gamma);
         wl!("field_of_view = {}", self.field_of_view);
         wl!("text_speed = {}", self.text_speed);
+        wl!("minimap = {}", self.minimap);
+        wl!("minimap_only = {}", self.minimap_only);
+        wl!("minimap_skin = {}", self.minimap_skin);
         wl!("max_frame_rate = {}", self.max_frame_rate);
         wl!("start_mode = {}", self.start_mode);
         wl!("do_play_movie = {}", self.do_play_movie);

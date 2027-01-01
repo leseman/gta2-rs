@@ -481,7 +481,7 @@ impl MapRenderer {
     /// is scaled so that a line of it is `height` pixels tall; the glyphs of
     /// the font are smaller than their cell, so the line of text is a little
     /// taller than the letters in it.
-    fn hud_style(&self, height: f32, color: egui::Color32) -> TextStyle {
+    pub(super) fn hud_style(&self, height: f32, color: egui::Color32) -> TextStyle {
         // The real metrics of the font are read from the style file; the
         // constants are the fallback for a style file without the font.
         let line = self
@@ -514,8 +514,16 @@ impl MapRenderer {
         // (`Hud_GangRespectBars::DrawGangRespectBars_5CFA70`).
         self.draw_gang_respect_bars(ui);
 
-        // The guidance arrows (`Hud_Arrow_7C_Array::DrawArrows`).
-        self.draw_hud_arrows(ui);
+        // The guidance arrows (`Hud_Arrow_7C_Array::DrawArrows`): hidden
+        // while MINIMAP ONLY shows the minimap alone
+        // (`PortMinimap::HidesArrows`).
+        if !self.minimap_hides_arrows() {
+            self.draw_hud_arrows(ui);
+        }
+
+        // The minimap at the bottom left (`PortMinimap::Draw`, with the
+        // HUD under the briefs).
+        self.draw_minimap(ui);
 
         // The wanted level as cop heads at the top centre of the screen
         // (`Hud_CopHead_C_Array::DrawWantedLevel`, `Hud.cpp:552`).

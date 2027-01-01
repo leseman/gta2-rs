@@ -1051,3 +1051,29 @@ fn game_root_probe_falls_back_to_the_base_directory() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// The minimap settings (DISPLAY > MINIMAP, MINIMAP ONLY, MINIMAP
+/// STYLE): on by default in the rebuild (the port defaults it off),
+/// the scanner skin, and they round-trip through the settings file.
+#[test]
+fn settings_minimap_defaults_and_roundtrip() {
+    let defaults = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    assert!(defaults.minimap, "the minimap starts on");
+    assert!(!defaults.minimap_only);
+    assert_eq!(defaults.minimap_skin, 0, "the scanner is the first skin");
+
+    let dir = settings_tmp_dir("minimap_roundtrip");
+    let path = dir.join("gta2.toml");
+    let mut s = Settings::load(Path::new("/nonexistent/gta2.toml"));
+    s.minimap = false;
+    s.minimap_only = true;
+    s.minimap_skin = 1;
+    s.save(&path).unwrap();
+
+    let loaded = Settings::load(&path);
+    assert!(!loaded.minimap);
+    assert!(loaded.minimap_only);
+    assert_eq!(loaded.minimap_skin, 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

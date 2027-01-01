@@ -79,9 +79,11 @@ enum ArrowTargetKind {
 /// awaited position resolved this tick, and whether that position is on
 /// screen (`mbIsTargetVisible`).
 #[derive(Debug, Clone, Copy, Default)]
-struct ArrowTraceState {
+pub(super) struct ArrowTraceState {
     kind: ArrowTargetKind,
-    aim: (f32, f32, f32),
+    /// The aim in tiles (`mAimX/Y/Z`): read by the minimap
+    /// (`renderer/minimap.rs` draws the phones and targets).
+    pub(super) aim: (f32, f32, f32),
     on_screen: bool,
 }
 
@@ -94,7 +96,7 @@ impl ArrowTraceState {
         }
     }
 
-    fn has_target(&self) -> bool {
+    pub(super) fn has_target(&self) -> bool {
         self.kind != ArrowTargetKind::None
     }
 }
@@ -104,21 +106,22 @@ impl ArrowTraceState {
 pub(super) struct HudArrow {
     /// `mGangInfo.mInUse`: the slot is allocated (targets may be gone -
     /// `REMOVE_ARROW` clears them but keeps the slot, like the engine).
-    in_use: bool,
+    /// Read by the minimap (`renderer/minimap.rs`).
+    pub(super) in_use: bool,
     /// `mTargets.mArrowColour`: 1 yellow, 2 red, 3 green (the gang phone
     /// colours), 4 the default, 5 the flashing level-end arrow.
-    colour: i32,
+    pub(super) colour: i32,
     /// `mTargets.mArrowSprtIdx`: the base user sprite (the gang's arrow
     /// colour for gang arrows, 0 for script arrows).
     sprite_idx: u16,
     /// `mTargets.mGangInfo.mGang`: the pool index of the gang, for the
     /// gang phone and info-phone arrows.
-    gang: Option<usize>,
+    pub(super) gang: Option<usize>,
     /// `mTargets.mGangInfo.mMinRespect`: the respect the phone colour
     /// needs (signed, like the engine's `char`).
-    min_respect: i32,
-    primary: ArrowTraceState,
-    secondary: ArrowTraceState,
+    pub(super) min_respect: i32,
+    pub(super) primary: ArrowTraceState,
+    pub(super) secondary: ArrowTraceState,
     /// Whether the secondary trace drives the arrow (`mCurrTarget`).
     current_is_secondary: bool,
     swap_timer: u8,
@@ -134,7 +137,7 @@ pub(super) struct HudArrow {
     /// `mScreenPosX/Y` of the last service.
     screen_pos: (f32, f32),
     /// `mGangInfo.mIsVisible`, the output of `CheckVisibility`.
-    visible: bool,
+    pub(super) visible: bool,
 }
 
 impl Default for HudArrow {

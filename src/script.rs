@@ -2457,6 +2457,52 @@ impl ScriptManager {
         self.mission_flag.is_some()
     }
 
+    /// The church save points of the script (`FindChurches` in the
+    /// port's minimap, `port/src/minimap_data.cpp`): the areas of a
+    /// `THREAD_DECLARE5` whose thread's first commands save the game
+    /// (`DO_SAVE_GAME` among the first four of the thread chain), at
+    /// the area's centre - the touch point of the trigger.
+    pub fn church_positions(&self) -> Vec<(f32, f32)> {
+        let mut churches = Vec::new();
+        for idx in 1..self.base_pointers.len() {
+            let Some(hdr) = self.header(idx) else {
+                continue;
+            };
+            if hdr.kind != 214 {
+                continue;
+            }
+            let Some(off) = self.base_pointer(idx) else {
+                continue;
+            };
+            let (Some(x), Some(y), Some(start)) = (
+                self.fix16_at(off, 0x10),
+                self.fix16_at(off, 0x14),
+                self.u16_at(off, 0xE),
+            ) else {
+                continue;
+            };
+            let mut next = start as i16;
+            let mut saves = false;
+            for _ in 0..4 {
+                if next <= 0 {
+                    break;
+                }
+                let Some(step) = self.header(next as usize) else {
+                    break;
+                };
+                if step.kind == 438 {
+                    saves = true;
+                    break;
+                }
+                next = step.cmd_next;
+            }
+            if saves {
+                churches.push((x, y));
+            }
+        }
+        churches
+    }
+
     /// The totals the declaration pass bound (the pause-screen statistics,
     /// Phase 3).
     pub fn totals(&self) -> (i32, i32, [i32; 3]) {

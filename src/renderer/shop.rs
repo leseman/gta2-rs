@@ -39,7 +39,7 @@ use super::*;
 use crate::weapons::{Weapon, WeaponType};
 
 /// The object model of a car shop (`objects::car_shop_130`).
-const SHOP_OBJECT_MODEL: u16 = 130;
+pub(super) const SHOP_OBJECT_MODEL: u16 = 130;
 /// The shop type of the car machine gun (`car_shop_type::car_smg_250`).
 const SHOP_SMG: u8 = 250;
 /// The shop type of the oil stain (`car_shop_type::oil_stain_251`).

@@ -64,6 +64,7 @@ mod gang_hud;
 mod hud;
 mod lighting;
 mod mesh;
+mod minimap;
 mod peds;
 mod player;
 mod powerups;
@@ -592,6 +593,31 @@ pub struct MapRenderer {
     pub radio_station_timer: f32,
     /// The current radio station name to display (None when no car radio or timer expired).
     pub radio_station_name: Option<String>,
+    /// Whether the minimap shows (`DISPLAY > MINIMAP`, the port's
+    /// `PortMinimap` - `renderer/minimap.rs`); synced from the settings
+    /// by the game layer.
+    pub(in crate::renderer) minimap_enabled: bool,
+    /// Whether the minimap replaces the game's arrows (MINIMAP ONLY).
+    pub(in crate::renderer) minimap_only: bool,
+    /// The skin of the minimap (MINIMAP STYLE: SCANNER or RADAR).
+    pub(in crate::renderer) minimap_skin: minimap::MinimapSkin,
+    /// The map picture of the level, built at its load
+    /// (`minimap::build_minimap_colours`); uploaded to a texture on the
+    /// first draw and then dropped.
+    pub(in crate::renderer) minimap_image: Option<egui::ColorImage>,
+    pub(in crate::renderer) minimap_texture: Option<egui::TextureHandle>,
+    /// The pins of the level (`minimap::MinimapPin`): the church, the
+    /// garages, the cranes and the train stations, refreshed on the tick.
+    pub(in crate::renderer) minimap_pins: Vec<minimap::MinimapPin>,
+    /// The gangs' territories by gang name (`FindTurfs`): the zone
+    /// rectangles of the type `Gang_14`.
+    pub(in crate::renderer) minimap_turfs: Vec<(String, [f32; 4])>,
+    /// Where the player has been, for the pins (`PortExplored`), kept
+    /// in memory for the level.
+    pub(in crate::renderer) minimap_explored: minimap::ExploredMinimap,
+    /// The gangs' pip colours by arrow colour, read once per level.
+    pub(in crate::renderer) minimap_gang_colours:
+        std::collections::HashMap<u8, Option<egui::Color32>>,
     /// The names of the car models by model index (`car_names[model]`):
     /// the GXT text of the game - the key `car<N>` of the model
     /// (`Car::GetCarStr`, reG2 `Source/Car.cpp:1978`:
@@ -1096,6 +1122,15 @@ impl MapRenderer {
             brightness: 1.0,
             radio_station_timer: 0.0,
             radio_station_name: None,
+            minimap_enabled: true,
+            minimap_only: false,
+            minimap_skin: minimap::MinimapSkin::Scanner,
+            minimap_image: None,
+            minimap_texture: None,
+            minimap_pins: Vec::new(),
+            minimap_turfs: Vec::new(),
+            minimap_explored: minimap::ExploredMinimap::default(),
+            minimap_gang_colours: std::collections::HashMap::new(),
             car_names: Vec::new(),
             car_name: None,
             car_name_timer: 0.0,
@@ -2817,6 +2852,14 @@ impl MapRenderer {
             // The logic tick counter: the pain-voice gate and the
             // mugger voice parity are measured against it.
             self.logic_ticks = self.logic_ticks.wrapping_add(1);
+            // The minimap's explored cells mark every logic step, shown
+            // or not (`PortMinimap::Update`); its pins are looked for
+            // again every sixty steps, as the cranes and the gangs'
+            // phones come with the level's script.
+            self.mark_minimap_explored();
+            if self.logic_ticks % minimap::PIN_REFRESH_TICKS == 0 {
+                self.refresh_minimap_pins();
+            }
             // The shake of the cop heads while the police pursue the player
             // (`Hud_CopHead::UpdateHead`, `Hud.cpp:505`: the height of the
             // head moves with its velocity while the frame flips, and it
@@ -3484,6 +3527,15 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         brightness: 1.0,
         radio_station_timer: 0.0,
         radio_station_name: None,
+        minimap_enabled: true,
+        minimap_only: false,
+        minimap_skin: minimap::MinimapSkin::Scanner,
+        minimap_image: None,
+        minimap_texture: None,
+        minimap_pins: Vec::new(),
+        minimap_turfs: Vec::new(),
+        minimap_explored: minimap::ExploredMinimap::default(),
+        minimap_gang_colours: std::collections::HashMap::new(),
         car_names: Vec::new(),
         car_name: None,
         car_name_timer: 0.0,
