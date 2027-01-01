@@ -1606,17 +1606,31 @@ impl MapRenderer {
                 | behavior::PICKUP_TEMPLATE
                 | behavior::PICKUP_PHYSICS_ANIMATED
         ) && definition.num_sprites > 1;
+        // The engine clears the pixels of palette index 1 - the red
+        // background - from the sprites of the gang icons 287 to 293
+        // when the definitions are built (`ObjectDefinitions::
+        // ClearColour1PixelsOfDefinitions287To293`, reG2
+        // `Source/ObjectDefinitions.cpp:1091`), so every picture of those
+        // sprites is the cleared one.
+        let clear = crate::objects::cleared_sprite_colour(model);
         if animated {
             let base = bases[2] as usize + definition.base_sprite as usize;
             (0..definition.num_sprites as usize)
                 .filter_map(|frame| {
-                    self.sty_file
-                        .parse_sprite(&self.pal_data, base + frame, palette)
+                    self.sty_file.parse_sprite_clearing_colour(
+                        &self.pal_data,
+                        base + frame,
+                        palette,
+                        clear,
+                    )
                 })
                 .collect()
         } else {
             let index = bases[2] as usize + definition.base_sprite as usize;
-            match self.sty_file.parse_sprite(&self.pal_data, index, palette) {
+            match self
+                .sty_file
+                .parse_sprite_clearing_colour(&self.pal_data, index, palette, clear)
+            {
                 Some(sprite) => vec![sprite],
                 None => Vec::new(),
             }

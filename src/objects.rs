@@ -2421,6 +2421,24 @@ pub fn code_object(model: u16) -> Option<CodeObject> {
     Some(source_object)
 }
 
+/// The palette index the engine clears to transparent from the sprite of
+/// a code object, if any.
+///
+/// `ObjectDefinitions::ClearColour1PixelsOfDefinitions287To293` (reG2
+/// `Source/ObjectDefinitions.cpp:1091`) clears the pixels of palette
+/// index 1 - the red background of the gang icons - from the sprites of
+/// the definitions 287 (loonies) to 293 (russian mafia) when the
+/// definitions are built, via `sprite_index::ClearPixelsOfColour_5ABAA0`
+/// (reG2 `Source/gtx_0x106C.cpp:1279`), which writes the transparent
+/// index 0 over every pixel of that colour, so that only the logo of the
+/// gang draws over the car of the gang (`Car::AttachGangIcon_440660`).
+pub fn cleared_sprite_colour(model: u16) -> Option<u8> {
+    match model {
+        287..=293 => Some(1),
+        _ => None,
+    }
+}
+
 /// A phone model cloned from a blue phone: `(source model, remap, impact,
 /// next)` (`ObjectDefinitions.cpp:967-1060` - `CloneDefinition` with
 /// `SetRemap`).

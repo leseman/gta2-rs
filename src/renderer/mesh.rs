@@ -611,6 +611,14 @@ pub(super) struct ScriptObjectSprite {
 
 impl MapRenderer {
     /// The sprites of a code object model.
+    ///
+    /// The gang icons (the models 287 to 293) are decoded with their red
+    /// background cleared: the engine clears the pixels of palette index 1
+    /// of those sprites when the definitions are built
+    /// (`ObjectDefinitions::
+    /// ClearColour1PixelsOfDefinitions287To293`, reG2
+    /// `Source/ObjectDefinitions.cpp:1091`), so that only the logo of the
+    /// gang draws over the car (`Car::AttachGangIcon_440660`).
     pub(super) fn code_object_sprites(&self, model: u16) -> Vec<StySprite> {
         let Some(definition) = crate::objects::code_object(model) else {
             return Vec::new();
@@ -618,13 +626,15 @@ impl MapRenderer {
         let Some(bases) = self.sty_file.sprite_graphic_bases() else {
             return Vec::new();
         };
+        let clear = crate::objects::cleared_sprite_colour(model);
         let base = bases[2] as usize + definition.base_sprite as usize;
         (0..definition.num_sprites as usize)
             .filter_map(|frame| {
-                self.sty_file.parse_sprite(
+                self.sty_file.parse_sprite_clearing_colour(
                     &self.pal_data,
                     base + frame,
                     crate::sty::SpritePalette::Own,
+                    clear,
                 )
             })
             .collect()

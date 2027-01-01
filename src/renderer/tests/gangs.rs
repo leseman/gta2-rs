@@ -2384,77 +2384,60 @@ fn put_car_on_trailer_loads_the_car_as_cargo() {
     assert!(snapshot.iter().any(|e| e.var == 2), "the trailer is named");
 }
 
-/// DIAGNOSTIC: what colour do the gang cars of the real level decode to?
+/// The icon of a gang draws only its logo over the car: the engine
+/// clears the pixels of palette index 1 - the red background of the
+/// icon - from the sprites of the definitions 287 to 293 when the
+/// definitions are built (`ObjectDefinitions::
+/// ClearColour1PixelsOfDefinitions287To293`, reG2
+/// `Source/ObjectDefinitions.cpp:1091`), via
+/// `sprite_index::ClearPixelsOfColour_5ABAA0` (reG2
+/// `Source/gtx_0x106C.cpp:1279`), which writes the transparent index 0
+/// over every pixel of that colour.
 #[test]
-fn diagnostic_gang_car_colours() {
-    for level in ["wil", "ste", "bil"] {
-        diagnostic_level(level);
-    }
-}
-
-fn diagnostic_level(level: &str) {
-    let scr_data =
-        std::fs::read(crate::test_data::data_file(&format!("{level}.scr"))).expect("scr");
-    let gmp_data =
-        std::fs::read(crate::test_data::data_file(&format!("{level}.gmp"))).expect("gmp");
-    let sty_data =
-        std::fs::read(crate::test_data::data_file(&format!("{level}.sty"))).expect("sty");
-    let scr = crate::scr::ScrFile::parse(&scr_data).expect("scr parses");
-    let gmp = crate::map::parse_gmp(&gmp_data).expect("gmp parses");
-    let sty = crate::sty::StyFile::parse(&sty_data).expect("sty parses");
-    let pal = sty.extract_palette_data();
-    println!("======== LEVEL {level} ========");
-    let gangs = crate::gangs::Gangs::of_level(
-        &gmp.zones,
-        &scr.gangs(),
-        &scr.gang_kill_reactions(),
-        &scr.strings(),
-    );
-    // The car info (the sty CARI) for the sprite index of the models.
-    let car_infos = sty.car_info().unwrap_or_default();
-    let bases = sty.sprite_graphic_bases().unwrap_or([0; 6]);
-    for gang in gangs.all() {
-        if gang.car_model == 0 {
-            continue;
-        }
-        let info = car_infos.iter().find(|m| m.model as u16 == gang.car_model);
-        let Some(info) = info else {
-            println!(
-                "gang {:?} car_model={} NO CAR INFO",
-                gang.name, gang.car_model
-            );
-            continue;
+fn the_gang_icons_draw_only_their_logo() {
+    let mut renderer = test_renderer_with_sty();
+    let sprg = renderer.sty_file.get_section(b"SPRG").expect("SPRG");
+    let sprx = renderer.sty_file.get_section(b"SPRX").expect("SPRX");
+    let bases = renderer.sty_file.sprite_graphic_bases().expect("bases");
+    for model in 287u16..=293 {
+        let icons = renderer.code_object_sprites(model);
+        let [icon] = icons.as_slice() else {
+            panic!("the icon {model} has one sprite");
         };
-        let global = info.sprite as usize + bases[0] as usize;
-        let top_colors = |palette: crate::sty::SpritePalette| -> String {
-            let Some(sprite) = sty.parse_sprite(&pal, global, palette) else {
-                return "NO SPRITE".to_string();
-            };
-            let mut counts: std::collections::HashMap<[u8; 3], u32> =
-                std::collections::HashMap::new();
-            for chunk in sprite.pixels.chunks(4) {
-                let rgb = [chunk[0], chunk[1], chunk[2]];
-                if rgb != [0, 0, 0] {
-                    *counts.entry(rgb).or_default() += 1;
+        // The raw palette indices of the sprite in the style file.
+        let definition = crate::objects::code_object(model).expect("the icon");
+        let global = bases[2] as usize + definition.base_sprite as usize;
+        let entry = global * 8;
+        let data_ptr = u32::from_le_bytes([
+            sprx.data[entry],
+            sprx.data[entry + 1],
+            sprx.data[entry + 2],
+            sprx.data[entry + 3],
+        ]) as usize;
+        let width = sprx.data[entry + 4] as usize;
+        let height = sprx.data[entry + 5] as usize;
+        let mut raw_transparent = 0usize;
+        let mut raw_background = 0usize;
+        for y in 0..height {
+            for x in 0..width {
+                match sprg.data[data_ptr + y * 256 + x] {
+                    0 => raw_transparent += 1,
+                    1 => raw_background += 1,
+                    _ => {}
                 }
             }
-            let mut list: Vec<_> = counts.into_iter().collect();
-            list.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-            list.truncate(4);
-            list.iter()
-                .map(|(rgb, n)| format!("{:?}x{}", rgb, n))
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        println!(
-            "gang {:?} model={} car_remap={} num_remaps={} remaps={:?}\n    remap_pal: {}\n    own_pal:    {}",
-            gang.name,
-            gang.car_model,
-            gang.car_remap,
-            info.num_remaps,
-            info.remaps,
-            top_colors(crate::sty::SpritePalette::CarRemap(gang.car_remap as u8)),
-            top_colors(crate::sty::SpritePalette::Own),
+        }
+        assert!(
+            raw_background > 0,
+            "the icon {model} has a background to clear in wil.sty"
+        );
+        // Every pixel of the background is transparent in the picture,
+        // so only the logo of the gang draws over the car.
+        let drawn_transparent = icon.pixels.chunks(4).filter(|p| p[3] == 0).count();
+        assert_eq!(
+            drawn_transparent,
+            raw_transparent + raw_background,
+            "the icon {model} draws only its logo"
         );
     }
 }
