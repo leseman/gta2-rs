@@ -649,6 +649,199 @@ fn the_crew_leaves_the_car_and_busts_the_player_on_foot() {
     assert_eq!(player.health(), 100, "back with a full health");
 }
 
+/// The arrest sequence (`objectives_enum::call_police_car_54`, reG2
+/// `Source/Ped.cpp:8695`): the police car is called two ticks before the
+/// arrest countdown ends, spawns off the screen on the road near the
+/// restart point, and the arrested player - respawned there when the
+/// countdown runs out - is taken aboard, ridden for a while and thrown
+/// out of the **moving** car (`leave_car_and_stop_33`), which drives on.
+#[test]
+fn the_arrested_player_is_thrown_out_of_a_police_car() {
+    // The flat road map with a restart zone far from the arrest: the
+    // police car spawns off the screen on the road beside it.
+    let mut map = flat_road_map();
+    map.zones.push(crate::map::GmpZone {
+        zone_type: crate::map::RESTART_ZONE_TYPE,
+        x: 150,
+        y: 119,
+        w: 6,
+        h: 3,
+        name: "restart1".to_string(),
+    });
+    let mut renderer = roadblock_renderer(1);
+    renderer.bust_player(true);
+    assert!(renderer.player().expect("player").is_busted());
+
+    // The arrest countdown runs through `update_player` - the game's
+    // on-foot path, which ticks the downed player and restarts him at
+    // the restart point when the countdown runs out.  The police car is
+    // called two ticks before the countdown ends (`Player.cpp:2081`).
+    let mut saw_pickup_car = false;
+    let mut respawned = false;
+    for _ in 0..200 {
+        renderer.update_player(PlayerInput::default(), &map, 0.05);
+        if renderer.police_pickup_car.is_some() {
+            saw_pickup_car = true;
+        }
+        if saw_pickup_car && renderer.player().is_some_and(|p| !p.is_busted()) {
+            respawned = true;
+            break;
+        }
+    }
+    assert!(saw_pickup_car, "the police car of the arrest is called");
+    assert!(respawned, "the restart takes the player away");
+    let car = renderer
+        .parked_cars
+        .get(renderer.police_pickup_car.expect("the arrest car"))
+        .expect("the arrest car");
+    assert_eq!(car.model, crate::cars::models::COPCAR, "it is a police car");
+    assert!(car.emergency_lights, "its lights are on");
+    let player = renderer.player().expect("player");
+    assert!(!player.is_busted(), "free of the arrest");
+    assert_eq!(player.health(), 100, "back with a full health");
+
+    // The car reaches him, he boards, rides and is thrown out of the
+    // moving car - the game keeps calling `update_player` (the player is
+    // in a car now), which ticks the ride and the throw-out.
+    let mut boarded = false;
+    let mut thrown_out = false;
+    for _ in 0..400 {
+        renderer.update_player(PlayerInput::default(), &map, 0.05);
+        let player = renderer.player().expect("player");
+        if player.car_index().is_some() && renderer.police_pickup_car.is_some() {
+            boarded = true;
+        }
+        if boarded && player.car_index().is_none() && renderer.police_pickup_car.is_none() {
+            thrown_out = true;
+            break;
+        }
+    }
+    assert!(boarded, "the arrested player boards the police car");
+    assert!(thrown_out, "the player is thrown out of the car");
+    let player = renderer.player().expect("player");
+    assert!(!player.is_dead(), "the arrest is not a death");
+    assert_eq!(player.health(), 100, "thrown out alive");
+    // The car drove on: it is an ordinary traffic car now.
+    assert!(
+        renderer.parked_cars.iter().any(|car| {
+            car.model == crate::cars::models::COPCAR
+                && car
+                    .traffic
+                    .as_ref()
+                    .is_some_and(|t| t.police_pickup.is_none())
+        }),
+        "the car drives on"
+    );
+}
+
+/// The arrest sequence on the real STE map (`call_police_car_54`): the
+/// player is arrested on a road far from the restart zones, the police
+/// car is called near the nearest one, and the arrested player -
+/// respawned there - is taken aboard, ridden and thrown out of the
+/// moving car.
+#[test]
+fn the_arrest_sequence_runs_on_the_real_ste_map() {
+    let gmp_data = std::fs::read(crate::test_data::data_file("ste.gmp")).expect("ste.gmp");
+    let map = crate::map::parse_gmp(&gmp_data).expect("ste.gmp should parse");
+    let sty_data = std::fs::read(crate::test_data::data_file("ste.sty")).expect("ste.sty");
+    let sty = crate::sty::StyFile::parse(&sty_data).expect("ste.sty should parse");
+    let pal = sty.extract_palette_data();
+    let mut renderer = MapRenderer::new(sty, pal).expect("the renderer");
+    if let Ok(gci) = std::fs::read(crate::test_data::data_file("nyc.gci")) {
+        let mut physics = crate::cars::parse_gci(&gci).expect("nyc.gci");
+        crate::cars::convert_mass(&mut physics);
+        renderer.set_model_physics(physics);
+    }
+    if let Some(graph) = crate::map::parse_route_graph(&gmp_data) {
+        renderer.set_route_graph(graph);
+    }
+    renderer.screen_rect = ped_screen();
+    // No traffic on this test: the arrest sequence is about the police
+    // car and the arrested player, not about the traffic around them.
+    renderer.traffic_models.bad.clear();
+    renderer.traffic_models.average.clear();
+    renderer.traffic_models.good.clear();
+
+    // The restart zones of the map.
+    let restarts: Vec<(f32, f32)> = map
+        .zones
+        .iter()
+        .filter(|z| z.zone_type == crate::map::RESTART_ZONE_TYPE)
+        .map(|z| (z.x as f32 + z.w as f32 / 2.0, z.y as f32 + z.h as f32 / 2.0))
+        .collect();
+    assert!(!restarts.is_empty(), "the STE map has a restart zone");
+
+    let flat_road = |x: i32, y: i32| -> Option<(f32, f32, f32)> {
+        let (level, block) = map.highest_block_at(x, y)?;
+        (block.block_type() == crate::map::BlockType::Road
+            && crate::map::slope_gradient(block.slope_type).is_none())
+        .then_some((x as f32 + 0.5, y as f32 + 0.5, level as f32 + 1.0))
+    };
+    // A road tile far from every restart zone: the police car spawns off
+    // the screen beside the restart zone the arrest restarts at.
+    let mut arrest: Option<(f32, f32, f32)> = None;
+    'outer: for y in 0..256i32 {
+        for x in 0..256i32 {
+            let Some(tile) = flat_road(x, y) else {
+                continue;
+            };
+            let far = restarts
+                .iter()
+                .all(|(rx, ry)| (tile.0 - rx).abs().max((tile.1 - ry).abs()) >= 24.0);
+            if far {
+                arrest = Some(tile);
+                break 'outer;
+            }
+        }
+    }
+    let arrest = arrest.expect("a road tile far from the restart zones");
+    renderer.set_player(
+        arrest.0,
+        arrest.1,
+        arrest.2,
+        0.0,
+        jumping_player_sprites(),
+        Some(&map),
+    );
+    renderer.bust_player(true);
+
+    // The countdown, the restart and the police car.
+    let mut saw_pickup_car = false;
+    let mut respawned = false;
+    for _ in 0..200 {
+        renderer.update_player(PlayerInput::default(), &map, 0.05);
+        if renderer.police_pickup_car.is_some() {
+            saw_pickup_car = true;
+        }
+        if saw_pickup_car && renderer.player().is_some_and(|p| !p.is_busted()) {
+            respawned = true;
+            break;
+        }
+    }
+    assert!(saw_pickup_car, "the police car of the arrest is called");
+    assert!(respawned, "the restart takes the player away");
+
+    // The car reaches him, he boards, rides and is thrown out of the
+    // moving car.
+    let mut boarded = false;
+    let mut thrown_out = false;
+    for _ in 0..600 {
+        renderer.update_player(PlayerInput::default(), &map, 0.05);
+        let player = renderer.player().expect("player");
+        if player.car_index().is_some() && renderer.police_pickup_car.is_some() {
+            boarded = true;
+        }
+        if boarded && player.car_index().is_none() && renderer.police_pickup_car.is_none() {
+            thrown_out = true;
+            break;
+        }
+    }
+    assert!(boarded, "the arrested player boards the police car");
+    assert!(thrown_out, "the player is thrown out of the car");
+    let player = renderer.player().expect("player");
+    assert!(!player.is_dead(), "the arrest is not a death");
+}
+
 /// A crew whose car stops nine tiles from the on-foot criminal drives
 /// on, leaves the car within the hunt range and closes in on foot: the
 /// exit must not fire beyond the eight tiles of the hunt on foot

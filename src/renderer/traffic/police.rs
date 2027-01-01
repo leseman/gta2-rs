@@ -1099,7 +1099,372 @@ impl MapRenderer {
             last_speed: 0.0,
         });
     }
+
+    /// Start the arrest sequence (`objectives_enum::
+    /// call_police_car_54`, reG2 `Source/Ped.cpp:8695`): the engine
+    /// calls the police car two ticks before the arrest countdown ends
+    /// (`Player.cpp:2081`), spawns a `COPCAR` with a crew on the road
+    /// near the arrested player (`Ped::CallPoliceCar`:
+    /// `FindNearbyTileMatchingSlopeType(ROAD)` +
+    /// `SpawnCarAtRoadDirection` + `SpawnCrewInCar`, off the screen like
+    /// every crew car) and takes the player aboard as its passenger
+    /// (`mEnterCarAsPassenger`).  The sequence ends 60 ticks later: the
+    /// player is thrown out of the moving car
+    /// (`leave_car_and_stop_33` → `LeaveCarThenStop`, `Ped.cpp:7920`)
+    /// and the car drives on.  The rebuild spawns the car off the
+    /// screen on the road near the restart point and drives it there
+    /// with the ride of [`PICKUP_RIDE_TICKS`] ticks (**a rebuild
+    /// simplification**: the engine's timer runs from the call and the
+    /// player is aboard from the spawn; the rebuild boards him when the
+    /// car reaches him and counts the ride from there).
+    pub(in crate::renderer) fn start_police_pickup(&mut self, map: &GmpMap, at: (f32, f32, f32)) {
+        if self.police_pickup_car.is_some() {
+            return;
+        }
+        let Some(spot) = self.find_pickup_spawn_spot(map, at) else {
+            // No road near the restart point: the player stands there
+            // (the engine gives the objective up the same way when it
+            // cannot allocate the car).
+            return;
+        };
+        let car = self.spawn_pickup_car(spot, at);
+        self.police_pickup_car = Some(car);
+        self.police_pickup_ride = 0;
+    }
+
+    /// The spawn spot of the arrest car: a flat road tile with a green
+    /// arrow **off the screen** near the restart point, whose rectangle
+    /// is invisible and free - the acceptance of
+    /// `SpawnCarOnRoadNetwork_444A70` (`Car.cpp:1179`), like the crew
+    /// dispatch of the pursuit ([`Self::dispatch_crew_car`]).
+    fn find_pickup_spawn_spot(
+        &self,
+        map: &GmpMap,
+        target: (f32, f32, f32),
+    ) -> Option<(f32, f32, f32, u8)> {
+        let center_x = target.0.floor() as i32;
+        let center_y = target.1.floor() as i32;
+        let player = self
+            .player
+            .as_ref()
+            .map(|player| (player.x, player.y, player.z));
+        let view = player.map(|(_, _, z)| self.view_bounds(z));
+        for radius in 0..=PICKUP_SEARCH_TILES {
+            for (tile_x, tile_y) in ring_tiles(center_x, center_y, radius) {
+                if !(0..256).contains(&tile_x) || !(0..256).contains(&tile_y) {
+                    continue;
+                }
+                let Some((level, block)) = map.highest_block_at(tile_x, tile_y) else {
+                    continue;
+                };
+                if block.block_type() != BlockType::Road
+                    || slope_gradient(block.slope_type).is_some()
+                {
+                    continue;
+                }
+                let Some(direction) = arrow_direction_of(block.arrows) else {
+                    continue;
+                };
+                let car_info = self.car_info_of(crate::cars::models::COPCAR as u8);
+                let (mut half_w, mut half_h) = car_info
+                    .as_ref()
+                    .map(|c| (c.w as f32 / 128.0, c.h as f32 / 128.0))
+                    .unwrap_or((0.4, 0.4));
+                if matches!(direction, ROAD_LEFT | ROAD_RIGHT) {
+                    std::mem::swap(&mut half_w, &mut half_h);
+                    half_w *= 1.5;
+                } else {
+                    half_h *= 1.5;
+                }
+                let spawn_x = tile_x as f32 + 0.5;
+                let spawn_y = tile_y as f32 + 0.5;
+                let z = level as f32 + 1.0;
+                let rect = SpawnRect::centered(spawn_x, spawn_y, half_w, half_h);
+                // Off the screen and invisible (`SpawnCarOnRoadNetwork`:
+                // the car drives in from off the screen).
+                if view.is_some_and(|view| rect_visible_to_view(rect, view)) {
+                    continue;
+                }
+                if rect_blocked_by_map(map, rect, level)
+                    || rect_overlaps_cars(rect, z, &self.parked_cars)
+                    || rect_overlaps_peds(rect, z, &self.peds, player)
+                    || rect_overlaps_zone(map, rect, SPAWN_BLOCKED_ZONE_TYPE)
+                {
+                    continue;
+                }
+                return Some((spawn_x, spawn_y, z, direction));
+            }
+        }
+        None
+    }
+
+    /// The arrest car (`Ped::CallPoliceCar`: `SpawnCarAtRoadDirection`
+    /// with `car_model_enum::COPCAR`, kind
+    /// `car_kind::call_police_car_10`, crew in it).  It drives to the
+    /// restart point with the [`PolicePickupDrive`] chase; when the
+    /// player is aboard the chase is cleared and the traffic AI takes
+    /// the car (the engine's crew drives on with its own route).
+    fn spawn_pickup_car(
+        &mut self,
+        (x, y, z, direction): (f32, f32, f32, u8),
+        target: (f32, f32, f32),
+    ) -> usize {
+        let model = crate::cars::models::COPCAR;
+        let car_info = self.car_info_of(model as u8);
+        let (half_w, half_h) = car_info
+            .as_ref()
+            .map(|c| (c.w as f32 / 128.0, c.h as f32 / 128.0))
+            .unwrap_or((0.4, 0.4));
+        let angle = angle_of_direction(direction);
+        let mut physics = self.new_traffic_physics(model, half_w, half_h);
+        physics.place(x, y, angle);
+        physics.z = z;
+        let mut traffic = TrafficState::new(direction, POLICE_PURSUIT_MAX_SPEED, 0.0);
+        traffic.police_pickup = Some(PolicePickupDrive {
+            target,
+            route_dest: None,
+            wait_left: PICKUP_APPROACH_TIMEOUT,
+        });
+        let bases = self.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
+        let sprite_index = car_info
+            .as_ref()
+            .map(|c| c.sprite as usize + bases[0] as usize)
+            .unwrap_or(0);
+        let sprite = self
+            .sty_file
+            .parse_sprite(&self.pal_data, sprite_index, crate::sty::SpritePalette::Own)
+            .unwrap_or_else(|| StySprite {
+                width: 32,
+                height: 32,
+                pixels: vec![255; 32 * 32 * 4],
+            });
+        self.parked_cars.push(ParkedCarSprite {
+            model,
+            x,
+            y,
+            z,
+            rotation: angle,
+            remap: 255,
+            half_w,
+            half_h,
+            enterable: true,
+            sprite,
+            texture: None,
+            damage_sprite: None,
+            damage_texture: None,
+            traffic: Some(traffic),
+            hijacked: false,
+            kind: CarKind::PoliceUnit,
+            driver: Some(DriverPed::dummy_driver()),
+            damage: crate::cars::CarDamage::new(),
+            flags: 0,
+            alarm: crate::cars::alarm::CarAlarm::new(),
+            fire: None,
+            is_wreck: false,
+            doors: crate::cars::doors::CarDoors::new(
+                car_info.as_ref().map(|c| c.num_doors as usize).unwrap_or(0),
+            ),
+            physics: Some(physics),
+            engine_status: crate::cars::engine::EngineStatus::On,
+            horn: crate::cars::horn::Horn::new(),
+            // The lights of the police car are on (`Car::
+            // ActivateEmergencyLights_43C920` for every crew car).
+            emergency_lights: true,
+            trailer_link: None,
+            scale: 1.0,
+            cargo: None,
+            car_weapons: [None; 8],
+            bomb_armed: false,
+            bomb_timer: 0,
+            on_crane_hook: None,
+            gang_icon: None,
+            turret: None,
+            turret_offset: 0.0,
+            crash_cooldown: 0,
+            var_index: usize::MAX,
+            last_speed: 0.0,
+        });
+        self.parked_cars.len() - 1
+    }
+
+    /// One logic tick of the arrest sequence (`call_police_car_54`):
+    /// the car drives in from off the screen to the restart point, the
+    /// arrested player boards it when it reaches him, rides it for
+    /// [`PICKUP_RIDE_TICKS`] ticks and is thrown out of the moving car
+    /// (`leave_car_and_stop_33`); the car drives on as traffic.
+    pub(in crate::renderer) fn service_police_pickup(&mut self, map: &GmpMap) {
+        let Some(car_index) = self.police_pickup_car else {
+            return;
+        };
+        let Some(car) = self.parked_cars.get(car_index) else {
+            // The car is gone (rebasing left the task without one); a
+            // player riding it is put out where it was.
+            if let Some(player) = self.player.as_mut() {
+                if player.car_index() == Some(car_index) {
+                    player.set_in_car(false, None);
+                    player.car_transition = None;
+                    player.anim = crate::renderer::player::PlayerAnim::Standing(
+                        crate::renderer::player::FrameAnim::new(),
+                    );
+                }
+            }
+            self.police_pickup_car = None;
+            self.police_pickup_ride = 0;
+            return;
+        };
+        let (car_x, car_y, car_z, car_rotation, car_has_traffic) =
+            (car.x, car.y, car.z, car.rotation, car.traffic.is_some());
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        if player.car_index() == Some(car_index) {
+            // The ride: the player travels with the car (the train
+            // passenger, `service_trains`), the countdown runs, and at
+            // its end he is thrown out of the moving car.
+            if self.police_pickup_ride == 0 {
+                // A ride without a countdown: the sequence is over.
+                self.police_pickup_car = None;
+                return;
+            }
+            if let Some(player) = self.player.as_mut() {
+                player.x = car_x;
+                player.y = car_y;
+                player.z = car_z;
+                player.angle = car_rotation;
+            }
+            self.police_pickup_ride -= 1;
+            if self.police_pickup_ride == 0 {
+                self.throw_out_pickup_passenger(map, car_index);
+                self.police_pickup_car = None;
+            }
+            return;
+        }
+        // The approach: the car drives in to the restart point; the
+        // player boards it when it reaches him.  A player still lying
+        // arrested, dead, down or in another car does not board.
+        let free_to_board = !player.is_dead()
+            && !player.is_busted()
+            && !player.is_down()
+            && player.car_index().is_none()
+            && player.shoved.is_none()
+            && player.car_transition.is_none();
+        let near = (car_x - player.x).abs().max((car_y - player.y).abs()) <= PICKUP_BOARD_RANGE
+            && (car_z - player.z).abs() <= 1.5;
+        if free_to_board && near {
+            if let Some(player) = self.player.as_mut() {
+                player.set_in_car(true, Some(car_index));
+                player.anim = crate::renderer::player::PlayerAnim::Standing(
+                    crate::renderer::player::FrameAnim::new(),
+                );
+            }
+            self.police_pickup_ride = PICKUP_RIDE_TICKS;
+            // The car drives on with its own route now (the engine's
+            // crew drives the car after the passenger left the
+            // objective).
+            if let Some(traffic) = self
+                .parked_cars
+                .get_mut(car_index)
+                .and_then(|car| car.traffic.as_mut())
+            {
+                traffic.police_pickup = None;
+                traffic.route.clear();
+                traffic.route_idx = -1;
+                traffic.route_pos = 0;
+            }
+            return;
+        }
+        // The player took the arrest car for himself (a hijack clears
+        // its traffic): the sequence is over, the car is his.
+        if !car_has_traffic {
+            self.police_pickup_car = None;
+            self.police_pickup_ride = 0;
+            return;
+        }
+        // The car drives to the arrested player: while he is still
+        // lying arrested it drives to the restart point he will respawn
+        // at; once he is up it chases him wherever he goes (the engine's
+        // crew car drives to the criminal's block, `GoToBlock_447CA0`).
+        // The approach gives up when the car cannot reach him
+        // (**a rebuild simplification**: the engine's `call_police_car_54`
+        // timer simply runs out and the player is thrown out wherever
+        // the car is; the rebuild ends the sequence and the car drives
+        // on).
+        if let Some(drive) = self
+            .parked_cars
+            .get_mut(car_index)
+            .and_then(|car| car.traffic.as_mut())
+            .and_then(|traffic| traffic.police_pickup.as_mut())
+        {
+            if !player.is_busted() {
+                drive.target = (player.x, player.y, player.z);
+            }
+            drive.wait_left = drive.wait_left.saturating_sub(1);
+            if drive.wait_left == 0 {
+                if let Some(traffic) = self
+                    .parked_cars
+                    .get_mut(car_index)
+                    .and_then(|car| car.traffic.as_mut())
+                {
+                    traffic.police_pickup = None;
+                }
+                self.police_pickup_car = None;
+            }
+        }
+    }
+
+    /// Throw the arrested player out of the moving arrest car
+    /// (`leave_car_and_stop_33` → `leave_car_36`: the passenger is
+    /// allocated at the door of the car and left standing while it
+    /// drives on, `Ped.cpp:9948`).  **A rebuild simplification**: the
+    /// player is placed beside the car and stands (the engine's
+    /// `ped2_at_car_door_17` immobilised frame settles to standing the
+    /// same way).
+    fn throw_out_pickup_passenger(&mut self, map: &GmpMap, car_index: usize) {
+        let (x, y, z) = self
+            .car_exit_position(map, car_index, None)
+            .unwrap_or_else(|| {
+                self.parked_cars
+                    .get(car_index)
+                    .map(|car| (car.x, car.y, car.z))
+                    .unwrap_or((0.0, 0.0, 0.0))
+            });
+        if let Some(player) = self.player.as_mut() {
+            player.x = x;
+            player.y = y;
+            player.z = z;
+            player.set_in_car(false, None);
+            player.car_transition = None;
+            player.anim = crate::renderer::player::PlayerAnim::Standing(
+                crate::renderer::player::FrameAnim::new(),
+            );
+        }
+    }
 }
+
+/// The ticks between the arrest countdown ending and the police car of
+/// the arrest being called (`Player.cpp:2081`: the objective
+/// `call_police_car_54` is set when `mDeathCountdown == 2`).
+pub(in crate::renderer) const PICKUP_CALL_TICKS: u32 = 2;
+
+/// The ticks the arrested player rides the police car before he is
+/// thrown out of it (**a rebuild simplification**: the engine's
+/// `call_police_car_54` timer runs 60 ticks from the call, most of it
+/// the drive in from off the screen; the rebuild counts the ride from
+/// the boarding, so 40 ticks is the drive of the engine's ride).
+pub(in crate::renderer) const PICKUP_RIDE_TICKS: u32 = 40;
+
+/// The distance (tiles, Chebyshev) within which the arrest car takes
+/// the arrested player aboard.
+pub(in crate::renderer) const PICKUP_BOARD_RANGE: f32 = 2.0;
+
+/// The ticks the arrest car looks for the player before the sequence
+/// ends (**a rebuild simplification**, see
+/// [`Self::service_police_pickup`]).
+pub(in crate::renderer) const PICKUP_APPROACH_TIMEOUT: u32 = 300;
+
+/// The rings of tiles the spawn scan of the arrest car walks around
+/// the restart point.
+pub(in crate::renderer) const PICKUP_SEARCH_TILES: i32 = 16;
 
 /// The ticks a new roadblock needs before the police may take it away
 /// (`PoliceRoadblock::mStartupTimer = 100`, reG2

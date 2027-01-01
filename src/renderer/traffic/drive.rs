@@ -234,6 +234,7 @@ impl MapRenderer {
                     && (out_of_bounds
                         || (traffic.pursuit.is_none()
                             && traffic.ambulance.is_none()
+                            && traffic.police_pickup.is_none()
                             && dist > TRAFFIC_DESPAWN_DISTANCE))
                 {
                     parked_cars[index].traffic = Some(traffic);
@@ -313,7 +314,7 @@ impl MapRenderer {
             //    the engine halts it and the last-seen rules take it out
             //    off-screen, `renderer/ambulance.rs`) - it never vanishes
             //    in front of the player.
-            if traffic.abandoned && traffic.pursuit.is_some() {
+            if traffic.abandoned && (traffic.pursuit.is_some() || traffic.police_pickup.is_some()) {
                 parked_cars[index].traffic = Some(traffic);
                 gone.push(index);
                 continue;

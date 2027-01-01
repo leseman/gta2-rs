@@ -272,6 +272,12 @@ pub(super) struct TrafficState {
     /// like the police car; the rebuild marks the car itself
     /// (`renderer/ambulance.rs`).
     pub(super) ambulance: Option<AmbulanceDrive>,
+    /// The drive of the police car that carries the arrested player away
+    /// (`objectives_enum::call_police_car_54`, reG2
+    /// `Source/Ped.cpp:8695`): the crew car drives to the restart point
+    /// with the player as its passenger and is cleared when he is thrown
+    /// out (`leave_car_and_stop_33`).
+    pub(super) police_pickup: Option<PolicePickupDrive>,
 }
 
 /// The chase task of an ambulance (`AmbulanceTask`, reG2
@@ -296,6 +302,27 @@ pub(super) struct AmbulanceDrive {
     /// The destination tile of the route the car drives (`GoToBlock_447CA0`):
     /// the route is recomputed when the target's tile changes.
     pub(super) route_dest: Option<(u8, u8, i32)>,
+}
+
+/// The drive of the police car of the arrest (`call_police_car_54`,
+/// reG2 `Source/Ped.cpp:8695`): the crew spawns off the screen on the
+/// road near the restart point and drives there with the arrested
+/// player as its passenger; when the objective's 60 ticks run out the
+/// player is thrown out of the moving car (`leave_car_and_stop_33`)
+/// and the car drives on.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PolicePickupDrive {
+    /// The place the car drives to: the road tile near the restart
+    /// point where the arrested player waits.
+    pub(super) target: (f32, f32, f32),
+    /// The destination tile of the route the car drives
+    /// (`GoToBlock_447CA0`).
+    pub(super) route_dest: Option<(u8, u8, i32)>,
+    /// The ticks the car looks for the player before the sequence ends
+    /// (**a rebuild simplification**: the engine's `call_police_car_54`
+    /// timer simply runs out and the player is thrown out wherever the
+    /// car is; the rebuild ends the sequence and the car drives on).
+    pub(super) wait_left: u32,
 }
 
 /// The chase task of a pursuing police car (`CarChaseTask`, reG2
@@ -459,6 +486,7 @@ impl TrafficState {
             junction_entry: None,
             pursuit: None,
             ambulance: None,
+            police_pickup: None,
         }
     }
 }
@@ -1739,6 +1767,17 @@ impl MapRenderer {
                 } else if car_index > index {
                     task.car = Some(car_index - 1);
                 }
+            }
+        }
+        // So does the police car of an arrest (`call_police_car_54`): a
+        // gone car ends the sequence - a player riding it is put out
+        // where the car was (`service_police_pickup`).
+        if let Some(car_index) = self.police_pickup_car {
+            if car_index == index {
+                self.police_pickup_car = None;
+                self.police_pickup_ride = 0;
+            } else if car_index > index {
+                self.police_pickup_car = Some(car_index - 1);
             }
         }
         // The traffic AI remembers the car it crashed into by its index

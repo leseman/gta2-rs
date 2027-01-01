@@ -1453,6 +1453,25 @@ impl MapRenderer {
             }
             return;
         }
+        // The arrested player rides the police car of the arrest
+        // (`objectives_enum::call_police_car_54`) as a passenger: the
+        // traffic AI of the car drives it (`move_traffic`), not the
+        // player, and the camera follows the player the pickup service
+        // keeps at the car (`service_police_pickup`).
+        if self
+            .player_car()
+            .is_some_and(|(index, _)| self.police_pickup_car == Some(index))
+        {
+            self.engine_sound = None;
+            self.horn_sound = None;
+            self.siren_sound = None;
+            self.skid_sound = None;
+            self.truck_cornering_sound = None;
+            self.tank_tracks_sound = None;
+            self.damage_sound = None;
+            self.alarm_sound = None;
+            return;
+        }
         let Some((index, _)) = self.player_car() else {
             // The player does not drive a car: the engine of a car makes no
             // sound then, and the horn of a car is silent.

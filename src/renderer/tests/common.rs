@@ -672,6 +672,8 @@ pub(super) fn bare_renderer() -> MapRenderer {
         cop_head_velocity: -1,
         cop_head_icons: [None, None],
         police_pursuit: None,
+        police_pickup_car: None,
+        police_pickup_ride: 0,
         ambulance: crate::renderer::ambulance::AmbulanceService::new(),
         roadblocks: [None, None],
         roadblock_cooldown: 0,

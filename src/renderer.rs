@@ -552,6 +552,18 @@ pub struct MapRenderer {
     /// `None` while the player is not wanted
     /// (`Police::RegisterCriminal_56F940` / `pursuit_state::ended_4`).
     pub(in crate::renderer) police_pursuit: Option<PolicePursuit>,
+    /// The police car of an arrest (`objectives_enum::
+    /// call_police_car_54`, reG2 `Source/Ped.cpp:8695`): the car the
+    /// arrested player is taken away in - its index in the pool of the
+    /// cars, `None` while no arrest sequence runs.  A gone car leaves
+    /// the sequence (`remove_car` rebases it).
+    pub(in crate::renderer) police_pickup_car: Option<usize>,
+    /// The ticks left of the ride in the police car of an arrest
+    /// (`call_police_car_54` runs the player as a passenger for 60
+    /// ticks and throws him out of the moving car -
+    /// `leave_car_and_stop_33`); counts down from [`PICKUP_RIDE_TICKS`]
+    /// while the player rides, 0 when he does not.
+    pub(in crate::renderer) police_pickup_ride: u32,
     /// The ambulance service (`AmbulanceService`, reG2
     /// `Source/AmbulanceService.cpp`): the dead peds queue up as patients,
     /// paramedic crews in ambulances drive to them and revive them into
@@ -1112,6 +1124,8 @@ impl MapRenderer {
             cop_head_velocity: -1,
             cop_head_icons: [None, None],
             police_pursuit: None,
+            police_pickup_car: None,
+            police_pickup_ride: 0,
             ambulance: ambulance::AmbulanceService::new(),
             roadblocks: [None, None],
             roadblock_cooldown: 0,
@@ -3179,6 +3193,12 @@ impl MapRenderer {
             // the game to play.
             self.service_ped_voices(gmp_map);
             self.tick_traffic(gmp_map);
+            // The arrest sequence (`objectives_enum::call_police_car_54`,
+            // reG2 `Source/Ped.cpp:8695`): the police car drives in from
+            // off the screen, the arrested player boards it, rides and
+            // is thrown out of the moving car.  It runs after the
+            // traffic so the car has moved.
+            self.service_police_pickup(gmp_map);
             // The cars that drove into the peds and the player
             // (`Char::HandleCarImpact_5538A0`).
             self.service_car_ped_impacts();
@@ -3252,6 +3272,23 @@ impl MapRenderer {
                 // the same way, on the logic tick.
                 if player.is_busted() && player.busted_left > 0 {
                     player.busted_left -= 1;
+                }
+            }
+
+            // The police car of the arrest (`call_police_car_54`) is
+            // called two ticks before the countdown ends
+            // (`Player.cpp:2081`): it spawns off the screen on the road
+            // near the restart point and drives to the arrested player,
+            // who is taken aboard when it reaches him.
+            if self.player.as_ref().is_some_and(|player| {
+                player.is_busted() && player.busted_left == traffic::police::PICKUP_CALL_TICKS
+            }) {
+                if let Some(at) = self.player.as_ref().and_then(|player| {
+                    let (x, y) = gmp_map.restart_point(player.x, player.y)?;
+                    let z = gmp_map.ground_z(x, y).unwrap_or(player.z);
+                    Some((x, y, z))
+                }) {
+                    self.start_police_pickup(gmp_map, at);
                 }
             }
 
@@ -3520,6 +3557,8 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         cop_head_velocity: -1,
         cop_head_icons: [None, None],
         police_pursuit: None,
+        police_pickup_car: None,
+        police_pickup_ride: 0,
         ambulance: ambulance::AmbulanceService::new(),
         roadblocks: [None, None],
         roadblock_cooldown: 0,

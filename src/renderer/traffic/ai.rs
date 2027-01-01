@@ -1761,6 +1761,34 @@ pub(in crate::renderer) fn traffic_inputs(
         );
     }
 
+    // 1d. The police car of the arrest (`call_police_car_54`): the crew
+    //     car drives to the restart point with the arrested player as
+    //     its passenger, by the route of the junction graph like every
+    //     crew car (`GoToBlock_447CA0`).
+    if let Some(pickup) = state.police_pickup {
+        let mut pickup = pickup;
+        let drive_target = routed_drive_target(
+            state,
+            physics,
+            z,
+            map,
+            graph,
+            pickup.target,
+            &mut pickup.route_dest,
+        );
+        state.police_pickup = Some(pickup);
+        return chase_inputs(
+            state,
+            physics,
+            drive_target,
+            z,
+            obstacles,
+            index,
+            half_w,
+            half_h,
+        );
+    }
+
     // 2. The route of the car and the turn it plans at the next junction.
     let mut finder = RouteFinder::new(graph, map);
     if state.route_idx < 0 {
