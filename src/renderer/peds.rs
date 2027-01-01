@@ -1117,6 +1117,54 @@ fn nearest_thief_target(
 /// ones fight with their fists.
 pub(super) const MAX_ARMED_GANG_MEMBERS: usize = 4;
 
+/// A ped that jumps over an obstacle in its way (`Char::DoJump_5454D0`,
+/// the jump-over of `Char::HandleGenericCollision`, reG2 `Source/char.cpp:
+/// 2198-2214`).
+///
+/// A ped that walks into a parked car jumps over it instead of turning
+/// aside: the jump carries it over the car in the direction it walked in,
+/// with a hop of its feet over the bonnet, and it lands on the ground
+/// beyond.  The engine conditions the jump on the jump-over mode of the ped
+/// (`ped_jump_over_mode::can_jump_2`) and on its jump-over timer; the
+/// rebuild lets every walking ped jump over the car that blocks it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Jump {
+    /// The direction of the jump, in degrees - the direction the ped walked
+    /// in when the car blocked it.
+    angle: f32,
+    /// The ground height the jump started from.
+    z0: f32,
+    /// The ticks left in the jump.
+    ticks: u32,
+    /// The whole length of the jump, in ticks; the arc is computed from it.
+    total: u32,
+}
+
+impl Jump {
+    fn new(angle: f32, z0: f32) -> Self {
+        Self {
+            angle,
+            z0,
+            ticks: PED_JUMP_TICKS,
+            total: PED_JUMP_TICKS,
+        }
+    }
+}
+
+/// The length of a ped's jump over an obstacle, in logic ticks.  The ped
+/// flies at [`PED_JUMP_SPEED`] a tick, so the jump covers
+/// `PED_JUMP_SPEED * PED_JUMP_TICKS` tiles - far enough to clear a parked
+/// car.
+const PED_JUMP_TICKS: u32 = 24;
+
+/// The speed of a ped's jump, in tiles per logic tick: `gRunOrJumpSpeed_
+/// 6FD7D0` (4/64 of a tile), the speed `Char::DoJump_5454D0` gives the jump.
+const PED_JUMP_SPEED: f32 = 4.0 / 64.0;
+
+/// The height of the peak of the jump's hop above the ground, in tiles: the
+/// feet of the ped rise over the bonnet of the car it jumps over.
+const PED_JUMP_HEIGHT: f32 = 0.9;
+
 /// A pedestrian walking around the map (`Ped` + `Char`).
 ///
 /// This is the dummy half of the engine's pedestrians: it walks, stands and
@@ -1224,6 +1272,9 @@ pub(super) struct Ped {
     /// (`ped_state_2::falling_19`, `Char_Anim_state::Normal_Fall_11` /
     /// `Lethal_Fall_12`).
     pub(super) falling: Option<Falling>,
+    /// A ped that jumps over a parked car in its way ([`Jump`],
+    /// `Char::DoJump_5454D0`); `None` when it is not jumping.
+    pub(super) jump: Option<Jump>,
     /// The current animation frame (`Char::field_68_animation_frame`).
     pub(super) anim: FrameAnim,
     /// `Char::field_10_char_state`: 1 = walk, 3 = brisk walk, 4 = run,
@@ -3850,6 +3901,31 @@ pub(super) fn move_ped(
     repelled: bool,
     actives: ActiveBehaviours,
 ) {
+    // The jump takes the tick of the ped: it flies over the obstacle in
+    // the direction of the jump (`Char::state_0_54DDF0`: a jumping ped
+    // keeps moving along its facing, no matter which way it steers).  The
+    // parked cars do not block it - the ped is over them - the walls do.
+    if let Some(mut jump) = ped.jump.take() {
+        let (sin, cos) = jump.angle.to_radians().sin_cos();
+        let ahead_x = ped.x + sin * (PED_JUMP_SPEED + PED_WALL_PADDING);
+        let ahead_y = ped.y + cos * (PED_JUMP_SPEED + PED_WALL_PADDING);
+        if !map.wall_blocks_move(ped.x, ped.y, ahead_x, ahead_y, ped.z) {
+            ped.x += sin * PED_JUMP_SPEED;
+            ped.y += cos * PED_JUMP_SPEED;
+        }
+        if jump.ticks <= 1 {
+            // The jump is over: the ped lands on the ground.
+            ped.z = map.ground_z(ped.x, ped.y).unwrap_or(jump.z0);
+        } else {
+            jump.ticks -= 1;
+            // The hop of the feet over the obstacle: a sine arc from the
+            // ground up to the peak and back down.
+            let progress = 1.0 - (jump.ticks as f32 / jump.total as f32);
+            ped.z = jump.z0 + PED_JUMP_HEIGHT * (std::f32::consts::PI * progress).sin();
+            ped.jump = Some(jump);
+        }
+        return;
+    }
     if ped.timer > 0 {
         ped.timer -= 1;
     }
@@ -3898,19 +3974,34 @@ pub(super) fn move_ped(
     // stays out of the walls - the same check as `ped_can_walk`.
     let ahead_x = nx + sin * PED_WALL_PADDING;
     let ahead_y = ny + cos * PED_WALL_PADDING;
-    if map.wall_blocks_move(ped.x, ped.y, ahead_x, ahead_y, ped.z)
-        || cars_block_move_index(parked_cars, nx, ny, ped.z).is_some()
-    {
+    if map.wall_blocks_move(ped.x, ped.y, ahead_x, ahead_y, ped.z) {
         if repelled {
             // The engine does not veer while it is pushed.
             return;
         }
-        // Blocked by a wall or a parked car: veer to a free side
+        // Blocked by a wall: veer to a free side
         // (`Char_B4_state::Veer_Right_From_Wall_8` and its left
         // counterpart turn the ped by a quarter circle).
         let turn = if rng.int(2) == 0 { 90.0 } else { -90.0 };
         ped.angle = (ped.angle + turn).rem_euclid(360.0);
         ped.timer = ped.timer.min(30);
+        return;
+    }
+    if cars_block_move_index(parked_cars, nx, ny, ped.z).is_some() {
+        if repelled {
+            // The engine does not veer while it is pushed.
+            return;
+        }
+        // Blocked by a parked car: the ped jumps over it instead of
+        // turning aside (`Char::DoJump_5454D0`, the jump-over of
+        // `Char::HandleGenericCollision`, reG2 `Source/char.cpp:2198-
+        // 2214`).  A scripted ped whose objective keeps pulling it into
+        // the car would otherwise veer and be pulled back for ever; the
+        // jump carries it over.  A ped that is already jumping is left
+        // to its jump.
+        if ped.jump.is_none() {
+            ped.jump = Some(Jump::new(move_angle, ped.z));
+        }
         return;
     }
     // Blocked by another ped?  The engine pushes that ped away
@@ -5714,6 +5805,7 @@ impl MapRenderer {
             knockdown: None,
             shoved: None,
             falling: None,
+            jump: None,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
@@ -5873,6 +5965,7 @@ impl MapRenderer {
             knockdown: None,
             shoved: None,
             falling: None,
+            jump: None,
             anim: FrameAnim::new(),
             // The driver runs (`Char::field_10_char_state`: 4 = run).
             state: 4,
@@ -6100,6 +6193,7 @@ impl MapRenderer {
             knockdown: None,
             shoved: None,
             falling: None,
+            jump: None,
             anim: FrameAnim::new(),
             state: 7,
             timer: 1_000_000,
@@ -6192,6 +6286,7 @@ impl MapRenderer {
                 knockdown: None,
                 shoved: None,
                 falling: None,
+                jump: None,
                 anim: FrameAnim::new(),
                 state: 7,
                 timer: 1_000_000,
@@ -6273,6 +6368,7 @@ impl MapRenderer {
             knockdown: None,
             shoved: None,
             falling: None,
+            jump: None,
             anim: FrameAnim::new(),
             state: 1,
             timer: self.ped_rng.int(400),
@@ -6338,6 +6434,7 @@ impl MapRenderer {
                 knockdown: None,
                 shoved: None,
                 falling: None,
+                jump: None,
                 anim: FrameAnim::new(),
                 state: 1,
                 // The timer is out: the follower aims at the ped ahead

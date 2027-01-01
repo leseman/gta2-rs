@@ -860,6 +860,7 @@ pub(super) fn test_ped(x: f32, y: f32, z: f32, angle: f32) -> Ped {
         knockdown: None,
         shoved: None,
         falling: None,
+        jump: None,
         anim: FrameAnim::new(),
         state: 1,
         timer: 400,

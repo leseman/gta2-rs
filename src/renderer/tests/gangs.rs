@@ -484,6 +484,79 @@ fn the_cars_of_a_gang_wear_the_icon_of_their_gang() {
     assert_eq!(icon.sprite.pixels, expected[0].pixels);
 }
 
+/// The car of the traffic of a gang wears the remap of its gang
+/// (`Car::SetCarRemap_43A780` / `Sprite::SetRemap_59ea00` from
+/// `CarManager::SpawnCarOnRoadNetwork_444A70`): the picture is decoded
+/// with the gang's car remap palette, not the car's own palette.
+#[test]
+fn the_car_of_a_gang_wears_the_remap_of_its_gang() {
+    let mut map = road_map();
+    map.zones.push(crate::map::GmpZone {
+        zone_type: crate::map::GANG_ZONE_TYPE,
+        x: 96,
+        y: 112,
+        w: 16,
+        h: 16,
+        name: "yakuzagang".to_string(),
+    });
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(100.0, 120.5, 2.0, 90.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.traffic_models.good = vec![13];
+    renderer.traffic_models.bad = vec![14];
+    renderer.traffic_models.average = vec![15];
+    let gang = yakuza();
+    let car_remap = gang.car_remap as u8;
+    renderer.set_gangs(Gangs::of_list(vec![gang]));
+    renderer.traffic_counter = 100;
+    let zone = crate::map::ZoneInfo {
+        good_car_ratio: 0,
+        bad_car_ratio: 0,
+        police_car_ratio: 0,
+        gang_car_ratio: 1000,
+        ..Default::default()
+    };
+    assert!(renderer.spawn_traffic(&map, &zone));
+
+    let car = renderer.parked_cars.last().expect("the gang car");
+    // The car carries the gang remap, not its own palette (255).
+    assert_eq!(
+        car.remap, car_remap,
+        "the car of the gang carries the gang remap"
+    );
+    // The picture is the one of the gang remap palette.
+    let bases = renderer.sty_file.sprite_graphic_bases().unwrap_or([0; 6]);
+    let sprite_index = renderer
+        .car_info_of(car.model as u8)
+        .map(|info| info.sprite as usize + bases[0] as usize)
+        .expect("the car has its info");
+    let expected = renderer
+        .sty_file
+        .parse_sprite(
+            &renderer.pal_data,
+            sprite_index,
+            crate::sty::SpritePalette::CarRemap(car_remap),
+        )
+        .expect("the sprite of the gang remap decodes");
+    assert_eq!(
+        car.sprite.pixels, expected.pixels,
+        "the picture of the car is the one of the gang remap"
+    );
+    // And it is not the one of the car's own palette.
+    let own = renderer
+        .sty_file
+        .parse_sprite(
+            &renderer.pal_data,
+            sprite_index,
+            crate::sty::SpritePalette::Own,
+        )
+        .expect("the sprite of the own palette decodes");
+    assert_ne!(
+        car.sprite.pixels, own.pixels,
+        "the car of the gang is not its own palette"
+    );
+}
+
 /// A car that is not of a gang wears no icon: the engine attaches the icon
 /// only to the car of the traffic of a gang.
 #[test]
@@ -2309,4 +2382,79 @@ fn put_car_on_trailer_loads_the_car_as_cargo() {
         .expect("the loaded car is still named");
     assert_eq!(loaded.trailer_partner, Some(2), "standing on the trailer");
     assert!(snapshot.iter().any(|e| e.var == 2), "the trailer is named");
+}
+
+/// DIAGNOSTIC: what colour do the gang cars of the real level decode to?
+#[test]
+fn diagnostic_gang_car_colours() {
+    for level in ["wil", "ste", "bil"] {
+        diagnostic_level(level);
+    }
+}
+
+fn diagnostic_level(level: &str) {
+    let scr_data =
+        std::fs::read(crate::test_data::data_file(&format!("{level}.scr"))).expect("scr");
+    let gmp_data =
+        std::fs::read(crate::test_data::data_file(&format!("{level}.gmp"))).expect("gmp");
+    let sty_data =
+        std::fs::read(crate::test_data::data_file(&format!("{level}.sty"))).expect("sty");
+    let scr = crate::scr::ScrFile::parse(&scr_data).expect("scr parses");
+    let gmp = crate::map::parse_gmp(&gmp_data).expect("gmp parses");
+    let sty = crate::sty::StyFile::parse(&sty_data).expect("sty parses");
+    let pal = sty.extract_palette_data();
+    println!("======== LEVEL {level} ========");
+    let gangs = crate::gangs::Gangs::of_level(
+        &gmp.zones,
+        &scr.gangs(),
+        &scr.gang_kill_reactions(),
+        &scr.strings(),
+    );
+    // The car info (the sty CARI) for the sprite index of the models.
+    let car_infos = sty.car_info().unwrap_or_default();
+    let bases = sty.sprite_graphic_bases().unwrap_or([0; 6]);
+    for gang in gangs.all() {
+        if gang.car_model == 0 {
+            continue;
+        }
+        let info = car_infos.iter().find(|m| m.model as u16 == gang.car_model);
+        let Some(info) = info else {
+            println!(
+                "gang {:?} car_model={} NO CAR INFO",
+                gang.name, gang.car_model
+            );
+            continue;
+        };
+        let global = info.sprite as usize + bases[0] as usize;
+        let top_colors = |palette: crate::sty::SpritePalette| -> String {
+            let Some(sprite) = sty.parse_sprite(&pal, global, palette) else {
+                return "NO SPRITE".to_string();
+            };
+            let mut counts: std::collections::HashMap<[u8; 3], u32> =
+                std::collections::HashMap::new();
+            for chunk in sprite.pixels.chunks(4) {
+                let rgb = [chunk[0], chunk[1], chunk[2]];
+                if rgb != [0, 0, 0] {
+                    *counts.entry(rgb).or_default() += 1;
+                }
+            }
+            let mut list: Vec<_> = counts.into_iter().collect();
+            list.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+            list.truncate(4);
+            list.iter()
+                .map(|(rgb, n)| format!("{:?}x{}", rgb, n))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        println!(
+            "gang {:?} model={} car_remap={} num_remaps={} remaps={:?}\n    remap_pal: {}\n    own_pal:    {}",
+            gang.name,
+            gang.car_model,
+            gang.car_remap,
+            info.num_remaps,
+            info.remaps,
+            top_colors(crate::sty::SpritePalette::CarRemap(gang.car_remap as u8)),
+            top_colors(crate::sty::SpritePalette::Own),
+        );
+    }
 }

@@ -723,6 +723,7 @@ impl MapRenderer {
                 knockdown: None,
                 shoved: None,
                 falling: None,
+                jump: None,
                 anim: crate::renderer::player::FrameAnim::new(),
                 state: 4,
                 // The timer is out: the hunt aims at the criminal on the
@@ -2110,6 +2111,7 @@ impl MapRenderer {
             knockdown: None,
             shoved: None,
             falling: None,
+            jump: None,
             anim: crate::renderer::player::FrameAnim::new(),
             state: 7,
             timer: 0,

@@ -1064,6 +1064,7 @@ impl MapRenderer {
                 knockdown: None,
                 shoved: None,
                 falling: None,
+                jump: None,
                 anim: FrameAnim::new(),
                 state: 4,
                 timer: 0,

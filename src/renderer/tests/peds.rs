@@ -3,12 +3,12 @@
 use super::common::*;
 use crate::renderer::mesh::sprite_world_corners;
 use crate::renderer::peds::{
-    angle_between, cars_block_move_index, is_on_pavement, kill_score, ped_blocks_move_index,
-    ped_ground, set_ped_repulsion, victim_class, Corpse, DummyLook, KillCause, Ped, PedDeath,
-    PedKind, PedRng, PedSpriteSet, VictimClass, ELVIS_FOLLOWERS, ELVIS_FOLLOW_OFFSET,
-    PED_BODY_TIME, PED_GRAPHIC_CHARACTER, PED_GRAPHIC_CIVILIAN, PED_GRAPHIC_COP, PED_LYING_TIME,
-    PED_OFFSCREEN_DESPAWN, PED_REMAP_ELVIS, PED_REMAP_MUGGER, PED_REMAP_NAKED, PED_REPULSION_SPEED,
-    PED_REPULSION_TIME,
+    angle_between, cars_block_move_index, is_on_pavement, kill_score, move_ped,
+    ped_blocks_move_index, ped_ground, set_ped_repulsion, victim_class, ActiveBehaviours, Corpse,
+    DummyLook, KillCause, Ped, PedDeath, PedKind, PedRng, PedSpriteSet, VictimClass,
+    ELVIS_FOLLOWERS, ELVIS_FOLLOW_OFFSET, PED_BODY_TIME, PED_GRAPHIC_CHARACTER,
+    PED_GRAPHIC_CIVILIAN, PED_GRAPHIC_COP, PED_LYING_TIME, PED_OFFSCREEN_DESPAWN, PED_REMAP_ELVIS,
+    PED_REMAP_MUGGER, PED_REMAP_NAKED, PED_REPULSION_SPEED, PED_REPULSION_TIME,
 };
 use crate::renderer::player::{
     FrameAnim, PlayerAnim, PlayerDraw, GAME_TICK, RUN_FRAMES, STANDING_FRAMES, WALK_FRAMES,
@@ -1474,37 +1474,60 @@ fn the_box_of_a_car_turns_with_the_car() {
     assert!(cars_block_move_index(&cars, 101.2, 100.0, 2.0).is_none());
 }
 
-/// A ped that walks into the end of a turned car stops before it instead
-/// of walking over the car.
+/// A ped that walks into the end of a turned car jumps over it
+/// (`Char::DoJump_5454D0`, the jump-over of `Char::HandleGenericCollision`,
+/// reG2 `Source/char.cpp:2198-2214`): the long car across the street does
+/// not stop it - the jump carries it over the bonnet and it lands beyond
+/// the far end.  The car is long (its box is 2.2 tiles along the way), so
+/// the ped jumps it in more than one leap.
 #[test]
-fn a_ped_stops_before_the_end_of_a_turned_car() {
-    let mut map = walkable_flat_map();
-    map.zone_infos = vec![ZoneInfo {
-        ped_density: 0,
-        ..ZoneInfo::default()
-    }];
-    let mut renderer = test_renderer();
-    renderer.set_player(126.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
-    renderer.screen_rect = ped_screen();
-    // A long car across the street at (130.5, 128.5), facing east: its
-    // west end is at x = 130.5 - 1.1 = 129.4.
+fn a_ped_jumps_over_the_end_of_a_turned_car() {
+    let map = walkable_flat_map();
+    // A long car across the street at (130.5, 128.5), facing east: its box
+    // is x = 129.4 .. 131.6, y = 128.15 .. 128.85.
     let mut car = test_car(130.5, 128.5, 0.35, 1.1);
     car.rotation = 90.0;
-    renderer.parked_cars.push(car);
-    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 90.0));
-
-    for _ in 0..200 {
-        // The ped walks east.
-        renderer.peds[0].angle = 90.0;
-        renderer.peds[0].state = 3;
-        renderer.tick_peds(&map);
+    let parked_cars = vec![car];
+    // The ped just west of the end of the car, running east into it.
+    let mut ped = test_ped(128.5, 128.5, 2.0, 90.0);
+    ped.state = 4; // the run
+    ped.timer = 1000; // the way is held: no behaviour is chosen again
+    let mut pushes = Vec::new();
+    let mut rng = PedRng(0x7F4A_7C15);
+    let actives = ActiveBehaviours {
+        chasing: true,
+        crew: false,
+        elvis: false,
+        group: false,
+        thief: false,
+        mugger: false,
+        returning: false,
+    };
+    let mut saw_jump = false;
+    for _ in 0..160 {
+        move_ped(
+            0,
+            &mut ped,
+            &map,
+            &parked_cars,
+            &[],
+            &mut pushes,
+            None,
+            &mut rng,
+            false,
+            actives,
+        );
+        if ped.jump.is_some() {
+            saw_jump = true;
+        }
     }
-    let ped = &renderer.peds[0];
+    assert!(saw_jump, "the ped jumped over the car");
     assert!(
-        ped.x < 129.4,
-        "the ped stops before the end of the car: x = {}",
+        ped.x > 131.6,
+        "the ped is beyond the far end of the car: x = {}",
         ped.x
     );
+    assert!(ped.jump.is_none(), "the ped landed");
 }
 
 /// A car at very low speed pushes a ped aside and it recovers
@@ -4608,4 +4631,67 @@ fn the_guard_spot_objective_stores_its_spot() {
     let ped = renderer.peds.iter().find(|p| p.var_index == 4242).unwrap();
     assert_eq!(ped.guard_spot, Some((52.0, 61.0)), "the spot was stored");
     assert_eq!(ped.objective.map(|o| o.id), Some(24));
+}
+
+/// A walking ped does not get stuck on a parked car: it jumps over it
+/// (`Char::DoJump_5454D0`, the jump-over of `Char::HandleGenericCollision`,
+/// reG2 `Source/char.cpp:2198-2214`).  A scripted ped whose objective keeps
+/// pulling it into the car would otherwise veer and be pulled back for ever;
+/// the jump carries it over and it lands on the ground beyond.
+#[test]
+fn a_ped_jumps_over_a_parked_car_in_its_way() {
+    let map = walkable_flat_map();
+    // The car across the way of the ped: its box is one tile across and one
+    // tile deep around (128, 128).
+    let parked_cars = vec![test_car(128.0, 128.0, 0.5, 0.5)];
+    // The ped just south of the car, running north (+y) into it.
+    let mut ped = test_ped(128.0, 126.0, 2.0, 0.0);
+    ped.state = 4; // the run, 3/64 of a tile a tick
+    ped.timer = 1000; // the objective holds: no behaviour is chosen again
+    let mut pushes = Vec::new();
+    let mut rng = PedRng(0x7F4A_7C15);
+    // A hunting ped walks straight at its quarry: the rotation jitter of
+    // the walk is skipped, so the ped keeps its heading into the car.
+    let actives = ActiveBehaviours {
+        chasing: true,
+        crew: false,
+        elvis: false,
+        group: false,
+        thief: false,
+        mugger: false,
+        returning: false,
+    };
+    let mut saw_jump = false;
+    for _ in 0..120 {
+        move_ped(
+            0,
+            &mut ped,
+            &map,
+            &parked_cars,
+            &[],
+            &mut pushes,
+            None,
+            &mut rng,
+            false,
+            actives,
+        );
+        if ped.jump.is_some() {
+            saw_jump = true;
+        }
+    }
+    // The ped jumped over the car: the jump state was used ...
+    assert!(saw_jump, "the ped jumped over the car");
+    // ... and it crossed the car: it stands north of the box of the car now.
+    assert!(
+        ped.y > 128.5,
+        "the ped jumped over the car: it ended at y={} (the box ends at 128.5)",
+        ped.y
+    );
+    // The jump is over and the ped landed on the ground.
+    assert!(ped.jump.is_none(), "the ped landed");
+    assert!(
+        (ped.z - 2.0).abs() < 1e-3,
+        "the ped stands on the ground: z={}",
+        ped.z
+    );
 }
