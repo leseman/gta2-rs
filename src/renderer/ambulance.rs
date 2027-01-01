@@ -924,6 +924,7 @@ impl MapRenderer {
         traffic.ambulance = Some(super::traffic::AmbulanceDrive {
             target,
             halted: false,
+            route_dest: None,
         });
         // Decode the sprite of the car: the ambulance has its own picture
         // and its own palette (no gang remap).

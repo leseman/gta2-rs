@@ -1741,6 +1741,35 @@ fn the_blast_destroys_the_car_in_its_radius() {
     );
 }
 
+/// Destroying a car by the player's blast raises the wanted level
+/// (`Car::HandleCarExplosion_43D840`: on screen, at least the first
+/// star, else 200 more).
+#[test]
+fn destroying_a_car_by_blast_raises_the_wanted_level() {
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.parked_cars.push(test_car(130.5, 128.5, 0.25, 0.5));
+    renderer.spawn_blast(130.5, 128.5, 2.0, SMALL_BLAST_RADIUS, true);
+    for _ in 0..11 {
+        renderer.update_blasts();
+    }
+    assert!(renderer.parked_cars[0].damage.is_destroyed());
+    assert_eq!(
+        renderer.wanted_points, 600,
+        "the first destroyed car makes the first star"
+    );
+
+    // A second car destroyed over the first star adds 200.
+    renderer.parked_cars.push(test_car(130.5, 130.5, 0.25, 0.5));
+    renderer.spawn_blast(130.5, 130.5, 2.0, SMALL_BLAST_RADIUS, true);
+    for _ in 0..11 {
+        renderer.update_blasts();
+    }
+    assert!(renderer.parked_cars[1].damage.is_destroyed());
+    assert_eq!(renderer.wanted_points, 800, "the second adds 200");
+}
+
 /// The blast ends when its timer leaves the damage phase: it stops
 /// hurting and is dropped.
 #[test]

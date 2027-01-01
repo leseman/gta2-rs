@@ -585,7 +585,11 @@ impl MapRenderer {
             }
             let dx = (car.x - px).abs();
             let dy = (car.y - py).abs();
-            if dx.max(dy) <= 8.0 && (car.z - pz).abs() < 1.0 {
+            // One level of height is the road beside the pavement the
+            // criminal stands on (the road top a level above the
+            // pavement): the crew steps out over that step like any
+            // ped; two levels are another floor or bridge.
+            if dx.max(dy) <= 8.0 && (car.z - pz).abs() <= 1.0 {
                 exits.push(index);
             }
         }
@@ -851,6 +855,56 @@ impl MapRenderer {
         })
     }
 
+    /// Alert the patrol crews that see a crime
+    /// (`Police::TryAssignCarCrewToCriminal_5706E0` over the crew ped's
+    /// threat reaction to the reported crime, `CrimeReportQueue::
+    /// ReportCrimeForPed`): a crew car of the traffic that comes within
+    /// [`POLICE_SPOT_TILES`] of the place of the crime joins the pursuit
+    /// at once - its crew turns its car on the criminal (and the wanted
+    /// level rises to the first star as the crew engages,
+    /// `Ped::IsPedAThreat_465D00`, `Ped.cpp:6270`), instead of waiting
+    /// for a dispatched crew.  Called for the reported crimes the rebuild
+    /// tracks (the car theft, `vehicles_hijacked_5`).
+    pub(in crate::renderer) fn alert_patrol_crews(&mut self, x: f32, y: f32, z: f32) {
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        let target = (player.x, player.y, player.z);
+        let mut alerted = false;
+        for car in self.parked_cars.iter_mut() {
+            let Some(traffic) = car.traffic.as_mut() else {
+                continue;
+            };
+            if traffic.pursuit.is_some() {
+                continue;
+            }
+            let Some(kind) = CrewKind::of_model(car.model) else {
+                continue;
+            };
+            if (car.x - x).abs().max((car.y - y).abs()) > POLICE_SPOT_TILES {
+                continue;
+            }
+            // One level is the road beside the pavement; farther apart
+            // the crew cannot see the crime across floors.
+            if (car.z - z).abs() > 1.5 {
+                continue;
+            }
+            traffic.pursuit = Some(PursuitTask {
+                target,
+                crew: kind,
+                crew_out: false,
+                route_dest: None,
+            });
+            traffic.max_speed = POLICE_PURSUIT_MAX_SPEED;
+            car.kind = CarKind::PoliceUnit;
+            car.emergency_lights = kind != CrewKind::Army;
+            alerted = true;
+        }
+        if alerted {
+            self.raise_wanted_to_first_star();
+        }
+    }
+
     /// Send a crew of the given kind after the criminal
     /// (`Police::DispatchNewCrewToPursuit_56FAA0` +
     /// `EmergencyCrew::Service_5CC480`).
@@ -976,6 +1030,7 @@ impl MapRenderer {
             target,
             crew: kind,
             crew_out: false,
+            route_dest: None,
         });
         // Decode the sprite of the car: the crew car has its own picture
         // and its own palette (no gang remap).

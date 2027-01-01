@@ -1502,6 +1502,75 @@ pub(in crate::renderer) fn manage_collisions(
     input.coasting = false;
 }
 
+/// How close a chasing car comes to its target before it leaves the
+/// route and chases the place itself, in tiles (Chebyshev).
+const ROUTED_HANDOVER_TILES: f32 = 4.0;
+
+/// The place a chasing car drives to this tick
+/// (`CarAI::GoToBlock_447CA0`): far from the target it follows the route
+/// of the junction graph to the target's block - the next junction of
+/// the route is the steering target - and close by (or without a route
+/// graph) it chases the target itself.
+///
+/// The engine's crew cars drive their route to the criminal's junction
+/// and only then steer at the ped (`CarAI::UpdateChase_44E0C0` over
+/// `GoToBlock_447CA0`); steering straight at the criminal through the
+/// city wedges the car against the buildings between it and him, and
+/// the crew is given up (abandoned) without ever arriving.  The route
+/// is recomputed when the target's tile changes (`route_dest` records
+/// the tile it was computed for).
+fn routed_drive_target(
+    state: &mut TrafficState,
+    physics: &CarPhysics,
+    z: f32,
+    map: &GmpMap,
+    graph: &RouteGraph,
+    target: (f32, f32, f32),
+    route_dest: &mut Option<(u8, u8, i32)>,
+) -> (f32, f32, f32) {
+    let distance = (physics.x - target.0)
+        .abs()
+        .max((physics.y - target.1).abs());
+    if distance < ROUTED_HANDOVER_TILES || graph.junctions.is_empty() {
+        return target;
+    }
+    let target_tile = (
+        target.0.floor().clamp(0.0, 255.0) as u8,
+        target.1.floor().clamp(0.0, 255.0) as u8,
+        target.2.floor() as i32 - 1,
+    );
+    let mut finder = RouteFinder::new(graph, map);
+    if *route_dest != Some(target_tile) {
+        *route_dest = Some(target_tile);
+        let start = (
+            physics.x.floor().clamp(0.0, 255.0) as u8,
+            physics.y.floor().clamp(0.0, 255.0) as u8,
+            z.floor() as i32 - 1,
+        );
+        match finder.start_route(start, target_tile, ARROW_GREEN) {
+            Some(route) if !route.is_empty() => {
+                state.route = route;
+                state.route_idx = 0;
+                state.route_pos = 0;
+            }
+            _ => state.route.clear(),
+        }
+    }
+    advance_route(state, &finder, physics);
+    // The next junction of the route is the steering target; with the
+    // route spent (or none found) the car chases the target itself.
+    if let Some(&next) = state.route.get(state.route_pos + 1) {
+        if let Some(junction) = finder.junction(next) {
+            return (
+                (junction.min_x as f32 + junction.max_x as f32) / 2.0 + 0.5,
+                (junction.min_y as f32 + junction.max_y as f32) / 2.0 + 0.5,
+                target.2,
+            );
+        }
+    }
+    target
+}
+
 /// The inputs of a car that chases a place (`CarAI::UpdateChase_44E0C0`):
 /// the obstacle scan, the stuck count and the steering straight at the
 /// target.
@@ -1613,7 +1682,10 @@ pub(in crate::renderer) fn traffic_inputs(
 
     // 1b. The pursuit of the police (`CarAI::UpdateChase_44E0C0`): a car
     //     with a chase task drives to the place of its task instead of
-    //     following the road.
+    //     following the road.  Far from the criminal it follows the route
+    //     of the junction graph to his block (`CarAI::GoToBlock_447CA0`),
+    //     steered at the next junction of the route; close by it chases
+    //     the criminal himself.
     if let Some(pursuit) = state.pursuit {
         // The crew is on foot (`crew_phase::on_foot_0`): the car stands
         // still until the crew is back in it (`leave_car_36` /
@@ -1625,10 +1697,21 @@ pub(in crate::renderer) fn traffic_inputs(
                 ..TrafficInputs::none()
             };
         }
+        let mut pursuit = pursuit;
+        let drive_target = routed_drive_target(
+            state,
+            physics,
+            z,
+            map,
+            graph,
+            pursuit.target,
+            &mut pursuit.route_dest,
+        );
+        state.pursuit = Some(pursuit);
         return chase_inputs(
             state,
             physics,
-            pursuit.target,
+            drive_target,
             z,
             obstacles,
             index,
@@ -1655,10 +1738,21 @@ pub(in crate::renderer) fn traffic_inputs(
                 ..TrafficInputs::none()
             };
         }
+        let mut ambulance = ambulance;
+        let drive_target = routed_drive_target(
+            state,
+            physics,
+            z,
+            map,
+            graph,
+            ambulance.target,
+            &mut ambulance.route_dest,
+        );
+        state.ambulance = Some(ambulance);
         return chase_inputs(
             state,
             physics,
-            ambulance.target,
+            drive_target,
             z,
             obstacles,
             index,

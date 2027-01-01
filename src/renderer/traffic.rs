@@ -293,6 +293,9 @@ pub(super) struct AmbulanceDrive {
     /// are on foot reviving the patients; the car stands still until the
     /// task ends (`Car::ResumeAIDriving`).
     pub(super) halted: bool,
+    /// The destination tile of the route the car drives (`GoToBlock_447CA0`):
+    /// the route is recomputed when the target's tile changes.
+    pub(super) route_dest: Option<(u8, u8, i32)>,
 }
 
 /// The chase task of a pursuing police car (`CarChaseTask`, reG2
@@ -318,6 +321,10 @@ pub(super) struct PursuitTask {
     /// the car stands still until the crew is back in it
     /// (`enter_car_as_driver_35`).
     pub(super) crew_out: bool,
+    /// The destination tile of the route the car drives to the criminal
+    /// (`CarAI::GoToBlock_447CA0`): the route is recomputed when the
+    /// criminal's tile changes.
+    pub(super) route_dest: Option<(u8, u8, i32)>,
 }
 
 /// The kind of a police crew (`crew_kind`, reG2 `Source/enums.hpp:241`):
@@ -344,6 +351,20 @@ impl CrewKind {
             CrewKind::Swat => 1,
             CrewKind::Fbi => 2,
             CrewKind::Army => 3,
+        }
+    }
+
+    /// The kind of a crew by the model of its car (the inverse of
+    /// [`CrewKind::car_model`]): the crew cars of the traffic that a
+    /// witnessed crime alerts (`Police::TryAssignCarCrewToCriminal_5706E0`).
+    pub(super) fn of_model(model: u16) -> Option<CrewKind> {
+        use crate::cars::models;
+        match model {
+            models::COPCAR => Some(CrewKind::Police),
+            models::SWATVAN => Some(CrewKind::Swat),
+            models::EDSELFBI => Some(CrewKind::Fbi),
+            models::GUNJEEP => Some(CrewKind::Army),
+            _ => None,
         }
     }
 
@@ -1173,6 +1194,12 @@ impl MapRenderer {
             // `Car::HandleCarExplosion_43D840` at the damage of 32000:
             // the explosion of the item (`explosion_type::item_19`).
             self.explode_car_with_blast(index, super::combat::ITEM_BLAST_RADIUS, by_player);
+            if by_player {
+                // The wanted points of the destroyed car
+                // (`Car.cpp:3677` and `:3871`): on screen, at least the
+                // first star, else 200 more.
+                self.report_car_destroyed_wanted(index);
+            }
         } else {
             // A damaged car is slower (`Car::GetDamageFactorOnSpeed_439EE0`).
             self.update_car_speed_factor(index);
@@ -1182,6 +1209,31 @@ impl MapRenderer {
         // (`Weapon.cpp:1301`).
         self.trigger_car_alarm(index);
         applied
+    }
+
+    /// The wanted points of a car the player destroyed
+    /// (`Car::HandleCarExplosion_43D840` and its twin at `Car.cpp:3871`):
+    /// reported only when the car is in the player's view
+    /// (`CrimeReportQueue::ShouldReportCarCrime_485090`:
+    /// `IsSpriteInPlayerBounds` of the car sprite), and then the wanted
+    /// level rises to at least the first star (`cop_1_stars` = 600), or
+    /// by 200 points above it.
+    fn report_car_destroyed_wanted(&mut self, index: usize) {
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        let Some(car) = self.parked_cars.get(index) else {
+            return;
+        };
+        let rect = spawn::SpawnRect::centered(car.x, car.y, car.half_w, car.half_h);
+        if !spawn::rect_visible_to_view(rect, self.view_bounds(player.z)) {
+            return;
+        }
+        if self.wanted_points < 600 {
+            self.raise_wanted_to_first_star();
+        } else {
+            self.add_wanted_points(200);
+        }
     }
 
     /// The damage of a crash (`Car::ApplyImpactDamage_43D5D0`).

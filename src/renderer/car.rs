@@ -1064,6 +1064,14 @@ impl MapRenderer {
                 );
             }
         }
+        // The theft is a reported crime (`PlayerScoreTracker::
+        // AwardCarHijackedScore` reports `vehicles_hijacked_5`,
+        // `PlayerScoreTracker.cpp:975`): the recent crime timer starts
+        // (`CrimeReportQueue::ReportCrimeForPed`) and a police crew that
+        // sees it turns on the thief at once
+        // (`Police::TryAssignCarCrewToCriminal_5706E0`).
+        self.set_recent_crime();
+        self.alert_patrol_crews(x, y, z);
         true
     }
 

@@ -327,6 +327,7 @@ fn the_cop_heads_shake_while_pursued_and_rest_otherwise() {
         target: at,
         crew: crate::renderer::traffic::CrewKind::Police,
         crew_out: false,
+        route_dest: None,
     });
     renderer.parked_cars.push(car);
     renderer.police_pursuit = Some(PolicePursuit {
@@ -673,6 +674,7 @@ fn the_crew_closes_in_from_nine_tiles() {
         target: (100.0, 120.5, 1.0),
         crew: crate::renderer::traffic::CrewKind::Police,
         crew_out: false,
+        route_dest: None,
     });
     renderer.parked_cars.push(car);
 
@@ -724,6 +726,7 @@ fn hijacking_a_pursuing_car_puts_its_crew_on_foot() {
         target: (100.0, 120.5, 2.0),
         crew: crate::renderer::traffic::CrewKind::Police,
         crew_out: false,
+        route_dest: None,
     });
     renderer.parked_cars.push(car);
 
@@ -889,6 +892,7 @@ fn the_crew_returns_to_the_car_when_the_player_escapes_in_a_car() {
         target: (140.0, 121.5, 2.0),
         crew: crate::renderer::traffic::CrewKind::Police,
         crew_out: true,
+        route_dest: None,
     });
     renderer.parked_cars.push(car);
     assert!(renderer.spawn_crew_peds(
@@ -930,5 +934,211 @@ fn the_crew_returns_to_the_car_when_the_player_escapes_in_a_car() {
             .iter()
             .all(|ped| !matches!(ped.kind, PedKind::Crew(_))),
         "no crew ped is left on foot"
+    );
+}
+
+/// A crew car reaches a criminal across the city by its route
+/// (`CarAI::GoToBlock_447CA0`): far from him it steers at the next
+/// junction of the route of the junction graph instead of straight at
+/// him through the buildings (where the straight chase wedges and the
+/// crew is given up without ever arriving).
+#[test]
+fn a_crew_car_routes_to_the_criminal_across_the_city() {
+    let gmp_data = std::fs::read(crate::test_data::data_file("wil.gmp")).expect("wil.gmp");
+    let map = crate::map::parse_gmp(&gmp_data).expect("wil.gmp should parse");
+    let sty_data = std::fs::read(crate::test_data::data_file("wil.sty")).expect("wil.sty");
+    let sty = crate::sty::StyFile::parse(&sty_data).expect("wil.sty should parse");
+    let pal = sty.extract_palette_data();
+    let mut renderer = MapRenderer::new(sty, pal).expect("the renderer");
+    if let Ok(gci) = std::fs::read(crate::test_data::data_file("nyc.gci")) {
+        let mut physics = crate::cars::parse_gci(&gci).expect("nyc.gci");
+        crate::cars::convert_mass(&mut physics);
+        renderer.set_model_physics(physics);
+    }
+    if let Some(graph) = crate::map::parse_route_graph(&gmp_data) {
+        renderer.set_route_graph(graph);
+    }
+    renderer.screen_rect = ped_screen();
+
+    let flat_road = |x: i32, y: i32| -> Option<(f32, f32, f32)> {
+        let (level, block) = map.highest_block_at(x, y)?;
+        (block.block_type() == crate::map::BlockType::Road
+            && crate::map::slope_gradient(block.slope_type).is_none())
+        .then_some((x as f32 + 0.5, y as f32 + 0.5, level as f32 + 1.0))
+    };
+    // The crew starts on a road near the middle of Downtown; the
+    // criminal stands on a road at least 24 tiles away, not on the same
+    // straight.
+    let start = (110..150)
+        .flat_map(|y| (110..150).map(move |x| (x, y)))
+        .find_map(|(x, y)| flat_road(x, y))
+        .expect("a road tile");
+    let mut criminal: Option<(f32, f32, f32)> = None;
+    let mut best_dev = i32::MAX;
+    for y in 0..256 {
+        for x in 0..256 {
+            let Some(tile) = flat_road(x, y) else {
+                continue;
+            };
+            let dist = (tile.0 - start.0).abs().max((tile.1 - start.1).abs()) as i32;
+            if !(24..=36).contains(&dist) || tile.0 == start.0 || tile.1 == start.1 {
+                continue;
+            }
+            let dev = (dist - 28).abs();
+            if dev < best_dev {
+                best_dev = dev;
+                criminal = Some(tile);
+            }
+        }
+    }
+    let criminal = criminal.expect("a road tile across the city");
+    renderer.set_player(
+        criminal.0,
+        criminal.1,
+        criminal.2,
+        0.0,
+        jumping_player_sprites(),
+        Some(&map),
+    );
+    renderer.add_wanted_points(600);
+    renderer.police_pursuit = Some(PolicePursuit {
+        state: PursuitState::Active,
+        timer: 250,
+        last_seen: criminal,
+        pending: None,
+        gave_up: false,
+    });
+    let mut car = traffic_car(
+        start.0,
+        start.1,
+        0.45,
+        0.45,
+        crate::renderer::traffic::arrows::ROAD_LEFT,
+    );
+    car.z = start.2;
+    car.model = crate::cars::models::COPCAR;
+    car.kind = CarKind::PoliceUnit;
+    car.traffic.as_mut().expect("the traffic state").pursuit = Some(PursuitTask {
+        target: criminal,
+        crew: crate::renderer::traffic::CrewKind::Police,
+        crew_out: false,
+        route_dest: None,
+    });
+    renderer.parked_cars.push(car);
+
+    let mut min_dist = f32::INFINITY;
+    let mut routed = false;
+    for tick in 0..3000 {
+        if tick % 200 == 0 {
+            // The wanted level does not cool down while the pursuit runs.
+            renderer.add_wanted_points(0);
+        }
+        renderer.tick_world(&map, 1.0 / 30.0, true);
+        if let Some(task) = renderer.parked_cars[0]
+            .traffic
+            .as_ref()
+            .and_then(|traffic| traffic.pursuit)
+        {
+            if task.route_dest.is_some() {
+                routed = true;
+            }
+        }
+        let mut nearest = ((renderer.parked_cars[0].x - criminal.0).powi(2)
+            + (renderer.parked_cars[0].y - criminal.1).powi(2))
+        .sqrt();
+        for ped in &renderer.peds {
+            if ped.health > 0 && matches!(ped.kind, PedKind::Crew(_)) {
+                let d = ((ped.x - criminal.0).powi(2) + (ped.y - criminal.1).powi(2)).sqrt();
+                nearest = nearest.min(d);
+            }
+        }
+        min_dist = min_dist.min(nearest);
+        if min_dist < 8.0 {
+            break;
+        }
+    }
+    assert!(routed, "the crew drove by the route of the junction graph");
+    assert!(
+        min_dist < 8.0,
+        "the crew reached the criminal across the city (within exit range): {min_dist}"
+    );
+}
+
+/// The crew leaves its car when the criminal stands on the pavement
+/// beside the road (`leave_car_36`): the road top is one level above
+/// the pavement, and that step does not hold the crew in the car.
+#[test]
+fn the_crew_leaves_its_car_when_the_criminal_stands_on_the_pavement() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    // The player on foot on the pavement (z = 1), the road a level up.
+    renderer.set_player(100.5, 119.5, 1.0, 0.0, jumping_player_sprites(), None);
+    renderer.add_wanted_points(600);
+    let mut car = traffic_car(
+        104.5,
+        121.5,
+        0.45,
+        0.45,
+        crate::renderer::traffic::arrows::ROAD_LEFT,
+    );
+    car.z = 2.0;
+    car.traffic.as_mut().expect("the traffic state").pursuit = Some(PursuitTask {
+        target: (100.5, 119.5, 1.0),
+        crew: crate::renderer::traffic::CrewKind::Police,
+        crew_out: false,
+        route_dest: None,
+    });
+    renderer.parked_cars.push(car);
+
+    renderer.service_police(&map);
+
+    let crew = renderer
+        .peds
+        .iter()
+        .filter(|ped| matches!(ped.kind, PedKind::Crew(_)))
+        .count();
+    assert!(crew > 0, "the crew stepped out over the kerb: {crew} peds");
+}
+
+/// Hijacking a car beside a patrol police car alerts it
+/// (`ReportCrimeForPed` of the theft, `vehicles_hijacked_5`, and
+/// `Police::TryAssignCarCrewToCriminal_5706E0`): the recent crime timer
+/// starts, the patrol car joins the pursuit and the wanted level rises
+/// to the first star.
+#[test]
+fn hijacking_a_car_beside_a_police_car_alerts_it() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.set_player(102.5, 121.5, 2.0, 90.0, jumping_player_sprites(), None);
+    // The victim two tiles east, the patrol cop car four tiles west.
+    renderer.parked_cars.push(traffic_car(
+        104.5,
+        121.5,
+        0.45,
+        0.45,
+        crate::renderer::traffic::arrows::ROAD_LEFT,
+    ));
+    let mut cop = traffic_car(
+        98.5,
+        121.5,
+        0.45,
+        0.45,
+        crate::renderer::traffic::arrows::ROAD_LEFT,
+    );
+    cop.model = crate::cars::models::COPCAR;
+    renderer.parked_cars.push(cop);
+
+    assert!(renderer.hijack_car(0, &map), "the car had a driver");
+
+    assert!(renderer.recent_crime > 0, "the theft is a reported crime");
+    let task = renderer.parked_cars[1]
+        .traffic
+        .as_ref()
+        .and_then(|traffic| traffic.pursuit);
+    assert!(task.is_some(), "the patrol car joined the pursuit");
+    assert!(
+        renderer.wanted_points >= 600,
+        "the engagement raised the first star: {}",
+        renderer.wanted_points
     );
 }

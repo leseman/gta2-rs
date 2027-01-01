@@ -1306,6 +1306,7 @@ fn a_pursuing_car_does_not_give_way_to_the_car_of_the_player() {
         target: (20.0, 10.0, 2.0),
         crew: crate::renderer::traffic::CrewKind::Police,
         crew_out: false,
+        route_dest: None,
     });
     let mut physics = test_car_physics();
     physics.place(10.0, 10.0, 0.0);
