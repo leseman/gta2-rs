@@ -340,6 +340,20 @@ impl Gangs {
             .is_some_and(|gang| gang.respect <= HOSTILE_RESPECT)
     }
 
+    /// Whether the two named gangs are hostile to each other (`Gang::
+    /// IsHostileToGang_4BEDF0`, reG2 `Source/Gang.cpp:96`).
+    ///
+    /// `Gang::Init_4BED70` (reG2 `Source/Gang.cpp:84`) sets
+    /// `mHostileToGang` to true for every gang of the pool, and nothing
+    /// ever changes it: every gang is hostile to every other gang, and
+    /// the members of the two hunt each other on sight
+    /// (`Ped::IsPedAThreat_465D00`, reG2 `Source/Ped.cpp:1838`).  The
+    /// same gang is never hostile to itself - its members leave each
+    /// other alone.
+    pub fn is_hostile_to_gang(&self, mine: &str, other: &str) -> bool {
+        !mine.eq_ignore_ascii_case(other)
+    }
+
     /// The names of the gangs that are angry about the player.
     ///
     /// `Gang::IsRespectNegativeForPlayer_4BEF10` over every gang of the
@@ -377,6 +391,44 @@ pub const KILL_RESPECT_RUN_OVER: i8 = 1;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every gang is hostile to every other gang (`Gang::Init_4BED70`,
+    /// reG2 `Source/Gang.cpp:84`: `mHostileToGang` stands true for every
+    /// gang of the pool and nothing changes it), and the same gang is no
+    /// threat to itself.
+    #[test]
+    fn every_gang_is_hostile_to_every_other_gang() {
+        let gang = |name: &str| Gang {
+            name: name.to_string(),
+            remap: 0,
+            weapons: [0; 3],
+            arrow_colour: 0,
+            kill_respect: 0,
+            kill_affects_respect: false,
+            info_phone: (0.0, 0.0, 0.0),
+            car_model: 0,
+            car_remap: 0,
+            respect: 0,
+            kill_reactions: [0; 10],
+        };
+        let gangs = Gangs::of_list(vec![gang("yakuzagang"), gang("looniegang")]);
+        assert!(
+            gangs.is_hostile_to_gang("yakuzagang", "looniegang"),
+            "every gang is hostile to every other gang"
+        );
+        assert!(
+            gangs.is_hostile_to_gang("looniegang", "yakuzagang"),
+            "and the other way around"
+        );
+        assert!(
+            !gangs.is_hostile_to_gang("yakuzagang", "yakuzagang"),
+            "the members of the same gang leave each other alone"
+        );
+        assert!(
+            !gangs.is_hostile_to_gang("YAKUZAGANG", "yakuzagang"),
+            "the names compare the way the gang pool compares them"
+        );
+    }
 
     /// The three levels give their gangs their remaps and their cars.
     #[test]

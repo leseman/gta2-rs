@@ -185,6 +185,183 @@ fn a_friendly_gang_lets_its_members_walk() {
     assert!(ped.x <= start, "the member keeps walking west");
 }
 
+/// The members of two gangs hunt each other on sight (`Ped::
+/// IsPedAThreat_465D00`, reG2 `Source/Ped.cpp:1838`): every gang is
+/// hostile to every other gang (`Gang::Init_4BED70`, reG2
+/// `Source/Gang.cpp:84`), so the members of the yakuza and of the
+/// loonies run at each other and shoot.
+#[test]
+fn the_members_of_two_gangs_hunt_each_other() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    let mut loonies = yakuza();
+    loonies.name = "looniegang".to_string();
+    renderer.set_gangs(Gangs::of_list(vec![yakuza(), loonies]));
+    // The player stands far away: the gangs do not hunt him.
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, PlayerSprites::default(), None);
+    // A member of the yakuza and a member of the loonies, four tiles
+    // apart on the flat map, with a clear line between them.
+    renderer.peds.push(test_ped(128.5, 126.5, 2.0, 0.0));
+    let ped = renderer.peds.last_mut().expect("the ped");
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    ped.weapon = Some(0);
+    renderer.peds.push(test_ped(128.5, 130.5, 2.0, 180.0));
+    let ped = renderer.peds.last_mut().expect("the ped");
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("looniegang".to_string());
+    ped.weapon = Some(0);
+    let bullets = renderer.bullet_count();
+
+    renderer.tick_peds(&map);
+
+    for ped in renderer.peds.iter() {
+        assert_eq!(
+            ped.state, 4,
+            "the member runs at the member of the other gang"
+        );
+    }
+    assert!(
+        renderer.bullet_count() > bullets,
+        "the members shoot at each other"
+    );
+}
+
+/// The members of the same gang leave each other alone
+/// (`Ped::IsPedAThreat_465D00`, reG2 `Source/Ped.cpp:1832`: the same
+/// gang is no threat to itself).
+#[test]
+fn the_members_of_the_same_gang_leave_each_other_alone() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_gangs(Gangs::of_list(vec![yakuza()]));
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, PlayerSprites::default(), None);
+    // Two members of the yakuza, four tiles apart.
+    renderer.peds.push(test_ped(128.5, 126.5, 2.0, 0.0));
+    let ped = renderer.peds.last_mut().expect("the ped");
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    ped.weapon = Some(0);
+    renderer.peds.push(test_ped(128.5, 130.5, 2.0, 180.0));
+    let ped = renderer.peds.last_mut().expect("the ped");
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    ped.weapon = Some(0);
+    let bullets = renderer.bullet_count();
+
+    renderer.tick_peds(&map);
+
+    for ped in renderer.peds.iter() {
+        assert_ne!(ped.state, 4, "the member does not run at his own gang");
+    }
+    assert_eq!(
+        renderer.bullet_count(),
+        bullets,
+        "the members do not shoot at each other"
+    );
+}
+
+/// A member of a gang hunts the car of another gang: a car is a threat
+/// through its driver (`Car::IsThreatToSearchingPed_43AAE0`, reG2
+/// `Source/Car.cpp:2392`), so the armed member of the yakuza runs at
+/// the car of the loonies and shoots at it.
+#[test]
+fn a_gang_member_hunts_the_car_of_another_gang() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    let mut loonies = yakuza();
+    loonies.name = "looniegang".to_string();
+    renderer.set_gangs(Gangs::of_list(vec![yakuza(), loonies]));
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, PlayerSprites::default(), None);
+    // An armed member of the yakuza...
+    renderer.peds.push(test_ped(128.5, 126.5, 2.0, 0.0));
+    let ped = renderer.peds.last_mut().expect("the ped");
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    ped.weapon = Some(0);
+    // ...and the car of the loonies four tiles south of him, with its
+    // gang driver.
+    let mut car = test_car(128.5, 130.5, 0.35, 1.1);
+    car.driver = Some(crate::renderer::traffic::DriverPed::gang_driver(
+        "looniegang".to_string(),
+    ));
+    renderer.parked_cars.push(car);
+    let bullets = renderer.bullet_count();
+
+    renderer.tick_peds(&map);
+
+    let ped = renderer.peds.first().expect("the ped");
+    assert_eq!(ped.state, 4, "the member runs at the car");
+    assert!(
+        renderer.bullet_count() > bullets,
+        "the member shoots at the car of the other gang"
+    );
+}
+
+/// The car of a civilian driver is no threat to a member of a gang
+/// (`Ped::IsPedAThreat_465D00`: the driver of an ordinary car has no
+/// gang, and a gang member does not hunt him on sight).
+#[test]
+fn a_gang_member_ignores_a_civilian_car() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_gangs(Gangs::of_list(vec![yakuza()]));
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, PlayerSprites::default(), None);
+    // An armed member of the yakuza...
+    renderer.peds.push(test_ped(128.5, 126.5, 2.0, 0.0));
+    let ped = renderer.peds.last_mut().expect("the ped");
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    ped.weapon = Some(0);
+    // ...and an ordinary car with a civilian driver four tiles south.
+    let mut car = test_car(128.5, 130.5, 0.35, 1.1);
+    car.driver = Some(crate::renderer::traffic::DriverPed::dummy_driver());
+    renderer.parked_cars.push(car);
+    let bullets = renderer.bullet_count();
+
+    renderer.tick_peds(&map);
+
+    let ped = renderer.peds.first().expect("the ped");
+    assert_ne!(ped.state, 4, "the member does not run at the civilian");
+    assert_eq!(
+        renderer.bullet_count(),
+        bullets,
+        "the member does not shoot at the civilian"
+    );
+}
+
+/// Two unarmed members of different gangs that meet punch each other
+/// (`Ped.cpp:9587`: the punch on a non-player is a beating of ten
+/// damage): both take the damage of the punch of the other.
+#[test]
+fn the_unarmed_members_of_two_gangs_punch_each_other() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer_with_sty();
+    let mut loonies = yakuza();
+    loonies.name = "looniegang".to_string();
+    renderer.set_gangs(Gangs::of_list(vec![yakuza(), loonies]));
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, PlayerSprites::default(), None);
+    // Two unarmed members a fifth of a tile apart - within the reach of
+    // the punch (`PUNCH_REACH`).
+    renderer.peds.push(test_ped(128.5, 126.5, 2.0, 0.0));
+    let ped = renderer.peds.last_mut().expect("the ped");
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("yakuzagang".to_string());
+    renderer.peds.push(test_ped(128.5, 126.7, 2.0, 180.0));
+    let ped = renderer.peds.last_mut().expect("the ped");
+    ped.kind = PedKind::Gang;
+    ped.gang = Some("looniegang".to_string());
+
+    renderer.tick_peds(&map);
+
+    for ped in renderer.peds.iter() {
+        assert_eq!(
+            ped.health, 90,
+            "the member took the punch of the member of the other gang"
+        );
+    }
+}
+
 /// The bars of respect of the gangs are drawn on the top left of the
 /// screen (`Hud_GangRespectBars::DrawGangRespectBars_5CFA70`).
 #[test]

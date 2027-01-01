@@ -3433,6 +3433,240 @@ pub(super) struct MuggerPunch {
     pub(super) from_y: f32,
 }
 
+/// A member of a gang's punch on the member of another gang, recorded
+/// during the walk and applied after it (the walk borrows the peds).
+/// The victim does not run from the punch: it is a member of a gang,
+/// and its own hunt answers the attack.
+#[derive(Clone, Copy)]
+pub(super) struct GangPunch {
+    /// The ped that is punched.
+    pub(super) target: usize,
+}
+
+/// What a member of a gang hunts: a member of another gang on foot, or
+/// a car whose driver is a member of another gang (`Car::
+/// IsThreatToSearchingPed_43AAE0`, reG2 `Source/Car.cpp:2392`: a car is
+/// a threat through its driver).  The shot at a car is aimed at its
+/// place - the bullet takes the car it meets (`bullet_hit_car`).
+#[derive(Clone, Copy)]
+enum GangTarget {
+    /// The index of the ped in the list of the pedestrians.
+    Ped(usize),
+    /// A car of another gang.
+    Car,
+}
+
+/// The nearest member of another gang in the line of sight of the ped,
+/// within [`GANG_ATTACK_RANGE`] tiles and on its level: a member of
+/// another gang on foot, or - when the ped carries a weapon - a car
+/// whose driver is a member of another gang.
+///
+/// Every gang is hostile to every other gang (`Gang::Init_4BED70`,
+/// reG2 `Source/Gang.cpp:84`), so the check is the gang of the ped
+/// against the gang of the target ([`crate::gangs::Gangs::
+/// is_hostile_to_gang`]); members of the same gang and civilians
+/// without a gang are no threats (`Ped::IsPedAThreat_465D00`, reG2
+/// `Source/Ped.cpp:1832`).  The engine's threat search
+/// (`threat_search_enum::line_of_sight_1`, `Char_Pool.cpp:916`) walks
+/// its rings and tests every candidate with `IsPedAThreat`; the rebuild
+/// takes the nearest one, a simplification of the engine's pick.
+fn gang_hunt_target(
+    ped: &Ped,
+    ped_index: usize,
+    gangs: &crate::gangs::Gangs,
+    gang_targets: &[(usize, String, f32, f32, f32)],
+    gang_cars: &[(usize, String, f32, f32, f32)],
+    map: &GmpMap,
+) -> Option<(f32, f32, f32, GangTarget)> {
+    let mine = ped.gang.as_deref()?;
+    let level = crate::map::collision_level(ped.z);
+    let mut best: Option<(f32, f32, f32, f32, GangTarget)> = None;
+    let mut consider = |x: f32, y: f32, z: f32, kind: GangTarget| {
+        let distance = ((ped.x - x).powi(2) + (ped.y - y).powi(2)).sqrt();
+        if distance > GANG_ATTACK_RANGE || (ped.z - z).abs() >= 1.0 {
+            return;
+        }
+        if shot_hits_wall(map, ped.x, ped.y, x, y, level) {
+            return;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|(best_distance, _, _, _, _)| distance < *best_distance)
+        {
+            best = Some((distance, x, y, z, kind));
+        }
+    };
+    // The members of the other gangs on foot.
+    for &(index, ref their, tx, ty, tz) in gang_targets {
+        if index == ped_index || !gangs.is_hostile_to_gang(mine, their) {
+            continue;
+        }
+        consider(tx, ty, tz, GangTarget::Ped(index));
+    }
+    // The cars of the other gangs: an unarmed member cannot hurt a car
+    // and leaves it alone.
+    if ped.weapon.is_some() {
+        for &(_, ref their, cx, cy, cz) in gang_cars {
+            if !gangs.is_hostile_to_gang(mine, their) {
+                continue;
+            }
+            consider(cx, cy, cz, GangTarget::Car);
+        }
+    }
+    best.map(|(_, x, y, z, kind)| (x, y, z, kind))
+}
+
+/// One tick of the hunt of a member of a gang against the members of
+/// the other gangs (`Ped::IsPedAThreat_465D00`, reG2 `Source/Ped.cpp:
+/// 1838`, with the threat search of the gang members,
+/// `threat_search_enum::line_of_sight_1`, `Char_Pool.cpp:916`).
+///
+/// Every gang is hostile to every other gang: `Gang::Init_4BED70`
+/// (reG2 `Source/Gang.cpp:84`) sets `mHostileToGang` to true for every
+/// gang of the pool and nothing ever changes it, so a member of a gang
+/// treats every member of another gang - and every car whose driver is
+/// a member of another gang (`Car::IsThreatToSearchingPed_43AAE0`,
+/// reG2 `Source/Car.cpp:2392`: a car is a threat through its driver) -
+/// as a threat, and hunts it on the line of sight: he runs at it
+/// ([`direct_or_routed`]), punches it at arm's reach (ten damage,
+/// `Ped.cpp:9587`) and shoots it when he carries a weapon
+/// (`Ped::ManageWeapon_46F390`, the aim wanders by up to 16 degrees,
+/// `Ped::ApplyAimJitter_46F1E0`).  Members of the same gang are never
+/// a threat to each other (`Ped.cpp:1832`: the same gang goes to
+/// `ret_if_active_player`), and neither is a civilian without a gang.
+/// The hunt of the player ([`tick_ped_chase_player`]) comes first: a
+/// member that fights the player does not also hunt the other gangs,
+/// and a member that flees does not hunt.
+///
+/// **Rebuild simplifications**: the engine's threat search caps the
+/// attackers of a special ped at four (`mAttackersCount >= 4`, reG2
+/// `Source/Ped.cpp:1849`); the rebuild lets every member of a gang
+/// join the hunt.  The victim does not run from the punch: it is a
+/// member of a gang, and its own hunt answers the attack.  Returns
+/// whether the ped is hunting (it does not wander).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn tick_ped_gang_hunt(
+    ped: &mut Ped,
+    ped_index: usize,
+    map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
+    gangs: &crate::gangs::Gangs,
+    gang_targets: &[(usize, String, f32, f32, f32)],
+    gang_cars: &[(usize, String, f32, f32, f32)],
+    rng: &mut PedRng,
+    gang_shots: &mut Vec<(crate::weapons::Shot, f32, f32, f32)>,
+    gang_throws: &mut Vec<(Throw, f32, f32, f32, f32)>,
+    gang_punches: &mut Vec<GangPunch>,
+) -> bool {
+    if ped.health == 0 || ped.dead_timer != 0 || ped.on_fire || ped.flee_from.is_some() {
+        return false;
+    }
+    let Some((tx, ty, tz, kind)) =
+        gang_hunt_target(ped, ped_index, gangs, gang_targets, gang_cars, map)
+    else {
+        return false;
+    };
+    // The run at the target: straight at it when that step is open,
+    // else around the walls in the way ([`direct_or_routed`]).
+    ped.state = 4;
+    ped.angle = direct_or_routed(ped, map, parked_cars, (tx, ty));
+    // The ped does not choose a new behaviour while it hunts
+    // (`Ped::set_objective_timer`).
+    ped.timer = GANG_CHASE_TICKS;
+    // At arm's reach the punch instead of the shot
+    // (`Ped::Attack_54DD70`): ten damage on the member of the other
+    // gang, collected for after the walk like the mugger's punch.
+    let in_punch_range = match kind {
+        GangTarget::Ped(_) => {
+            (ped.x - tx).abs() < PUNCH_REACH
+                && (ped.y - ty).abs() < PUNCH_REACH
+                && tz >= ped.z - 0.5
+                && tz < ped.z + 1.5
+        }
+        GangTarget::Car => false,
+    };
+    if ped.fire_timer > 0 {
+        ped.fire_timer -= 1;
+    } else if in_punch_range {
+        if let GangTarget::Ped(index) = kind {
+            gang_punches.push(GangPunch { target: index });
+        }
+        ped.fire_timer = GANG_PUNCH_DELAY;
+    } else if let Some(weapon) = ped.weapon {
+        // The shot or the throw (`Ped::ManageWeapon_46F390` with
+        // `ped_fire_mode::random_shots_0`): a shot is skipped now and
+        // then, and the aim wanders by up to 16 degrees
+        // (`Ped::ApplyAimJitter_46F1E0`).
+        let jitter = rng.int(5) as i32;
+        let mut aim = angle_between((ped.x, ped.y), (tx, ty));
+        if jitter == 1 {
+            aim -= 10.0;
+        } else if jitter == 2 {
+            aim += 10.0;
+        } else if jitter == 3 {
+            aim -= 16.0;
+        } else if jitter == 4 {
+            aim += 16.0;
+        }
+        let aim = aim.rem_euclid(360.0);
+        let firing = crate::weapons::WeaponType::from_index(weapon)
+            .and_then(|weapon_type| weapon_type.firing());
+        match firing {
+            Some(Firing::Bullets {
+                model,
+                muzzle,
+                reload,
+                ..
+            }) => {
+                let (sin, cos) = aim.to_radians().sin_cos();
+                gang_shots.push((
+                    crate::weapons::Shot {
+                        model,
+                        angle: aim,
+                        muzzle,
+                    },
+                    ped.x + sin * muzzle,
+                    ped.y + cos * muzzle,
+                    ped.z,
+                ));
+                ped.fire_timer = reload as u32;
+            }
+            // The throwables leave the hand half a tile above the feet
+            // (`Weapon::ChuckThrowable_5E34B0`), with the strength of a
+            // full charge like the shots of the gang members of
+            // [`tick_ped_chase_player`].
+            Some(Firing::Thrown { model, grenade }) => {
+                let charge = crate::weapons::THROW_IN_HAND_CHARGE;
+                gang_throws.push((
+                    Throw {
+                        model,
+                        speed: crate::weapons::throw_speed(
+                            grenade,
+                            crate::weapons::throw_strength(charge),
+                        ),
+                        fuse: if grenade {
+                            crate::weapons::throw_fuse(charge)
+                        } else {
+                            0
+                        },
+                        grenade,
+                        from_player: false,
+                    },
+                    ped.x,
+                    ped.y,
+                    ped.z + 0.5,
+                    aim,
+                ));
+                ped.fire_timer = GANG_THROW_DELAY;
+            }
+            // The electro gun beams at the peds around; a member that
+            // carries one does not shoot at the target.
+            _ => {}
+        }
+    }
+    true
+}
+
 /// One tick of the mugger (`Ped::Mugger_AI`, `Ped.cpp:2908`): it hunts
 /// the nearest ped on foot - the player or a pedestrian - and lands ten
 /// punches.  On the player every punch takes `MUG_STEAL` dollars
@@ -4885,6 +5119,29 @@ impl MapRenderer {
             .map(|(index, ped)| (index, ped.x, ped.y, ped.z))
             .collect();
         let mut mugger_punch: Option<MuggerPunch> = None;
+        // The living members of a gang - the index, the gang and the
+        // place of each - and the cars whose driver is a member of a
+        // gang, for the hunt of the members of a gang against the
+        // members of the other gangs below (the walk borrows the peds,
+        // so the targets are a snapshot); the punches of the hunt are
+        // applied after the walk, like the mugger's.
+        let gang_targets: Vec<(usize, String, f32, f32, f32)> = self
+            .peds
+            .iter()
+            .enumerate()
+            .filter(|(_, ped)| ped.health > 0 && ped.dead_timer == 0)
+            .filter_map(|(index, ped)| Some((index, ped.gang.clone()?, ped.x, ped.y, ped.z)))
+            .collect();
+        let gang_cars: Vec<(usize, String, f32, f32, f32)> = self
+            .parked_cars
+            .iter()
+            .enumerate()
+            .filter_map(|(index, car)| {
+                let gang = car.driver.as_ref()?.gang.clone()?;
+                Some((index, gang, car.x, car.y, car.z))
+            })
+            .collect();
+        let mut gang_punches: Vec<GangPunch> = Vec::new();
         // Peds to push out of the way after the movement loop, since we
         // cannot mutably borrow `self.peds` while iterating it.
         let mut pushes: Vec<(usize, f32)> = Vec::new();
@@ -5213,7 +5470,7 @@ impl MapRenderer {
                 &mut mugger_punch,
             );
             // Who fights the player, and the fight.
-            let chasing = tick_ped_chase_player(
+            let mut chasing = tick_ped_chase_player(
                 ped,
                 map,
                 &self.parked_cars,
@@ -5229,6 +5486,30 @@ impl MapRenderer {
                 &mut arrest_front,
                 &mut pull_out_from,
             );
+            // The hunt of a member of a gang against the members of the
+            // other gangs (`Ped::IsPedAThreat_465D00`, reG2
+            // `Source/Ped.cpp:1838`): every gang is hostile to every
+            // other gang (`Gang::Init_4BED70`, reG2 `Source/Gang.cpp:
+            // 84`), and the member hunts the nearest member of another
+            // gang - and the car of another gang, whose driver is a
+            // member of it (`Car::IsThreatToSearchingPed_43AAE0`, reG2
+            // `Source/Car.cpp:2392`) - when the player does not call
+            // for it.
+            if !chasing {
+                chasing = tick_ped_gang_hunt(
+                    ped,
+                    ped_index,
+                    map,
+                    &self.parked_cars,
+                    &self.gangs,
+                    &gang_targets,
+                    &gang_cars,
+                    &mut self.ped_rng,
+                    &mut gang_shots,
+                    &mut gang_throws,
+                    &mut gang_punches,
+                );
+            }
             // The flee of a threat (or of the robbed car) until safe.
             tick_ped_flee(ped, map, &self.parked_cars);
             // A ped that stands off the pavement - it ran there to escape a
@@ -5295,6 +5576,22 @@ impl MapRenderer {
                         victim.flee_from = Some((punch.from_x, punch.from_y));
                         victim.threat_flee = true;
                     }
+                }
+            }
+        }
+        // The punches of the members of a gang on the members of the
+        // other gangs (`Ped.cpp:9587`: the punch on a non-player is a
+        // beating of ten damage).  The victim does not run from the
+        // puncher: it is a member of a gang, and its own hunt answers
+        // the attack.  Applied after the walk, because the walk borrows
+        // the peds.
+        for punch in gang_punches {
+            if let Some(victim) = self.peds.get_mut(punch.target) {
+                if victim.health > 0 && victim.dead_timer == 0 {
+                    // The pain shout of the victim
+                    // (`Ped::TriggerVoiceEventRateLimited`).
+                    victim.trigger_voice_event_rate_limited(self.logic_ticks);
+                    victim.take_damage(10, PedDeath::Killed, Some(true), &mut self.ped_rng);
                 }
             }
         }
