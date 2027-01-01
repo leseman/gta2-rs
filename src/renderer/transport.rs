@@ -37,6 +37,11 @@
 //! on top of this in the notes §37.46.
 
 use super::peds::PedKind;
+use super::traffic::arrows::{ROAD_LEFT, ROAD_RIGHT};
+use super::traffic::spawn::{
+    rect_blocked_by_map, rect_overlaps_cars, rect_overlaps_peds, rect_overlaps_zone,
+    rect_visible_to_view, SpawnRect, SPAWN_BLOCKED_ZONE_TYPE,
+};
 use super::*;
 use crate::cars::models::BUS;
 use crate::map::{
@@ -1694,11 +1699,20 @@ impl MapRenderer {
             return;
         };
         // Nobody has seen the bus for a while: it is gone and a new one
-        // comes (`mBus.mCarriages[0]->GetLastSeenTimer() > 200`).
+        // comes (`mBus.mCarriages[0]->GetLastSeenTimer() > 200`,
+        // `PublicTransport.cpp:1385`; the timer resets while the car
+        // sprite is in the bounds of a player,
+        // `Car.cpp:5505` `IsSpriteInPlayerBounds`).  **A rebuild
+        // correction**: the seen test is the view rectangle itself, not
+        // a distance - a bus inside the (zoomed-out) view is seen
+        // however far from the player it stands, so it can never vanish
+        // while the player watches it.
         let seen = self.player.as_ref().is_some_and(|player| {
             let car = &self.parked_cars[car];
-            ((car.x - player.x).powi(2) + (car.y - player.y).powi(2)).sqrt()
-                <= super::traffic::drive::TRAFFIC_DESPAWN_DISTANCE
+            rect_visible_to_view(
+                SpawnRect::centered(car.x, car.y, car.half_w, car.half_h),
+                self.view_bounds(player.z),
+            )
         });
         if seen {
             self.transport.bus.unseen = 0;
@@ -1717,8 +1731,10 @@ impl MapRenderer {
     /// The bus appears at a bus stop that is on the screen.
     ///
     /// `PublicTransport::BusesService_5793A0` waits for a bus stop the
-    /// player can see and spawns the bus on the road next to it, in the
-    /// direction of the green arrow.
+    /// player can see and spawns the bus on the road **off the screen**
+    /// back along the road from it (`SpawnBusAtValidRoadPosition_446FE0`),
+    /// in the direction of the green arrow, so it drives into the view
+    /// to the stop.
     fn spawn_bus(&mut self, map: &GmpMap) {
         if self.transport.bus.car.is_some() {
             return;
@@ -1744,12 +1760,14 @@ impl MapRenderer {
             return;
         };
         let stop = self.transport.stops[stop];
-        // `CarManager::SpawnBusAtValidRoadPosition_446FE0` walks along the
-        // road from the marker until it finds a tile that carries the arrow
-        // of the direction, so the bus *drives* to its stop and does not
-        // appear on top of it.  The rebuild walks back from the marker, the
-        // other way the bus drives.
-        let spawn = self.bus_spawn_position(map, &stop);
+        // `CarManager::SpawnBusAtValidRoadPosition_446FE0` walks back along
+        // the road from the marker until it finds an off-screen place, so
+        // the bus *drives* to its stop and does not appear on top of it -
+        // or anywhere in the view.  Without such a place (the road ends
+        // first) no bus comes this tick, exactly like the engine's NULL.
+        let Some(spawn) = self.bus_spawn_position(map, &stop) else {
+            return;
+        };
         let car_index = self.parked_cars.len();
         let max_speed = self.model_physics.max_speed(BUS as u8).unwrap_or(0.2);
         let (_, speed) = self.traffic_speed_of(max_speed);
@@ -1845,35 +1863,77 @@ impl MapRenderer {
         };
     }
 
-    /// Where the bus appears: a few tiles before the marker, on the road,
-    /// the way `CarManager::SpawnBusAtValidRoadPosition_446FE0` walks along
-    /// the road.
+    /// Where the bus appears: back along the road from the marker, off
+    /// the screen - the walk of
+    /// `CarManager::SpawnBusAtValidRoadPosition_446FE0` (`Car.cpp:446FE0`):
+    /// it steps **backwards** along the road direction (up to 200 tiles)
+    /// until a road tile is off the screen (`!IsPointOnScreen`), its
+    /// rectangle invisible to any player and free
+    /// (`CheckRectForCollisions` + `IsRectBlockedByMap`), and only then
+    /// spawns the bus there.  The bus therefore always drives into the
+    /// view to its stop; it never pops in beside the waiting customers.
     ///
-    /// The bus stands in **its own lane**: the walk goes back along the way
-    /// the bus drives (the opposite of the driving step of the direction),
-    /// and it only steps on tiles that carry the green arrow of the
-    /// direction, so the bus never appears against the traffic.
-    fn bus_spawn_position(&self, map: &GmpMap, stop: &BusStop) -> (f32, f32, f32) {
+    /// The bus stands in **its own lane**: the walk only steps on tiles
+    /// that carry the green arrow of the direction, so the bus never
+    /// appears against the traffic.  **A rebuild simplification**: at a
+    /// corner the engine adjusts the driving direction to the arrows it
+    /// finds and keeps walking; the rebuild stops the walk there and no
+    /// bus comes from that stop until the road runs straight again.
+    fn bus_spawn_position(&self, map: &GmpMap, stop: &BusStop) -> Option<(f32, f32, f32)> {
         let (step_x, step_y) = drive_step(stop.direction);
+        let player = self
+            .player
+            .as_ref()
+            .map(|player| (player.x, player.y, player.z));
+        let view = player.map(|(_, _, z)| self.view_bounds(z));
+        // The rectangle the engine checks: the sprite of the car, swapped
+        // for a car that drives sideways (`SwapIf3or4_41FE40`) and a half
+        // longer along the way it drives - like the crew-car spawns.
+        let info = self.car_info_of(BUS as u8);
+        let (mut half_w, mut half_h) = info
+            .as_ref()
+            .map(|info| (info.w as f32 / 128.0, info.h as f32 / 128.0))
+            .unwrap_or((0.4, 0.4));
+        if matches!(stop.direction, ROAD_LEFT | ROAD_RIGHT) {
+            std::mem::swap(&mut half_w, &mut half_h);
+            half_w *= 1.5;
+        } else {
+            half_h *= 1.5;
+        }
         let (mut x, mut y) = (stop.x, stop.y);
-        for _ in 0..3 {
+        for _ in 0..200 {
             let nx = x - step_x;
             let ny = y - step_y;
-            let road = map
-                .highest_block_at(nx.floor() as i32, ny.floor() as i32)
-                .is_some_and(|(_, block)| {
-                    block.block_type() == BlockType::Road
-                        && block.arrows
-                            & super::traffic::arrows::arrow_bit_for_direction(stop.direction)
-                            != 0
-                });
-            if !road {
+            let Some((level, block)) = map.highest_block_at(nx.floor() as i32, ny.floor() as i32)
+            else {
+                break;
+            };
+            if block.block_type() != BlockType::Road
+                || block.arrows & super::traffic::arrows::arrow_bit_for_direction(stop.direction)
+                    == 0
+            {
                 break;
             }
             x = nx;
             y = ny;
+            let z = level as f32 + 1.0;
+            let rect = SpawnRect::centered(x, y, half_w, half_h);
+            // Off the screen and invisible
+            // (`!IsPointOnScreen && !IsRectVisibleToAnyPlayer`): the bus
+            // drives into the view.
+            if view.is_some_and(|view| rect_visible_to_view(rect, view)) {
+                continue;
+            }
+            if rect_blocked_by_map(map, rect, level)
+                || rect_overlaps_cars(rect, z, &self.parked_cars)
+                || rect_overlaps_peds(rect, z, &self.peds, player)
+                || rect_overlaps_zone(map, rect, SPAWN_BLOCKED_ZONE_TYPE)
+            {
+                continue;
+            }
+            return Some((x, y, z));
         }
-        (x, y, stop.z)
+        None
     }
 
     /// The car of the bus, when the index still points at it.

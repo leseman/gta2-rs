@@ -262,7 +262,7 @@ fn the_bus_appears_in_its_own_lane() {
     // The road of the map runs from west to east (`BLOCK_ARROW_LEFT` is the
     // arrow "left", a car drives west on it), so the bus appears **east** of
     // the marker: the way it comes from.
-    let mut spawned: Option<(f32, f32)> = None;
+    let mut spawned: Option<(f32, f32, f32)> = None;
     for _ in 0..300 {
         renderer.update_player(PlayerInput::default(), &map, GAME_TICK);
         if let Some(bus) = renderer
@@ -270,17 +270,24 @@ fn the_bus_appears_in_its_own_lane() {
             .iter()
             .find(|car| car.model == crate::cars::models::BUS)
         {
-            spawned = Some((bus.x, bus.y));
+            spawned = Some((bus.x, bus.y, bus.z));
             break;
         }
     }
-    let (x, y) = spawned.expect("the bus appeared");
+    let (x, y, z) = spawned.expect("the bus appeared");
     let stop = renderer.bus_stops()[0];
     assert_eq!(y, stop.y, "the bus drives along the road");
     assert!(
         x > stop.x,
         "the bus appears east of the marker and drives to it: {x} > {}",
         stop.x
+    );
+    // And it appeared **off the screen** (`SpawnBusAtValidRoadPosition_
+    // 446FE0` walks back along the road until the tile is off the screen
+    // and its rectangle invisible) - it drives into the view.
+    assert!(
+        !renderer.point_on_screen(x, y, z),
+        "the bus appeared off-screen: ({x}, {y})"
     );
 }
 
