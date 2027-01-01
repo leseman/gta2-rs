@@ -30,11 +30,17 @@
 //!
 //! **The task** (`AmbulanceTask::UpdateState_4FB330`): the crew counts
 //! down its spawn delay (300 ticks, `EmergencyCrew::Service_5CC480`) and
-//! then spawns the ambulance on the road of the target
-//! (`CarManager::SpawnCarAtRoadDirection` with `car_model_enum::MEDICAR`,
-//! `EmergencyCrewPool.cpp:636`); a crew without a car after 500 ticks
-//! (`mSpawnWaitTicks > 500`) gives up and its patients go back to the
-//! queue (`clean_up_5`).  The crew is two paramedics
+//! then spawns the ambulance **off the screen** on a road that leads to
+//! the target (`CarManager::SpawnCarAtRoadDirection` with
+//! `car_model_enum::MEDICAR`, `EmergencyCrewPool.cpp:636`, over
+//! `SpawnCarOnRoadNetwork_444A70`: `FindOffScreenRoute_58A130` searches
+//! the junction graph from the target junction until a junction is
+//! entirely off the screen, then the car is placed on the first
+//! off-screen, invisible, free tile back along the road and drives the
+//! route to the target - it never appears in front of the player); a
+//! crew without a car after 500 ticks (`mSpawnWaitTicks > 500`) gives
+//! up and its patients go back to the queue (`clean_up_5`).  The crew
+//! is two paramedics
 //! (`SpawnParamedicCrew_4FA820`: the occupation `paramedic_23`, the type
 //! `special_ped_4`, the remap `ped_remap_medic`, the civilian art, the run
 //! speed `sParamedicRunSpeed` ≈ 0.4 tiles per tick); the leader drives to
@@ -137,12 +143,18 @@ pub(in crate::renderer) const IDLE_LIMIT: u32 = 150;
 /// `PathFinder.cpp:912`).
 pub(in crate::renderer) const ROAD_SEARCH_TILES: i32 = 16;
 
-/// The spawn scan walks this many tile rings around the target.  The engine
-/// tries the exact tile of the task only (`SpawnCarAtRoadDirection_444D20`
-/// checks the green arrow of the spawn tile and returns NULL without one);
-/// **a rebuild deviation**: the rings keep the service working on road
-/// tiles without arrows.
-pub(in crate::renderer) const SPAWN_RING_TILES: i32 = 4;
+/// The spawn scan walks this many tile rings around the target until it
+/// finds a road tile off the screen.  The engine searches the junction
+/// graph from the target junction until a junction is entirely off the
+/// screen (`RouteFinder::FindOffScreenRoute_58A130` →
+/// `SearchUntilOffScreen`, `RouteFinder.cpp:1131`) and then walks back
+/// along the road to the first off-screen, invisible, free tile
+/// (`CarManager::SpawnCarOnRoadNetwork_444A70`, `Car.cpp:1179`); **a
+/// rebuild simplification**: the ring scan of the police dispatch
+/// ([`super::traffic::police::DISPATCH_SEARCH_TILES`]) takes the first
+/// such tile, and the chase drives the car straight to the target
+/// instead of along the route.
+pub(in crate::renderer) const SPAWN_SEARCH_TILES: i32 = 48;
 
 /// The revival takes the nearest settled corpse within this many tiles of
 /// the place the paramedic stands at.  **A rebuild simplification**: the
@@ -540,18 +552,23 @@ impl MapRenderer {
             self.fail_ambulance_task(index);
             return;
         };
-        let (is_wreck, driving, car_x, car_y) = (
+        let (is_wreck, driving, abandoned, car_x, car_y) = (
             car.is_wreck,
             car.traffic.as_ref().and_then(|t| t.ambulance).is_some(),
+            car.traffic.as_ref().is_some_and(|t| t.abandoned),
             car.x,
             car.y,
         );
-        if is_wreck || !driving {
-            // The car wrecked or the player took it (`hijack_car` clears
-            // the traffic AI): the task fails.  **A rebuild
+        if is_wreck || !driving || abandoned {
+            // The car wrecked, the player took it (`hijack_car` clears
+            // the traffic AI), or the chase gave up on it (stuck for
+            // `AI_OFF_ROAD_TICKS`): the task fails.  **A rebuild
             // simplification**: the engine leaves the crew on foot and
-            // lets it continue (`crew_phase::on_foot_0`); the rebuild
-            // ends the task and its crew leaves with it.
+            // lets it continue serving (`crew_phase::on_foot_0`); the
+            // rebuild ends the task.  A given-up car is not deleted: the
+            // chase is cleared and the car halts like every abandoned
+            // car (`Car::mAbandoned`), to be taken away off-screen by the
+            // distance rule - it never vanishes in front of the player.
             self.fail_ambulance_task(index);
             return;
         }
@@ -755,26 +772,27 @@ impl MapRenderer {
 
     /// A task that ended badly: its patients go back to the queue
     /// (`clean_up_5` re-queues every patient of a task that ends,
-    /// `UpdateState_4FB330`), its living crew leaves with it and its car
-    /// drives off.
+    /// `UpdateState_4FB330`) and its car drives off (or halts, given up).
+    ///
+    /// The living crew stays in the world with its duty cleared: the
+    /// engine's paramedic peds persist (`HandlePedDeath_4FA330` re-queues
+    /// their patients, the peds themselves walk on), and the rebuild
+    /// lets them wander away and despawn off-screen like every other
+    /// street ped - they never vanish in front of the player.
     fn fail_ambulance_task(&mut self, index: usize) {
         let mut requeue = std::mem::take(&mut self.ambulance.tasks[index].patients);
         let gen = self.ambulance.tasks[index].gen;
-        let mut doomed: Vec<usize> = Vec::new();
-        for (ped_index, ped) in self.peds.iter().enumerate() {
+        for ped in self.peds.iter_mut() {
             if ped.health > 0 && ped.ambulance.as_ref().is_some_and(|duty| duty.gen == gen) {
                 if let Some(target) = ped.ambulance.as_ref().and_then(|duty| duty.target) {
                     requeue.push(target);
                 }
-                doomed.push(ped_index);
+                ped.ambulance = None;
+                ped.crew_car = None;
             }
         }
         for target in requeue {
             self.push_patient(target);
-        }
-        doomed.sort_unstable_by(|a, b| b.cmp(a));
-        for ped_index in doomed {
-            self.peds.remove(ped_index);
         }
         self.leave_ambulance_task(index);
     }
@@ -802,14 +820,19 @@ impl MapRenderer {
         self.ambulance.tasks[index] = AmbulanceTask::fresh();
     }
 
-    /// The spawn spot of the ambulance around the target tile
-    /// (`CarManager::SpawnCarAtRoadDirection_444D20` spawns the car on the
-    /// tile, facing the way of its green arrow; **a rebuild deviation**:
-    /// the rings walk out to [`SPAWN_RING_TILES`] tiles so a road tile
-    /// without an arrow still spawns - the engine tries the exact tile
-    /// only).  The car spawns on a free place
-    /// (`CheckRectForCollisions_477F60`), like the crew car of the police
-    /// (`traffic/police.rs`).
+    /// The spawn spot of the ambulance: a flat road tile with a green
+    /// arrow **off the screen**, whose rectangle is invisible to the
+    /// player and free - the acceptance test of
+    /// `CarManager::SpawnCarOnRoadNetwork_444A70` (`Car.cpp:1179`): it
+    /// walks back along the road from an off-screen junction
+    /// (`RouteFinder::FindOffScreenRoute_58A130`) until
+    /// `!IsPointOnScreen && !IsRectVisibleToAnyPlayer &&` free by
+    /// `CheckRectForCollisions_477F60`.  The ambulance therefore always
+    /// **drives into the view** to its patient instead of appearing beside
+    /// it.  **A rebuild simplification**: the ring scan around the target
+    /// replaces the junction search, like the dispatch of the police
+    /// crew cars (`traffic/police.rs`); without a player there is no view
+    /// and the first free road tile serves.
     fn find_ambulance_spawn_spot(
         &self,
         map: &GmpMap,
@@ -821,7 +844,8 @@ impl MapRenderer {
             .player
             .as_ref()
             .map(|player| (player.x, player.y, player.z));
-        for radius in 0..=SPAWN_RING_TILES {
+        let view = player.map(|(_, _, z)| self.view_bounds(z));
+        for radius in 0..=SPAWN_SEARCH_TILES {
             for (tile_x, tile_y) in ring_tiles(center_x, center_y, radius) {
                 if !(0..256).contains(&tile_x) || !(0..256).contains(&tile_y) {
                     continue;
@@ -858,10 +882,12 @@ impl MapRenderer {
                 let spawn_y = tile_y as f32 + 0.5;
                 let z = level as f32 + 1.0;
                 let rect = SpawnRect::centered(spawn_x, spawn_y, half_w, half_h);
-                // **A rebuild deviation**: the engine's crew car spawns
-                // off the screen (`RouteFinder::FindOffScreenRoute_58A130`);
-                // the ambulance spawns at the road of its patient, on the
-                // screen or not - the corpse is where the player left it.
+                // Off the screen and invisible
+                // (`!IsRectVisibleToAnyPlayer`, `SpawnCarOnRoadNetwork`):
+                // the ambulance drives into the view.
+                if view.is_some_and(|view| rect_visible_to_view(rect, view)) {
+                    continue;
+                }
                 if rect_blocked_by_map(map, rect, level)
                     || rect_overlaps_cars(rect, z, &self.parked_cars)
                     || rect_overlaps_peds(rect, z, &self.peds, player)

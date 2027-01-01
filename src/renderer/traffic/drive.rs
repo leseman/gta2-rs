@@ -305,14 +305,15 @@ impl MapRenderer {
             // 2. A given-up pursuing car leaves the world: the pursuit
             //    service counts the pursuing cars (`traffic/police.rs`),
             //    and a given-up car that stands with its task would keep
-            //    the count up and stall the pursuit.  The same holds for
-            //    the car of an ambulance task (reG2
-            //    `Source/AmbulanceService.cpp`): a given-up ambulance
-            //    leaves the world and its service fails the task (its
-            //    patients go back to the queue, `renderer/ambulance.rs`).
-            //    A given-up traffic car halts above and stands until the
-            //    despawn rules take it out (`Car::mAbandoned`).
-            if traffic.abandoned && (traffic.pursuit.is_some() || traffic.ambulance.is_some()) {
+            //    the count up and stall the pursuit.  A given-up
+            //    ambulance does **not** leave the world here: the
+            //    ambulance service fails its task (its patients go back
+            //    to the queue) and clears the chase, so the car halts
+            //    above like every other abandoned car (`Car::mAbandoned`:
+            //    the engine halts it and the last-seen rules take it out
+            //    off-screen, `renderer/ambulance.rs`) - it never vanishes
+            //    in front of the player.
+            if traffic.abandoned && traffic.pursuit.is_some() {
                 parked_cars[index].traffic = Some(traffic);
                 gone.push(index);
                 continue;

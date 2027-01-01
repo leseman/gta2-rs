@@ -77,6 +77,19 @@ fn the_ambulance_spawns_after_its_spawn_delay() {
         .iter()
         .position(|car| car.model == MEDICAR)
         .expect("the ambulance");
+    // The ambulance spawned **off the screen**
+    // (`CarManager::SpawnCarOnRoadNetwork_444A70`: the first off-screen,
+    // invisible, free tile back along the road from an off-screen
+    // junction) - it drives into the view to its patient.
+    let player_z = renderer.player().expect("player").z;
+    let (left, top, right, bottom) = renderer.view_bounds(player_z);
+    let spawned = &renderer.parked_cars[car];
+    assert!(
+        spawned.x < left || spawned.x > right || spawned.y < top || spawned.y > bottom,
+        "the ambulance spawned off-screen: ({}, {}) in {left}..{right} x {top}..{bottom}",
+        spawned.x,
+        spawned.y
+    );
     // `car_kind::paramedic_car_4`: the ambulances have their own counter.
     assert_eq!(renderer.parked_cars[car].kind, CarKind::Ambulance);
     assert!(renderer.parked_cars[car].emergency_lights);
@@ -115,35 +128,40 @@ fn the_crew_revives_the_patient() {
         .iter()
         .position(|car| car.model == MEDICAR)
         .expect("the ambulance");
+    // No other traffic on the road: the drive in is the ambulance's own.
+    renderer.traffic_models = crate::renderer::traffic::TrafficModels::default();
 
-    // The arrival: the car spawned within eight tiles of its target, so
-    // it halts and the crew steps out.
-    renderer.service_ambulance(&map);
-    assert_eq!(renderer.ambulance.tasks[0].state, TaskState::Servicing);
-    assert!(renderer.parked_cars[car]
-        .traffic
-        .as_ref()
-        .and_then(|traffic| traffic.ambulance)
-        .is_some_and(|drive| drive.halted));
-    // The two paramedics (`SpawnParamedicCrew_4FA820`: the leader and
-    // the member).
-    let crew = renderer
-        .peds
-        .iter()
-        .filter(|ped| ped.ambulance.is_some())
-        .count();
-    assert_eq!(crew, 2);
-    assert!(renderer.peds.iter().any(|ped| ped
-        .ambulance
-        .as_ref()
-        .is_some_and(|duty| duty.target.is_some())));
-
-    // The paramedic walks to the patient, stands at it for the revive
-    // ticks and the service revives the corpse.
+    // The ambulance drives in from off the screen, halts within eight
+    // tiles of its target (`HaltAIDriving`) and the crew steps out; the
+    // paramedics walk to the patient, stand at it for the revive ticks
+    // and the service revives the corpse.  The whole world ticks, because
+    // the car drives in the traffic and the crew walks in `tick_peds`.
     let mut revived = false;
-    for _ in 0..200 {
-        renderer.tick_peds(&map);
-        renderer.service_ambulance(&map);
+    let mut stepped_out = false;
+    for _ in 0..900 {
+        renderer.tick_world(&map, 1.0 / 30.0, true);
+        if renderer.ambulance.tasks[0].state == TaskState::Servicing {
+            if !stepped_out {
+                stepped_out = true;
+                assert!(renderer.parked_cars[car]
+                    .traffic
+                    .as_ref()
+                    .and_then(|traffic| traffic.ambulance)
+                    .is_some_and(|drive| drive.halted));
+                // The two paramedics (`SpawnParamedicCrew_4FA820`: the
+                // leader and the member).
+                let crew = renderer
+                    .peds
+                    .iter()
+                    .filter(|ped| ped.ambulance.is_some())
+                    .count();
+                assert_eq!(crew, 2);
+                assert!(renderer.peds.iter().any(|ped| ped
+                    .ambulance
+                    .as_ref()
+                    .is_some_and(|duty| duty.target.is_some())));
+            }
+        }
         if renderer
             .peds
             .iter()
@@ -153,6 +171,7 @@ fn the_crew_revives_the_patient() {
             break;
         }
     }
+    assert!(stepped_out, "the crew stepped out at the patient");
     assert!(revived, "the patient was revived");
     let survivor = renderer
         .peds
@@ -384,4 +403,94 @@ fn the_service_is_quiet_without_patients() {
     }
     assert!(renderer.ambulance.queue.is_empty());
     assert!(renderer.ambulance.tasks.iter().all(|task| !task.in_use));
+}
+
+/// A given-up (stuck) ambulance does not vanish: the task fails and the
+/// chase is cleared, and the car halts in the world like every abandoned
+/// car (`Car::mAbandoned`) until the despawn rules take it out
+/// off-screen - the engine never deletes a car in front of the player.
+#[test]
+fn an_abandoned_ambulance_halts_instead_of_vanishing() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.peds.push(test_ped(100.5, 121.5, 2.0, 0.0));
+    renderer.peds[0].take_damage(100, PedDeath::Killed, None, &mut renderer.ped_rng);
+
+    renderer.service_ambulance(&map);
+    for _ in 0..SPAWN_DELAY_TICKS - 1 {
+        renderer.service_ambulance(&map);
+    }
+    let car = renderer
+        .parked_cars
+        .iter()
+        .position(|car| car.model == MEDICAR)
+        .expect("the ambulance");
+    assert_eq!(renderer.ambulance.tasks[0].state, TaskState::Driving);
+
+    // The chase gives up on the car (wedged for `AI_OFF_ROAD_TICKS`).
+    renderer.parked_cars[car]
+        .traffic
+        .as_mut()
+        .expect("the traffic state")
+        .abandoned = true;
+    renderer.service_ambulance(&map);
+
+    // The task failed: the patient went back to the queue and the car
+    // is still in the world with its chase cleared.
+    assert_eq!(renderer.ambulance.tasks[0].state, TaskState::Leaving);
+    assert_eq!(renderer.ambulance.queue.len(), 1);
+    assert!(renderer.parked_cars.iter().any(|car| car.model == MEDICAR));
+    assert!(renderer.parked_cars[car]
+        .traffic
+        .as_ref()
+        .and_then(|traffic| traffic.ambulance)
+        .is_none());
+
+    // And the traffic move does not delete it either: an abandoned car
+    // halts and stands (`Car::mAbandoned`).
+    renderer.tick_traffic(&map);
+    assert!(renderer.parked_cars.iter().any(|car| car.model == MEDICAR));
+}
+
+/// A failed task leaves its living crew in the world with the duty
+/// cleared: the engine's paramedic peds persist
+/// (`HandlePedDeath_4FA330` re-queues their patients, the peds walk on),
+/// so the rebuild lets them walk away and despawn off-screen instead of
+/// vanishing beside their car.
+#[test]
+fn a_failed_task_leaves_its_crew_in_the_world() {
+    let map = road_map();
+    let mut renderer = traffic_renderer();
+    renderer.peds.push(test_ped(100.5, 121.5, 2.0, 0.0));
+    renderer.peds[0].take_damage(100, PedDeath::Killed, None, &mut renderer.ped_rng);
+
+    renderer.service_ambulance(&map);
+    let gen = renderer.ambulance.tasks[0].gen;
+    // A paramedic of the crew on foot, as after an arrival.
+    let mut paramedic = test_ped(101.5, 121.5, 2.0, 0.0);
+    paramedic.kind = PedKind::Emergency(crate::renderer::peds::EmergencyOccupant::Paramedic);
+    paramedic.ambulance = Some(AmbulanceDuty {
+        gen,
+        target: Some((100.5, 121.5, 2.0)),
+        wait: 0,
+        revive: false,
+    });
+    paramedic.crew_car = Some(0);
+    let paramedic_index = renderer.peds.len();
+    renderer.peds.push(paramedic);
+    // The patient is held by the duty, not by the task list (as after
+    // `spawn_paramedics`, which drains the first patients into duties).
+    renderer.ambulance.tasks[0].patients.clear();
+
+    // The crew gives up waiting for its car.
+    renderer.ambulance.tasks[0].spawn_wait = SPAWN_GIVEUP_TICKS;
+    renderer.service_ambulance(&map);
+
+    // The paramedic is still there, duty and car link cleared, and its
+    // patient went back to the queue.
+    let ped = &renderer.peds[paramedic_index];
+    assert!(ped.ambulance.is_none());
+    assert!(ped.crew_car.is_none());
+    assert_eq!(ped.health, 100);
+    assert_eq!(renderer.ambulance.queue.len(), 1);
 }
