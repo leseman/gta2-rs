@@ -51,6 +51,14 @@ impl Player {
         if self.is_invulnerable() {
             return;
         }
+        // The arrested ped lies for the countdown like a corpse the
+        // ambulance has not reached: the engine's live ped is already
+        // at the restart point (the clone left at the scene is the
+        // arrested one), so no hit of the world can hurt it further -
+        // the arrest is never finished off into a death.
+        if self.busted {
+            return;
+        }
         let absorbed = damage.min(self.armour);
         self.armour -= absorbed;
         self.health = self.health.saturating_sub(damage - absorbed);
@@ -205,14 +213,23 @@ impl Player {
     /// `Player::Wasted`), then the restart takes him - with the wanted
     /// level cleared by the police service (`ClearWantedPoints`).
     ///
-    /// A dead, down or already arrested ped is not arrested again.
+    /// A dead or already arrested ped is not arrested again.  A ped
+    /// already down (another cop's punch put him there this tick) is
+    /// arrested out of the fall: the arrest takes over the lying time
+    /// instead of starting a new fall (`Ped.cpp:9652`: the punch sets
+    /// the lying state and `bBusted` together).
     pub(in crate::renderer) fn begin_busted(&mut self, front: bool) {
-        if self.is_dead() || self.is_down() || self.busted {
+        if self.is_dead() || self.busted {
             return;
         }
         // The arrest lies longer than the countdown, so the ped does not
         // get up before the restart takes him.
-        self.knock_down(front, PLAYER_DEATH_TICKS + 30);
+        let lie = PLAYER_DEATH_TICKS + 30;
+        if let Some(down) = self.down.as_mut() {
+            down.lying_left = down.lying_left.max(lie);
+        } else {
+            self.knock_down(front, lie);
+        }
         self.busted = true;
         self.busted_left = PLAYER_DEATH_TICKS;
     }
@@ -322,7 +339,7 @@ impl Player {
     /// damage a tick until the water puts it out or the player dies as
     /// the charred corpse.
     pub(in crate::renderer) fn tick_burning(&mut self, in_water: bool) {
-        if !self.on_fire {
+        if !self.on_fire || self.busted {
             return;
         }
         if self.is_invulnerable() {

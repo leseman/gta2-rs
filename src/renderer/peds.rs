@@ -3217,10 +3217,11 @@ pub(super) fn tick_ped_crew_hunt(
             } else {
                 // The punch that busts him (`Ped.cpp:9652`): at arm's
                 // reach on the same level, the criminal goes down
-                // `busted` instead of taking the damage.
+                // `busted` instead of taking the damage - also when
+                // another cop's punch put him down this same tick (the
+                // arrest takes over the fall, `begin_busted`).
                 if same_level
                     && max_abs <= 1.0
-                    && !player.is_down()
                     && !player.is_jumping()
                     && player.car_transition.is_none()
                 {
@@ -3557,10 +3558,11 @@ pub(super) fn tick_ped_mugger(
 /// the walls in its way ([`chase_path_angle`]), across roads and
 /// tracks - and punches him at arm's reach or shoots him (`Ped::
 /// ManageWeapon_46F390`) - a cop holding fire on an unarmed criminal.
-/// A cop that punches a criminal whose health is below 20 busts him
-/// instead of hurting him (`Ped::MeleeAttackStateMachine`,
-/// `Ped.cpp:9652`); the cop never beats the player to death with the
-/// fists.  The arrest is collected in `arrest_front` like the crew
+/// A cop's punch busts the criminal instead of hurting him
+/// (`Ped::MeleeAttackStateMachine`, `Ped.cpp:9652` - the emergency
+/// punch knocks him down and sets `bBusted` at any health); the cop
+/// never beats the player to death with the fists.  The arrest is
+/// collected in `arrest_front` like the crew
 /// ped's arrest.  The shots and throws
 /// are collected for after the walk, and a cop engaging below the first
 /// star raises the wanted level to it (`Ped.cpp:6270`, collected in
@@ -3700,19 +3702,17 @@ pub(super) fn tick_ped_chase_player(
     if ped.fire_timer > 0 {
         ped.fire_timer -= 1;
     } else if in_punch_range {
-        if !player.is_down()
-            && !player.is_dead()
-            && !player.is_jumping()
-            && player.car_index().is_none()
-        {
+        if !player.is_dead() && !player.is_jumping() && player.car_index().is_none() {
             let front = angle_difference(direct, player.angle).abs() > 90.0;
             // The arrest of the engine (`Ped::MeleeAttackStateMachine`,
-            // `Ped.cpp:9652`): a cop that punches a criminal whose health
-            // is below 20 knocks him down and busts him instead of hurting
-            // him - a cop never beats the player to death with the fists.
-            if ped.kind == PedKind::Cop && player.health() < 20 {
+            // `Ped.cpp:9652`): the punch of an emergency ped
+            // (`react_as_emergency_1`) knocks the criminal down and
+            // busts him instead of hurting him - at any health, and on
+            // one already down by another cop's punch this tick.  A cop
+            // never beats the player to death with the fists.
+            if ped.kind == PedKind::Cop {
                 *arrest_front = Some(front);
-            } else {
+            } else if !player.is_down() {
                 let health_before = player.health();
                 // The pain shout of the player, rate limited (`Ped.cpp:9614`).
                 player.trigger_voice_event_rate_limited(logic_ticks);

@@ -850,19 +850,19 @@ fn a_walking_cop_pulls_the_player_out_of_a_stopped_car() {
         }
     }
     assert!(pulled, "the walking cop pulled the player out of the car");
-    // And the arrest follows on foot: the cop punches the criminal down
-    // (10 damage a punch, `Ped::MeleeAttackStateMachine`).
-    let health = renderer.player().expect("the player").health();
+    // And the arrest follows on foot: the cop's first punch busts the
+    // criminal instead of hurting him (`Ped::MeleeAttackStateMachine`,
+    // `Ped.cpp:9652`).
     for _ in 0..300 {
         renderer.tick_world(&map, 0.05, true);
-        if renderer.player().expect("the player").health() < health {
+        if renderer.player().expect("the player").is_busted() {
             break;
         }
     }
-    assert!(
-        renderer.player().expect("the player").health() < health,
-        "the cop punches the pulled-out criminal"
-    );
+    let player = renderer.player().expect("the player");
+    assert!(player.is_busted(), "the cop busts the pulled-out criminal");
+    assert!(!player.is_dead(), "the arrest is not a death");
+    assert_eq!(player.health(), 100, "the arresting punch does no damage");
 }
 
 /// When the criminal escapes in a car, the crew goes back to its own

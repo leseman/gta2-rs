@@ -3289,6 +3289,9 @@ impl MapRenderer {
         // there.  The world keeps running while the player sits in the car,
         // so this is where the death is noticed when the player is driving.
         self.respawn_player(gmp_map);
+        // The twin of the death: the arrested player is taken away when
+        // his countdown is over (`Player::Busted`).
+        self.respawn_busted_player(gmp_map);
         self.tick_world(gmp_map, dt, false);
     }
 

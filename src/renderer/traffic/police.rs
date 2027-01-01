@@ -783,7 +783,7 @@ impl MapRenderer {
             let Some(player) = self.player.as_mut() else {
                 return;
             };
-            if player.is_dead() || player.is_busted() || player.is_down() {
+            if player.is_dead() || player.is_busted() {
                 return;
             }
             // The pain shout of the punch, rate limited

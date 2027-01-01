@@ -3204,10 +3204,10 @@ fn an_armed_cop_holds_fire_on_an_unarmed_player() {
 }
 
 /// A cop that catches a nearly dead criminal busts him instead of beating
-/// him to death: the engine's cop knocks a criminal whose health is below
-/// 20 down and arrests him on the punch (`Ped::MeleeAttackStateMachine`,
-/// `Ped.cpp:9652` - `mBf21C.bBusted = true`), so the player gets the
-/// "busted" state, not the "wasted" one.
+/// him to death: the engine's emergency punch knocks the criminal down
+/// and arrests him on the punch (`Ped::MeleeAttackStateMachine`,
+/// `Ped.cpp:9652` - `mBf21C.bBusted = true`), at any health, so the
+/// player gets the "busted" state, not the "wasted" one.
 #[test]
 fn a_cop_punching_a_nearly_dead_player_busts_him() {
     let map = walkable_flat_map();
@@ -3236,12 +3236,14 @@ fn a_cop_punching_a_nearly_dead_player_busts_him() {
     );
 }
 
-/// A cop that catches a healthy criminal hurts him with the fists - the
-/// arrest is the punch of a criminal whose health is below 20 only
-/// (`Ped::MeleeAttackStateMachine`, `Ped.cpp:9652`).  The punch does its
-/// 10 damage like before the arrest.
+/// A cop that catches a healthy criminal busts him on the first punch
+/// instead of hurting him with the fists: the engine's emergency punch
+/// knocks the criminal down and sets `bBusted` at any health
+/// (`Ped::MeleeAttackStateMachine`, `Ped.cpp:9652` - a cop never beats
+/// the player to death with the fists).  The arresting punch does no
+/// damage.
 #[test]
-fn a_cop_punching_a_healthy_player_hurts_him() {
+fn a_cop_punching_a_healthy_player_busts_him() {
     let map = walkable_flat_map();
     let mut renderer = test_renderer();
     renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
@@ -3255,20 +3257,49 @@ fn a_cop_punching_a_healthy_player_hurts_him() {
     renderer.tick_peds(&map);
 
     let player = renderer.player().expect("player");
-    assert!(!player.is_busted(), "a healthy player is not arrested");
-    assert!(!player.is_dead(), "one punch does not kill");
-    assert!(
-        player.health() < 100,
-        "the punch hurts: the health is {}",
-        player.health()
+    assert!(player.is_busted(), "the cop arrests the healthy player");
+    assert!(!player.is_dead(), "the player is arrested, not killed");
+    assert_eq!(player.health(), 100, "the arresting punch does no damage");
+    assert_eq!(
+        renderer.wanted_level, 0,
+        "the arrest clears the wanted level"
     );
 }
 
-/// A hunting cop stops at the frame of the player instead of walking
-/// into his centre: the ped collision turns the hunter away and takes
-/// no step into the player (`Char::HandlePedCollision_548BD0`), so the
-/// cop stands at arm's reach - close enough that the punch lands
-/// (`PUNCH_REACH`), far enough that the sprites only touch.
+/// A crew ped that reaches a criminal another cop's punch has just put
+/// down this tick arrests him out of the fall instead of losing the
+/// arrest to the knockdown (`Ped.cpp:9652`: the punch sets the lying
+/// state and `bBusted` together) - the cops do not keep knocking him
+/// down until the punches kill him.
+#[test]
+fn a_crew_ped_arrests_a_criminal_already_down() {
+    let map = walkable_flat_map();
+    let mut renderer = test_renderer();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.set_wanted_level(1);
+    // The criminal is down (a punch landed first this tick).
+    renderer.player_mut().expect("player").knock_down(true, 20);
+    assert!(renderer.player().expect("player").is_down());
+    // A crew ped at arm's reach.
+    let mut crew = test_ped(128.5, 128.7, 2.0, 0.0);
+    crew.kind = PedKind::Crew(crate::renderer::traffic::CrewKind::Police);
+    crew.weapon = Some(crate::weapons::WeaponType::Pistol.index());
+    renderer.peds.push(crew);
+
+    renderer.tick_peds(&map);
+
+    let player = renderer.player().expect("player");
+    assert!(player.is_busted(), "the crew arrests the downed criminal");
+    assert!(!player.is_dead(), "the arrest is not a death");
+    assert_eq!(player.health(), 100, "the arresting punch does no damage");
+}
+
+/// A hunting cop runs the criminal down to arm's reach and busts him
+/// on the first punch (`Ped.cpp:9652`): the ped collision keeps him at
+/// the player's frame (`Char::HandlePedCollision_548BD0`) - close
+/// enough that the punch lands (`PUNCH_REACH`) - and the hunt ends
+/// with the arrest, undamaged.
 #[test]
 fn a_hunting_cop_stops_at_the_player_instead_of_walking_into_him() {
     let map = walkable_flat_map();
@@ -3281,26 +3312,25 @@ fn a_hunting_cop_stops_at_the_player_instead_of_walking_into_him() {
     cop.kind = PedKind::Cop;
     renderer.peds.push(cop);
 
+    let mut min_dist = f32::INFINITY;
     for _ in 0..120 {
         renderer.tick_world(&map, 0.05, true);
+        let player = renderer.player().expect("player");
+        let cop = &renderer.peds[0];
+        let dist = ((cop.x - player.x).powi(2) + (cop.y - player.y).powi(2)).sqrt();
+        min_dist = min_dist.min(dist);
+        if player.is_busted() {
+            break;
+        }
     }
 
     let player = renderer.player().expect("player");
-    let cop = &renderer.peds[0];
-    let dist = ((cop.x - player.x).powi(2) + (cop.y - player.y).powi(2)).sqrt();
     assert!(
-        dist >= 0.15,
-        "the cop stops at the frame of the player: the centres are {dist} apart"
+        min_dist < 0.3,
+        "the cop closed in to arm's reach: the centres came to {min_dist} apart"
     );
-    assert!(
-        dist < 0.3,
-        "the cop closed in to arm's reach: the centres are {dist} apart"
-    );
-    assert!(
-        player.health() < 100,
-        "the punches land from arm's reach: the health is {}",
-        player.health()
-    );
+    assert!(player.is_busted(), "the first punch busts the criminal");
+    assert_eq!(player.health(), 100, "the arresting punch does no damage");
 }
 
 /// A crew ped on foot holds his fire on an unarmed criminal: he runs
