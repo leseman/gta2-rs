@@ -706,9 +706,18 @@ impl GameApp {
     }
 
     /// In-game Play submenu: save/start/load/delete.
+    ///
+    /// The save entry is greyed out while a mission or a kill frenzy
+    /// runs: the engine refuses the save on a job (`Handle_DO_SAVE_GAME`:
+    /// the `svmiss` brief), and a frenzy is a job of its own.
     pub(super) fn show_pause_play_menu(&mut self, ui: &mut egui::Ui) {
+        let save_entry = if self.can_save_game() {
+            MenuEntry::new("Save game")
+        } else {
+            MenuEntry::disabled("Save game")
+        };
         let entries = [
-            MenuEntry::new("Save game"),
+            save_entry,
             MenuEntry::new("Start new game"),
             MenuEntry::new("Load game"),
             MenuEntry::new("Delete game"),
@@ -853,15 +862,19 @@ impl GameApp {
                     None,
                     &[stats.secrets_passed, stats.total_secrets],
                 ));
-                // The collected secret tokens are not tracked by the rebuild
-                // yet (the 50 of the engine's hardcoded total).
+                // The GTA2 tokens collected in the level, of the 50 the
+                // engine's hardcoded total (`Hud.cpp:3458-3465`).
+                let tokens = self
+                    .map_renderer
+                    .as_ref()
+                    .map_or(0, |r| r.secret_token_count()) as i32;
                 lines.push(format(
                     self.gxt
                         .get("pbon")
                         .unwrap_or("Collected: %d/%d")
                         .to_string(),
                     None,
-                    &[0, 50],
+                    &[tokens, 50],
                 ));
                 lines
             }

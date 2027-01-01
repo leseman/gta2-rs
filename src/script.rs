@@ -1680,6 +1680,11 @@ pub struct ScriptManager {
     /// `DO_BASIC_KF` clears it; a second frenzy's start re-arms its
     /// trigger and returns instead.
     kill_frenzy_active: bool,
+    /// The mission the last `LAUNCH_MISSION` loaded, by name - the name
+    /// the save shows as the mission of the slot.  It outlives the
+    /// mission's thread, so the save keeps the name after the mission
+    /// ends (the thread's own `mission_name` does not).
+    last_launched_mission: String,
     /// The car model `MODEL_CHECK` watches (`CarManager::
     /// mModelToCheckDestroy`, `car_model_enum::none` = none named):
     /// `SETUP_MODEL_CHECK` stores the model id of its operand.
@@ -1752,6 +1757,7 @@ impl ScriptManager {
             pending_bonus_rewards: Vec::new(),
             pagers: [Pager::unused(); 4],
             kill_frenzy_active: false,
+            last_launched_mission: String::new(),
             model_to_check: 87, // car_model_enum::none
             model_check_destroyed: false,
             pending_briefs: Vec::new(),
@@ -2529,6 +2535,52 @@ impl ScriptManager {
         }
     }
 
+    /// Whether a kill frenzy runs now (`ScriptManager::
+    /// IsKillFrenzyActive`): the save is refused while one does, like
+    /// while a mission does.
+    pub fn is_kill_frenzy_active(&self) -> bool {
+        self.kill_frenzy_active
+    }
+
+    /// The mission the last `LAUNCH_MISSION` loaded, by name - the name
+    /// the save shows as the mission of the slot.  `None` when no
+    /// mission ran yet.
+    pub fn last_mission_name(&self) -> Option<&str> {
+        (!self.last_launched_mission.is_empty()).then_some(self.last_launched_mission.as_str())
+    }
+
+    /// The passed counters for the save: `*mPassedFlag` of every slot
+    /// (the total and the per-gang counters of the `pmiss`/`pgmiss`
+    /// sections) and `*mSecretsPassed` (the kill frenzies of the `psec`
+    /// section), read live from the script data the way [`Self::
+    /// job_stats`] reads them.  An unbound counter saves as 0.
+    pub fn passed_state(&self) -> (Vec<i32>, i32) {
+        let read = |slot: Option<usize>| slot.map_or(0, |off| self.read_s32(off));
+        (
+            self.passed_flags.iter().map(|&slot| read(slot)).collect(),
+            read(self.secrets_passed),
+        )
+    }
+
+    /// The saved passed counters read back (the load side of [`Self::
+    /// passed_state`]): every bound counter takes its saved value, the
+    /// way `LoadScriptCounters` reads the saved counters back.  The
+    /// stats screen and the mission logic then see the progress of the
+    /// save.
+    pub fn restore_passed_state(&mut self, passed: &[i32], secrets: i32) {
+        // The slots are copied out first: the counters are written
+        // through `&mut self` while the slots are read.
+        let slots = self.passed_flags;
+        for (slot, &value) in slots.iter().zip(passed.iter()) {
+            if let Some(off) = slot {
+                self.write_s32_at(*off, value);
+            }
+        }
+        if let Some(off) = self.secrets_passed {
+            self.write_s32_at(off, secrets);
+        }
+    }
+
     /// The saved script counters (`ScriptManager::SaveScriptCounters`,
     /// `ScriptManager.cpp:276-304`): for every `COUNTER_SAVE` (275) /
     /// `COUNTER_SET_SAVE` (276) command, its key (`mCmdThis`) and its
@@ -3106,6 +3158,7 @@ impl ScriptManager {
             return;
         };
         self.threads[t].mission_name = name.to_string();
+        self.last_launched_mission = name.to_string();
         self.death_arrest_flag = false;
         self.overlay_mission(&mission);
         let return_cmd = self
@@ -5907,6 +5960,52 @@ mod tests {
         assert!(vm.is_on_mission(), "the script set the mission flag");
     }
 
+    /// The passed counters of the save: `PASSED_FLAG` (346) and
+    /// `SECRETS_PASSED` (389) bind the counters the stats screen reads,
+    /// and `passed_state`/`restore_passed_state` carry them through the
+    /// save - the counters reset with the level, the save reads them
+    /// back.
+    #[test]
+    fn the_passed_counters_round_trip_through_the_save() {
+        let mut b = Builder::new();
+        // 1: PASSED_FLAG: the counter is `mUnsigned1` at 0x8 - counter 4.
+        let mut p = vec![0u8; 4];
+        p[0..2].copy_from_slice(&4u16.to_le_bytes());
+        b.command(1, 346, 2, &p);
+        // 2: SECRETS_PASSED: counter 5.
+        let mut s = vec![0u8; 4];
+        s[0..2].copy_from_slice(&5u16.to_le_bytes());
+        b.command(2, 389, 3, &s);
+        // 3: the end of the declaration chain.
+        b.command(3, LEVELEND, -1, &[]);
+        // The storage of the counters 4 and 5.
+        b.counter(4, 5);
+        b.counter(5, 6);
+        b.command(6, LEVELEND, -1, &[]);
+        let (base_pointers, script_data) = b.build();
+        let mut vm = ScriptManager::new(base_pointers, script_data);
+        vm.declaration_pass();
+
+        // Two jobs and one kill frenzy passed.
+        vm.write_counter(4, 2);
+        vm.write_counter(5, 1);
+        let (passed, secrets) = vm.passed_state();
+        assert_eq!(passed, vec![2, 0, 0, 0], "the total and the gang slots");
+        assert_eq!(secrets, 1, "the kill frenzies passed");
+
+        // The counters reset with the level; the save reads them back.
+        vm.write_counter(4, 0);
+        vm.write_counter(5, 0);
+        assert_eq!(vm.job_stats().passed, 0, "the counters reset");
+        vm.restore_passed_state(&passed, secrets);
+        assert_eq!(vm.job_stats().passed, 2, "the missions read back");
+        assert_eq!(
+            vm.job_stats().secrets_passed,
+            1,
+            "the kill frenzies read back"
+        );
+    }
+
     /// The totals of the declaration pass are read back.
     #[test]
     fn the_totals_are_bound() {
@@ -6280,6 +6379,33 @@ mod tests {
             vm.read_counter(1),
             777,
             "the mission ran and set its counter"
+        );
+    }
+
+    /// The mission the last `LAUNCH_MISSION` loaded is kept for the save,
+    /// and it outlives the mission's thread: the save shows the name
+    /// after the mission ended too.
+    #[test]
+    fn the_last_launched_mission_outlives_its_thread() {
+        let mut b = Builder::new();
+        b.counter(1, 2);
+        b.counter(2, 10);
+        let operands = phone_operands(100, 2, 0, 0, 2, 2, 2, 2, 1, 2, 2);
+        b.command(10, DO_EASY_PHONE, 11, &operands);
+        b.command(11, LEVELEND, -1, &[]);
+        let (base_pointers, script_data) = b.build();
+        let mut vm = dispatch_vm_with(100, base_pointers, script_data);
+        assert_eq!(vm.last_mission_name(), None, "no mission ran yet");
+        run(&mut vm, 1, 50);
+        assert_eq!(
+            vm.last_mission_name(),
+            Some("test_mission"),
+            "the launched mission is kept"
+        );
+        assert_eq!(
+            vm.launched_mission(),
+            None,
+            "the mission thread has ended, but the name stays"
         );
     }
 

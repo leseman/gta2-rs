@@ -459,6 +459,25 @@ pub struct MapRenderer {
     /// (`set_script_manager`), stepped on the logic tick
     /// (`execute_scripts`).
     pub(in crate::renderer) script_manager: Option<crate::script::ScriptManager>,
+    /// The GTA2 tokens collected in this level (`GameSession::
+    /// mSecretTokensCollected`, reG2 `Source/GameSession.hpp:31`): the
+    /// engine clears the count on every level load (`Game.cpp:184`) and
+    /// a save restores it, so it is the progress of the level and of
+    /// the saves of it; the stats screen shows it (`pbon`, of the 50
+    /// hardcoded total, `Hud.cpp:3458-3465`).
+    pub(in crate::renderer) secret_tokens_collected: u32,
+    /// The declaring variables of the tokens collected, so a loaded
+    /// save does not put them back (`restore_secret_tokens`).  This is
+    /// the rebuild's stand-in for the engine's `mUncollectedTokens`
+    /// array of 50 slots (`Object_5C.hpp:459`, saved at
+    /// `ScriptManager.cpp:375-377`): the variables name the tokens of
+    /// the level the way the engine's slots name its tokens, without
+    /// the cursor of the engine.
+    pub(in crate::renderer) collected_tokens: Vec<usize>,
+    /// A GTA2 token was collected this tick: the game plays the jingle
+    /// of it (`sound_obj::SelectObjectImpactSound`, `sound_obj.cpp:
+    /// 1106-1110`: the sample 34 of the bank, a 2D sound).
+    pub(in crate::renderer) pending_token_sound: bool,
     /// The guidance arrows of the HUD (`Hud_Arrow_7C_Array`): the pool of
     /// 17, serviced on the tick and drawn by `draw_hud_arrows`.
     pub(in crate::renderer) hud_arrows: Vec<arrows::HudArrow>,
@@ -1126,6 +1145,9 @@ impl MapRenderer {
             police_pursuit: None,
             police_pickup_car: None,
             police_pickup_ride: 0,
+            secret_tokens_collected: 0,
+            collected_tokens: Vec::new(),
+            pending_token_sound: false,
             ambulance: ambulance::AmbulanceService::new(),
             roadblocks: [None, None],
             roadblock_cooldown: 0,
@@ -3559,6 +3581,9 @@ pub(crate) fn test_map_renderer() -> MapRenderer {
         police_pursuit: None,
         police_pickup_car: None,
         police_pickup_ride: 0,
+        secret_tokens_collected: 0,
+        collected_tokens: Vec::new(),
+        pending_token_sound: false,
         ambulance: ambulance::AmbulanceService::new(),
         roadblocks: [None, None],
         roadblock_cooldown: 0,

@@ -305,3 +305,142 @@ fn the_player_does_not_drown_on_a_bridge() {
         "the bridge holds the player"
     );
 }
+
+/// The GTA2 token is collected when the player walks over it: it
+/// disappears, the counter of the level goes up, the token is recorded
+/// and the jingle is queued.  The token plays no pickup vocal and shows
+/// no pickup text - those are the weapons and the power-ups
+/// (`Ped::HandlePickupCollision_45DE80`, `Ped.cpp:2364-2371`).
+#[test]
+fn the_gta2_token_is_collected() {
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), None);
+    let mut token = test_script_object(266, 50.2, 50.0);
+    token.var_index = 7;
+    renderer.script_objects.push(token);
+
+    renderer.collect_pickups();
+
+    assert!(renderer.script_objects.is_empty(), "the token disappears");
+    assert_eq!(renderer.secret_token_count(), 1, "the counter goes up");
+    assert_eq!(renderer.collected_tokens, vec![7], "the token is recorded");
+    assert!(renderer.take_token_sound(), "the jingle is queued");
+    assert!(!renderer.take_token_sound(), "the jingle is consumed once");
+    assert!(
+        renderer.take_pickup_text_key().is_none(),
+        "the token shows no pickup text"
+    );
+    assert!(
+        renderer.take_pickup_vocal().is_none(),
+        "the token plays no pickup vocal"
+    );
+}
+
+/// A weapon pickup next to a token is still collected with its vocal and
+/// its pickup text: the token does not disturb the other pickups.
+#[test]
+fn the_token_leaves_the_other_pickups_alone() {
+    let mut renderer = test_renderer();
+    renderer.set_player(50.0, 50.0, 2.0, 0.0, jumping_player_sprites(), None);
+    let mut token = test_script_object(266, 50.1, 50.0);
+    token.var_index = 7;
+    let mut pistol = test_script_object(200, 50.2, 50.0);
+    pistol.param = 1;
+    renderer.script_objects.extend([token, pistol]);
+
+    renderer.collect_pickups();
+
+    assert!(renderer.script_objects.is_empty(), "both pickups are gone");
+    assert_eq!(renderer.secret_token_count(), 1, "the token is counted");
+    assert!(renderer.take_token_sound(), "the token jingles");
+    assert!(
+        renderer.take_pickup_text_key().is_some(),
+        "the pistol shows its pickup text"
+    );
+    assert!(
+        renderer.take_pickup_vocal().is_some(),
+        "the pistol plays its vocal"
+    );
+}
+
+/// The saved token state reads back: the count stands and the tokens
+/// whose variables are collected do not respawn; the others stay
+/// (`restore_secret_tokens`, the engine's `mUncollectedTokens`).
+#[test]
+fn the_saved_tokens_do_not_respawn() {
+    let mut renderer = test_renderer();
+    let mut collected_token = test_script_object(266, 50.0, 50.0);
+    collected_token.var_index = 3;
+    let mut fresh_token = test_script_object(266, 60.0, 60.0);
+    fresh_token.var_index = 4;
+    let mut health = test_script_object(230, 70.0, 70.0);
+    health.var_index = 5;
+    renderer
+        .script_objects
+        .extend([collected_token, fresh_token, health]);
+
+    renderer.restore_secret_tokens(2, &[3]);
+
+    assert_eq!(renderer.secret_token_count(), 2, "the count reads back");
+    let models: Vec<u16> = renderer.script_objects.iter().map(|o| o.model).collect();
+    assert_eq!(
+        models,
+        vec![266, 230],
+        "only the collected token is removed"
+    );
+}
+
+/// The GTA2 token of the real level: the token the level script places
+/// is collected through the real path - the player stands on it, the
+/// token disappears, the counter goes up and the jingle is queued.
+#[test]
+fn the_gta2_token_of_the_real_level_is_collected() {
+    // The first level that places a token.
+    let level = ["wil", "ste", "bil"]
+        .iter()
+        .find(|level| {
+            let Ok(data) = std::fs::read(crate::test_data::data_file(&format!("{level}.scr")))
+            else {
+                return false;
+            };
+            crate::scr::ScrFile::parse(&data)
+                .is_some_and(|scr| scr.objects().iter().any(|o| o.model == 266))
+        })
+        .expect("a level places a GTA2 token")
+        .to_string();
+    let scr_data =
+        std::fs::read(crate::test_data::data_file(&format!("{level}.scr"))).expect("the script");
+    let scr = crate::scr::ScrFile::parse(&scr_data).expect("the script parses");
+    let gmp_data =
+        std::fs::read(crate::test_data::data_file(&format!("{level}.gmp"))).expect("the map");
+    let map = crate::map::parse_gmp(&gmp_data).expect("the map parses");
+    let mut renderer = test_renderer();
+    let sty_data = std::fs::read(crate::test_data::data_file(&format!("{level}.sty")))
+        .expect("the style file");
+    let sty =
+        std::sync::Arc::new(crate::sty::StyFile::parse(&sty_data).expect("the style file parses"));
+    renderer.sty_file = sty.clone();
+    renderer.pal_data = sty.extract_palette_data();
+    renderer.hud_font = StyFont::from_shared(sty);
+    // The level places its objects, the GTA2 token among them.
+    renderer.set_script_objects(&scr.objects(), &map);
+    let (tx, ty, tvar) = renderer
+        .script_objects
+        .iter()
+        .find(|o| o.model == 266)
+        .map(|o| (o.x, o.y, o.var_index))
+        .expect("the level places its token");
+
+    renderer.set_player(tx, ty, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.collect_pickups();
+
+    assert_eq!(renderer.secret_token_count(), 1, "the token is counted");
+    assert!(renderer.take_token_sound(), "the token jingles");
+    assert!(
+        !renderer
+            .script_objects
+            .iter()
+            .any(|o| o.var_index == tvar && o.model == 266),
+        "the token of the level disappears"
+    );
+}

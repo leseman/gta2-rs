@@ -199,6 +199,13 @@ pub(in crate::game) enum WorldSfx {
     ShopPlates,
     /// The sound of a respray in a car shop (`SFX_CAR_SHOP_RESPRAY`).
     ShopRespray,
+    /// The jingle of a GTA2 token that is collected (`secret_token_266`).
+    ///
+    /// The engine plays the sample 34 of the bank - the general power-up
+    /// jingle (`SFX_GENERAL_POWERUP` in the name tables) - as a 2D sound
+    /// when the token is collected
+    /// (`sound_obj::SelectObjectImpactSound`, `sound_obj.cpp:1106-1110`).
+    SecretToken,
 }
 
 impl WorldSfx {
@@ -302,6 +309,7 @@ impl WorldSfx {
         WorldSfx::ShopBomb,
         WorldSfx::ShopPlates,
         WorldSfx::ShopRespray,
+        WorldSfx::SecretToken,
     ];
 
     /// The number of the sound in the bank of the city.
@@ -391,6 +399,9 @@ impl WorldSfx {
             WorldSfx::IceCreamVanTune => 23,
             WorldSfx::Burp => 309,
             WorldSfx::Fart => 310,
+            // The jingle of the GTA2 token: the sample 34 of the bank, the
+            // general power-up sound (`sound_obj.cpp:1106-1110`).
+            WorldSfx::SecretToken => 34,
         }
     }
 

@@ -5,8 +5,10 @@
 //! engine's character profiles and are deliberately not used here.
 //!
 //! Only player progress is stored: the current map, health, armour, cash,
-//! in-game time and weapons.  The player always respawns at the level's
-//! starting point, so no position is saved.
+//! in-game time, weapons and the job progress - the last mission, the
+//! missions and kill frenzies passed and the GTA2 tokens collected.  The
+//! player always respawns at the level's starting point, so no position is
+//! saved.
 //!
 //! The format is versioned.  New fields must use `#[serde(default)]` so old
 //! saves keep loading; bump [`SAVE_FORMAT`] only when a field's meaning
@@ -57,7 +59,8 @@ pub struct SaveGame {
 
     /// Area or bonus stage the save belongs to.
     pub play: SavedPlayMode,
-    /// Last completed mission, if any.  `None` is shown as "No mission".
+    /// The last mission the player launched, if any.  `None` is shown as
+    /// "No mission".
     #[serde(default)]
     pub mission: Option<String>,
 
@@ -83,6 +86,30 @@ pub struct SaveGame {
     /// save bits of the engine, kept as the variable list).
     #[serde(default)]
     pub dead_phones: Vec<u16>,
+
+    /// The passed missions of the level: `*mPassedFlag` of every slot -
+    /// the total and the per-gang counters of the stats screen (`pmiss`
+    /// and `pgmiss`, `Hud.cpp:3426-3437`).  The scripts pass them through
+    /// their counters; the engine's `COUNTER_SAVE` pairs do not always
+    /// carry them, so the save keeps them of its own.
+    #[serde(default)]
+    pub passed_flags: Vec<i32>,
+    /// The kill frenzies passed (`*mSecretsPassed`, the `psec` section of
+    /// the stats screen, `Hud.cpp:3441-3452`).
+    #[serde(default)]
+    pub kill_frenzies_passed: i32,
+    /// The GTA2 tokens collected in the level (`GameSession::
+    /// mSecretTokensCollected`, saved at `ScriptManager.cpp:378`).
+    #[serde(default)]
+    pub secret_tokens_collected: u32,
+    /// The declaring variables of the tokens collected, so the saved
+    /// level does not put them back.  The engine keeps a `mUncollectedTokens`
+    /// array of 50 slots for this (`Object_5C.hpp:459`, saved at
+    /// `ScriptManager.cpp:375-377`); the rebuild names the tokens of the
+    /// level by their variables instead, which the level's own declaration
+    /// order keeps stable.
+    #[serde(default)]
+    pub collected_tokens: Vec<usize>,
 }
 
 fn minus_one() -> i16 {
@@ -254,6 +281,10 @@ mod tests {
             current_weapon: 3,
             script_counters: vec![(12, 7)],
             dead_phones: vec![101, 202],
+            passed_flags: vec![2, 1, 1, 0],
+            kill_frenzies_passed: 1,
+            secret_tokens_collected: 3,
+            collected_tokens: vec![4, 9, 11],
         }
     }
 
@@ -305,6 +336,10 @@ mod tests {
         assert_eq!(read.current_weapon, 3);
         assert_eq!(read.script_counters, save.script_counters);
         assert_eq!(read.dead_phones, save.dead_phones);
+        assert_eq!(read.passed_flags, save.passed_flags);
+        assert_eq!(read.kill_frenzies_passed, save.kill_frenzies_passed);
+        assert_eq!(read.secret_tokens_collected, save.secret_tokens_collected);
+        assert_eq!(read.collected_tokens, save.collected_tokens);
         assert_eq!(read.title(), save.title());
 
         // Empty slots read as None.

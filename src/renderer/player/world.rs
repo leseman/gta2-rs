@@ -34,6 +34,14 @@ pub(in crate::renderer) enum Pickup {
     /// The power-up lasts for a while and wears off; the death takes it
     /// away (the notes §28.9).
     PowerUp(PowerUp),
+    /// A GTA2 token (`secret_token_266`).
+    ///
+    /// The engine collects it through the same pickup path
+    /// (`Ped::HandlePickupCollision_45DE80`, `Ped.cpp:2364-2371`): the
+    /// collected counter goes up and the token is removed.  It gives no
+    /// effect to the player and shows no pickup text - those are the
+    /// weapons and the power-ups.
+    Token,
 }
 
 impl MapRenderer {
@@ -50,7 +58,10 @@ impl MapRenderer {
             return;
         };
         let (px, py) = (player.x, player.y);
-        let mut collected = Vec::new();
+        // Each candidate is the position in `script_objects`, the variable
+        // of the object (the key of a collected GTA2 token), its model
+        // and the pickup it is.
+        let mut collected: Vec<(usize, usize, u16, Pickup)> = Vec::new();
         for (index, object) in self.script_objects.iter().enumerate() {
             let dx = object.x - px;
             let dy = object.y - py;
@@ -59,9 +70,13 @@ impl MapRenderer {
             }
             match object.model {
                 // `health_powerup_230`: the ped is healed.
-                230 => collected.push((index, object.model, Pickup::Health)),
+                230 => collected.push((index, object.var_index, object.model, Pickup::Health)),
                 // `armor_powerup_231`: the ped gets the armour.
-                231 => collected.push((index, object.model, Pickup::Armour)),
+                231 => collected.push((index, object.var_index, object.model, Pickup::Armour)),
+                // `secret_token_266`: the GTA2 token.  The engine collects
+                // it through the same pickup path (`Char::OnObjectTouched`,
+                // `char.cpp:6530` -> `Ped::HandlePickupCollision_45DE80`).
+                266 => collected.push((index, object.var_index, object.model, Pickup::Token)),
                 // The weapon pickups: the models 200 to 227
                 // (`Ped::HandlePickupCollision_45DE80`).
                 200..=227 => {
@@ -72,6 +87,7 @@ impl MapRenderer {
                     };
                     collected.push((
                         index,
+                        object.var_index,
                         object.model,
                         Pickup::Weapon {
                             kind,
@@ -86,7 +102,12 @@ impl MapRenderer {
                     let Some(powerup) = PowerUp::from_model(object.model) else {
                         continue;
                     };
-                    collected.push((index, object.model, Pickup::PowerUp(powerup)));
+                    collected.push((
+                        index,
+                        object.var_index,
+                        object.model,
+                        Pickup::PowerUp(powerup),
+                    ));
                 }
             }
         }
@@ -98,7 +119,10 @@ impl MapRenderer {
         };
         let mut taken = Vec::new();
         let mut taken_models = Vec::new();
-        for (index, model, pickup) in &collected {
+        // The variables of the GTA2 tokens taken this pass, for the
+        // collected-token list and the jingle.
+        let mut token_vars = Vec::new();
+        for (index, var_index, model, pickup) in &collected {
             match pickup {
                 Pickup::Health => player.add_health(MAX_HEALTH),
                 Pickup::Armour => player.add_armour(MAX_HEALTH),
@@ -121,9 +145,27 @@ impl MapRenderer {
                 Pickup::PowerUp(powerup) => {
                     player.powerups.start(*powerup, POWERUP_DURATION);
                 }
+                // The GTA2 token has no effect on the player; its bookkeeping
+                // is below, once the borrow of the player ends.
+                Pickup::Token => token_vars.push(*var_index),
             }
             taken.push(*index);
-            taken_models.push(*model);
+            // The token is not a weapon or a power-up: it plays no pickup
+            // vocal and shows no pickup text (the engine only does those in
+            // the `else` branch of `HandlePickupCollision`, `Ped.cpp:
+            // 2373-2394`).
+            if !matches!(pickup, Pickup::Token) {
+                taken_models.push(*model);
+            }
+        }
+        // The GTA2 tokens: the engine increments the collected counter and
+        // marks each token collected (`Ped::HandlePickupCollision_45DE80`,
+        // `Ped.cpp:2364-2371`); the game plays the jingle of the token
+        // (`sound_obj::SelectObjectImpactSound`, `sound_obj.cpp:1106-1110`).
+        if !token_vars.is_empty() {
+            self.secret_tokens_collected += token_vars.len() as u32;
+            self.collected_tokens.extend(token_vars.iter().copied());
+            self.pending_token_sound = true;
         }
         // The vocal of every pickup taken (`sound_obj::
         // PlayPickupVoice_412D90`): the announcer streams the WAV that

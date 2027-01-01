@@ -647,17 +647,28 @@ impl GameApp {
         false
     }
 
+    /// Whether the player may save: not on a mission and not in a kill
+    /// frenzy.  The engine refuses the save while a job runs
+    /// (`Handle_DO_SAVE_GAME`, `ScriptThread.cpp:5060`: the `svmiss`
+    /// brief, no save); the pause menu greys the entry out while one
+    /// does, and while a frenzy does - a frenzy is a job of its own.
+    pub(super) fn can_save_game(&self) -> bool {
+        !self
+            .map_renderer
+            .as_ref()
+            .is_some_and(|renderer| renderer.is_on_mission() || renderer.is_kill_frenzy_active())
+    }
+
     /// Write the current player progress into a save slot.
     pub(super) fn write_save_slot(&mut self, slot: usize) {
         // The engine refuses the save while a job runs
-        // (`Handle_DO_SAVE_GAME`: the `svmiss` brief, no save).
-        if self
-            .map_renderer
-            .as_ref()
-            .is_some_and(|renderer| renderer.is_on_mission())
-        {
+        // (`Handle_DO_SAVE_GAME`: the `svmiss` brief, no save); the menu
+        // entry is greyed out while one does (`can_save_game`).
+        if !self.can_save_game() {
             if let Some(renderer) = self.map_renderer.as_mut() {
-                renderer.queue_brief("svmiss");
+                if renderer.is_on_mission() {
+                    renderer.queue_brief("svmiss");
+                }
             }
             self.status = "Cannot save while on a job".to_string();
             return;
@@ -667,6 +678,23 @@ impl GameApp {
             .as_ref()
             .map(|renderer| renderer.script_save_state())
             .unwrap_or_default();
+        // The job progress of the save: the passed missions and the kill
+        // frenzies of the stats screen, and the GTA2 tokens collected.
+        let (passed_flags, kill_frenzies_passed) = self
+            .map_renderer
+            .as_ref()
+            .map(|renderer| renderer.passed_state())
+            .unwrap_or_default();
+        let (secret_tokens_collected, collected_tokens) = self
+            .map_renderer
+            .as_ref()
+            .map(|renderer| renderer.secret_token_state())
+            .unwrap_or_default();
+        // The mission of the slot: the last mission the player launched.
+        let mission = self
+            .map_renderer
+            .as_ref()
+            .and_then(|renderer| renderer.last_mission_name());
         let (health, armour, score, clock, weapons, current_weapon) =
             if let Some(renderer) = self.map_renderer.as_ref() {
                 let clock = renderer.clock;
@@ -693,7 +721,7 @@ impl GameApp {
             saved_at_unix: save::now_unix(),
             saved_at: save::now_display(),
             play: saved_play_mode(self.current_play),
-            mission: None,
+            mission,
             health,
             armour,
             score,
@@ -702,6 +730,10 @@ impl GameApp {
             current_weapon,
             script_counters,
             dead_phones,
+            passed_flags,
+            kill_frenzies_passed,
+            secret_tokens_collected,
+            collected_tokens,
         };
 
         if let Err(e) = save::write_slot(&self.save_root, slot, &save) {
@@ -845,6 +877,15 @@ impl GameApp {
                     // phones morph dead (`LoadScriptCounters` +
                     // `RestoreAnsweredPhones`).
                     renderer.restore_script_state(&save.script_counters, &save.dead_phones);
+                    // The job progress of the save reads back: the missions
+                    // and kill frenzies passed (the stats screen) and the
+                    // GTA2 tokens - the collected ones do not respawn
+                    // (`restore_secret_tokens`).
+                    renderer.restore_passed_state(&save.passed_flags, save.kill_frenzies_passed);
+                    renderer.restore_secret_tokens(
+                        save.secret_tokens_collected,
+                        &save.collected_tokens,
+                    );
                 }
             }
         }
@@ -943,6 +984,8 @@ impl GameApp {
         let mut pickup_vocal: Option<&'static str> = None;
         // The GXT key of the name of that pickup, for the top centre.
         let mut pickup_text_key: Option<String> = None;
+        // A GTA2 token was collected this tick: its jingle plays.
+        let mut token_sound = false;
         // The mission message of this tick (the title etc.), resolved from
         // its GXT key below.
         let mut message_text: Option<String> = None;
@@ -1085,6 +1128,7 @@ impl GameApp {
                 vocal = renderer.take_pending_vocal();
                 pickup_vocal = renderer.take_pickup_vocal();
                 pickup_text_key = renderer.take_pickup_text_key();
+                token_sound = renderer.take_token_sound();
                 message_text = renderer.take_message_text();
                 brief_text = renderer.take_brief_text();
             }
@@ -1228,6 +1272,12 @@ impl GameApp {
         // (`sound_obj::PlayPickupVoice`): "PISTOL!", "ARMOUR!", ...
         if let Some(name) = pickup_vocal {
             self.play_vocal(name);
+        }
+        // The jingle of a GTA2 token collected
+        // (`sound_obj::SelectObjectImpactSound`, `sound_obj.cpp:1106-1110`:
+        // the sample 34, a 2D sound heard at any distance).
+        if token_sound {
+            self.play_world_sfx(WorldSfx::SecretToken);
         }
         // The name of that pickup at the top centre of the screen
         // (`Hud_PickupText::ShowPickupText`): the renderer queued its

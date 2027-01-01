@@ -196,6 +196,44 @@ impl MapRenderer {
             .is_some_and(|vm| vm.is_on_mission())
     }
 
+    /// Whether a kill frenzy runs now (`ScriptManager::
+    /// IsKillFrenzyActive`): the save is refused while one does, like
+    /// while a mission does.
+    pub fn is_kill_frenzy_active(&self) -> bool {
+        self.script_manager
+            .as_ref()
+            .is_some_and(|vm| vm.is_kill_frenzy_active())
+    }
+
+    /// The mission the last `LAUNCH_MISSION` loaded, by name - the name
+    /// the save shows as the mission of the slot.  The `.mis` suffix of
+    /// the script file is stripped, the way the Briefs screen heads a
+    /// mission.  `None` when no mission ran yet.
+    pub fn last_mission_name(&self) -> Option<String> {
+        self.script_manager
+            .as_ref()
+            .and_then(|vm| vm.last_mission_name())
+            .map(|name| name.strip_suffix(".mis").unwrap_or(name).to_string())
+    }
+
+    /// The passed counters for the save: the passed missions (the total
+    /// and the per-gang counters) and the kill frenzies passed, for the
+    /// stats screen of the save (`ScriptManager::passed_state`).
+    pub fn passed_state(&self) -> (Vec<i32>, i32) {
+        self.script_manager
+            .as_ref()
+            .map_or_else(Default::default, |vm| vm.passed_state())
+    }
+
+    /// The saved passed counters read back into the VM
+    /// (`ScriptManager::restore_passed_state`): the stats screen and the
+    /// mission logic then see the progress of the save.
+    pub fn restore_passed_state(&mut self, passed: &[i32], secrets: i32) {
+        if let Some(vm) = self.script_manager.as_mut() {
+            vm.restore_passed_state(passed, secrets);
+        }
+    }
+
     /// The saved script counters and the dead phones of the VM, for a save
     /// (`SaveScriptCounters` + the phone save bits).
     pub fn script_save_state(&self) -> (Vec<(u16, i16)>, Vec<u16>) {
@@ -213,6 +251,41 @@ impl MapRenderer {
             vm.load_counters(counters);
             vm.restore_dead_phones(dead_phones);
         }
+    }
+
+    /// The GTA2 token progress of the level for the save: the count
+    /// collected (`GameSession::mSecretTokensCollected`, saved at
+    /// `ScriptManager.cpp:378`) and the variables of the tokens
+    /// collected.
+    pub fn secret_token_state(&self) -> (u32, Vec<usize>) {
+        (self.secret_tokens_collected, self.collected_tokens.clone())
+    }
+
+    /// The GTA2 tokens collected in this level - the count of the `pbon`
+    /// section of the stats screen (`Hud.cpp:3458-3465`).
+    pub fn secret_token_count(&self) -> u32 {
+        self.secret_tokens_collected
+    }
+
+    /// The saved token state read back: the count and the collected
+    /// variables; the tokens of the level whose variables are collected
+    /// do not respawn (`Ped::HandlePickupCollision_45DE80` marks the
+    /// engine's `mUncollectedTokens` slot of the token, `Ped.cpp:
+    /// 2368`, and `Object_5C::CreateObject` does not create a collected
+    /// token again, `Object_5C.cpp:3402-3408`).
+    pub fn restore_secret_tokens(&mut self, count: u32, vars: &[usize]) {
+        self.secret_tokens_collected = count;
+        self.collected_tokens = vars.to_vec();
+        self.script_objects
+            .retain(|object| object.model != 266 || !vars.contains(&object.var_index));
+    }
+
+    /// The jingle of the GTA2 token collected this tick, consumed once
+    /// (`sound_obj::SelectObjectImpactSound`, `sound_obj.cpp:1106-1110`:
+    /// the engine plays the sample 34 of the bank as a 2D sound for the
+    /// token).
+    pub fn take_token_sound(&mut self) -> bool {
+        std::mem::take(&mut self.pending_token_sound)
     }
 
     /// The job statistics of the pause screen (`Hud::DrawPauseSection`).
