@@ -1293,6 +1293,7 @@ pub(super) fn test_script_object(model: u16, x: f32, y: f32) -> ScriptObjectSpri
         frame: 0,
         frame_counter: 0,
         frame_max: 0,
+        removal: super::super::mesh::ObjectRemoval::Live,
     }
 }
 

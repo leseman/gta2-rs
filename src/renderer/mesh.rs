@@ -607,6 +607,24 @@ pub(super) struct ScriptObjectSprite {
     /// The ticks a frame is shown (`field_3C_next_frame_max` of the code
     /// object template).
     pub(super) frame_max: u8,
+    /// The removal state of the object (`Object::mRemovalState`, reG2
+    /// `Source/Object_5C.hpp:40`): a live object, or one the mission
+    /// cleanup scheduled for removal once it leaves the view
+    /// (`RequestRemovalWhenOffScreen`, `Object_5C.cpp:3009`).
+    pub(super) removal: ObjectRemoval,
+}
+
+/// The removal state of a script object (`Object::mRemovalState`, reG2
+/// `Source/Object_5C.hpp:40`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ObjectRemoval {
+    /// A live object (`none_0` / `requested_1`): the rebuild removes the
+    /// requested objects at once, so only the live state is kept.
+    #[default]
+    Live,
+    /// The object was scheduled by the mission cleanup and stays until it
+    /// leaves the view (`when_off_screen_2`).
+    WhenOffScreen,
 }
 
 impl MapRenderer {

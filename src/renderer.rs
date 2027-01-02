@@ -1458,6 +1458,7 @@ impl MapRenderer {
             frame: 0,
             frame_counter: 0,
             frame_max: definition.template.frame_max,
+            removal: crate::renderer::mesh::ObjectRemoval::Live,
         })
     }
 
@@ -1649,15 +1650,33 @@ impl MapRenderer {
     ) {
         use crate::script::CleanupKind;
         // Objects first (by variable index; the pickup ranges survive an
-        // unforced entry, as the engine's push filter keeps them out).
-        self.script_objects.retain(|object| {
-            !entries.iter().any(|entry| {
+        // unforced entry, as the engine's push filter keeps them out).  A
+        // matched object is not removed at once: the engine's
+        // `MissionCleanUp` calls `Dealloc()` + `RequestRemovalWhenOffScreen()`
+        // (reG2 `Source/ScriptManager.cpp:75`), which sets the removal state
+        // to `when_off_screen_2` (`Object_5C.cpp:3009`) - the object stays
+        // in the world, still drawn and still collectable, until it leaves
+        // the view (`Object::PoolUpdate`, `Object_5C.cpp:1975`).  A forced
+        // entry (`FORCE_CLEANUP`) removes it at once, as the engine's
+        // `RequestRemoval` does.
+        let forced: Vec<usize> = entries
+            .iter()
+            .filter(|entry| entry.kind == CleanupKind::Object && entry.forced)
+            .map(|entry| entry.var as usize)
+            .collect();
+        if !forced.is_empty() {
+            self.script_objects
+                .retain(|object| !forced.contains(&object.var_index));
+        }
+        self.script_objects.iter_mut().for_each(|object| {
+            if entries.iter().any(|entry| {
                 entry.kind == CleanupKind::Object
                     && entry.var as usize == object.var_index
-                    && (entry.forced
-                        || !((64..=108).contains(&object.model)
-                            || (200..=244).contains(&object.model)))
-            })
+                    && !entry.forced
+                    && !((64..=108).contains(&object.model) || (200..=244).contains(&object.model))
+            }) {
+                object.removal = crate::renderer::mesh::ObjectRemoval::WhenOffScreen;
+            }
         });
         // Cars by variable index, highest pool index first so the removals
         // do not shift the ones still to go.
@@ -1680,6 +1699,33 @@ impl MapRenderer {
             !entries
                 .iter()
                 .any(|entry| entry.kind == CleanupKind::Ped && entry.var as usize == ped.var_index)
+        });
+    }
+
+    /// Remove the script objects the mission cleanup scheduled once they
+    /// leave the view (`Object::PoolUpdate`, reG2 `Source/Object_5C.cpp:
+    /// 1975`): an object in the `when_off_screen_2` removal state stays in
+    /// the world - drawn and still collectable - while `IsSpriteInAnyPlayer
+    /// Bounds` holds it on the screen (`Game.cpp:778`), and is freed once it
+    /// is off.  The engine's margin is `kFpZero` (`Object_5C.cpp:1975`), so
+    /// the rebuild uses the view bounds with no margin.
+    pub(in crate::renderer) fn remove_offscreen_script_objects(&mut self) {
+        use crate::renderer::mesh::ObjectRemoval;
+        if !self
+            .script_objects
+            .iter()
+            .any(|object| object.removal == ObjectRemoval::WhenOffScreen)
+        {
+            return;
+        }
+        let player_z = self.player.as_ref().map_or(2.0, |player| player.z);
+        let (min_x, min_y, max_x, max_y) = self.view_bounds(player_z);
+        self.script_objects.retain(|object| {
+            object.removal != ObjectRemoval::WhenOffScreen
+                || (object.x >= min_x
+                    && object.x <= max_x
+                    && object.y >= min_y
+                    && object.y <= max_y)
         });
     }
 
@@ -3174,6 +3220,10 @@ impl MapRenderer {
             // The pickups of the level script cycle through their frames
             // (`Object::UpdateAnimation_5257D0`).
             self.update_script_object_anims();
+            // The objects the mission cleanup scheduled leave the world once
+            // they are off the screen (`Object::PoolUpdate`, reG2
+            // `Source/Object_5C.cpp:1975`).
+            self.remove_offscreen_script_objects();
             // The name of the collected pickup counts down
             // (`Hud_PickupText::DecrementTimer`), and the brief at the
             // bottom of the screen with it.

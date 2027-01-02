@@ -2065,6 +2065,7 @@ impl MapRenderer {
                 frame: 0,
                 frame_counter: 0,
                 frame_max: 0,
+                removal: crate::renderer::mesh::ObjectRemoval::Live,
             });
         true
     }

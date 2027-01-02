@@ -1413,6 +1413,7 @@ impl MapRenderer {
             frame: 0,
             frame_counter: 0,
             frame_max: definition.template.frame_max,
+            removal: super::mesh::ObjectRemoval::Live,
         });
     }
 

@@ -444,3 +444,56 @@ fn the_gta2_token_of_the_real_level_is_collected() {
         "the token of the level disappears"
     );
 }
+
+/// The mission cleanup does not take a script object out of the world at
+/// once: the engine's `MissionCleanUp` schedules the removal when the object
+/// is off the screen (`RequestRemovalWhenOffScreen`, reG2
+/// `Source/ScriptManager.cpp:75`), so the object stays - drawn and still
+/// collectable - while it is on the screen, and is freed once it leaves the
+/// view (`Object::PoolUpdate`, `Object_5C.cpp:1975`).  A forced cleanup
+/// (`FORCE_CLEANUP`) removes it at once.
+#[test]
+fn the_mission_cleanup_keeps_the_object_until_off_screen() {
+    use crate::script::{CleanupEntry, CleanupKind};
+    let mut renderer = test_renderer();
+    // The camera of the test renderer looks at (128, 128).
+    let mut token = test_script_object(266, 128.0, 128.0);
+    token.var_index = 7;
+    let mut forced = test_script_object(130, 128.0, 130.0);
+    forced.var_index = 8;
+    renderer.script_objects.extend([token, forced]);
+
+    renderer.apply_mission_cleanup(&[
+        CleanupEntry {
+            var: 7,
+            kind: CleanupKind::Object,
+            forced: false,
+        },
+        CleanupEntry {
+            var: 8,
+            kind: CleanupKind::Object,
+            forced: true,
+        },
+    ]);
+
+    assert!(
+        renderer
+            .script_objects
+            .iter()
+            .any(|o| o.var_index == 7 && o.model == 266),
+        "the token stays while it is on the screen"
+    );
+    assert!(
+        !renderer.script_objects.iter().any(|o| o.var_index == 8),
+        "the forced object is removed at once"
+    );
+
+    // The cleanup moved the camera away: the token leaves the view and is
+    // freed.
+    renderer.set_camera_center(400.0, 400.0);
+    renderer.remove_offscreen_script_objects();
+    assert!(
+        !renderer.script_objects.iter().any(|o| o.var_index == 7),
+        "the token is freed once it is off the screen"
+    );
+}
