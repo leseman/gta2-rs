@@ -290,6 +290,13 @@ pub(super) struct ThrownObject {
     pub(super) origin_y: f32,
 }
 
+/// The static form of the animating oil slick.  The engine's oil
+/// definition 8 (`objects::animating_oil_8`) turns into definition 9
+/// when its animation finishes (`Object::UpdateAnimation` ->
+/// `TickObject(mNextDefinitionIdx)`, reG2 `Source/Object_5C.cpp:1625`),
+/// so the settled slick is the static sprite of map object 9.
+const OIL_SETTLED_MODEL: u16 = 9;
+
 /// What a dropped object is: a mine or an oil slick
 /// (`objects::mine_10`, `objects::animating_oil_8`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -766,7 +773,7 @@ impl MapRenderer {
         z: f32,
         angle: f32,
     ) {
-        let sprites: Vec<StySprite> = match self.sty_file.map_object_sprite(model as u8) {
+        let mut sprites: Vec<StySprite> = match self.sty_file.map_object_sprite(model as u8) {
             Some(index) => {
                 let count = self
                     .sty_file
@@ -785,6 +792,27 @@ impl MapRenderer {
             }
             None => self.code_object_sprites(model),
         };
+        // The engine's animating oil (`objects::animating_oil_8`) settles
+        // into its static form when its animation finishes: the oil
+        // definition 8 turns into definition 9
+        // (`Object::UpdateAnimation` -> `TickObject(mNextDefinitionIdx)`,
+        // reG2 `Source/Object_5C.cpp:1625`).  The settled sprite is the
+        // final frame the slick shows, so the oil does not pulsate.
+        if kind == DroppedKind::Oil {
+            if let Some(settled) = self
+                .sty_file
+                .map_object_sprite(OIL_SETTLED_MODEL as u8)
+                .and_then(|index| {
+                    self.sty_file.parse_sprite(
+                        &self.pal_data,
+                        index,
+                        crate::sty::SpritePalette::Own,
+                    )
+                })
+            {
+                sprites.push(settled);
+            }
+        }
         if sprites.is_empty() {
             return;
         }

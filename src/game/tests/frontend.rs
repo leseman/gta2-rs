@@ -1120,3 +1120,82 @@ fn gxt_car_names() {
     // The table covers every CARI model byte; the gaps are `None`.
     assert_eq!(names.len(), 256);
 }
+/// The briefs list scrolls: with more briefs than fit on the screen a wheel
+/// event over the list moves it - the scroll offset of the list grows - the
+/// way the original's brief list does when there are more briefs than the
+/// screen holds.  The wheel delta is smoothed over frames, so the frames run
+/// in a row with the pointer over the list.
+#[test]
+fn the_briefs_list_scrolls() {
+    let mut app = test_app();
+    // Enough briefs to outgrow the 640x480 screen: the list must scroll.
+    for i in 0..60 {
+        app.record_brief("wil_tra", &format!("Brief line number {i} with some text."));
+    }
+    app.game_root = game_root();
+    app.gxt = Gxt::load(data_dir().join("e.gxt").as_path()).unwrap_or_default();
+    app.screen = Screen::Briefs;
+
+    let ctx = egui::Context::default();
+    let mut clock = 0.0f64;
+    // The scroll offset of the briefs list after the last frame.
+    let last_offset = std::cell::Cell::new(0.0f32);
+    // Run the briefs screen with the wheel over the list for `wheel_frames`
+    // frames, then let the smoothing play out.
+    let mut run = |wheel_frames: usize, settle_frames: usize| {
+        let mut menu_scope: Option<egui::Id> = None;
+        for frame in 0..(wheel_frames + settle_frames) {
+            clock += 0.016;
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_max(
+                egui::Pos2::ZERO,
+                egui::pos2(VIEWPORT.x, VIEWPORT.y),
+            ));
+            raw.time = Some(clock);
+            raw.events
+                .push(egui::Event::PointerMoved(egui::pos2(400.0, 300.0)));
+            if frame < wheel_frames {
+                raw.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, -3.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            let mut output = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
+                    .show(ui, |ui| {
+                        app.paint_frontend_background(ui);
+                        app.with_menu_ui(ui, |app, ui| {
+                            // The briefs scroll area keeps its state under
+                            // this ui's id; remember it for the test.
+                            menu_scope = Some(ui.id());
+                            app.show_briefs(ui);
+                        });
+                    });
+            });
+            output.textures_delta.clear();
+            // The frame's output holds the memory lock, so it is dropped
+            // before the scroll state is read.
+            drop(output);
+            let sid = menu_scope.unwrap().with(egui::IdSalt::new("briefs"));
+            last_offset.set(
+                egui::containers::scroll_area::State::load(&ctx, sid)
+                    .map(|state| state.clamped_offset().y)
+                    .unwrap_or(0.0),
+            );
+        }
+    };
+
+    run(0, 3);
+    let before = last_offset.get();
+    run(10, 30);
+    let after = last_offset.get();
+    assert_eq!(before, 0.0, "the list starts at the top");
+    assert!(
+        after > 0.0,
+        "the briefs list did not scroll on the wheel: offset stayed {after}"
+    );
+}

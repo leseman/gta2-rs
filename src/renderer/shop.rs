@@ -948,13 +948,20 @@ impl MapRenderer {
     /// the car or ped that touches it, an oil slick spins out every
     /// car that drives over it (`CarPhysics::SpinOutOnOil_559C30`).
     pub(super) fn service_dropped(&mut self, _map: &GmpMap) {
-        // The oil slicks animate.
+        // The oil slicks animate once and settle: the engine's animating
+        // oil (`objects::animating_oil_8`) walks its frames and then turns
+        // into its static form (`Object::UpdateAnimation` ->
+        // `TickObject(mNextDefinitionIdx)`, reG2 `Source/Object_5C.cpp:
+        // 1625`), so the slick stops on its final sprite instead of
+        // pulsating.
         for object in &mut self.dropped {
             if object.kind == DroppedKind::Oil && object.sprites.len() > 1 {
                 object.frame_counter += 1;
                 if object.frame_counter > object.frame_max {
                     object.frame_counter = 0;
-                    object.frame = (object.frame + 1) % object.sprites.len();
+                    if object.frame + 1 < object.sprites.len() {
+                        object.frame += 1;
+                    }
                 }
             }
         }

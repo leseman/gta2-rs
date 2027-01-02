@@ -756,12 +756,18 @@ impl GameApp {
             });
         } else {
             let max_height = (ui.available_height() - 70.0).max(80.0);
+            // The briefs scroll when they outgrow the screen: the scroll
+            // area keeps its own id, so the scroll position survives the
+            // frames of the menu.
             egui::ScrollArea::vertical()
+                .id_salt("briefs")
                 .max_height(max_height)
                 .show(ui, |ui| {
                     for brief in &self.briefs {
-                        ui.label(egui::RichText::new(&brief.mission).strong());
-                        ui.add_space(4.0);
+                        // The briefs are shown without their heading: the
+                        // mission file name (`wil_tra`) or the area's name
+                        // (`Downtown`) is not part of the dialogue, so the
+                        // lines speak for themselves.
                         for line in &brief.lines {
                             ui.label(line);
                         }
