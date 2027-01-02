@@ -1126,19 +1126,48 @@ impl MapRenderer {
         self.car_door_positions(index).get(door_index).copied()
     }
 
+    /// The taxi light of a car (`Car::UpdateTaxiLight_441B20`, reG2
+    /// `Source/Car.cpp:5187`): the sign on the roof is lit while the
+    /// engine runs and the taxi carries nobody, and dark with a
+    /// passenger aboard or a stopped engine.  The engine writes the
+    /// state into bit 15 of the damage mask
+    /// (`CarDeltaBitsEnum::BottomLeftRoofLight_15`), where the delta of
+    /// the style file draws the lit sign over the picture of the car.
+    /// `is_taxi` is the `taxi_light` flag of the car info
+    /// (`Car::HasTaxiLight`); `None` for a car that is no taxi.
+    fn taxi_light_on(&self, index: usize, is_taxi: bool) -> Option<bool> {
+        if !is_taxi {
+            return None;
+        }
+        let car = self.parked_cars.get(index)?;
+        let player_driving = self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.car_index() == Some(index));
+        let occupied = self.peds.iter().any(|ped| ped.taxi_car == Some(index));
+        Some((car.is_driven_ai_car() || player_driving) && !occupied)
+    }
+
     /// One tick of the doors of a car (`Car::ServiceDoors_441B00`).
     ///
     /// The doors of the car write their animation frame into the delta mask
     /// of the car (`Car::mDamagedAreas`): the frame of an open door is a
     /// delta sprite of the style file that is drawn over the picture of the
-    /// car (`Car_Door::AnimateOpening_439CD0`).  The picture of the car is
-    /// rebuilt when the mask changes.
-    pub(in crate::renderer) fn service_car_doors(&mut self, index: usize) {
+    /// car (`Car_Door::AnimateOpening_439CD0`).  The taxi light writes its
+    /// bit the same way (`Car::UpdateTaxiLight_441B20`).  The picture of
+    /// the car is rebuilt when the mask changes.
+    pub(in crate::renderer) fn service_car_doors(&mut self, index: usize, is_taxi: bool) {
+        let taxi_light = self.taxi_light_on(index, is_taxi);
         let Some(car) = self.parked_cars.get_mut(index) else {
             return;
         };
         let mut mask = car.damage.areas;
         car.doors.service(&mut mask);
+        match taxi_light {
+            Some(true) => mask |= crate::cars::damage::area_bit::BOTTOM_LEFT_ROOF_LIGHT,
+            Some(false) => mask &= !crate::cars::damage::area_bit::BOTTOM_LEFT_ROOF_LIGHT,
+            None => {}
+        }
         if mask == car.damage.areas {
             return;
         }
@@ -1151,8 +1180,19 @@ impl MapRenderer {
     /// The engine services the doors of every car of the world on the logic
     /// tick, so a door that opens closes again on its own.
     pub(in crate::renderer) fn service_all_car_doors(&mut self) {
+        // The taxi models of the style (`Car::HasTaxiLight`): read once
+        // for the service of every car.
+        let taxi_models: std::collections::HashSet<u8> = self
+            .sty_file
+            .car_info()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|info| info.is_taxi())
+            .map(|info| info.model)
+            .collect();
         for index in 0..self.parked_cars.len() {
-            self.service_car_doors(index);
+            let is_taxi = taxi_models.contains(&(self.parked_cars[index].model as u8));
+            self.service_car_doors(index, is_taxi);
         }
         self.door_sounds_of_tick();
     }

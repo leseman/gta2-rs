@@ -215,6 +215,11 @@ pub(super) struct TrafficState {
     /// hit a ped or the player (`Char::HandleCarImpact_5538A0` sets it to
     /// 100 for a dummy driver).
     pub(super) forced_stop: u32,
+    /// The AI of the car is halted for a taxi customer that hailed it
+    /// (`Car::HaltAIDriving`, reG2 `Source/Car.cpp:2622`): the car brakes
+    /// to a stop and stands until the customer has boarded - or given up
+    /// (`Car::ResumeAIDriving`, reG2 `Source/Car.cpp:2612`).
+    pub(super) taxi_halted: bool,
     /// `Car::mAI->mCarInCollision` with `mBf24.bCollidedWithCar`
     /// (`CarPhysics::HandleCarCollision_55FF20`): the index of the car
     /// this car crashed into in the last physics step, either as the car
@@ -474,6 +479,7 @@ impl TrafficState {
             off_road_timer: 0,
             stuck_from: None,
             forced_stop: 0,
+            taxi_halted: false,
             collided_with_car: None,
             stopped_ticks: 0,
             turn_direction: 0,
@@ -1500,6 +1506,22 @@ impl MapRenderer {
                 player.set_in_car(false, None);
             }
         }
+        // The taxi customer riding in the car dies with it as well
+        // (`Car::KillContainedPeds` kills the people inside the car; the
+        // customer is the only real ped a traffic car carries).
+        for ped in self.peds.iter_mut() {
+            if ped.taxi_car == Some(index) {
+                ped.taxi_car = None;
+                if ped.health > 0 && ped.dead_timer == 0 {
+                    ped.take_damage(
+                        10000,
+                        super::peds::PedDeath::Killed,
+                        None,
+                        &mut self.ped_rng,
+                    );
+                }
+            }
+        }
         self.spawn_explosion(x, y, z);
         // The blast of the explosion (`Explosion::ApplyBlastDamage`):
         // the peds and cars around the destroyed car take its explosion
@@ -1754,6 +1776,33 @@ impl MapRenderer {
                     ped.steal_target = None;
                 } else if car_index > index {
                     ped.steal_target = Some(car_index - 1);
+                }
+            }
+            // A taxi customer walks to the taxi it hailed; a gone taxi
+            // leaves it without a target (it never boarded, so it walks
+            // on).  A customer riding in the taxi dies with it: the
+            // engine kills the passenger of a despawning taxi
+            // (`Ped::TaxiCustomer_AI`, reG2 `Source/Ped.cpp:3274`).
+            if let Some(car_index) = ped.taxi_target {
+                if car_index == index {
+                    ped.taxi_target = None;
+                } else if car_index > index {
+                    ped.taxi_target = Some(car_index - 1);
+                }
+            }
+            if let Some(car_index) = ped.taxi_car {
+                if car_index == index {
+                    ped.taxi_car = None;
+                    if ped.health > 0 && ped.dead_timer == 0 {
+                        ped.take_damage(
+                            10000,
+                            super::peds::PedDeath::Killed,
+                            None,
+                            &mut self.ped_rng,
+                        );
+                    }
+                } else if car_index > index {
+                    ped.taxi_car = Some(car_index - 1);
                 }
             }
         }

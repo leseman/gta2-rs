@@ -4432,6 +4432,280 @@ fn a_car_thief_gives_up_the_jack_when_its_car_is_blown_up() {
     );
 }
 
+// --- the taxi customers ---------------------------------------------------
+
+/// A free taxi of `wil` (the model 56) with its dummy driver: the
+/// traffic car the taxi tests hail.
+fn taxi_car(x: f32, y: f32) -> ParkedCarSprite {
+    let mut car = traffic_car(x, y, 0.35, 1.1, ROAD_LEFT);
+    car.model = 56;
+    car.driver = Some(DriverPed::dummy_driver());
+    car
+}
+
+/// The sign on the roof of a taxi is lit while it carries nobody and
+/// dark with a passenger (`Car::UpdateTaxiLight_441B20`, reG2
+/// `Source/Car.cpp:5187`: bit 15 of the damage mask while the engine
+/// runs and the passenger list is empty).
+#[test]
+fn the_sign_of_a_free_taxi_is_lit_and_goes_out_with_a_passenger() {
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(10.0, 10.0, 2.0, 0.0, PlayerSprites::default(), None);
+    renderer.parked_cars.push(taxi_car(128.5, 128.5));
+
+    renderer.service_all_car_doors();
+    let car = &renderer.parked_cars[0];
+    assert_ne!(
+        car.damage.areas & crate::cars::damage::area_bit::BOTTOM_LEFT_ROOF_LIGHT,
+        0,
+        "the sign of the free taxi is lit"
+    );
+    assert!(
+        car.damage_sprite.is_some(),
+        "the picture carries the lit sign"
+    );
+
+    // A customer rides in the taxi: the sign goes out.
+    let mut ped = test_ped(128.5, 128.5, 2.0, 0.0);
+    ped.kind = PedKind::TaxiCustomer;
+    ped.taxi_car = Some(0);
+    renderer.peds.push(ped);
+    renderer.service_all_car_doors();
+    let car = &renderer.parked_cars[0];
+    assert_eq!(
+        car.damage.areas & crate::cars::damage::area_bit::BOTTOM_LEFT_ROOF_LIGHT,
+        0,
+        "the sign goes out with a passenger"
+    );
+}
+
+/// A pedestrian hails a free taxi that comes within two tiles, boards
+/// it, rides in it and gets out when it stands
+/// (`Ped::TaxiCustomer_AI`, reG2 `Source/Ped.cpp:3154`).
+#[test]
+fn a_taxi_customer_hails_rides_and_gets_out() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.parked_cars.push(taxi_car(130.0, 128.5));
+    // A taxi customer a tile and a half west of the taxi.
+    let mut ped = test_ped(128.9, 128.5, 2.0, 90.0);
+    ped.kind = PedKind::TaxiCustomer;
+    renderer.peds.push(ped);
+
+    // The taxi is within two tiles: the customer hails it, walks the
+    // step to it and boards; the taxi resumes.
+    renderer.tick_peds(&map);
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.taxi_car, Some(0), "the customer boarded the taxi");
+    assert_eq!(ped.taxi_target, None, "the hail is done");
+    let traffic = renderer.parked_cars[0]
+        .traffic
+        .as_ref()
+        .expect("the taxi keeps its AI");
+    assert!(!traffic.taxi_halted, "the taxi drives on again");
+
+    // Riding: the customer follows the car (here the car stands, so
+    // the stopped count runs - but 150 ticks are not over yet).
+    for _ in 0..10 {
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.taxi_car, Some(0), "the customer is still riding");
+    assert_eq!(
+        (ped.x, ped.y),
+        (130.0, 128.5),
+        "the customer follows the car"
+    );
+
+    // The taxi drives on: the stopped count resets.
+    let mut physics = test_car_physics();
+    physics.linvel = (0.0, 0.15);
+    renderer.parked_cars[0].physics = Some(physics);
+    for _ in 0..160 {
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.taxi_car, Some(0), "a moving taxi keeps its customer");
+    assert_eq!(ped.taxi_stopped, 0, "the stopped count reset");
+
+    // The taxi stands: after 150 stopped ticks the customer gets out
+    // beside it and flees it, an ordinary pedestrian again.
+    let physics = renderer.parked_cars[0].physics.as_mut().expect("physics");
+    physics.linvel = (0.0, 0.0);
+    for _ in 0..150 {
+        renderer.tick_peds(&map);
+    }
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.taxi_car, None, "the customer got out");
+    assert_eq!(ped.kind, PedKind::Dummy, "an ordinary pedestrian again");
+    assert!(
+        ped.flee_from.is_some(),
+        "the customer flees the taxi he left"
+    );
+    assert!(
+        (ped.x - 130.0).abs() + (ped.y - 128.5).abs() > 0.4,
+        "the customer steps out beside the car, not at its centre: ({:.2}, {:.2})",
+        ped.x,
+        ped.y
+    );
+}
+
+/// A customer gives up a taxi that rolls away while he walks to it
+/// (the failed `enter_car_as_driver_35`, reG2 `Source/Ped.cpp:3241`):
+/// the taxi drives on and the customer is an ordinary pedestrian.
+#[test]
+fn a_taxi_customer_gives_up_a_taxi_that_drives_off() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A taxi still rolling at more than the boarding speed passes the
+    // customer: he hails it but cannot board a moving taxi.
+    let mut car = taxi_car(130.0, 128.5);
+    let mut physics = test_car_physics();
+    physics.linvel = (0.0, 0.3);
+    car.physics = Some(physics);
+    renderer.parked_cars.push(car);
+    let mut ped = test_ped(128.9, 128.5, 2.0, 90.0);
+    ped.kind = PedKind::TaxiCustomer;
+    renderer.peds.push(ped);
+
+    renderer.tick_peds(&map);
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.taxi_target, Some(0), "the customer hailed the taxi");
+    assert_eq!(ped.taxi_car, None, "he cannot board a rolling taxi");
+    assert!(
+        renderer.parked_cars[0]
+            .traffic
+            .as_ref()
+            .expect("the taxi keeps its AI")
+            .taxi_halted,
+        "the taxi halts for him"
+    );
+
+    // The taxi rolls away beyond two tiles: the hail fails.
+    renderer.parked_cars[0].x = 136.0;
+    renderer.tick_peds(&map);
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.taxi_target, None, "the hail is given up");
+    assert_eq!(ped.kind, PedKind::Dummy, "an ordinary pedestrian again");
+    assert!(
+        !renderer.parked_cars[0]
+            .traffic
+            .as_ref()
+            .expect("the taxi keeps its AI")
+            .taxi_halted,
+        "the taxi drives on again"
+    );
+}
+
+/// A burning taxi forces its passenger out (`bForcedOutOfTaxi`, reG2
+/// `Source/Ped.cpp:3279`: the damage level three and over).
+#[test]
+fn the_passenger_of_a_burning_taxi_gets_out() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.parked_cars.push(taxi_car(130.0, 128.5));
+    let mut ped = test_ped(130.0, 128.5, 2.0, 0.0);
+    ped.kind = PedKind::TaxiCustomer;
+    ped.taxi_car = Some(0);
+    renderer.peds.push(ped);
+
+    renderer.parked_cars[0].damage.level = 3;
+    renderer.tick_peds(&map);
+
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.taxi_car, None, "the passenger got out");
+    assert_eq!(ped.kind, PedKind::Dummy, "an ordinary pedestrian again");
+    assert!(ped.health > 0, "the passenger lives");
+}
+
+/// The passenger of an exploded taxi dies with it
+/// (`Car::KillContainedPeds` kills the people inside the car).
+#[test]
+fn the_passenger_of_an_exploded_taxi_dies() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.parked_cars.push(taxi_car(130.0, 128.5));
+    let mut ped = test_ped(130.0, 128.5, 2.0, 0.0);
+    ped.kind = PedKind::TaxiCustomer;
+    ped.taxi_car = Some(0);
+    renderer.peds.push(ped);
+
+    renderer.explode_car(0);
+    let ped = &renderer.peds[0];
+    assert_eq!(ped.health, 0, "the passenger died with the taxi");
+    assert_eq!(ped.taxi_car, None, "the passenger is out of the wreck");
+}
+
+/// Two customers, one taxi: the first boards, the second does not get
+/// in (the taxi is no longer free - `mPassengersList` no longer empty,
+/// reG2 `Source/Ped.cpp:3258`).
+#[test]
+fn two_customers_one_taxi() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    renderer.parked_cars.push(taxi_car(130.0, 128.5));
+    for x in [129.2, 130.8] {
+        let mut ped = test_ped(x, 128.5, 2.0, 0.0);
+        ped.kind = PedKind::TaxiCustomer;
+        renderer.peds.push(ped);
+    }
+
+    for _ in 0..5 {
+        renderer.tick_peds(&map);
+    }
+    let riding = renderer
+        .peds
+        .iter()
+        .filter(|p| p.taxi_car == Some(0))
+        .count();
+    assert_eq!(riding, 1, "one customer rides, the other does not");
+    let left = renderer
+        .peds
+        .iter()
+        .find(|p| p.taxi_car.is_none())
+        .expect("the other customer");
+    assert_eq!(left.taxi_target, None, "the other customer has no taxi");
+}
+
+/// An ordinary pedestrian decides to take a taxi (`Ped::
+/// Occupation_AI`, the dummy case, reG2 `Source/Ped.cpp:3779`): on a
+/// roll under two in a thousand, with a free taxi in the world, he
+/// becomes a taxi customer.  The roll is once a tick for the first
+/// pedestrian that would take one, so the test runs the ticks until
+/// it happens - bounded generously (the chance of eight thousand
+/// ticks without a conversion is astronomically small).
+#[test]
+fn a_dummy_decides_to_take_a_taxi() {
+    let map = walkable_flat_map_quiet();
+    let mut renderer = test_renderer_with_sty();
+    renderer.set_player(128.5, 128.5, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.screen_rect = ped_screen();
+    // A free taxi far west: on the list, but never within hailing
+    // reach of the pedestrian.
+    renderer.parked_cars.push(taxi_car(90.0, 128.5));
+    renderer.peds.push(test_ped(128.5, 128.5, 2.0, 0.0));
+
+    let mut converted = false;
+    for _ in 0..8000 {
+        renderer.tick_peds(&map);
+        if renderer.peds[0].kind == PedKind::TaxiCustomer {
+            converted = true;
+            break;
+        }
+    }
+    assert!(converted, "the pedestrian decided to take a taxi");
+}
+
 // --- the script objectives (Phase 5d) ------------------------------------
 
 /// The objective behaviours the missions lean on, driven directly

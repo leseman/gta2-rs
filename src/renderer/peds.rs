@@ -801,6 +801,15 @@ pub(super) enum PedKind {
     /// walks to the door of the coach when the train boards its passengers
     /// (`enter_train_37`).  It wears the look of an ordinary pedestrian.
     TrainCustomer,
+    /// A pedestrian that wants a taxi (`ped_ocupation_enum::
+    /// taxi_customer_7`, `Ped::TaxiCustomer_AI`, reG2 `Source/Ped.cpp:
+    /// 3154`): it walks until a free taxi - a taxi with a driver, its
+    /// engine on, no passenger and no fire (`TaxiList::PushTaxi`,
+    /// reG2 `Source/Car.cpp:6110`) - comes within two tiles, hails it
+    /// (the taxi halts), walks to it and rides in it until the taxi
+    /// stands for 150 ticks, burns, loses its driver or is destroyed.
+    /// It wears the look of the ordinary pedestrian it was.
+    TaxiCustomer,
     /// The driver of a car that the player took away from him
     /// (`PedManager::SpawnRunAwayGuy`).
     ///
@@ -1021,6 +1030,19 @@ const THIEF_SEEK_RANGE: f32 = 16.0;
 /// tiles.
 const THIEF_LOSE_RANGE: f32 = 24.0;
 
+/// How near a free taxi must come before a taxi customer hails it, in
+/// tiles (Chebyshev; `Ped::TaxiCustomer_AI` hails the taxi of
+/// `TaxiList::GetTaxiNear` when the distance is under `kFpTwo`,
+/// reG2 `Source/Ped.cpp:3177`).
+const TAXI_HAIL_RANGE: f32 = 2.0;
+
+/// The ticks a taxi must stand still before its passenger gets out and
+/// flees the driver (`Ped::TaxiCustomer_AI`: the objective timer of
+/// `time_waited_in_car_31` counts the stopped ticks - a moving taxi
+/// resets it - and at 150 the customer takes the objective
+/// `flee_char_always_once_car_stopped_6`, reG2 `Source/Ped.cpp:3281`).
+const TAXI_STOP_EXIT_TICKS: u32 = 150;
+
 /// The distance at which a mugger punches its victim, in tiles
 /// (Chebyshev; the engine's melee reaches a quarter of a tile,
 /// `Ped.cpp:9531` - the rebuild gives the mugger a little more room so
@@ -1229,6 +1251,25 @@ pub(super) struct Ped {
     /// index of the nearest eligible car in the world.  `None` for every
     /// other ped, and for a thief without a target.
     pub(super) steal_target: Option<usize>,
+    /// The taxi a taxi customer hailed and walks to
+    /// (`Ped::TaxiCustomer_AI`, the objective
+    /// `enter_car_as_driver_35` with `mEnterCarAsPassenger`): the index
+    /// of the car in the world.  The taxi is halted while the customer
+    /// walks to it.  `None` for every other ped, and for a customer
+    /// that has not hailed a taxi yet.
+    pub(super) taxi_target: Option<usize>,
+    /// The taxi a taxi customer rides in (`Ped::TaxiCustomer_AI`, the
+    /// objective `time_waited_in_car_31`): the index of the car in the
+    /// world.  While it stands the ped is inside the car: it is not
+    /// drawn, does not walk and follows the car.  `None` for every
+    /// other ped.
+    pub(super) taxi_car: Option<usize>,
+    /// The ticks the taxi of a riding customer has stood still in a row
+    /// (`Ped::mObjectiveTimer` of the objective
+    /// `time_waited_in_car_31`; a moving taxi resets it): at
+    /// [`TAXI_STOP_EXIT_TICKS`] the customer gets out and flees the
+    /// driver.
+    pub(super) taxi_stopped: u32,
     /// The punches a mugger has landed on its victim this mugging
     /// (`Ped::mMugCount`): the mugging is passed when the count is over
     /// nine (the tenth punch, `Ped.cpp:9575`), and the mugger then
@@ -1899,6 +1940,7 @@ pub(in crate::renderer) fn is_runner(ped: &Ped) -> bool {
         PedKind::Dummy
         | PedKind::BusCustomer
         | PedKind::TrainCustomer
+        | PedKind::TaxiCustomer
         | PedKind::Mugger
         | PedKind::CarThief
         | PedKind::RobbedDriver
@@ -1924,6 +1966,7 @@ pub(in crate::renderer) fn is_fighter(ped: &Ped) -> bool {
         | PedKind::Dummy
         | PedKind::BusCustomer
         | PedKind::TrainCustomer
+        | PedKind::TaxiCustomer
         | PedKind::Mugger
         | PedKind::CarThief
         | PedKind::RobbedDriver
@@ -2821,6 +2864,206 @@ pub(super) fn tick_ped_car_thief(
             false
         }
     }
+}
+
+/// The taxi customer gets out of the taxi (`leave_car_36`, then
+/// `flee_on_foot_till_safe_1`, reG2 `Source/Ped.cpp:3288`): it steps out
+/// beside the car - the passenger side first, the other when no ground
+/// stands there - and runs from the car until it is safe, an ordinary
+/// pedestrian again.
+fn taxi_leave(ped: &mut Ped, map: &GmpMap, car: &ParkedCarSprite) {
+    let rad = car.rotation.to_radians();
+    let (sin, cos) = rad.sin_cos();
+    let side = car.half_w + 0.35;
+    // To the right of the heading first (`-cos`, `sin` at 0 degrees is
+    // west, the right hand of a car facing south), then the left.
+    let mut spot = (car.x, car.y);
+    for (cx, cy) in [
+        (car.x - cos * side, car.y + sin * side),
+        (car.x + cos * side, car.y - sin * side),
+    ] {
+        if ped_ground(map, cx, cy, car.z, true).is_some() {
+            spot = (cx, cy);
+            break;
+        }
+    }
+    ped.x = spot.0;
+    ped.y = spot.1;
+    ped.z = car.z;
+    ped.taxi_car = None;
+    ped.taxi_stopped = 0;
+    ped.kind = PedKind::Dummy;
+    ped.flee_from = Some((car.x, car.y));
+    ped.threat_flee = true;
+    ped.state = 4; // the run
+    ped.timer = PED_FLEE_TICKS;
+}
+
+/// One tick of a taxi customer (`Ped::TaxiCustomer_AI`, reG2
+/// `Source/Ped.cpp:3154`).
+///
+/// Without a taxi it walks until a free taxi (`free_taxis`, the
+/// `TaxiList`) comes within two tiles (Chebyshev), then it hails it:
+/// the taxi halts (`Car::HaltAIDriving`), the customer walks to it
+/// (the objective `enter_car_as_driver_35` as a passenger, door 3) and
+/// boards when he reaches it, and the taxi drives on.  While he walks
+/// to it, a taxi that is taken, driven by the player or rolls more
+/// than two tiles away makes him give up and the taxi drive on
+/// (the failed `enter_car_as_driver_35`).  In the taxi he is hidden
+/// and follows the car (the objective `time_waited_in_car_31`): a
+/// burning taxi (the damage level three and over) forces him out, a
+/// taxi without a driver lets him out, and a taxi that stands for
+/// [`TAXI_STOP_EXIT_TICKS`] ticks lets him out fleeing the driver
+/// (a moving taxi resets the count); a destroyed taxi kills him (the
+/// explosion itself kills him; the check here is the backstop).
+/// The halts and resumes are recorded for after the walk, like the
+/// carjacks.  Returns whether the customer is busy (it does not
+/// wander).
+///
+/// **Rebuild simplifications**: the engine waits forty ticks after
+/// the decision before looking for a taxi (`mObjectiveTimer`); the
+/// rebuild looks at once - the hail is already gated on a free taxi
+/// within two tiles.  The engine tries the passenger door (door 3);
+/// the rebuild walks to the car and boards within its reach, like
+/// the car thief.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn tick_ped_taxi_customer(
+    ped: &mut Ped,
+    map: &GmpMap,
+    parked_cars: &[ParkedCarSprite],
+    player_car: Option<usize>,
+    free_taxis: &[usize],
+    taxi_claims: &mut Vec<usize>,
+    taxi_halts: &mut Vec<(usize, bool)>,
+    rng: &mut PedRng,
+) -> bool {
+    if ped.kind != PedKind::TaxiCustomer || ped.health == 0 || ped.dead_timer != 0 {
+        return false;
+    }
+    // Riding in the taxi: inside the car, following it.
+    if let Some(car_index) = ped.taxi_car {
+        let Some(car) = parked_cars.get(car_index) else {
+            // The taxi is gone (its removal killed the customer).
+            ped.taxi_car = None;
+            return false;
+        };
+        ped.x = car.x;
+        ped.y = car.y;
+        ped.z = car.z;
+        if car.damage.is_destroyed() {
+            // A destroyed taxi kills its passenger (the explosion
+            // itself kills him; a car that burned down to its wreck
+            // takes him here).
+            ped.taxi_car = None;
+            ped.take_damage(10000, PedDeath::Killed, None, rng);
+            return false;
+        }
+        // A burning taxi forces the passenger out (`bForcedOutOfTaxi`,
+        // reG2 `Source/Ped.cpp:3279`: the damage level three and
+        // over), and so does a taxi without a driver (reG2
+        // `Source/Ped.cpp:3294`: the driver was taken out and nobody
+        // drives it).
+        if car.damage.is_burning() || (car.driver.is_none() && player_car != Some(car_index)) {
+            taxi_leave(ped, map, car);
+            return false;
+        }
+        // The stopped count: a moving taxi resets it
+        // (`mObjectiveTimer = 0`, reG2 `Source/Ped.cpp:3272`); at
+        // [`TAXI_STOP_EXIT_TICKS`] stopped ticks the customer gets out
+        // and flees the driver (reG2 `Source/Ped.cpp:3286`).  The
+        // rebuild reads the speed the way the traffic does - under a
+        // hundredth of a tile a tick stands still, where the engine
+        // tests its fixed-point velocity for zero.
+        if car_speed(car) < 0.01 {
+            ped.taxi_stopped += 1;
+        } else {
+            ped.taxi_stopped = 0;
+        }
+        if ped.taxi_stopped >= TAXI_STOP_EXIT_TICKS {
+            taxi_leave(ped, map, car);
+            return false;
+        }
+        return true;
+    }
+    // Hail: look for a free taxi within two tiles
+    // (`TaxiList::GetTaxiNear` under `kFpTwo`, reG2
+    // `Source/Ped.cpp:3175`).
+    if ped.taxi_target.is_none() {
+        let mut best: Option<(f32, usize)> = None;
+        for &car_index in free_taxis {
+            if taxi_claims.contains(&car_index) || player_car == Some(car_index) {
+                continue;
+            }
+            let Some(car) = parked_cars.get(car_index) else {
+                continue;
+            };
+            if (ped.z - car.z).abs() >= 1.0 {
+                continue;
+            }
+            let chebyshev = (ped.x - car.x).abs().max((ped.y - car.y).abs());
+            if chebyshev < TAXI_HAIL_RANGE
+                && best
+                    .as_ref()
+                    .is_none_or(|(distance, _)| chebyshev < *distance)
+            {
+                best = Some((chebyshev, car_index));
+            }
+        }
+        let Some((_, car_index)) = best else {
+            return false;
+        };
+        ped.taxi_target = Some(car_index);
+        // The taxi halts while the customer walks to it
+        // (`Car::HaltAIDriving`, reG2 `Source/Ped.cpp:3190`); the cry
+        // of the hail is the voice event 5 (reG2 `Source/Ped.cpp:3183`).
+        taxi_halts.push((car_index, true));
+        ped.set_voice_event(5);
+    }
+    // Walk to the hailed taxi and board it.
+    let car_index = ped.taxi_target.expect("the hailed taxi");
+    let Some(car) = parked_cars.get(car_index) else {
+        // The taxi is gone: the customer walks on.
+        ped.taxi_target = None;
+        return false;
+    };
+    let chebyshev = (ped.x - car.x).abs().max((ped.y - car.y).abs());
+    // A taxi that is taken (a customer boarded it, it burns, its AI
+    // driver is gone), driven by the player, or more than two tiles
+    // away ends the hail: the customer gives up and the taxi drives
+    // on (the failed `enter_car_as_driver_35`, reG2
+    // `Source/Ped.cpp:3241`).
+    if !free_taxis.contains(&car_index)
+        || taxi_claims.contains(&car_index)
+        || player_car == Some(car_index)
+        || chebyshev > TAXI_HAIL_RANGE
+    {
+        ped.taxi_target = None;
+        ped.kind = PedKind::Dummy;
+        taxi_halts.push((car_index, false));
+        return false;
+    }
+    let distance = ((ped.x - car.x).powi(2) + (ped.y - car.y).powi(2)).sqrt();
+    let reach = car.half_w.max(car.half_h) + 0.5;
+    if distance <= reach && car_speed(car) < THIEF_ENTER_SPEED {
+        // At the taxi, stopped enough: board it and let it drive on
+        // (`ResumeAIDriving`, reG2 `Source/Ped.cpp:3227`); the voice
+        // event 6 is the boarding (reG2 `Source/Ped.cpp:3226`).
+        ped.taxi_car = Some(car_index);
+        ped.taxi_target = None;
+        ped.taxi_stopped = 0;
+        taxi_claims.push(car_index);
+        taxi_halts.push((car_index, false));
+        ped.set_voice_event(6);
+        return true;
+    }
+    // Walk to the taxi - straight at it when that step is open, else
+    // around the walls in the way ([`direct_or_routed`]), like the car
+    // thief; the behaviour timer stays alive so it does not pick a new
+    // behaviour mid-walk.
+    ped.state = 4; // the run
+    ped.angle = direct_or_routed(ped, map, parked_cars, (car.x, car.y));
+    ped.timer = GANG_CHASE_TICKS;
+    true
 }
 
 /// One tick of the flee of a ped that runs away from a threat (a shot or
@@ -5026,6 +5269,98 @@ impl MapRenderer {
         }
     }
 
+    /// The free taxis of the world (`TaxiList`, reG2 `Source/TaxiList.cpp`):
+    /// the indices of the cars that are taxis with a driver whose engine
+    /// runs and that carry no passenger and do not burn - the list
+    /// `Car::Update` pushes them on every tick (reG2 `Source/Car.cpp:
+    /// 6104`: a taxi light, a driver, the engine on, no passengers and
+    /// the damage level under three).  A taxi the player drove off with
+    /// is not free: its driver is the player and its AI is gone.
+    fn free_taxis(&self) -> Vec<usize> {
+        let taxi_models: std::collections::HashSet<u8> = self
+            .sty_file
+            .car_info()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|info| info.is_taxi())
+            .map(|info| info.model)
+            .collect();
+        let player_car = self.player.as_ref().and_then(|player| player.car_index());
+        self.parked_cars
+            .iter()
+            .enumerate()
+            .filter(|(index, car)| {
+                Some(*index) != player_car
+                    && taxi_models.contains(&(car.model as u8))
+                    && car.is_driven_ai_car()
+                    && car.damage.level < 3
+                    && !self.peds.iter().any(|ped| ped.taxi_car == Some(*index))
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// A taxi halted for a customer that is gone (despawned, dead)
+    /// drives on again (`Car::ResumeAIDriving`, reG2 `Source/Car.cpp:
+    /// 2612`): the halt stands only while a living customer walks to
+    /// the taxi.
+    fn service_taxi_halts(&mut self) {
+        for (index, car) in self.parked_cars.iter_mut().enumerate() {
+            let Some(traffic) = car.traffic.as_mut() else {
+                continue;
+            };
+            if !traffic.taxi_halted {
+                continue;
+            }
+            let hailed = self
+                .peds
+                .iter()
+                .any(|ped| ped.taxi_target == Some(index) && ped.health > 0 && ped.dead_timer == 0);
+            if !hailed {
+                traffic.taxi_halted = false;
+            }
+        }
+    }
+
+    /// The decision of the ordinary pedestrians to take a taxi
+    /// (`Ped::Occupation_AI`, the dummy case, reG2 `Source/Ped.cpp:
+    /// 3779`): a dummy takes the public transport first (the bus and
+    /// train cases of `Ped::EnterPublicTransport` - the bus customer's
+    /// own service), and only on a roll under two in a thousand, with
+    /// a free taxi in the world, does it become a taxi customer
+    /// instead.  The engine rolls for every dummy whose objective is
+    /// empty and lets at most one customer take a taxi a tick
+    /// (`gNewTaxiCustomersThisTick`); the rebuild has no empty
+    /// objective, so it rolls once a tick for the first pedestrian
+    /// that would take the taxi - the same order of rarity.  An
+    /// off-screen dummy takes the public transport instead
+    /// (`mOffscreenCounter`); the sixty tiles are the bus customer's
+    /// range (`service_bus_customers`).
+    fn service_taxi_decisions(&mut self, free_taxis: &[usize]) {
+        if free_taxis.is_empty() {
+            return;
+        }
+        let Some((px, py)) = self.player.as_ref().map(|player| (player.x, player.y)) else {
+            return;
+        };
+        let candidate = self.peds.iter_mut().find(|ped| {
+            ped.kind == PedKind::Dummy
+                && ped.health > 0
+                && ped.dead_timer == 0
+                && ped.flee_from.is_none()
+                && ped.objective.is_none()
+                && ped.group == 0
+                && ped.var_index == usize::MAX
+                && ped.in_car_var.is_none()
+                && (ped.x - px).powi(2) + (ped.y - py).powi(2) < 3600.0
+        });
+        if let Some(ped) = candidate {
+            if self.ped_rng.int(1000) < 2 {
+                ped.kind = PedKind::TaxiCustomer;
+            }
+        }
+    }
+
     pub(super) fn tick_peds(&mut self, map: &GmpMap) {
         if self.player.is_none() {
             return;
@@ -5115,7 +5450,9 @@ impl MapRenderer {
             .peds
             .iter()
             .enumerate()
-            .filter(|(_, ped)| ped.health > 0 && ped.dead_timer == 0)
+            // A taxi customer riding in a taxi is inside the car, not a
+            // victim on the street.
+            .filter(|(_, ped)| ped.health > 0 && ped.dead_timer == 0 && ped.taxi_car.is_none())
             .map(|(index, ped)| (index, ped.x, ped.y, ped.z))
             .collect();
         let mut mugger_punch: Option<MuggerPunch> = None;
@@ -5129,7 +5466,7 @@ impl MapRenderer {
             .peds
             .iter()
             .enumerate()
-            .filter(|(_, ped)| ped.health > 0 && ped.dead_timer == 0)
+            .filter(|(_, ped)| ped.health > 0 && ped.dead_timer == 0 && ped.taxi_car.is_none())
             .filter_map(|(index, ped)| Some((index, ped.gang.clone()?, ped.x, ped.y, ped.z)))
             .collect();
         let gang_cars: Vec<(usize, String, f32, f32, f32)> = self
@@ -5142,6 +5479,16 @@ impl MapRenderer {
             })
             .collect();
         let mut gang_punches: Vec<GangPunch> = Vec::new();
+        // The free taxis of the world (`TaxiList::GetTaxiNear` pool)
+        // and the taxis claimed by a boarding this tick: the hail of
+        // the taxi customers below looks through them (the walk borrows
+        // the peds); the halts and resumes the customers record are
+        // applied after the walk like the carjacks.
+        let free_taxis = self.free_taxis();
+        self.service_taxi_halts();
+        self.service_taxi_decisions(&free_taxis);
+        let mut taxi_claims: Vec<usize> = Vec::new();
+        let mut taxi_halts: Vec<(usize, bool)> = Vec::new();
         // Peds to push out of the way after the movement loop, since we
         // cannot mutably borrow `self.peds` while iterating it.
         let mut pushes: Vec<(usize, f32)> = Vec::new();
@@ -5510,6 +5857,25 @@ impl MapRenderer {
                     &mut gang_punches,
                 );
             }
+            // The taxi customer (`Ped::TaxiCustomer_AI`, reG2
+            // `Source/Ped.cpp:3154`): hail a free taxi, ride in it, get
+            // out when it stands, burns or loses its driver.
+            let taxi_active = tick_ped_taxi_customer(
+                ped,
+                map,
+                &self.parked_cars,
+                player_car,
+                &free_taxis,
+                &mut taxi_claims,
+                &mut taxi_halts,
+                &mut self.ped_rng,
+            );
+            if ped.taxi_car.is_some() {
+                // Riding in the taxi: the place followed the car in the
+                // tick above; the customer does not walk or wander.
+                continue;
+            }
+            let chasing = chasing || taxi_active;
             // The flee of a threat (or of the robbed car) until safe.
             tick_ped_flee(ped, map, &self.parked_cars);
             // A ped that stands off the pavement - it ran there to escape a
@@ -5647,6 +6013,19 @@ impl MapRenderer {
             }
         }
 
+        // The halts and resumes of the taxi customers
+        // (`Car::HaltAIDriving` / `Car::ResumeAIDriving`, reG2
+        // `Source/Car.cpp:2612`): applied after the walk, because the
+        // walk borrows the peds.
+        for (car_index, halted) in taxi_halts {
+            if let Some(traffic) = self
+                .parked_cars
+                .get_mut(car_index)
+                .and_then(|car| car.traffic.as_mut())
+            {
+                traffic.taxi_halted = halted;
+            }
+        }
         // The car thieves jack their cars (`Ped::CarThief_AI`): the
         // driver is thrown out as a fleeing robbed driver, and the car
         // drives off with the thief inside.  The thief ped is gone - it
@@ -5738,6 +6117,12 @@ impl MapRenderer {
             ped.dead_timer > 0
                 || ((ped.guard_spot.is_some()
                     || ped.crew_car.is_some()
+                    // A taxi customer riding in a taxi stays with the
+                    // taxi however long it drives unseen: the taxi
+                    // takes him when the despawn rules take the taxi
+                    // (`Ped::TaxiCustomer_AI`: a despawning taxi kills
+                    // its passenger).
+                    || ped.taxi_car.is_some()
                     // A script-created ped (`ped_type::script_created_5`)
                     // is no dummy of the street: it stays however long
                     // it stands unseen, until the mission cleans it up.
@@ -6040,6 +6425,18 @@ impl MapRenderer {
                 }
                 (PED_GRAPHIC_CIVILIAN, remap, false)
             }
+            // A customer of the taxi looks like an ordinary pedestrian
+            // as well (`taxi_customer_7`): the look stays what the
+            // dummy had.
+            PedKind::TaxiCustomer => {
+                let mut remap = self.ped_rng.int(25) as u8;
+                if remap < 4 {
+                    remap += 18;
+                } else {
+                    remap += 27;
+                }
+                (PED_GRAPHIC_CIVILIAN, remap, false)
+            }
             // The remap of the gang and the art of the characters; the gang
             // dummies after four of them wear the same.
             PedKind::Gang => (
@@ -6096,6 +6493,9 @@ impl MapRenderer {
             crew_car: None,
             ambulance: None,
             steal_target: None,
+            taxi_target: None,
+            taxi_car: None,
+            taxi_stopped: 0,
             mug_count: 0,
             dead_timer: 0,
             corpse: None,
@@ -6256,6 +6656,9 @@ impl MapRenderer {
             crew_car: None,
             ambulance: None,
             steal_target: None,
+            taxi_target: None,
+            taxi_car: None,
+            taxi_stopped: 0,
             mug_count: 0,
             dead_timer: 0,
             corpse: None,
@@ -6484,6 +6887,9 @@ impl MapRenderer {
             crew_car: None,
             ambulance: None,
             steal_target: None,
+            taxi_target: None,
+            taxi_car: None,
+            taxi_stopped: 0,
             mug_count: 0,
             dead_timer: 0,
             corpse: None,
@@ -6577,6 +6983,9 @@ impl MapRenderer {
                 crew_car: None,
                 ambulance: None,
                 steal_target: None,
+                taxi_target: None,
+                taxi_car: None,
+                taxi_stopped: 0,
                 mug_count: 0,
                 dead_timer: 0,
                 corpse: None,
@@ -6659,6 +7068,9 @@ impl MapRenderer {
             crew_car: None,
             ambulance: None,
             steal_target: None,
+            taxi_target: None,
+            taxi_car: None,
+            taxi_stopped: 0,
             mug_count: 0,
             dead_timer: 0,
             corpse: None,
@@ -6725,6 +7137,9 @@ impl MapRenderer {
                 crew_car: None,
                 ambulance: None,
                 steal_target: None,
+                taxi_target: None,
+                taxi_car: None,
+                taxi_stopped: 0,
                 mug_count: 0,
                 dead_timer: 0,
                 corpse: None,
@@ -6928,8 +7343,9 @@ impl MapRenderer {
             let (px, py, pz, on_fire, graphic, remap) = {
                 let ped = &self.peds[index];
                 // A ped sitting in a car (`CHAR_INTO_CAR`) is inside it,
-                // not drawn standing where the car stands.
-                if ped.in_car_var.is_some() {
+                // not drawn standing where the car stands - a taxi
+                // customer riding in a taxi is inside it the same way.
+                if ped.in_car_var.is_some() || ped.taxi_car.is_some() {
                     continue;
                 }
                 (

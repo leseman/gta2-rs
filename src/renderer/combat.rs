@@ -1916,6 +1916,11 @@ impl MapRenderer {
             }
         }
         for (index, ped) in self.peds.iter().enumerate() {
+            // A taxi customer riding in a taxi is inside the car: the
+            // bullet meets the car, not the hidden passenger.
+            if ped.taxi_car.is_some() {
+                continue;
+            }
             let Some(sprite) = self.ped_sprite(ped) else {
                 continue;
             };

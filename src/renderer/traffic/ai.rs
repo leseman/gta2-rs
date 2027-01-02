@@ -1675,6 +1675,18 @@ pub(in crate::renderer) fn traffic_inputs(
         };
     }
 
+    // 0b. The taxi halted for a taxi customer that hailed it
+    //     (`Car::HaltAIDriving`, reG2 `Source/Car.cpp:2622`): the car
+    //     brakes to a stop and stands until the customer boards or gives
+    //     up (`Car::ResumeAIDriving`).
+    if state.taxi_halted {
+        return TrafficInputs {
+            foot_brake: true,
+            turn_direction: state.turn_direction,
+            ..TrafficInputs::none()
+        };
+    }
+
     // 1. The direction the car drives in: the cardinal direction of its
     //    heading (`CarAI::AI_Service_453BB0`).
     state.direction = angle_face(physics.theta);
