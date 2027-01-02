@@ -725,6 +725,35 @@ impl MapRenderer {
         ))
     }
 
+    /// The rect the minimap covers when it draws (`PortMinimap::Draw`): the
+    /// frame at the bottom left of the screen, the port's margin of 6 inside
+    /// the screen edge.
+    ///
+    /// `None` when the minimap is off, or when nothing would draw yet (no
+    /// player, or the map texture has not arrived).
+    pub(super) fn minimap_frame_rect(&self) -> Option<egui::Rect> {
+        if !self.minimap_enabled {
+            return None;
+        }
+        if self.minimap_texture.is_none() && self.minimap_image.is_none() {
+            return None;
+        }
+        self.player.as_ref()?;
+        let screen = self.screen_rect();
+        if screen.width() < 1.0 || screen.height() < 1.0 {
+            return None;
+        }
+        let scale = screen.width() / 640.0;
+        let (frame_w, frame_h) = self.minimap_skin.frame();
+        Some(egui::Rect::from_min_size(
+            egui::pos2(
+                screen.left() + MARGIN * scale,
+                screen.bottom() - MARGIN * scale - frame_h * scale,
+            ),
+            egui::vec2(frame_w * scale, frame_h * scale),
+        ))
+    }
+
     /// Draw the minimap at the bottom left of the screen with the HUD
     /// (`PortMinimap::Draw`): the map, the pins, the phones and the
     /// job's targets, the player arrow, the frame and the gang lamps

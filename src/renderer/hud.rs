@@ -358,6 +358,22 @@ impl MapRenderer {
         self.brief_gap_timer = BRIEF_GAP_TICKS;
     }
 
+    /// The left edge of the brief in the 640-wide design space
+    /// (`Hud_Brief::DrawBrief`'s face x = 32, reG2 `Source/Hud.cpp:2366`).
+    ///
+    /// The port's minimap sits in the same bottom-left corner: when it
+    /// draws, the brief shifts right of its frame (a gap of 8), so the
+    /// brief does not draw over the minimap.  The engine's 32 px between
+    /// the face and the text is kept.
+    pub(in crate::renderer) fn brief_left(&self) -> f32 {
+        self.minimap_frame_rect()
+            .map_or(32.0, |frame| {
+                let screen = self.screen_rect();
+                (frame.right() - screen.left()) / screen.width() * 640.0 + 8.0
+            })
+            .max(32.0)
+    }
+
     /// Show the mission message overlay (`Hud_Message::ShowMessage`,
     /// `Hud.cpp:1652`): the text is upper-cased (`StrToUpper`) and shown
     /// for 90 ticks on the big message font, centred on the screen.  A
@@ -561,9 +577,16 @@ impl MapRenderer {
         // The employer's face at the left of the brief
         // (`Hud_Brief::DrawBrief`: the user sprite `16 + 3 * mFaceIdx +
         // mFaceVariant` at (32, 443) of the 640x480 frame).
+        //
+        // The minimap of the port sits in this corner too: the face and the
+        // text shift right of it, so the brief does not draw over the
+        // minimap (the engine has nothing in the corner and keeps the
+        // engine's x; the fade alone leaves the two on top of each other).
+        // The engine's 32 px between the face and the text is kept.
+        let brief_left = self.brief_left();
         if self.brief_timer > 0 {
             let face = 16 + 3 * self.brief_face_idx + self.brief_face_variant as usize;
-            let x = screen.left() + 32.0 * screen.width() / 640.0;
+            let x = screen.left() + brief_left * screen.width() / 640.0;
             let y = screen.top() + 443.0 * screen.height() / 480.0;
             self.draw_user_sprite(&painter, face, x, y);
         }
@@ -574,8 +597,10 @@ impl MapRenderer {
             let scale_y = screen.height() / 480.0;
             let ctx = painter.ctx().clone();
 
-            // Available width: from x = 64 to the right screen edge.
-            let max_width = screen.width() - 64.0 * scale_x - 16.0 * scale_x;
+            // Available width: from the text (32 right of the face) to the
+            // right screen edge.
+            let text_left = brief_left + 32.0;
+            let max_width = screen.width() - text_left * scale_x - 16.0 * scale_x;
 
             // Build wrapped lines from the coloured runs.  Each token (word
             // or space) is measured with its own colour; when the accumulated
@@ -631,7 +656,7 @@ impl MapRenderer {
             let num_lines = lines.len().max(1) as f32;
             let mut y = screen.bottom() - scale_y * (37.0 + num_lines * PICKUP_TEXT_HEIGHT);
             for line in &lines {
-                let mut x = screen.left() + 64.0 * scale_x;
+                let mut x = screen.left() + text_left * scale_x;
                 for run in line {
                     let run_style = self.hud_style(PICKUP_TEXT_HEIGHT, run.color);
                     let rect = self.hud_font.draw_text(

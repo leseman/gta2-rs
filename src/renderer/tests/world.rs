@@ -497,3 +497,43 @@ fn the_mission_cleanup_keeps_the_object_until_off_screen() {
         "the token is freed once it is off the screen"
     );
 }
+
+/// The in-game brief clears the minimap: the engine draws the brief's face
+/// at x = 32 and the text at x = 64 of the 640-wide frame, but the port's
+/// minimap sits in the same bottom-left corner, so when the minimap draws
+/// the brief shifts right of its frame - the scanner frame is 100 wide at
+/// a margin of 6, so the face lands at 114 - and the text keeps the
+/// engine's 32 px behind it.  Without the minimap the engine's positions
+/// stand (`Hud_Brief::DrawBrief`, reG2 `Source/Hud.cpp:2366`).
+#[test]
+fn the_brief_shifts_right_of_the_minimap() {
+    let mut renderer = test_renderer();
+    // No screen: nothing draws, the engine's x stands.
+    assert_eq!(renderer.brief_left(), 32.0, "no screen, no minimap");
+    renderer.screen_rect =
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0));
+    assert_eq!(
+        renderer.brief_left(),
+        32.0,
+        "no minimap drawn, the engine's x"
+    );
+
+    // The minimap draws (enabled, a player, the map image there): the
+    // brief clears it.
+    renderer.set_player(128.0, 128.0, 2.0, 0.0, jumping_player_sprites(), None);
+    renderer.minimap_image = Some(egui::ColorImage::from_rgba_unmultiplied(
+        [8, 8],
+        &[0u8; 8 * 8 * 4],
+    ));
+    assert_eq!(renderer.brief_left(), 114.0, "the brief clears the scanner");
+    // The radar skin is 88 wide: its right edge is at 94, the face at 102.
+    renderer.minimap_skin = minimap::MinimapSkin::Radar;
+    assert_eq!(renderer.brief_left(), 102.0, "the brief clears the radar");
+    // The minimap off: the engine's x stands again.
+    renderer.minimap_enabled = false;
+    assert_eq!(
+        renderer.brief_left(),
+        32.0,
+        "the minimap off, the engine's x"
+    );
+}
