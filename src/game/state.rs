@@ -277,6 +277,23 @@ pub(super) fn saved_play_mode(play: PlayMode) -> save::SavedPlayMode {
 }
 
 /// Collect the carried weapons (ammo > 0) and the selected weapon index.
+/// The mission title of a save, cut to fit the save slot: a title longer
+/// than [`SAVE_MISSION_TITLE_MAX`] characters is cut and an ellipsis is
+/// added, so the long mission names do not overflow the list.
+pub(super) fn truncate_mission_title(title: &str) -> String {
+    const MAX: usize = SAVE_MISSION_TITLE_MAX;
+    if title.chars().count() <= MAX {
+        return title.to_string();
+    }
+    let mut cut: String = title.chars().take(MAX.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}
+
+/// The most characters of a mission title a save slot shows before it is
+/// cut with an ellipsis.
+pub(super) const SAVE_MISSION_TITLE_MAX: usize = 24;
+
 pub(super) fn capture_weapons(
     weapons: &crate::weapons::PlayerWeapons,
 ) -> (Vec<save::SavedWeapon>, i16) {

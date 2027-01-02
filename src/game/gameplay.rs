@@ -690,11 +690,23 @@ impl GameApp {
             .as_ref()
             .map(|renderer| renderer.secret_token_state())
             .unwrap_or_default();
-        // The mission of the slot: the last mission the player launched.
+        // The mission of the slot: the title of the last mission the player
+        // launched - the text of its first DISPLAY_MESSAGE, the centred
+        // title the mission shows as it launches (the "TUTORIAL!" of
+        // `wil_tra`).  A title that does not fit is cut with an ellipsis;
+        // the raw mission name is the fallback when the mission has no
+        // message yet.
         let mission = self
             .map_renderer
             .as_ref()
-            .and_then(|renderer| renderer.last_mission_name());
+            .and_then(|renderer| renderer.last_mission_title_gxt())
+            .and_then(|id| self.gxt.get(&id.to_string()))
+            .map(|text| truncate_mission_title(text))
+            .or_else(|| {
+                self.map_renderer
+                    .as_ref()
+                    .and_then(|renderer| renderer.last_mission_name())
+            });
         let (health, armour, score, clock, weapons, current_weapon) =
             if let Some(renderer) = self.map_renderer.as_ref() {
                 let clock = renderer.clock;

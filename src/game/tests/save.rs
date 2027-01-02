@@ -52,6 +52,20 @@ fn weapons_round_trip_through_save() {
     assert_eq!(empty.current_index(), -1);
 }
 
+/// The mission title of a save is cut to fit the save slot: a title that
+/// fits stays as it is, a long one is cut and an ellipsis is added.
+#[test]
+fn the_mission_title_is_cut_to_fit() {
+    assert_eq!(truncate_mission_title("TUTORIAL!"), "TUTORIAL!");
+    let long = "A Very Long Mission Title Indeed";
+    let cut = truncate_mission_title(long);
+    assert!(cut.ends_with('…'), "the long title is cut with an ellipsis");
+    assert!(
+        cut.chars().count() <= SAVE_MISSION_TITLE_MAX,
+        "the cut title fits the slot"
+    );
+}
+
 /// The electro baton is a legacy weapon: no level places its pickup.
 ///
 /// The weapon pickups are the models 200 to 227 (`Ped::HandlePickupCollision_45DE80`),

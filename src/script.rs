@@ -1685,6 +1685,13 @@ pub struct ScriptManager {
     /// mission's thread, so the save keeps the name after the mission
     /// ends (the thread's own `mission_name` does not).
     last_launched_mission: String,
+    /// The GXT id of the title of the last launched mission - the id of
+    /// its first `DISPLAY_MESSAGE` (117), the centred title the mission
+    /// shows as it launches (the "TUTORIAL!" of `wil_tra`, GXT id 1952).
+    /// The save shows the text of this id as the mission of the slot.  It
+    /// is `None` until the mission's first message fires, and it is reset
+    /// on every launch, so it tracks the mission that is running.
+    mission_title_gxt: Option<u16>,
     /// The car model `MODEL_CHECK` watches (`CarManager::
     /// mModelToCheckDestroy`, `car_model_enum::none` = none named):
     /// `SETUP_MODEL_CHECK` stores the model id of its operand.
@@ -1758,6 +1765,7 @@ impl ScriptManager {
             pagers: [Pager::unused(); 4],
             kill_frenzy_active: false,
             last_launched_mission: String::new(),
+            mission_title_gxt: None,
             model_to_check: 87, // car_model_enum::none
             model_check_destroyed: false,
             pending_briefs: Vec::new(),
@@ -2549,6 +2557,14 @@ impl ScriptManager {
         (!self.last_launched_mission.is_empty()).then_some(self.last_launched_mission.as_str())
     }
 
+    /// The GXT id of the title of the last launched mission - the id of its
+    /// first `DISPLAY_MESSAGE` (the "TUTORIAL!" of `wil_tra`, GXT id 1952).
+    /// The save shows the text of this id as the mission of the slot.
+    /// `None` when no mission ran yet or its first message has not fired.
+    pub fn last_mission_title_gxt(&self) -> Option<u16> {
+        self.mission_title_gxt
+    }
+
     /// The passed counters for the save: `*mPassedFlag` of every slot
     /// (the total and the per-gang counters of the `pmiss`/`pgmiss`
     /// sections) and `*mSecretsPassed` (the kill frenzies of the `psec`
@@ -3159,6 +3175,9 @@ impl ScriptManager {
         };
         self.threads[t].mission_name = name.to_string();
         self.last_launched_mission = name.to_string();
+        // The title of the new mission is its first DISPLAY_MESSAGE, which
+        // has not fired yet.
+        self.mission_title_gxt = None;
         self.death_arrest_flag = false;
         self.overlay_mission(&mission);
         let return_cmd = self
@@ -3246,6 +3265,11 @@ impl ScriptManager {
         // (`Hud_Message::ShowMessage`): centred on the big font, not a
         // brief.  The other three opcodes are the brief priorities.
         if kind == DISPLAY_MESSAGE {
+            // The first message of a mission is its title - the text the
+            // save shows as the mission of the slot.
+            if self.mission_title_gxt.is_none() {
+                self.mission_title_gxt = Some(id);
+            }
             self.pending_messages.push(id.to_string());
         } else {
             self.push_brief(t, id as i32);
@@ -6407,6 +6431,67 @@ mod tests {
             None,
             "the mission thread has ended, but the name stays"
         );
+    }
+
+    /// The title of a mission is its first `DISPLAY_MESSAGE` (117) - the
+    /// centred title the mission shows as it launches, and the text the save
+    /// shows as the mission of the slot.  The GXT id is kept for the save,
+    /// and it outlives the mission's thread.
+    #[test]
+    fn the_mission_title_is_its_first_display_message() {
+        // The mission of the test starts with DISPLAY_MESSAGE (117) of the
+        // GXT id 1952 (the "TUTORIAL!" of `wil_tra`), then sets its counter.
+        fn title_mission(
+            base_idx: u16,
+            data_offset: u16,
+            counter: u16,
+            value: i16,
+        ) -> MissionScript {
+            let mut data = Vec::with_capacity(24);
+            // DISPLAY_MESSAGE: gxt id at 0x8, type at 0xA; its next is the
+            // base-pointer index of the command behind it.
+            data.extend_from_slice(&(base_idx as i16).to_le_bytes());
+            data.extend_from_slice(&117u16.to_le_bytes());
+            data.extend_from_slice(&(base_idx as i16 + 1).to_le_bytes());
+            data.extend_from_slice(&0i16.to_le_bytes());
+            data.extend_from_slice(&1952u16.to_le_bytes()); // the GXT id
+            data.extend_from_slice(&0u16.to_le_bytes()); // the type
+                                                         // SET_COUNTER_INT: the mission's target.
+            data.extend_from_slice(&(base_idx as i16 + 1).to_le_bytes());
+            data.extend_from_slice(&340u16.to_le_bytes());
+            data.extend_from_slice(&(-1i16).to_le_bytes());
+            data.extend_from_slice(&0i16.to_le_bytes());
+            data.extend_from_slice(&counter.to_le_bytes());
+            data.extend_from_slice(&value.to_le_bytes());
+            let mut pointers = vec![0u16; 1536];
+            pointers[0] = data_offset;
+            pointers[1] = data_offset + 12;
+            MissionScript {
+                base_ptr_idx: base_idx,
+                start_cmd: base_idx,
+                data_len: data.len() as u32,
+                pointers,
+                data,
+            }
+        }
+
+        let mut b = Builder::new();
+        b.counter(1, 2);
+        b.counter(2, 10);
+        let operands = phone_operands(100, 2, 0, 0, 2, 2, 2, 2, 1, 2, 2);
+        b.command(10, DO_EASY_PHONE, 11, &operands);
+        b.command(11, LEVELEND, -1, &[]);
+        let (base_pointers, script_data) = b.build();
+        let mut vm = dispatch_vm_with(100, base_pointers, script_data);
+        vm.add_mission("test_mission", title_mission(200, 1000, 1, 777));
+        assert_eq!(vm.last_mission_title_gxt(), None, "no mission ran yet");
+        run(&mut vm, 1, 50);
+        assert_eq!(
+            vm.last_mission_title_gxt(),
+            Some(1952),
+            "the mission's first DISPLAY_MESSAGE is its title"
+        );
+        assert_eq!(vm.read_counter(1), 777, "the mission ran to its end");
     }
 
     /// `DO_EASY_PHONE` shows a brief instead of launching when the respect

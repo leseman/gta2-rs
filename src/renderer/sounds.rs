@@ -216,6 +216,15 @@ impl MapRenderer {
             .map(|name| name.strip_suffix(".mis").unwrap_or(name).to_string())
     }
 
+    /// The GXT id of the title of the last launched mission - the id of its
+    /// first `DISPLAY_MESSAGE` (the "TUTORIAL!" of `wil_tra`, GXT id 1952).
+    /// The save shows the text of this id as the mission of the slot.
+    pub fn last_mission_title_gxt(&self) -> Option<u16> {
+        self.script_manager
+            .as_ref()
+            .and_then(|vm| vm.last_mission_title_gxt())
+    }
+
     /// The passed counters for the save: the passed missions (the total
     /// and the per-gang counters) and the kill frenzies passed, for the
     /// stats screen of the save (`ScriptManager::passed_state`).
