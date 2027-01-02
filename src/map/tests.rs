@@ -184,6 +184,48 @@ fn advancing_along_the_railway_follows_the_arrows() {
     assert_eq!((x, y, dir), (10.5, 10.5, ROAD_DIRECTION_RIGHT));
 }
 
+/// A cell outside the map draws the block of the edge column it clamps to
+/// (`Map_0x370::GetBlockClamped`, reG2 `Source/map_0x370.cpp:821`), so the
+/// void behind the last city sprites is filled with the edge block instead
+/// of staying empty.
+#[test]
+fn the_block_outside_the_map_clamps_to_the_edge() {
+    let map = rail_map();
+    // The block at (10, 10) is a railway tile; `block_at` returns it.
+    assert!(map.block_at(10, 10, 0).is_some(), "the block at (10, 10)");
+    // Outside the map there is no block...
+    assert!(map.block_at(-1, 10, 0).is_none(), "nothing west of the map");
+    assert!(
+        map.block_at(300, 10, 0).is_none(),
+        "nothing east of the map"
+    );
+    // ...but the clamped lookup finds the edge column's block.  The rail map
+    // has no block on its edge columns, so a far cell clamps to air; put a
+    // block on the east edge column to see the fill.
+    let mut map = map;
+    map.columns[10 * 256 + 255] = Some(Column {
+        height: 1,
+        offset: 0,
+        block_ids: vec![1],
+    });
+    // A cell east of the map clamps onto the east edge column and finds its
+    // block - the void behind the last city sprites draws the edge block.
+    assert!(
+        map.block_at_clamped(300, 10, 0).is_some(),
+        "a cell east clamps to the edge column's block"
+    );
+    assert_eq!(
+        map.block_at_clamped(300, 10, 0).map(|b| b.lid),
+        map.block_at(255, 10, 0).map(|b| b.lid),
+        "the clamped cell draws the edge column's block"
+    );
+    // A cell west of the map clamps to x = 0, which is air here.
+    assert!(
+        map.block_at_clamped(-300, 10, 0).is_none(),
+        "a cell west clamps to the west edge (air)"
+    );
+}
+
 /// Driving back along the railway goes round the corner the way the
 /// carriages of a train follow (`AdvanceAlongRailwayChecked_4E7190`):
 /// south to the corner block, then west along the straight.

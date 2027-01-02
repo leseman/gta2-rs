@@ -567,6 +567,21 @@ impl GmpMap {
         self.blocks.get(block_id as usize)
     }
 
+    /// The block at absolute level `z` in the column at (x, y), with the
+    /// coordinates clamped to the map (`Map_0x370::GetBlockClamped`, reG2
+    /// `Source/map_0x370.cpp:821`).
+    ///
+    /// A cell outside the map - the void behind the last city sprites -
+    /// draws the block of the edge column the cell clamps to, so the city
+    /// runs to the edge of the view instead of ending in emptiness (the
+    /// engine's `MapRenderer::RenderBlockAt` looks its block up this way,
+    /// reG2 `Source/MapRenderer.cpp:3468`).
+    pub fn block_at_clamped(&self, x: i32, y: i32, z: i32) -> Option<&BlockInfo> {
+        let x = x.clamp(0, 255);
+        let y = y.clamp(0, 255);
+        self.block_at(x, y, z)
+    }
+
     /// The block of the map as the collision sees it
     /// (`Map_0x370::GetEffectiveBlock_4DFE60`, map_0x370.cpp:794).
     ///

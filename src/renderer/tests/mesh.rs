@@ -340,6 +340,47 @@ fn mesh_build_is_deterministic() {
     assert_eq!(a.indices, b.indices);
 }
 
+/// The void behind the last city sprites is filled: a cell outside the map
+/// draws the block of the edge column it clamps to
+/// (`Map_0x370::GetBlockClamped`, reG2 `Source/map_0x370.cpp:821`), so the
+/// city runs to the edge of the view instead of ending in emptiness.
+#[test]
+fn the_city_fills_the_void_past_its_edge() {
+    use crate::map::Column;
+    // A block on the east edge column (x = 255), the last city tile.
+    let mut map = one_block_map(BlockInfo {
+        left: 1,
+        right: 1,
+        top: 1,
+        bottom: 1,
+        lid: 1,
+        arrows: 0,
+        slope_type: 0,
+    });
+    // Move the block from (128, 128) to the east edge (255, 128).
+    map.columns[128 * 256 + 128] = None;
+    map.columns[128 * 256 + 255] = Some(Column {
+        height: 1,
+        offset: 0,
+        block_ids: vec![1],
+    });
+    let mut renderer = test_renderer();
+    // The camera sits west of the edge, so the view reaches past x = 255:
+    // the cells 256.. draw nothing of their own, but clamp onto the edge
+    // column and draw its block.
+    renderer.set_camera_center(250.0, 128.5);
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+    let mesh = renderer.build_mesh(&map, rect, egui::TextureId::default());
+    // Every quad of the mesh shows the tile of the edge block.  One block
+    // emits at most its five faces; the clamped copies past the edge add
+    // their own, so the mesh holds more quads than one block can.
+    let quads = mesh.vertices.len() / 4;
+    assert!(
+        quads > 5,
+        "the cells past the map edge draw the edge block: {quads} quads"
+    );
+}
+
 /// Faces must be emitted in the engine's per-block order
 /// (left, right, top, bottom, lid) so painter blending matches.
 ///

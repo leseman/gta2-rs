@@ -1064,13 +1064,21 @@ impl MapRenderer {
 
         // World-space cell range that can project onto the screen.  Use the
         // shallowest scale (z=0) so every possibly-visible cell is included.
+        //
+        // The range is not clamped to the map: a cell outside the map - the
+        // void behind the last city sprites - draws the block of the edge
+        // column it clamps to (`Map_0x370::GetBlockClamped`, reG2
+        // `Source/map_0x370.cpp:821`), so the city runs to the edge of the
+        // view instead of ending in emptiness (the engine's
+        // `MapRenderer::RenderBlockAt` looks its block up this way, reG2
+        // `Source/MapRenderer.cpp:3468`).
         let max_half = screen.width().max(screen.height()) * 0.5;
         let scale_min = screen_scale / cam_height;
         let r = (max_half / scale_min).ceil() as i32 + 2;
-        let min_x = ((self.camera.center_x - r as f32).floor() as i32).clamp(0, 255);
-        let max_x = ((self.camera.center_x + r as f32).ceil() as i32).clamp(0, 255);
-        let min_y = ((self.camera.center_y - r as f32).floor() as i32).clamp(0, 255);
-        let max_y = ((self.camera.center_y + r as f32).ceil() as i32).clamp(0, 255);
+        let min_x = (self.camera.center_x - r as f32).floor() as i32;
+        let max_x = (self.camera.center_x + r as f32).ceil() as i32;
+        let min_y = (self.camera.center_y - r as f32).floor() as i32;
+        let max_y = (self.camera.center_y + r as f32).ceil() as i32;
 
         let mut mesh = egui::Mesh::with_texture(texture);
 
@@ -1118,11 +1126,14 @@ impl MapRenderer {
         for zb in layers {
             let z_bot = zb as f32;
 
-            // Gather cells with a block at this absolute level.
+            // Gather cells with a block at this absolute level.  A cell
+            // outside the map clamps to the edge column, so the void behind
+            // the last city sprites draws the edge block instead of staying
+            // empty (`Map_0x370::GetBlockClamped`).
             let mut cells: Vec<(i32, i32, &BlockInfo)> = Vec::new();
             for y in min_y..=max_y {
                 for x in min_x..=max_x {
-                    if let Some(b) = gmp_map.block_at(x, y, zb) {
+                    if let Some(b) = gmp_map.block_at_clamped(x, y, zb) {
                         cells.push((x, y, b));
                     }
                 }
